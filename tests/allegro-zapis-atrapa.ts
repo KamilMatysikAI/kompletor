@@ -13,6 +13,16 @@ export { deliveryProposal, SHIPMENTS_READ, SHIPMENTS_WRITE } from './allegro-wys
 
 export const ORDERS_WRITE = 'allegro:api:orders:write'
 export const OFFERS_WRITE = 'allegro:api:sale:offers:write'
+export const MESSAGING = 'allegro:api:messaging'
+
+/** Wiadomość przyjęta przez atrapę Centrum wiadomości (POST /messaging/messages). */
+export interface WiadomoscAtrapy {
+  id: string
+  threadId: string
+  login: string
+  orderId: string
+  text: string
+}
 
 interface QtyCommand {
   qty: number
@@ -43,16 +53,25 @@ export class FakeAllegroZapis {
   /** Przesyłki faktycznie utworzone (płatne etykiety) i anulowane. */
   readonly created: string[] = []
   readonly cancelled: string[] = []
+  /** Wiadomości do kupujących przyjęte przez atrapę (Centrum wiadomości). */
+  readonly messages: WiadomoscAtrapy[] = []
   /** Ile odczytów wyniku nowej komendy zwróci „w toku”. */
   pendingPolls = 1
   /** Wynik następnej komendy utworzenia przesyłki (potem SUCCESS). */
   nextCreateOutcome: ('SUCCESS' | 'ERROR')[] = []
   /** Kod błędu, którym Allegro odrzuca komendę utworzenia przy wyniku ERROR. */
   createErrorCode = 'INVALID_DIMENSIONS'
+  /** ścieżka pola w błędzie (`errors[].path`, np. `input.receiver.company`); null = błąd bez ścieżki. */
+  createErrorPath: string | null = null
+  /** Treść błędu bez ścieżki (`errors[].message`, `userMessage`); null = domyślne „atrapa” bez userMessage. */
+  createErrorMessage: string | null = null
+  createErrorUserMessage: string | null = null
   /** Następny zapis (nie-GET) do API: błąd HTTP albo zerwanie połączenia przed/po wykonaniu. */
-  writeFailures: (FakeWriteFailure | { status: number })[] = []
+  writeFailures: (FakeWriteFailure | { status: number; code?: string; path?: string })[] = []
   /** Numer nadania, który Wysyłam z Allegro nada przesyłce (null = jeszcze bez numeru). */
   waybillForNew: string | null = 'AL000111222PL'
+  /** Przewoźnik w Allegro (`carrier`) nowo utworzonej przesyłki (np. INPOST = paczka nadawana w automacie, bez odbioru). */
+  carrierForNew = 'ALLEGRO'
   /** Allegro przyjmuje komendę utworzenia, ale jej odczyt zwraca 404 (opóźnienie po stronie Allegro). */
   hideCreateCommands = false
   /** ile pierwszych odczytów komendy stanów zwróci `taskCount.total = 0` (zadania jeszcze niepoliczone). */
@@ -130,7 +149,8 @@ export class FakeAllegroZapis {
         /^\/order\/checkout-forms\/[^/]+\/(fulfillment|shipments)$/.test(p) ||
         /^\/shipment-management\/shipments\/(create|cancel)-commands/.test(p) ||
         p.startsWith('/shipment-management/pickup') ||
-        p === '/shipment-management/label')
+        p === '/shipment-management/label' ||
+        p === '/messaging/messages')
     if (!mine) return this.wys.fetch(url, init)
     this.base.requests.push(`${method} ${p}`)
     const headers = new Headers(init?.headers)
@@ -142,7 +162,8 @@ export class FakeAllegroZapis {
     if (method !== 'GET') {
       const f = this.writeFailures.shift()
       if (f !== undefined) {
-        if (typeof f === 'object') return json(f.status, { errors: [{ code: 'ATRAPA' }] })
+        // z `path` błąd niesie nazwę pola, a treść powtarza zawartość żądania (jak Allegro: dane osoby)
+        if (typeof f === 'object') return json(f.status, { errors: [{ code: f.code ?? 'ATRAPA', ...(f.path ? { path: f.path, message: `atrapa ${JSON.stringify(body).slice(0, 2000)}`, userMessage: JSON.stringify(body).slice(0, 2000) } : {}) }] })
         if (f === 'PRZEJSCIOWY') return json(503, { errors: [{ code: 'ATRAPA' }] })
         if (f === 'TRWALY') return json(400, { errors: [{ code: 'VALIDATION_ERROR' }] })
         if (f === 'NIEJEDNOZNACZNY_NIEWYKONANY') lost()
@@ -281,7 +302,7 @@ export class FakeAllegroZapis {
         shipmentId = `00000000-0000-4000-9000-${String(++this.seq).padStart(12, '0')}`
         this.created.push(shipmentId)
         // pola jak `ShipmentDto` Allegro: `carrier` = {carrierId} do historii statusów, `canceledDate` null
-        this.wys.shipments.set(shipmentId, { id: shipmentId, carrier: 'ALLEGRO', canceledDate: null, packages: [{ waybill: this.waybillForNew }] })
+        this.wys.shipments.set(shipmentId, { id: shipmentId, carrier: this.carrierForNew, canceledDate: null, packages: [{ waybill: this.waybillForNew }] })
       }
       this.createCommands.set(id, { polls: this.pendingPolls, outcome, shipmentId, input })
       return json(201, { commandId: id })
@@ -294,7 +315,14 @@ export class FakeAllegroZapis {
         c.polls--
         return json(200, { commandId: m[2], status: 'IN_PROGRESS' })
       }
-      if (c.outcome === 'ERROR') return json(200, { commandId: m[2], status: 'ERROR', errors: [{ code: this.createErrorCode, message: 'atrapa' }] })
+      if (c.outcome === 'ERROR') {
+        // z `createErrorPath` błąd niesie nazwę pola, a treści (message, userMessage, details) powtarzają
+        // wartość pola z komendy jak prawdziwe Allegro, żeby testy pilnowały, że wartość nie wychodzi w komunikacie
+        if (!this.createErrorPath || !('input' in c)) return json(200, { commandId: m[2], status: 'ERROR', errors: [{ code: this.createErrorCode, message: this.createErrorMessage ?? 'atrapa', ...(this.createErrorUserMessage ? { userMessage: this.createErrorUserMessage } : {}) }] })
+        const wartosc = this.createErrorPath.replace(/^input\./, '').split('.').reduce<unknown>((o, k) => (o && typeof o === 'object' ? (o as Record<string, unknown>)[k] : undefined), c.input)
+        const echo = `Wartość „${String(wartosc)}” jest za długa`
+        return json(200, { commandId: m[2], status: 'ERROR', errors: [{ code: this.createErrorCode, message: echo, userMessage: echo, details: String(wartosc), path: this.createErrorPath }] })
+      }
       return json(200, { commandId: m[2], status: 'SUCCESS', shipmentId: c.shipmentId })
     }
     if (p === '/shipment-management/shipments/cancel-commands' && method === 'POST') {
@@ -356,6 +384,20 @@ export class FakeAllegroZapis {
       const c = [...this.pickupCommands.values()].find((x) => x.pickupId === m![1] && x.outcome === 'SUCCESS')
       if (!c) return json(404, { errors: [{ code: 'NOT_FOUND' }] })
       return json(200, { id: c.pickupId, carrierPickupId: c.carrierPickupId, carrier: 'ALLEGRO', shipmentIds: c.input['shipmentIds'] })
+    }
+    // ── Centrum wiadomości: nowa wiadomość do kupującego przypięta do zamówienia (NewMessage: recipient, order, text)
+    if (p === '/messaging/messages' && method === 'POST') {
+      if (!scope(MESSAGING)) return json(403, { errors: [{ code: 'ACCESS_DENIED' }] })
+      const login = String((body['recipient'] as Record<string, unknown> | undefined)?.['login'] ?? '')
+      const orderId = String((body['order'] as Record<string, unknown> | undefined)?.['id'] ?? '')
+      const text = typeof body['text'] === 'string' ? body['text'] : ''
+      if (!login || !orderId || !text || text.length > 2000) return json(422, { errors: [{ code: 'VALIDATION_ERROR' }] })
+      if (!this.base.forms.has(orderId)) return json(404, { errors: [{ code: 'NOT_FOUND' }] })
+      // id wątku nieprzezroczyste jak w Allegro (bez loginu kupującego)
+      const n = this.messages.length + 1
+      const w = { id: `msg-${n}`, threadId: `watek-${(n * 7919).toString(36).padStart(6, '0')}`, login, orderId, text }
+      this.messages.push(w)
+      return json(201, { id: w.id, status: 'VERIFYING', thread: { id: w.threadId }, text: w.text, relatesTo: { order: { id: orderId }, offer: null } })
     }
     if (p === '/shipment-management/label' && method === 'POST') {
       if (!scope(SHIPMENTS_WRITE)) return json(403, { errors: [{ code: 'ACCESS_DENIED' }] })

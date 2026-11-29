@@ -2,7 +2,14 @@
 // linkiem do strony śledzenia, stanem drogi paczki, datą wejścia w stan i historią zdarzeń (zwijana). Dane z
 // lib/wysylka/droga-paczki.ts, tylko odczyt, widzi każdy z dostępem do karty (numer nadania nie jest daną osobową).
 // Styl jak blok „Faktura KSeF” w sąsiedniej sekcji (`.kz-przesylka`: linia nad blokiem, nagłówek h3, lista dl).
+// Przy każdej przesyłce z etykietą (główna i dodatkowe) „Drukuj etykietę” (stanowisko druku, ta sama akcja co wiersz
+// listy Przesyłki, po id przesyłki) i „Pobierz etykietę” (plik); te same bramki i uprawnienie co lista. Dodatkowa
+// przesyłka bez pobranej etykiety ma „Pobierz etykietę od przewoźnika” (ta sama akcja co przy głównej, po id przesyłki).
 import { Odznaka } from '@/app/ui'
+import { EtykietaPrzesylki } from './etykieta-przesylki'
+import { kluczKonta, kontaPrzewoznikow } from '@/lib/wysylka/lista'
+import { powodKontaWylaczonego } from '@/lib/wysylka/masowo'
+import { POWOD_BEZ_ETYKIETY_DODATKOWEJ, powodEtykietyPrzesylki } from '@/lib/wysylka/masowo-progi'
 import { automatyWysylki } from '@/lib/wysylka/automaty'
 import { drogaPaczek, type DrogaPrzesylki } from '@/lib/wysylka/droga-paczki'
 import { dodatkowaDoWyjasnienia } from '@/lib/wysylka/nadanie'
@@ -15,11 +22,19 @@ export async function BlokDrogiPaczek({ ctx, orderId }: { ctx: PanelContext; ord
   if (!przesylki.length && !doWyjasnienia) return null
   const now = new Date()
   const wiele = przesylki.length > 1
+  const moze = ctx.permissions.has('pakowanie.stanowisko')
+  // konta przewoźników tylko dla osoby, która widzi przyciski etykiety (wyłączone nadawanie blokuje druk)
+  const konta = moze && przesylki.length ? await kontaPrzewoznikow(ctx.db, undefined, { zPrzesylek: false }) : null
+  const powodEtykiety = (p: DrogaPrzesylki) =>
+    powodEtykietyPrzesylki({ mozeMagazyn: moze, wylaczone: powodKontaWylaczonego(konta?.get(kluczKonta(p.konto.adapterKey, p.konto.sufiks))), stan: p.stanPrzesylki, etykieta: p.etykieta, dodatkowa: !!p.dodatkowa })
   return (
     <div className="kz-przesylka" role="group" aria-labelledby="h-przesylki">
       <h3 id="h-przesylki">Przesyłki</h3>
       {przesylki.map((p, i) => (
-        <Przesylka key={p.id} p={p} now={now} tytul={tytulPrzesylki(p, i, przesylki.length, wiele)} />
+        <Przesylka key={p.id} p={p} now={now} tytul={tytulPrzesylki(p, i, przesylki.length, wiele)}>
+          {/* anulowana przesyłka nie ma czego drukować; osoba bez dostępu do pakowania nie widzi przycisków (jak „Dodaj przesyłkę”) */}
+          {moze && !p.anulowana && <EtykietaPrzesylki id={p.id} powod={powodEtykiety(p)} pobierzZ={powodEtykiety(p) === POWOD_BEZ_ETYKIETY_DODATKOWEJ ? orderId : undefined} />}
+        </Przesylka>
       ))}
       {/* dodatkowa przesyłka (dosyłka): funkcja firmy włączona w ustawieniach przewoźników, to samo uprawnienie co
           „Utwórz przesyłkę”; bramki w oknie i u hosta. Dodatkowa przesyłka w trakcie albo niejasna u przewoźnika
@@ -35,7 +50,7 @@ function tytulPrzesylki(p: DrogaPrzesylki, i: number, n: number, wiele: boolean)
   return wiele ? `Przesyłka główna${anul}` : null
 }
 
-function Przesylka({ p, now, tytul }: { p: DrogaPrzesylki; now: Date; tytul: string | null }) {
+function Przesylka({ p, now, tytul, children }: { p: DrogaPrzesylki; now: Date; tytul: string | null; children?: React.ReactNode }) {
   return (
     <div className="kz-droga" role={tytul ? 'group' : undefined} aria-label={tytul ?? undefined}>
       {tytul && <p className="kz-droga-tytul small muted">{tytul}</p>}
@@ -74,6 +89,7 @@ function Przesylka({ p, now, tytul }: { p: DrogaPrzesylki; now: Date; tytul: str
         </dd>
       </dl>
       {p.uwaga && <p className="muted small kz-odstep-gora">{p.uwaga}</p>}
+      {children}
       {p.historia.length > 0 && (
         <details className="kz-droga-historia">
           <summary>

@@ -280,6 +280,11 @@ describe('idosell: mapowanie zamówienia', () => {
     const pay = (prepaids: unknown[]) => map({ prepaids }).paymentState
     expect(pay([{ paymentStatus: 'y', paymentType: 'payment', paymentValue: 37.59, payformName: 'Przelewy24' }])).toBe('PAID')
     expect(pay([{ paymentStatus: 'y', paymentType: 'advance', paymentValue: 10 }])).toBe('PARTIAL')
+    // kwota częściowej wpłaty (zaksięgowane minus zwroty) idzie do rdzenia; pełna i niepotwierdzona bez kwoty
+    expect(map({ prepaids: [{ paymentStatus: 'y', paymentType: 'advance', paymentValue: 10 }] }).paidAmount).toBe(10)
+    expect(map({ prepaids: [{ paymentStatus: 'y', paymentType: 'advance', paymentValue: 20 }, { paymentStatus: 'y', paymentType: 'repayment', paymentValue: 5.5 }] }).paidAmount).toBe(14.5)
+    expect(map({ prepaids: [{ paymentStatus: 'y', paymentType: 'payment', paymentValue: 37.59 }] }).paidAmount).toBeUndefined()
+    expect(map({ prepaids: [{ paymentStatus: 'n', paymentType: 'payment', paymentValue: 10 }] }).paidAmount).toBeUndefined()
     expect(pay([{ paymentStatus: 'y', paymentType: 'payment', paymentValue: 37.59 }, { paymentStatus: 'y', paymentType: 'repayment', paymentValue: 37.59 }])).toBe('UNPAID')
     expect(pay([{ paymentStatus: 'n', paymentType: 'payment', paymentValue: 37.59 }])).toBe('UNPAID')
     expect(map({ prepaids: [{ paymentStatus: 'y', paymentType: 'payment', paymentValue: 37.59, payformName: 'Przelewy24' }] }).paymentMethod).toBe('Przelewy24')

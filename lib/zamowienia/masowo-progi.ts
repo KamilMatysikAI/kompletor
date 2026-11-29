@@ -20,3 +20,23 @@ export const MAKS_AKCJI: Record<RodzajAkcji, number> = { STATUS: 1000, PRZESYLKI
 
 /** Najwięcej identyfikatorów przyjmowanych z formularza (największy z limitów). */
 export const MAKS_ZAMOWIEN = Math.max(...Object.values(MAKS_AKCJI))
+
+/** Przedrostek wartości statusu „z całą ścieżką” (`S:<cel>`, `S:F:<klucz>`; ten sam co na karcie). */
+export const PREFIKS_STATUSU_SCIEZKI = 'S:'
+export const jestStatusSciezki = (status: unknown): boolean => typeof status === 'string' && status.startsWith(PREFIKS_STATUSU_SCIEZKI)
+
+/**
+ * Zmiana statusu z całą ścieżką to na zamówienie spakowanie (faktura, rozchód, blokady) i 1–3 przejścia, nie jedno
+ * UPDATE, więc progi jak przesyłki: w tle od 10 zamówień, najwyżej 200 w jednym zleceniu (jedno kliknięcie nie zleci
+ * tysiąca faktur).
+ */
+export const PROG_TLA_SCIEZKI = 10
+export const MAKS_SCIEZKI = 200
+
+export function progTla(rodzaj: RodzajAkcji, status?: unknown): number {
+  return rodzaj === 'STATUS' && jestStatusSciezki(status) ? PROG_TLA_SCIEZKI : PROG_TLA[rodzaj]
+}
+
+export function maksAkcji(rodzaj: RodzajAkcji, status?: unknown): number {
+  return rodzaj === 'STATUS' && jestStatusSciezki(status) ? MAKS_SCIEZKI : MAKS_AKCJI[rodzaj]
+}

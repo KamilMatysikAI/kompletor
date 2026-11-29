@@ -36,6 +36,24 @@ export async function wystawionaFaktura(db: PrismaClient, orderId: string, packa
   return db.invoiceAttempt.findFirst({ where: { orderId, state: 'ISSUED', ...gdzie }, orderBy: { attemptNo: 'desc' }, select: { wfirmaDocId: true, number: true, idExternal: true } })
 }
 
+/**
+ * Nagłówek `Content-Disposition` z nazwą pliku z polskimi literami (np. „ł” w numerze faktury): zapas ASCII
+ * w `filename` (litery bez ogonków, reszta na „-”) i pełna nazwa w `filename*=UTF-8''` (RFC 6266/5987). Sam znak
+ * spoza Latin-1 w nagłówku Node odrzuca, więc pobranie kończyłoby się błędem.
+ */
+export function naglowekPobrania(nazwaPliku: string, tryb: 'inline' | 'attachment' = 'inline'): string {
+  const ascii =
+    nazwaPliku
+      .replace(/ł/g, 'l')
+      .replace(/Ł/g, 'L')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'plik.pdf'
+  const utf8 = encodeURIComponent(nazwaPliku).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `${tryb}; filename="${ascii}"; filename*=UTF-8''${utf8}`
+}
+
 const nazwa = (numer: string | null, docId: string) => `faktura-${(numer ?? docId).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || docId}.pdf`
 
 /** Cel wpisu w dzienniku podglądów danych klienta przy pobraniu PDF faktury. */

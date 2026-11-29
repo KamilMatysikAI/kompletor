@@ -26,7 +26,7 @@ import { PanelKuriera, PrzelacznikKuriera, SekcjaKuriera } from './sekcja-kurier
 import { CIASTKO_ROZWINIETE, idDoPakowania, kluczKuriera, rozwinieteZ } from '@/lib/pakowanie/zaznaczenie'
 import { cookies } from 'next/headers'
 import { SkanKolejki } from './skan-kolejki'
-import { LinieKuriera, ZamowKuriera } from './kurier'
+import { LinieKuriera, PasekKuriera, WynikZamowienia, ZamowKuriera } from './kurier'
 import { opisZlecenia, stanZamawianiaKuriera, type StanKuriera } from '@/lib/wysylka/zamowienie-kuriera'
 import { AKTYWNE_ZLECENIA_KURIERA, domyslnyTerminKuriera, terminWzgledemZlecen } from '@/lib/wysylka/kurier-widok'
 import { Baner, NaglowekStrony, Odznaka, PrzyciskLink, PustyStan, StatusZamowienia, Zakladki } from '@/app/ui'
@@ -70,9 +70,9 @@ const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${St
 
 /**
  * Zamówienie kuriera u przewoźnika z włączonym „Zamawianie kuriera z Kompletora” (konto przewoźnika, „Zaawansowane”):
- * zamówione podjazdy od dziś (numer zlecenia, godziny) i przycisk z oknem. Bez włączenia pasek wygląda jak dotąd.
+ * przycisk z oknem w grupie akcji paska. Bez włączenia pasek wygląda jak dotąd.
  */
-function KurierWPasku({ k, label, carrier, dzis, terazMin }: { k: StanKuriera; label: string; carrier: string; dzis: string; terazMin: number }) {
+function ZamowKurieraWPasku({ k, label, carrier, dzis, terazMin }: { k: StanKuriera; label: string; carrier: string; dzis: string; terazMin: number }) {
   // zamówiony już podjazd na dzień z harmonogramu (np. automat na jutro): okno podpowiada ten dzień i pyta „drugi raz?”
   const t = terminWzgledemZlecen(domyslnyTerminKuriera(k.propozycja, dzis, terazMin, isBusinessDay(dzis) && k.dzisOdbior, k.regula), k.propozycja?.data ?? null, k.zlecenia)
   const domyslne = { data: t.data, od: t.odMin !== null ? hhmm(t.odMin) : '', do: t.doMin !== null ? hhmm(t.doMin) : '', liczba: k.paczki.liczba, waga: k.paczki.wagaKg }
@@ -81,79 +81,114 @@ function KurierWPasku({ k, label, carrier, dzis, terazMin }: { k: StanKuriera; l
   // w oknie: podjazdy już zamówione od dziś (gdy osoba wybierze w oknie inny dzień niż zamówiony)
   const zamowione = k.zlecenia.filter((z) => z.dzien >= dzis && AKTYWNE_ZLECENIA_KURIERA.includes(z.stan)).map((z) => ({ dzien: z.dzien, opis: opisZlecenia(z, label, dzis) }))
   return (
-    <div className="c-group-kurier">
-      {/* jedna linia na dzień odbioru, wcześniejsze próby zwinięte, rozstrzyganie niewiadomej */}
-      <LinieKuriera zlecenia={k.zlecenia} label={label} dzis={dzis} />
-      {/* „Zamawiaj kuriera automatycznie” w koncie przewoźnika: co automat zrobi albo dlaczego nie (przycisk ręczny zostaje) */}
-      {k.automat?.opis && <p className="muted small kurier-automat">{k.automat.opis}</p>}
-      <ZamowKuriera
-        carrier={carrier}
-        label={label}
-        powod={k.powod}
-        domyslne={domyslne}
-        zlecenia={k.zlecenia}
-        zamowione={zamowione}
-        kontekst={{ regula: k.regula, dzis, terazMin, godzinaOdbioruMin: k.propozycja?.odMin ?? null }}
-        poPrzesylkach={k.poPrzesylkach}
-      />
-    </div>
+    <ZamowKuriera
+      carrier={carrier}
+      label={label}
+      powod={k.powod}
+      domyslne={domyslne}
+      zlecenia={k.zlecenia}
+      zamowione={zamowione}
+      kontekst={{ regula: k.regula, dzis, terazMin, godzinaOdbioruMin: k.propozycja?.odMin ?? null }}
+      poPrzesylkach={k.poPrzesylkach}
+    />
   )
 }
 
+/** Komunikaty zamawiania kuriera pod nagłówkiem paska: zlecenia (jedna linia na dzień), automat, informacje. */
+function KomunikatyKuriera({ k, label, dzis }: { k: StanKuriera; label: string; dzis: string }) {
+  return (
+    <>
+      {/* jedna linia na dzień odbioru, wcześniejsze próby zwinięte, rozstrzyganie niewiadomej */}
+      <LinieKuriera zlecenia={k.zlecenia} label={label} dzis={dzis} />
+      {/* „Zamawiaj kuriera automatycznie” w koncie przewoźnika: co automat zrobi albo dlaczego nie (przycisk ręczny zostaje) */}
+      {k.automat?.opis && <p className="kurier-msg kurier-automat">{k.automat.opis}</p>}
+      {/* automat wyłączony, moduł po przesyłkach: przesyłki po przyjętym odbiorze czekają na ręczne zamówienie */}
+      {!k.automat && k.informacja && <p className="kurier-msg kurier-automat">{k.informacja}</p>}
+      {/* przesyłki innego przewoźnika u pośrednika niż „Przewoźnik odbioru” konta: poza licznikiem, z powodem */}
+      {k.inniPrzewoznicy && <p className="kurier-msg kurier-automat">{k.inniPrzewoznicy}</p>}
+    </>
+  )
+}
+
+/**
+ * Pasek przewoźnika w jednym stałym układzie: nagłówek (nazwa z „Rozwiń”, odbiór, liczniki) z jedną grupą akcji po
+ * prawej w stałej kolejności (Zamów kuriera, Pakuj, Przyjechał), a pod nim komunikaty, każdy w osobnej linii na całą
+ * szerokość (zamówienia kuriera, automat, przyjazd kuriera i raport wysyłki). Przyciski nie stoją w środku tekstu.
+ */
 function GroupBar({ g, now, canArrive, back, canSettings, canPack, wyslane, kurier }: { g: QueueGroup<QueueRow>; now: Date; canArrive: boolean; back: string; canSettings: boolean; canPack: boolean; wyslane: boolean; kurier?: StanKuriera }) {
   const arrivedToday = !!g.lastArrival && toWarsaw(g.lastArrival.arrivedAt).day === toWarsaw(now).day
   const urgent = isUrgent(g)
   // „Pakuj wszystkie”: niespakowane tego kuriera z tej strony, w kolejności kolejki
   const doPakowania = g.orders.filter((o) => o.status !== 'SPAKOWANE' && o.cwiczenie !== 'SPAKOWANE').map((o) => o.id)
+  const dzis = toWarsaw(now).day
+  const k = kurier && g.carrier ? { stan: kurier, label: CARRIER_SHORT[g.carrier], carrier: g.carrier } : null
+  const przyjechalForm = !arrivedToday && !!g.carrier && !!g.schedule && canArrive
+  // przyjazd kuriera jako komunikat: dziś przyjechał (z raportem wysyłki) albo ostatni przyjazd bez przycisku
+  const przyjazdLinia = arrivedToday || (!!g.lastArrival && !przyjechalForm)
+  const pasek = (
+    <>
+      <div className="c-group-glowa">
+        <div className="c-group-info">
+          <PrzelacznikKuriera etykieta={g.label} ile={g.orders.filter((o) => o.status !== 'SPAKOWANE').length} />
+          {g.pickup && g.schedule ? (
+            <>
+              {' '}
+              · odbiór <span className="mono">{dayLabel(g.pickup.day, g.schedule.pickupMinute, now)}</span>
+              {g.pickup.day === dzis && g.minutesLeft !== null && (
+                <>
+                  {' '}
+                  · <b className="mono">{countdownText(g.minutesLeft)}</b>
+                </>
+              )}
+            </>
+          ) : g.carrier ? (
+            <span className="muted">
+              {' '}
+              · bez godziny odbioru{canSettings && <> (<Link href="/ustawienia/przewoznicy">ustaw</Link>)</>}
+            </span>
+          ) : null}{' '}
+          · zostało <b>{g.toPack}</b>
+          {g.packed > 0 && <span className="muted"> · spakowane {g.packed}</span>}
+          {g.handedOver > 0 && <span className="muted"> · pojechało {g.handedOver}</span>}
+          <ZaznaczoneWKurierze klucz={kluczKuriera(g.carrier)} />
+        </div>
+        <div className="c-group-akcje">
+          {k && <ZamowKurieraWPasku k={k.stan} label={k.label} carrier={k.carrier} dzis={dzis} terazMin={Math.floor(toWarsaw(now).msOfDay / 60_000)} />}
+          {canPack && doPakowania.length > 0 && (
+            <PrzyciskLink href={pakujHref(back, doPakowania)} prefetch={false} scroll={false} wariant="drugorzedny">
+              Pakuj {g.label} ({doPakowania.length})
+            </PrzyciskLink>
+          )}
+          {przyjechalForm && (
+            <form action={przyjechal}>
+              <input type="hidden" name="przewoznik" value={g.carrier!} />
+              <input type="hidden" name="wroc" value={back} />
+              <PrzyjechalPrzycisk label={CARRIER_SHORT[g.carrier!]} wyslane={wyslane} />
+            </form>
+          )}
+        </div>
+      </div>
+      {(k || przyjazdLinia) && (
+        <div className="c-group-komunikaty">
+          {k && <KomunikatyKuriera k={k.stan} label={k.label} dzis={dzis} />}
+          {/* wynik częściowy zamówienia kuriera (część odbiorów przyjęta) do zamknięcia ręcznego */}
+          {k && <WynikZamowienia />}
+          {arrivedToday ? (
+            <div className="kurier-zlecenie">
+              <p className="kurier-msg is-ok">{arrivalText(g.label, g.lastArrival!, g.pickup, g.schedule, now)}</p>
+              {/* raport „Przyjechał kurier” = „Wysłane” */}
+              {g.lastArrival!.wysylka && <RaportWysylki r={g.lastArrival!.wysylka} />}
+            </div>
+          ) : g.lastArrival && !przyjechalForm ? (
+            <p className="kurier-msg kurier-automat">{arrivalText(g.label, g.lastArrival, g.pickup, g.schedule, now)}</p>
+          ) : null}
+        </div>
+      )}
+    </>
+  )
   return (
     <div className={`c-group${urgent ? ' urgent' : ''}`} id={`kurier-${g.carrier ?? 'brak'}`}>
-      <div>
-        <PrzelacznikKuriera etykieta={g.label} ile={g.orders.filter((o) => o.status !== 'SPAKOWANE').length} />
-        {g.pickup && g.schedule ? (
-          <>
-            {' '}
-            · odbiór <span className="mono">{dayLabel(g.pickup.day, g.schedule.pickupMinute, now)}</span>
-            {g.pickup.day === toWarsaw(now).day && g.minutesLeft !== null && (
-              <>
-                {' '}
-                · <b className="mono">{countdownText(g.minutesLeft)}</b>
-              </>
-            )}
-          </>
-        ) : g.carrier ? (
-          <span className="muted">
-            {' '}
-            · bez godziny odbioru{canSettings && <> (<Link href="/ustawienia/przewoznicy">ustaw</Link>)</>}
-          </span>
-        ) : null}{' '}
-        · zostało <b>{g.toPack}</b>
-        {g.packed > 0 && <span className="muted"> · spakowane {g.packed}</span>}
-        {g.handedOver > 0 && <span className="muted"> · pojechało {g.handedOver}</span>}
-        <ZaznaczoneWKurierze klucz={kluczKuriera(g.carrier)} />
-      </div>
-      <div className="c-group-akcje">
-        {canPack && doPakowania.length > 0 && (
-          <PrzyciskLink href={pakujHref(back, doPakowania)} prefetch={false} scroll={false} wariant="drugorzedny">
-            Pakuj {g.label} ({doPakowania.length})
-          </PrzyciskLink>
-        )}
-        {arrivedToday ? (
-          <>
-            <span className="chip leaf">{arrivalText(g.label, g.lastArrival!, g.pickup, g.schedule, now)}</span>
-            {/* raport „Przyjechał kurier” = „Wysłane” */}
-            {g.lastArrival!.wysylka && <RaportWysylki r={g.lastArrival!.wysylka} />}
-          </>
-        ) : g.carrier && g.schedule && canArrive ? (
-          <form action={przyjechal}>
-            <input type="hidden" name="przewoznik" value={g.carrier} />
-            <input type="hidden" name="wroc" value={back} />
-            <PrzyjechalPrzycisk label={CARRIER_SHORT[g.carrier]} wyslane={wyslane} />
-          </form>
-        ) : g.lastArrival ? (
-          <span className="muted small">{arrivalText(g.label, g.lastArrival, g.pickup, g.schedule, now)}</span>
-        ) : null}
-      </div>
-      {kurier && g.carrier && <KurierWPasku k={kurier} label={CARRIER_SHORT[g.carrier]} carrier={g.carrier} dzis={toWarsaw(now).day} terazMin={Math.floor(toWarsaw(now).msOfDay / 60_000)} />}
+      {k ? <PasekKuriera>{pasek}</PasekKuriera> : pasek}
     </div>
   )
 }

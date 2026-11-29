@@ -9,10 +9,14 @@ export const EKSPORT_MAKS = 5000
  */
 export const EKSPORT_ZAZNACZONE_MAKS = 250
 
-/** Pole CSV: w cudzysłowie, gdy ma separator, cudzysłów albo nową linię; początek formuły arkusza neutralizowany. */
+/**
+ * Pole CSV: w cudzysłowie, gdy ma separator, cudzysłów albo nową linię; początek formuły arkusza neutralizowany.
+ * Formułę rozpoznaje też po białych znakach przed znakiem (arkusze je pomijają) i po pełnoszerokich ＝＋－＠
+ * (Excel w części ustawień regionalnych traktuje je jak zwykłe). Liczba (także ujemna) zostaje liczbą.
+ */
 export function poleCsv(v: string | number | null | undefined): string {
   let s = v === null || v === undefined ? '' : String(v)
-  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+([.,]\d+)?$/.test(s)) s = `'${s}`
+  if (/^[\s\u3000]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]|^[\t\r]/.test(s) && !/^-?\d+([.,]\d+)?$/.test(s)) s = `'${s}`
   return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 

@@ -7,7 +7,7 @@
 // Firma jest ZAWSZE z kontekstu (klient bazy z RLS), nigdy z argumentów narzędzia: model nie ma jak wskazać innej firmy.
 import type { PrismaClient } from '@prisma/client'
 import type { ApiContext } from '@/lib/api/klucze'
-import { MCP_SCOPES, type McpScope } from '@/lib/api/zakresy'
+import { MCP_SCOPES, UPRAWNIENIA_ZAKRESU, type McpScope } from '@/lib/api/zakresy'
 import type { Permission } from '@/lib/auth/uprawnienia'
 
 export type McpSource = { kind: 'klucz'; apiKeyId: string } | { kind: 'panel'; userId: string }
@@ -27,13 +27,16 @@ export function contextFromApiKey(api: ApiContext, now: () => Date = () => new D
   return { db: api.db, organizationId: api.organizationId, source: { kind: 'klucz', apiKeyId: api.keyId }, scopes: new Set([...api.scopes].filter(isMcpScope)), now }
 }
 
-/** Uprawnienie panelu, które daje dany zakres MCP asystentowi w panelu. */
-export const PANEL_PERMISSION_FOR: Record<McpScope, Permission> = {
-  'mcp:odczyt': 'panel.podglad',
+/**
+ * Uprawnienia panelu, które dają dany zakres MCP asystentowi w panelu: te same co przy zakładaniu klucza
+ * (`UPRAWNIENIA_ZAKRESU`), bo narzędzia obejmują raport z marżą i reguły automatów.
+ */
+export const PANEL_PERMISSION_FOR: Record<McpScope, readonly Permission[]> = {
+  'mcp:odczyt': UPRAWNIENIA_ZAKRESU['mcp:odczyt'],
 }
 
 export function contextFromPanel(p: { db: PrismaClient; organizationId: string; userId: string; permissions: ReadonlySet<Permission> }, now: () => Date = () => new Date()): McpContext {
-  const scopes = new Set(MCP_SCOPES.filter((s) => p.permissions.has(PANEL_PERMISSION_FOR[s])))
+  const scopes = new Set(MCP_SCOPES.filter((s) => PANEL_PERMISSION_FOR[s].every((x) => p.permissions.has(x))))
   return { db: p.db, organizationId: p.organizationId, source: { kind: 'panel', userId: p.userId }, scopes, now }
 }
 

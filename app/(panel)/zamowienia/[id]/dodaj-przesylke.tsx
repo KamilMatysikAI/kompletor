@@ -4,13 +4,15 @@
 // (opcjonalnie) i potwierdzeniem, że nowa etykieta ma powstać. Numer z okna idzie do hosta: ponowne kliknięcie
 // tego samego okna zwraca tę samą przesyłkę, bez drugiej etykiety. Po każdej odmowie okno czyta stan od nowa (numer,
 // niejasna przesyłka), a niejasną dodatkową przesyłkę wyjaśnia się tutaj: „Sprawdź u przewoźnika” albo
-// „Rozstrzygnij ręcznie” (karta pokazuje tylko przesyłkę główną).
+// „Rozstrzygnij ręcznie” (karta pokazuje tylko przesyłkę główną). Po utworzeniu pod komunikatem z numerem
+// „Drukuj etykietę” i „Pobierz etykietę” tej nowej przesyłki.
 import { useState, useTransition } from 'react'
 import { unstable_rethrow } from 'next/navigation'
 import { Baner, Modal, PoleTekstowe, PoleWielowierszowe, Przelacznik, Przycisk, Wybor, WyborJednej, Zaawansowane } from '@/app/ui'
+import { EtykietaPrzesylki } from './etykieta-przesylki'
 import { dodajPrzesylkeAkcja, rozstrzygnijPrzesylkeAkcja, sprawdzPrzesylkeAkcja, stanDodatkowejAkcja, type StanDodatkowej } from './akcje-przesylka'
 
-type Wynik = { blad: string | null; info: string | null }
+type Wynik = { blad: string | null; info: string | null; dodatkowa?: { id: string; powod: string | null } }
 
 const BLAD_POLACZENIA = 'Nie udało się połączyć z Kompletorem. Odśwież stronę i spróbuj jeszcze raz.'
 const BLAD_POLACZENIA_TWORZENIE =
@@ -111,6 +113,10 @@ export function DodajPrzesylke({ orderId }: { orderId: string }) {
         Dodaj przesyłkę
       </Przycisk>
       {!otwarte && banery}
+      {/* po utworzeniu: druk i pobranie etykiety tej nowej przesyłki obok komunikatu z numerem */}
+      {!otwarte && wynik?.dodatkowa && !wynik.dodatkowa.powod && <EtykietaPrzesylki id={wynik.dodatkowa.id} powod={null} />}
+      {/* bez etykiety stan z chwili utworzenia mógłby się rozjechać z blokiem „Przesyłki”: tam przyciski i aktualny powód */}
+      {!otwarte && wynik?.dodatkowa?.powod && <p className="muted small kz-odstep-gora">Etykieta tej przesyłki: przyciski przy niej w bloku „Przesyłki” powyżej.</p>}
       <Modal
         otwarty={otwarte}
         onZamknij={() => setOtwarte(false)}

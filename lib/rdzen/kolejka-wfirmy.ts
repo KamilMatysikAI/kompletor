@@ -24,11 +24,15 @@ import { zrodloZMagazynu } from './zrodlo-stanu'
 import { zamowieniaZatrzymaneWaluta } from './waluta'
 import { recordOrderError } from './zamowienia'
 import { correctionPrefix, issueCorrection, type KorektyWfirma, resolveUnknownCorrections } from './zwroty'
+import type { WfPrice } from '../import/normalizacja'
+import { zapiszCenyZOdczytuWfirmy, oznaczOdczytCennikow } from '../ceny/odswiezanie'
 
 export interface GoodCount {
   wfirmaGoodId: string
   /** `count` z wFirmy w jej jednostce (szt. albo kg) — przeliczenie na jednostkę bazową robi kolejka. */
   count: number
+  /** grupy cen towaru z tej samej odpowiedzi (bez dodatkowych żądań); zapis do cenników po zapisie stanów */
+  prices?: WfPrice[]
 }
 
 export interface OdczytStanowWfirma {
@@ -81,6 +85,8 @@ export interface QueueStats {
   targetedReads: number
   fullReadPages: number
   fullReadDone: boolean
+  /** ceny zapisane do cenników przy pełnym odczycie (zmienione wpisy) i błędy zapisu cen (lustro stanów leci dalej) */
+  prices?: { changed: number; errors: number }
   findCheck?: boolean
   findCheckCorr?: boolean
   otherWarehouses?: { warehouseId: string; wfirmaGoodId: string; count: number }[]
@@ -690,6 +696,179 @@ async function targetedReads(db: Db, reader: OdczytStanowWfirma, wfWh: string, b
   }
 }
 
+/** Produkt, którego stanu nie dało się zapisać (np. stan ujemny w wFirmie); reszta odczytu idzie dalej. */
+export interface BladProduktu {
+  productId: string
+  powod: string
+}
+
+/** Wynik odczytu stanów na żądanie (przycisk „Towar uzupełniony”: karta, stanowisko pakowania, lista Braki). */
+export type OdczytNaZadanie =
+  | {
+      ok: true
+      odczytane: { productId: string; countBase: number }[]
+      nieznalezione: string[]
+      bledy: BladProduktu[]
+      /** produkty wzięte z odczytu sprzed chwili (hamulec), bez wywołania wFirmy; `czytanoO` = najstarszy z tych odczytów */
+      zPamieci: string[]
+      czytanoO: Date | null
+    }
+  | { ok: false; powod: 'PAUZA' | 'ZAJETE' | 'LIMIT' | 'BLAD' | 'KONFIGURACJA'; komunikat: string; /** stany zapisane przed błędem (kolejne partie) */ zapisane?: number }
+
+/** Najwięcej produktów w jednym odczycie na żądanie (jedno wywołanie wFirmy na partię `READ_BATCH`). */
+export const ODCZYT_NA_ZADANIE_MAX = 3 * READ_BATCH
+/**
+ * Hamulec: stan produktu czytany z wFirmy krócej niż tyle temu nie jest czytany ponownie (klucz wFirmy ma wspólny
+ * limit z fakturami; seria kliknięć nie może wstrzymać kolejki firmy). Liczy się chwila wysłania żądania (`wfirmaReadAt`).
+ */
+export const ODSTEP_ODCZYTU_MS = 60_000
+
+/**
+ * Stany z odczytu sprzed chwili (hamulec), bez wywołania wFirmy: `null`, gdy choć jeden produkt do odczytu ma starszy
+ * odczyt (wtedy potrzebne zadanie z wywołaniem). Produkty spoza wFirmy (bez powiązania) idą do `nieznalezione`.
+ * Wołane w akcji serwera (szybka ścieżka bez zadania) i w `odczytStanowNaZadanie` (ten sam warunek).
+ */
+export async function odczytZPamieci(db: Db, productIds: string[], ctx: { now?: Date; warehouseId?: string } = {}): Promise<Extract<OdczytNaZadanie, { ok: true }> | null> {
+  const now = ctx.now ?? new Date()
+  const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
+  const { readable, nieznalezione } = await doOdczytu(db, productIds)
+  const swieze = await swiezeStany(db, readable.map((p) => p.id), wh, now)
+  if (readable.some((p) => !swieze.has(p.id))) return null
+  return wynikZPamieci(readable.map((p) => p.id), swieze, nieznalezione)
+}
+
+async function doOdczytu(db: Db, productIds: string[]) {
+  const ids = [...new Set(productIds)].sort()
+  const products = await db.product.findMany({ where: { id: { in: ids } }, select: { id: true, unit: true, wfirmaGoodId: true, kind: true } })
+  const readable = products.filter((p) => p.kind === 'STOCKED' && p.wfirmaGoodId).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const ponad = readable.slice(ODCZYT_NA_ZADANIE_MAX)
+  // ponad limit jednego odczytu: nie udajemy, że są odczytane (w wyniku jako „nie ma w odczycie”)
+  const nieznalezione = [...ids.filter((id) => !readable.some((p) => p.id === id)), ...ponad.map((p) => p.id)]
+  return { readable: readable.slice(0, ODCZYT_NA_ZADANIE_MAX), nieznalezione }
+}
+
+async function swiezeStany(db: Db, ids: string[], wh: string, now: Date): Promise<Map<string, { countBase: number; readAt: Date }>> {
+  if (!ids.length) return new Map()
+  const rows = await db.stock.findMany({
+    where: { productId: { in: ids }, warehouseId: wh, wfirmaReadAt: { gt: new Date(now.getTime() - ODSTEP_ODCZYTU_MS) } },
+    select: { productId: true, wfirmaCount: true, wfirmaReadAt: true },
+  })
+  return new Map(rows.map((r) => [r.productId, { countBase: r.wfirmaCount, readAt: r.wfirmaReadAt }]))
+}
+
+function wynikZPamieci(ids: string[], swieze: Map<string, { countBase: number; readAt: Date }>, nieznalezione: string[]): Extract<OdczytNaZadanie, { ok: true }> {
+  const zPamieci = ids.filter((id) => swieze.has(id))
+  const czasy = zPamieci.map((id) => swieze.get(id)!.readAt.getTime())
+  return {
+    ok: true,
+    odczytane: zPamieci.map((id) => ({ productId: id, countBase: swieze.get(id)!.countBase })),
+    nieznalezione,
+    bledy: [],
+    zPamieci,
+    czytanoO: czasy.length ? new Date(Math.min(...czasy)) : null,
+  }
+}
+
+/**
+ * Odczyt stanów wskazanych produktów teraz, poza zwykłym przebiegiem kolejki: ta sama dzierżawa firmy co przebieg
+ * (dwa odczyty naraz nie liczą limitu podwójnie), ta sama pauza po limicie (sprawdzana razem z wzięciem dzierżawy),
+ * zapis przez `applyStockRead` (wzrost = przydział w outboxie jak przy każdym odczycie). Produkt czytany krócej niż
+ * `ODSTEP_ODCZYTU_MS` temu nie jest czytany drugi raz (hamulec, `zPamieci`). Zajęta dzierżawa = `ZAJETE` (wołający
+ * ponawia później), limit wFirmy wstrzymuje całą kolejkę firmy. Partia jest czytana przed zapisem, więc błąd odczytu
+ * pierwszej partii niczego nie zapisuje; błąd w kolejnej zostawia zapisane wcześniejsze (`zapisane`). Błąd zapisu
+ * jednego produktu (np. stan ujemny w wFirmie) trafia do `bledy`, reszta idzie dalej.
+ * Zdarzenia WFIRMA_READ tych produktów sprzed odczytu zamykane jak w odczycie celowanym kolejki.
+ */
+export async function odczytStanowNaZadanie(
+  db: Db,
+  reader: OdczytStanowWfirma,
+  productIds: string[],
+  ctx: { now?: Date; clock?: () => Date; warehouseId?: string; actorId?: string } = {},
+): Promise<OdczytNaZadanie> {
+  const now = ctx.now ?? new Date()
+  const clock = ctx.clock ?? (ctx.now ? () => now : () => new Date())
+  const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
+  const state = await loadState(db)
+  const pauza = (d: Date) => ({ ok: false as const, powod: 'PAUZA' as const, komunikat: `wFirma chwilowo odmawia (limit zapytań), spróbuj po ${godzina(d)}.` })
+  const warehouse = await db.warehouse.findFirst({ where: { id: wh }, select: { wfirmaWarehouseId: true, stockSource: true } })
+  if (zrodloZMagazynu(warehouse) !== 'WFIRMA') return { ok: false, powod: 'KONFIGURACJA', komunikat: 'Stan tej firmy nie pochodzi z wFirmy.' }
+  const wfWh = warehouse?.wfirmaWarehouseId
+  if (!wfWh) return { ok: false, powod: 'KONFIGURACJA', komunikat: 'Magazyn nie ma numeru magazynu wFirmy: nie wiadomo, skąd czytać stan.' }
+  const { readable: wszystkie, nieznalezione } = await doOdczytu(db, productIds)
+  const swieze = await swiezeStany(db, wszystkie.map((p) => p.id), wh, now)
+  const readable = wszystkie.filter((p) => !swieze.has(p.id))
+  const zPamieci = wynikZPamieci(wszystkie.map((p) => p.id), swieze, nieznalezione)
+  if (!readable.length) return zPamieci
+  if (state.pausedUntil && state.pausedUntil > now) return pauza(state.pausedUntil)
+  const runLockId = globalThis.crypto.randomUUID()
+  // pauza w tym samym warunku co dzierżawa: przebieg kolejki mógł ją ustawić i zwolnić dzierżawę po odczycie stanu wyżej
+  const got = await db.wfirmaQueueState.updateMany({
+    where: {
+      organizationId: state.organizationId,
+      AND: [{ OR: [{ runLockUntil: null }, { runLockUntil: { lte: now } }] }, { OR: [{ pausedUntil: null }, { pausedUntil: { lte: now } }] }],
+    },
+    data: { runLockId, runLockUntil: new Date(now.getTime() + RUN_LEASE_MS) },
+  })
+  if (!got.count) {
+    const teraz = await loadState(db)
+    return teraz.pausedUntil && teraz.pausedUntil > now ? pauza(teraz.pausedUntil) : { ok: false, powod: 'ZAJETE', komunikat: 'Kolejka wFirmy właśnie pracuje.' }
+  }
+  try {
+    const odczytane = [...zPamieci.odczytane]
+    const bledy: BladProduktu[] = []
+    let zapisane = 0
+    for (let i = 0; i < readable.length; i += READ_BATCH) {
+      const batch = readable.slice(i, i + READ_BATCH)
+      const sentAt = clock()
+      let goods: GoodCount[]
+      try {
+        goods = await reader.readGoods(
+          batch.map((p) => p.wfirmaGoodId!),
+          wfWh,
+        )
+      } catch (e) {
+        const dopisek = zapisane ? ` Stan ${zapisane} ${zapisane === 1 ? 'produktu' : 'produktów'} zdążył się zapisać.` : ''
+        if (e instanceof WfirmaLimitError) {
+          const until = new Date(now.getTime() + (e.retryAfterMs ?? LIMIT_PAUSE_MS))
+          // dłuższej pauzy (ustawionej w międzyczasie przez inny odczyt) nie skracamy
+          await db.wfirmaQueueState.updateMany({
+            where: { organizationId: state.organizationId, OR: [{ pausedUntil: null }, { pausedUntil: { lt: until } }] },
+            data: { pausedUntil: until, pauseReason: `odczyt na żądanie: ${e.message}`.slice(0, 500) },
+          })
+          return { ok: false, powod: 'LIMIT', komunikat: `wFirma chwilowo odmawia (limit zapytań), spróbuj po ${godzina(until)}.${dopisek}`, zapisane }
+        }
+        return { ok: false, powod: 'BLAD', komunikat: `Nie udało się odczytać stanu z wFirmy: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}${dopisek}`, zapisane }
+      }
+      const byGood = new Map(goods.map((g) => [g.wfirmaGoodId, g.count]))
+      for (const p of batch) {
+        const count = byGood.get(p.wfirmaGoodId!)
+        if (count === undefined) {
+          nieznalezione.push(p.id)
+          continue
+        }
+        // jeden zły produkt nie zatrzymuje reszty (jak w odczycie celowanym kolejki)
+        try {
+          const countBase = toBase(count, p.unit)
+          await applyStockRead(db, { productId: p.id, countBase, requestSentAt: sentAt }, { now, warehouseId: wh, ...(ctx.actorId ? { actorId: ctx.actorId } : {}) })
+          await db.outboxEvent.updateMany({ where: { kind: 'WFIRMA_READ', productId: p.id, processedAt: null, createdAt: { lte: sentAt } }, data: { processedAt: now } })
+          odczytane.push({ productId: p.id, countBase })
+          zapisane++
+        } catch (e) {
+          bledy.push({
+            productId: p.id,
+            powod: count < 0 ? `wFirma pokazuje stan ujemny (${count}): popraw stan w wFirmie` : `nie udało się zapisać stanu: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`,
+          })
+        }
+      }
+    }
+    return { ok: true, odczytane, nieznalezione, bledy, zPamieci: zPamieci.zPamieci, czytanoO: zPamieci.czytanoO }
+  } finally {
+    await db.wfirmaQueueState.updateMany({ where: { organizationId: state.organizationId, runLockId }, data: { runLockId: null, runLockUntil: null } })
+  }
+}
+
+const godzina = (d: Date) => d.toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit' })
+
 async function fullReadPage(db: Db, reader: OdczytStanowWfirma, wfWh: string, s: WfirmaQueueState, stats: QueueStats, ctx: { now: Date; clock: () => Date }): Promise<WfirmaQueueState> {
   const page = s.fullReadPage + 1
   const sentAt = ctx.clock()
@@ -701,11 +880,40 @@ async function fullReadPage(db: Db, reader: OdczytStanowWfirma, wfWh: string, s:
   })
   await applyStockPage(db, reads, sentAt, { now: ctx.now })
   stats.fullReadPages++
-  if (res.last) {
-    stats.fullReadDone = true
-    return db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadDueSince: null, fullReadPage: 0, fullReadSentAt: null, lastFullReadAt: ctx.now } })
+  const startedAt = s.fullReadSentAt ?? sentAt
+  // błąd cen z wcześniejszej strony tego samego pełnego odczytu (pierwsza strona zaczyna odczyt od nowa)
+  const priorPriceError = page === 1 ? null : s.fullReadPriceErrorAt
+  const groups = nazwyGrupCen(res.items, page === 1 ? [] : s.wfirmaPriceGroups)
+  // najpierw kursor (stany tej strony są zapisane), potem ceny: krok cen nie może zatrzymać ani cofnąć lustra
+  const next = res.last
+    ? await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadDueSince: null, fullReadPage: 0, fullReadSentAt: null, lastFullReadAt: ctx.now, fullReadPriceErrorAt: null, wfirmaPriceGroups: groups } })
+    : await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadPage: page, fullReadSentAt: startedAt, fullReadPriceErrorAt: priorPriceError, wfirmaPriceGroups: groups } })
+  if (res.last) stats.fullReadDone = true
+  stats.prices ??= { changed: 0, errors: 0 }
+  try {
+    stats.prices.changed += await zapiszCenyZOdczytuWfirmy(db, res.items, sentAt)
+    // data odczytu cenników = początek pełnego odczytu, i tylko gdy żadna strona nie miała błędu zapisu cen
+    if (res.last && !priorPriceError) await oznaczOdczytCennikow(db, startedAt, ctx.now)
+  } catch (e) {
+    stats.prices.errors++
+    const message = (e instanceof Error ? e.message : String(e)).slice(0, 300)
+    // bez danych klientów: sama treść błędu zapisu cen; stany z tej strony są już zapisane
+    console.error(`[ceny] zapis cen z odczytu wFirmy, strona ${page}: ${message}`)
+    try {
+      await alert(db, 'WFIRMA_CENY_BLAD', 'ceny', `Ceny z odczytu wFirmy nie zapisały się do cenników (strona ${page}): ${message}. Stany są aktualne; cenniki z wFirmy nie dostaną daty odczytu, a raport cen pokaże nieodświeżone ceny jako „cena nieaktualna”.`, `ceny-blad:${ctx.now.toISOString().slice(0, 10)}`)
+      if (!res.last) return await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadPriceErrorAt: ctx.now } })
+    } catch (e2) {
+      console.error(`[ceny] zapis alertu o błędzie cen: ${(e2 instanceof Error ? e2.message : String(e2)).slice(0, 300)}`)
+    }
   }
-  return db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadPage: page, fullReadSentAt: s.fullReadSentAt ?? sentAt } })
+  return next
+}
+
+/** Nazwy grup cen z odczytu (do podpowiedzi przy zakładaniu cennika); bez powtórzeń, najwyżej 50. */
+function nazwyGrupCen(items: GoodCount[], known: string[]): string[] {
+  const out = new Map(known.map((n) => [n.toLowerCase(), n]))
+  for (const i of items) for (const p of i.prices ?? []) if (out.size < 50 && !out.has(p.name.toLowerCase())) out.set(p.name.toLowerCase(), p.name)
+  return [...out.values()]
 }
 
 async function otherWarehousesReport(db: Db, reader: OdczytStanowWfirma, wfWh: string, s: WfirmaQueueState, stats: QueueStats, now: Date): Promise<WfirmaQueueState> {

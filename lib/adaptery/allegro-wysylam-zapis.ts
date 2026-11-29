@@ -16,8 +16,8 @@
 //
 // Zamówienie odbioru przez kuriera (zdolność shipment.pickup, osobne pole konta „Zamawianie kuriera z Kompletora”):
 // odbiór dotyczy konkretnych przesyłek (`PickupOrderRequest.przesylki`), tylko tych, których przewoźnik w Allegro
-// (`carrier` przesyłki) to przewoźnik z pola `przewoznikOdbioru` (domyślnie ALLEGRO, czyli Allegro One); paczki do
-// automatów i punktów innych przewoźników zostają poza zamówieniem. Terminy: `POST /shipment-management/pickup-proposals`
+// (`carrier` przesyłki) jest objęty polem `przewoznikOdbioru` (lista po przecinku albo `*` = wszyscy; domyślnie ALLEGRO,
+// czyli Allegro One); paczki przewoźników spoza ustawienia zostają poza zamówieniem. Terminy: `POST /shipment-management/pickup-proposals`
 // (tylko podpowiedź: termin Allegro, który pokrywa okno, zastępuje godziny z okna; bez takiego terminu idą godziny
 // z okna i rozstrzyga odpowiedź na samo zamówienie). Zamówienie: `POST /shipment-management/pickups/create-commands`,
 // wynik z `GET .../{commandId}` (IN_PROGRESS → SUCCESS z `pickupId` i `carrierPickupId` albo ERROR). commandId jak
@@ -28,7 +28,8 @@ import { type FetchLike, SourceError, Throttle } from '../zrodla/http'
 import { ALLEGRO_API_URL } from '../zrodla/allegro'
 import { ALLEGRO_CARRIER_ID_RE, ALLEGRO_PICKUP_ID_RE, ALLEGRO_WAYBILL_RE } from '../zrodla/allegro-wysylam'
 import { etykietaFunkcji } from '../zrodla/allegro-zakresy'
-import { AllegroWriter, type AllegroWriteResult, kodyBledowAllegro, WRITE_TIMEOUT_MS } from '../zrodla/allegro-zapis'
+import { AllegroWriter, type AllegroWriteResult, bledyPolAllegro, KOD_BLEDU_PRZEWOZNIKA_RE, kodyBledowAllegro, WRITE_TIMEOUT_MS } from '../zrodla/allegro-zapis'
+import { LIMITY_POL_MAX, LIMITY_POL_RE, opisOdmowyPolAllegro } from '../wysylka/allegro-pola'
 import { buildCreateCommandPayload } from '../wysylka/zlecenie-allegro'
 import { type AllegroDeliveryOption, dopasujWymiaryDoLimitu, parseDeliveryOptions } from '../wysylka/allegro'
 import { telefonBezPrefiksu, telefonZPrefiksem } from '../wysylka/telefon'
@@ -42,11 +43,13 @@ import {
   type GrupaOdbioru,
   type OdbiorPrzyjety,
   type LabelFormat,
+  type PickupApplicability,
   type PickupAvailability,
   type PickupGrouping,
   type PickupOrderer,
   type PickupOrderRequest,
   type PotwierdzenieRecznego,
+  type PrzesylkaBezOdbioru,
   type RecipientAddress,
   type ReferenceFinder,
   type ReferenceLookup,
@@ -60,11 +63,19 @@ import {
   type WynikOdbioru,
 } from './kontrakt'
 import { deriveReference } from './rejestr'
+import { zdanieTerminow } from './terminy-odbioru'
 
 export const ALLEGRO_WYSYLAM_ZAPIS_KEY = 'allegro.wysylam.zapis.v1'
 export const FUNKCJA_WYSYLAM = etykietaFunkcji('wysylamZAllegro')
 const ZAKRES = `funkcja „${FUNKCJA_WYSYLAM}”: połącz konto z Allegro ponownie z zaznaczoną funkcją`
 export const NADAWANIE_WYLACZONE = 'nadawanie Wysyłam z Allegro wyłączone w ustawieniach przewoźnika (zapis wyłączony)'
+/** Dopisek do odmowy z kodem błędu przewoźnika (`*_TRANSACTION_ERROR`): co ma zrobić magazyn. */
+export const BLAD_PRZEWOZNIKA = 'To błąd po stronie przewoźnika, przesyłka nie powstała: spróbuj ponownie za kilka minut. Jeśli się powtarza, zmień sposób wysyłki na karcie („Zmień sposób wysyłki przed nadaniem”) albo zgłoś to do biura.'
+/**
+ * Drugi dopisek do tej samej odmowy, gdy przesyłka idzie do punktu odbioru (propozycja Allegro ma `receiver.point`).
+ * Allegro nie podaje przyczyny, więc tekst jej nie obiecuje; punkt wybrał kupujący i zmienić go może tylko on.
+ */
+export const BLAD_PRZEWOZNIKA_PUNKT = 'Przesyłka idzie do punktu odbioru: częsta przyczyna to niedostępny punkt (wyłączony, pełny albo nie przyjmuje tego gabarytu), choć Allegro jej nie podało. Wtedy poproś kupującego przez Allegro o wybranie innego punktu albo zmień sposób wysyłki („Zmień sposób wysyłki przed nadaniem”) na własnego przewoźnika z kodem punktu.'
 /** Najwięcej prób (commandId) na referencję; po pięciu odmowach Allegro decyduje człowiek. */
 export const MAX_PROB_KOMENDY = 5
 /** Odpytań wyniku komendy po wysłaniu (domyślnie co 2 s, `ctx.http.pollDelayMs`): ok. 12 s przy kliknięciu. */
@@ -94,6 +105,12 @@ const ODCZYT_NAJDLUZEJ_MS = 3 * 60_000 + 6_000
 export const NAJDLUZSZE_UTWORZENIE_MS =
   MAX_PROB_KOMENDY * KOMENDA_TIMEOUT_MS + ODCZYT_NAJDLUZEJ_MS + 2 * WRITE_TIMEOUT_MS + (CZEKAJ_MS + KOMENDA_TIMEOUT_MS + 2_000) + MAX_PROB_KOMENDY * KOMENDA_TIMEOUT_MS + ODCZYT_NAJDLUZEJ_MS + WRITE_TIMEOUT_MS
 
+/**
+ * Format pola „Przewoźnik odbioru” w karcie: `*` albo identyfikatory przewoźników Allegro po przecinku (najwyżej 20,
+ * wielkość liter bez znaczenia).
+ */
+export const PRZEWOZNIK_ODBIORU_RE = /^\s*(?:\*|[A-Za-z0-9_]{2,40}(?:\s*,\s*[A-Za-z0-9_]{2,40}){0,19})\s*$/
+
 export const ALLEGRO_WYSYLAM_ZAPIS_MANIFEST: AdapterManifest = {
   ...ALLEGRO_WYSYLAM_MANIFEST,
   adapterKey: ALLEGRO_WYSYLAM_ZAPIS_KEY,
@@ -105,7 +122,8 @@ export const ALLEGRO_WYSYLAM_ZAPIS_MANIFEST: AdapterManifest = {
   capabilities: ['shipment.prepare', 'shipment.create', 'shipment.cancel', 'reference.find', 'shipment.track', 'shipment.pickup'],
   trackReportsDelivered: true,
   pickupPerShipment: true,
-  // zgodnie z domyślnym `przewoznikOdbioru` (ALLEGRO = Allegro One): przycisk tylko przy pasku kuriera Allegro
+  // przycisk tylko przy pasku kuriera Allegro (przewoźnik reguły w Kompletorze; przewoźników przesyłek w Allegro
+  // wybiera pole `przewoznikOdbioru`)
   pickupCarriers: ['ALLEGRO'],
   // tworzenie przesyłek 120/min wg manifestu Allegro w Open Integration Platform (ae43d1e, `rate_limits.per_action`);
   // dokumentacja Allegro podaje tylko limit 9000/min na Client ID, więc konto bierze ułamek jak `allegro.v1` (300/min)
@@ -132,11 +150,38 @@ export const ALLEGRO_WYSYLAM_ZAPIS_MANIFEST: AdapterManifest = {
         'Zamawianie kuriera z Kompletora: tak = przycisk „Zamów kuriera” przy pasku Allegro w kolejce pakowania zamawia w Allegro odbiór paczek Wysyłam z Allegro przez kuriera; firma ze stałymi odbiorami zostawia wyłączone',
     },
     {
+      key: 'zamawianieKurieraAutomat',
+      type: 'boolean',
+      required: false,
+      description:
+        'Zamawiaj kuriera automatycznie: tak = Kompletor sam zamawia w Allegro odbiór przesyłek, które nie są jeszcze w żadnym odbiorze (także tych nadanych po pierwszym zamówieniu dnia), od 07:00 w dniu odbioru z harmonogramu, gdy najstarsza czeka godzinę, a najpóźniej pół godziny przed godziną graniczną dnia (wyślemy dziś do albo koniec okna odbioru minus godzina, co wcześniej; po kliknięciu Przyjechał dzień jest zamknięty); później przesyłki czekają na kolejny dzień odbioru (przycisk Zamów kuriera zostaje). Przesyłki innych przewoźników w Allegro (np. nadawane w automacie paczkowym) pomija bez alertu. Przesyłkę dwa razy odrzuconą przez Allegro automat wyłącza i zgłasza alertem. Działa tylko z włączonym Zamawianie kuriera z Kompletora i harmonogramem odbiorów Allegro. Każde kolejne zamówienie dnia to kolejny odbiór w Allegro: sprawdź, czy Twoja umowa z przewoźnikiem nie liczy za nie opłat',
+    },
+    {
+      key: 'zamawianieKurieraAutomatLimit',
+      type: 'number',
+      required: false,
+      description:
+        'Najwięcej zamówień odbioru automatu na dzień (1–20, puste = 3): po limicie nowe przesyłki czekają na kolejny dzień odbioru albo ręczne zamówienie; ostatnie miejsce w limicie automat zostawia na ostatnie zamówienie dnia, pół godziny przed godziną graniczną',
+    },
+    {
       key: 'przewoznikOdbioru',
       type: 'string',
       required: false,
-      pattern: /^[A-Z0-9_]{2,40}$/,
-      description: 'Przewoźnik Allegro, po którego paczki zamawiasz kuriera (identyfikator przewoźnika w Allegro; puste = ALLEGRO, czyli Allegro One Kurier). Paczki innych przewoźników w Allegro (np. InPost, DPD) zostają poza zamówieniem; automaty Allegro One Box jadą z kurierem Allegro One',
+      pattern: PRZEWOZNIK_ODBIORU_RE,
+      przyklad: 'ALLEGRO, INPOST',
+      description:
+        'Przewoźnicy Allegro, po których paczki zamawiasz kuriera: identyfikatory przewoźników w Allegro po przecinku (np. „ALLEGRO, INPOST”) albo „*” = paczki wszystkich przewoźników, także te do automatów i punktów; puste = ALLEGRO, czyli Allegro One Kurier (automaty Allegro One Box jadą z nim). Paczki przewoźników spoza ustawienia zostają poza zamówieniem. Paczki każdego przewoźnika idą w osobnym odbiorze; gdy Allegro nie zamówi kuriera dla któregoś z nich, pozostałe odbiory idą dalej, a te paczki nadaj w punkcie',
+    },
+    {
+      key: 'limityPolOdbiorcy',
+      type: 'string',
+      required: false,
+      pattern: LIMITY_POL_RE,
+      // długość sprawdzana przed wzorcem (zapis karty i rejestr reguł)
+      maxLength: LIMITY_POL_MAX,
+      przyklad: 'Allegro One: firma=30; InPost: firma=40',
+      description:
+        'Limity długości pól odbiorcy (podgląd przesyłki ostrzeże przed nadaniem, gdy pole jest dłuższe): wpisy po średniku, „fragment nazwy metody dostawy: pole=liczba”, pola: firma, odbiorca, ulica, miasto; bez nazwy metody = każda metoda. Przykład: „Allegro One: firma=30; InPost: firma=40”. Allegro nie publikuje tych limitów, dopisuj je po odmowach „pole … jest za długie”',
     },
     { key: 'nadawca', type: 'string', required: false, description: 'JSON z danymi nadawcy firmy (adres odbioru paczek; wstawia host przy zamawianiu kuriera)' },
   ],
@@ -164,6 +209,59 @@ export const ODBIOR_MAX_PRZESYLEK = 100
 export const MAX_PROB_ODBIORU = 10
 /** [NIEPEWNE] identyfikator przewoźnika Allegro One w polu `carrier` przesyłki (przykład ze specyfikacji: ALLEGRO). */
 export const PRZEWOZNIK_ODBIORU_DOMYSLNY = 'ALLEGRO'
+/** Wartość pola „Przewoźnik odbioru” oznaczająca paczki każdego przewoźnika w Allegro. */
+export const PRZEWOZNIK_ODBIORU_WSZYSCY = '*'
+/** Najwięcej identyfikatorów przewoźników na liście pola. */
+export const PRZEWOZNIK_ODBIORU_MAX = 20
+const ID_PRZEWOZNIKA_RE = /^[A-Z0-9_]{2,40}$/
+
+/**
+ * Przewoźnicy w Allegro (`carrier` przesyłki), po których paczki moduł zamawia kuriera. `wszyscy` = każdy przewoźnik
+ * (lista pusta); inaczej `lista` wielkimi literami, bez powtórek. `wartosc` = postać do przekazania dalej w konfiguracji
+ * (adapter nadania i zamawiania czytają ją tą samą funkcją).
+ */
+export interface PrzewoznicyOdbioru {
+  wszyscy: boolean
+  lista: readonly string[]
+  wartosc: string
+}
+
+/**
+ * „Przewoźnik odbioru” z konfiguracji konta Wysyłam z Allegro: jedyne miejsce, w którym puste albo niepoprawne pole
+ * oznacza PRZEWOZNIK_ODBIORU_DOMYSLNY (lista z choćby jednym złym wpisem też: nic się nie zmienia po literówce).
+ * `*` = wszyscy przewoźnicy; lista po przecinku. Wielkie litery (identyfikatory przewoźników Allegro porównujemy bez
+ * wielkości liter). Wszystkie porównania przewoźnika przesyłki idą przez `obejmujePrzewoznika`.
+ */
+export function przewoznicyOdbioruZKonfiguracji(config: Record<string, unknown>): PrzewoznicyOdbioru {
+  const domyslny: PrzewoznicyOdbioru = { wszyscy: false, lista: [PRZEWOZNIK_ODBIORU_DOMYSLNY], wartosc: PRZEWOZNIK_ODBIORU_DOMYSLNY }
+  const v = config['przewoznikOdbioru']
+  const t = typeof v === 'string' ? v.trim().toUpperCase() : ''
+  if (t === PRZEWOZNIK_ODBIORU_WSZYSCY) return { wszyscy: true, lista: [], wartosc: PRZEWOZNIK_ODBIORU_WSZYSCY }
+  if (!t) return domyslny
+  const wpisy = t.split(',').map((x) => x.trim())
+  if (!wpisy.every((x) => ID_PRZEWOZNIKA_RE.test(x))) return domyslny
+  const lista = [...new Set(wpisy)]
+  if (lista.length > PRZEWOZNIK_ODBIORU_MAX) return domyslny
+  return { wszyscy: false, lista, wartosc: lista.join(',') }
+}
+
+/** Czy moduł zamawia kuriera po przesyłkę tego przewoźnika w Allegro; brak przewoźnika = nie (nie wiadomo, czyja). */
+export function obejmujePrzewoznika(p: PrzewoznicyOdbioru, carrier: string | null | undefined): boolean {
+  const c = carrier?.trim().toUpperCase()
+  if (!c) return false
+  return p.wszyscy || p.lista.includes(c)
+}
+
+/** Ustawienie po ludzku do zdań na ekranie i w odmowach: „ALLEGRO”, „ALLEGRO, INPOST” albo „wszyscy przewoźnicy”. */
+export function opisPrzewoznikowOdbioru(p: PrzewoznicyOdbioru): string {
+  return p.wszyscy ? 'wszyscy przewoźnicy' : p.lista.join(', ')
+}
+
+/** Powód „nic do zamówienia” po odsianiu przesyłek (bez kropki na końcu). */
+function powodBezPrzesylekPrzewoznika(p: PrzewoznicyOdbioru, pominiete: string): string {
+  const kogo = p.wszyscy ? 'nie ma w Allegro aktywnej przesyłki z przewoźnikiem' : p.lista.length === 1 ? `nie jest przesyłką przewoźnika ${p.lista[0]}` : `nie jest przesyłką żadnego z przewoźników ${p.lista.join(', ')}`
+  return `${p.wszyscy ? 'wśród przesyłek czekających na kuriera' : 'żadna z przesyłek czekających na kuriera'} ${kogo}${pominiete ? ` (przewoźnicy przesyłek w Allegro: ${pominiete})` : ''}`
+}
 /**
  * Limit czasu na odczyt przewoźnika przesyłek przed zamówieniem (zanim cokolwiek zostanie wysłane): po nim odmowa
  * „spróbuj za chwilę”, bo wiersz zlecenia u hosta czeka w stanie „w toku” najwyżej kilka minut.
@@ -177,7 +275,8 @@ const unikalnePrzesylki = (przesylki: readonly string[]): string[] => {
   return [...m.values()]
 }
 
-type KomendaOdbioru = { status: 'BRAK' } | { status: 'W_TOKU' } | { status: 'OK'; pickupId: string | null; carrierPickupId: string | null } | { status: 'BLAD'; kody: string[] }
+type BladPola = { kod: string; sciezka: string | null }
+type KomendaOdbioru = { status: 'BRAK' } | { status: 'W_TOKU' } | { status: 'OK'; pickupId: string | null; carrierPickupId: string | null } | { status: 'BLAD'; kody: string[]; pola: BladPola[] }
 
 /**
  * Adres odbioru paczek (`AddressDto`: ulica, miasto, kod, kraj, e-mail i telefon z prefiksem wymagane, nazwa albo firma)
@@ -276,6 +375,8 @@ export const KOD_OSOBNE_ODBIORY = 'REQUIRES_SEPARATE_PICKUPS'
 /** Nagłówek składu zamówienia w komunikacie odmowy (`skladOdbioru`). */
 export const SKLAD = 'Skład dla administratora:'
 const KLUCZ_CZESCI_RE = /^[A-Za-z0-9_]{1,40}$/
+/** Początek klucza grupy przesyłek bez danych o transporcie, dzielonych po przewoźniku w Allegro (`grupujPrzesylkiOdbioru`). */
+const PREFIKS_PRZEWOZNIKA = 'x_'
 
 /**
  * Podział przesyłek na odbiory. Specyfikacja nie opisuje, kiedy Allegro wymaga osobnych odbiorów, więc podział idzie po
@@ -293,8 +394,11 @@ const KLUCZ_CZESCI_RE = /^[A-Za-z0-9_]{1,40}$/
  * zamawia. `klucz` = przewoźnicy (`x` = nieznani) i token elementu; grupy po kluczu, przesyłki w kolejności wejścia.
  * `poElementach` (podział awaryjny po odmowie REQUIRES_SEPARATE_PICKUPS grupy jednego przewoźnika): elementy propozycji
  * dzielą wszystkie przesyłki, także o znanym transporcie (zachowanie).
+ * `przewoznik` (podawany tylko, gdy „Przewoźnik odbioru” obejmuje kilku przewoźników): przesyłka bez danych o transporcie
+ * dostaje klucz `x_<przewoźnik w Allegro>` zamiast `x`, więc paczki różnych przewoźników nie trafiają do jednego odbioru,
+ * a podział po elementach propozycji działa dalej w obrębie przewoźnika.
  */
-export function grupujPrzesylkiOdbioru(przesylki: readonly { id: string; transport: string | null }[], propozycje: unknown, o: { poElementach?: boolean } = {}): { klucz: string; przesylki: string[] }[] {
+export function grupujPrzesylkiOdbioru(przesylki: readonly { id: string; transport: string | null; przewoznik?: string | null }[], propozycje: unknown, o: { poElementach?: boolean } = {}): { klucz: string; przesylki: string[] }[] {
   const elementy = Array.isArray(propozycje) ? propozycje : propozycje && typeof propozycje === 'object' ? [propozycje] : []
   const dzielone = (x: { transport: string | null }) => o.poElementach === true || x.transport === null
   const nasze = new Set(przesylki.filter(dzielone).map((x) => x.id.toLowerCase()))
@@ -316,7 +420,8 @@ export function grupujPrzesylkiOdbioru(przesylki: readonly { id: string; transpo
   for (const x of przesylki) {
     const e = element.get(x.id.toLowerCase())
     const t = dzielone(x) && uzyte.length > 1 ? (e === undefined ? 'p0' : token.get(e)!) : ''
-    const klucz = [x.transport ?? 'x', t].filter(Boolean).join('.')
+    const bezTransportu = x.przewoznik && KLUCZ_CZESCI_RE.test(x.przewoznik) && x.przewoznik.length <= 38 ? `${PREFIKS_PRZEWOZNIKA}${x.przewoznik.toUpperCase()}` : 'x'
+    const klucz = [x.transport ?? bezTransportu, t].filter(Boolean).join('.')
     grupy.set(klucz, [...(grupy.get(klucz) ?? []), x.id])
   }
   return [...grupy.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([klucz, ids]) => ({ klucz, przesylki: ids }))
@@ -335,7 +440,7 @@ const zliczenia = (m: ReadonlyMap<string, number>) => [...m.entries()].sort((a, 
  * z licznikami. Same identyfikatory usług i liczby: bez numerów przesyłek, adresów i danych osób; znacznik spoza
  * wzorca identyfikatora = „inny”. `stanPropozycji` = kod HTTP odpowiedzi o terminy, null = brak odpowiedzi.
  */
-export function skladOdbioru(o: { propozycje: unknown; stanPropozycji: number | null; transport: ReadonlyMap<string, string | null>; przewoznik: string; przesylek: number; inni: ReadonlyMap<string, number> }): string {
+export function skladOdbioru(o: { propozycje: unknown; stanPropozycji: number | null; transport: ReadonlyMap<string, string | null>; /** przewoźnicy w Allegro przesyłek objętych zamówieniem, z liczbą */ objete: ReadonlyMap<string, number>; inni: ReadonlyMap<string, number> }): string {
   let prop: string
   if (o.stanPropozycji === null) prop = 'propozycje: brak odpowiedzi'
   else if (o.stanPropozycji < 200 || o.stanPropozycji >= 300) prop = `propozycje: HTTP ${o.stanPropozycji}`
@@ -357,12 +462,22 @@ export function skladOdbioru(o: { propozycje: unknown; stanPropozycji: number | 
     tr.set(k, (tr.get(k) ?? 0) + 1)
   }
   const przew = new Map<string, number>()
-  if (o.przesylek) przew.set(ZNACZNIK_RE.test(o.przewoznik) ? o.przewoznik : 'inny', o.przesylek)
+  for (const [c, n] of o.objete) {
+    const k = ZNACZNIK_RE.test(c) ? c : 'inny'
+    przew.set(k, (przew.get(k) ?? 0) + n)
+  }
   for (const [c, n] of o.inni) {
     const k = ZNACZNIK_RE.test(c) || POWODY_PRZEWOZNIKA.includes(c) ? c : 'inny'
     przew.set(k, (przew.get(k) ?? 0) + n)
   }
   return [prop, tr.size ? `transport: ${zliczenia(tr)}` : null, przew.size ? `przewoźnik: ${zliczenia(przew)}` : null].filter(Boolean).join('; ')
+}
+
+/** Liczba przesyłek po przewoźniku (mapa przesyłka → przewoźnik). */
+export function zliczPrzewoznikow(m: ReadonlyMap<string, string>): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const c of m.values()) out.set(c, (out.get(c) ?? 0) + 1)
+  return out
 }
 
 /** Przewoźnicy transportu przesyłki z `ShipmentDto` (posortowani, `+`); null = Allegro ich nie podało. */
@@ -383,7 +498,7 @@ export function przewoznicyTransportu(body: Record<string, unknown>): string | n
   return ids.size ? [...ids].sort().join('+') : null
 }
 
-type Komenda = { status: 'BRAK' } | { status: 'W_TOKU' } | { status: 'OK'; shipmentId: string | null } | { status: 'BLAD'; kody: string[] }
+type Komenda = { status: 'BRAK' } | { status: 'W_TOKU' } | { status: 'OK'; shipmentId: string | null } | { status: 'BLAD'; kody: string[]; pola: BladPola[] }
 
 /** Odbiorca z karty zamówienia nadpisuje pola propozycji Allegro (punkt odbioru zostaje z propozycji). */
 export function odbiorcaAllegro(proposed: Record<string, unknown>, r: Readonly<RecipientAddress>): Record<string, unknown> {
@@ -506,8 +621,10 @@ export function stanDrogiAllegro(statusy: readonly { kod: string; czas: string |
   return { stanDrogi: 'NIEZNANY', czas: wg.at(-1)!.czas, kod: wg.at(-1)!.kod, przekazanaO }
 }
 
-export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements ShipmentCreator, ReferenceFinder, ShipmentTracker, PickupOrderer, PickupAvailability, PickupGrouping {
+export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements ShipmentCreator, ReferenceFinder, ShipmentTracker, PickupOrderer, PickupAvailability, PickupGrouping, PickupApplicability {
   private writerInstance: AllegroWriter | null = null
+  /** Przewoźnik przesyłek przeczytanych w tym wywołaniu (numer nadania i `odbiorPrzesylki` zaraz po utworzeniu: jeden GET). */
+  private przewoznikPrzesylki = new Map<string, string | null>()
 
   constructor(ctx: AdapterContext) {
     super(ctx, ALLEGRO_WYSYLAM_ZAPIS_MANIFEST)
@@ -538,7 +655,7 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
     if (r.status < 200 || r.status >= 300 || !r.body) throw new AdapterError(`Allegro: wynik komendy przesyłki HTTP ${r.status}`, r.status === 429 || r.status >= 500 ? 'PRZEJSCIOWY' : 'TRWALY', r.retryAfterMs ?? undefined)
     const status = str(r.body['status'])
     if (status === 'SUCCESS') return { status: 'OK', shipmentId: str(r.body['shipmentId']) }
-    if (status === 'ERROR') return { status: 'BLAD', kody: kodyBledowAllegro(r.body) }
+    if (status === 'ERROR') return { status: 'BLAD', kody: kodyBledowAllegro(r.body), pola: bledyPolAllegro(r.body) }
     return { status: 'W_TOKU' }
   }
 
@@ -580,9 +697,19 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
     return p.find((x) => x.k.status === 'OK') ?? p.find((x) => x.k.status === 'W_TOKU') ?? p.find((x) => x.k.status === 'BRAK') ?? null
   }
 
-  private static wynik(k: Komenda, reference: string, what: string): WriteOutcome {
+  /** `doPunktu`: przesyłka do punktu odbioru wg propozycji Allegro; null = nie wiadomo (wynik komendy bez propozycji). */
+  private static wynik(k: Komenda, reference: string, what: string, doPunktu: boolean | null = null): WriteOutcome {
     if (k.status === 'OK') return k.shipmentId ? { kind: 'OK', reference, externalRef: k.shipmentId } : { kind: 'NIEJEDNOZNACZNY', reference, message: `${what}: Allegro potwierdziło przesyłkę bez jej numeru` }
-    if (k.status === 'BLAD') return { kind: 'TRWALY', reference, message: `${what}: Allegro odrzuciło przesyłkę${k.kody.length ? ` (${k.kody.join(', ')})` : ''}` }
+    if (k.status === 'BLAD') {
+      // nazwa pola z `errors[].path` i miejsce poprawki; bez ścieżki zostają same kody
+      const opis = opisOdmowyPolAllegro(k.pola)
+      if (opis) return { kind: 'TRWALY', reference, message: `${what}: ${opis}` }
+      const kody = k.kody.length ? ` (${k.kody.join(', ')})` : ''
+      // błąd przewoźnika (np. INPOST_TRANSACTION_ERROR): przesyłka nie powstała, magazyn ponawia albo zmienia sposób;
+      // stały tekst, bez treści z Allegro (opis może powtarzać dane osoby)
+      if (k.kody.some((c) => KOD_BLEDU_PRZEWOZNIKA_RE.test(c))) return { kind: 'TRWALY', reference, message: `${what}: Allegro odrzuciło przesyłkę${kody}. ${BLAD_PRZEWOZNIKA}${doPunktu ? ` ${BLAD_PRZEWOZNIKA_PUNKT}` : ''}` }
+      return { kind: 'TRWALY', reference, message: `${what}: Allegro odrzuciło przesyłkę${kody}` }
+    }
     return { kind: 'NIEJEDNOZNACZNY', reference, message: `${what}: Allegro jeszcze tworzy przesyłkę — „Sprawdź u przewoźnika” za chwilę` }
   }
 
@@ -642,7 +769,10 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       if (r && !(r.status >= 200 && r.status < 300) && r.status !== 409) {
         if (r.status === 403) return { kind: 'TRWALY', reference, message: `${what}: HTTP 403 — ${ZAKRES}` }
         if (r.status === 429) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: HTTP 429 (limit zapytań)`, ...(r.retryAfterMs ? { retryAfterMs: r.retryAfterMs } : {}) }
-        if (r.status < 500) return { kind: 'TRWALY', reference, message: `${what}: Allegro odrzuciło komendę (HTTP ${r.status}${codes(r)})` }
+        if (r.status < 500) {
+          const opis = opisOdmowyPolAllegro(bledyPolAllegro(r.body))
+          return { kind: 'TRWALY', reference, message: opis ? `${what}: ${opis} (HTTP ${r.status})` : `${what}: Allegro odrzuciło komendę (HTTP ${r.status}${codes(r)})` }
+        }
         // 5xx: komenda mogła wejść — wynik komendy rozstrzyga niżej
       }
       const k = await this.czekaj('create', commandId)
@@ -652,7 +782,7 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
         if (r.status < 500) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: Allegro przyjęło komendę, ale jeszcze jej nie pokazuje: kliknij ponownie za chwilę` }
         return { kind: 'PRZEJSCIOWY', reference, message: `${what}: Allegro odpowiedziało błędem (HTTP ${r.status}) i nie pokazuje komendy przesyłki: kliknij ponownie za chwilę` }
       }
-      const wynik = AllegroWysylamZapisAdapter.wynik(k, reference, what)
+      const wynik = AllegroWysylamZapisAdapter.wynik(k, reference, what, !!str(obj(input['receiver'])['point']))
       const liczba = (n: number) => String(Math.round(n * 10) / 10).replace('.', ',')
       const cmTxt = (w: { length: number; width: number; height: number }) => `${liczba(w.length)}×${liczba(w.width)}×${liczba(w.height)}`
       // ślad dla obsługi: do Allegro poszły inne wymiary niż robocze z ostrzeżenia, które człowiek potwierdził
@@ -717,9 +847,8 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
     return this.enabled && this.ctx.config['zamawianieKuriera'] === true
   }
 
-  private get przewoznikOdbioru(): string {
-    const v = this.ctx.config['przewoznikOdbioru']
-    return typeof v === 'string' && /^[A-Z0-9_]{2,40}$/.test(v.trim()) ? v.trim() : PRZEWOZNIK_ODBIORU_DOMYSLNY
+  private get przewoznicyOdbioru(): PrzewoznicyOdbioru {
+    return przewoznicyOdbioruZKonfiguracji(this.ctx.config)
   }
 
   /** Adres odbioru z danych nadawcy firmy (`config.nadawca`, wstawia host). */
@@ -742,7 +871,7 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
     if (r.status < 200 || r.status >= 300 || !r.body) throw new AdapterError(`Allegro: wynik zamówienia odbioru HTTP ${r.status}`, r.status === 429 || r.status >= 500 ? 'PRZEJSCIOWY' : 'TRWALY', r.retryAfterMs ?? undefined)
     const status = str(r.body['status'])
     if (status === 'SUCCESS') return { status: 'OK', pickupId: str(r.body['pickupId']), carrierPickupId: str(r.body['carrierPickupId']) }
-    if (status === 'ERROR') return { status: 'BLAD', kody: kodyBledowAllegro(r.body) }
+    if (status === 'ERROR') return { status: 'BLAD', kody: kodyBledowAllegro(r.body), pola: bledyPolAllegro(r.body) }
     return { status: 'W_TOKU' }
   }
 
@@ -775,7 +904,7 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
         message: `${what}: Allegro wymaga osobnych odbiorów dla części tych przesyłek (${KOD_OSOBNE_ODBIORY}), a Kompletor nie rozpoznał, jak je podzielić; nic nie zamówiono i nic nie będzie ponawiane. Zamów odbiór tych przesyłek w Allegro (Wysyłam z Allegro → Zamów kuriera) i zgłoś to administratorowi Kompletora${extra.skladOsobnych ? `. ${SKLAD} ${extra.skladOsobnych}` : ''}`,
       }
     if (k.status === 'BLAD')
-      return { kind: 'TRWALY', reference, ...(extra.wyslane ? { okno: extra.wyslane } : {}), message: `${what}: Allegro odrzuciło zamówienie odbioru${k.kody.length ? ` (${k.kody.join(', ')})` : ''}${extra.podpowiedz ? `. Terminy odbioru proponowane przez Allegro: ${extra.podpowiedz}` : ''}${extra.sklad ? `. ${SKLAD} ${extra.sklad}` : ''}` }
+      return { kind: 'TRWALY', reference, ...(extra.wyslane ? { okno: extra.wyslane } : {}), message: `${what}: ${opisOdmowyPolAllegro(k.pola, 'ODBIOR') ?? `Allegro odrzuciło zamówienie odbioru${k.kody.length ? ` (${k.kody.join(', ')})` : ''}`}${extra.podpowiedz ? `. ${zdanieTerminow('Allegro', extra.podpowiedz)}` : ''}${extra.sklad ? `. ${SKLAD} ${extra.sklad}` : ''}` }
     // komenda wysłana, a Allegro nie pokazało wyniku: nie wiadomo, czy kurier jest zamówiony (rozstrzyga człowiek;
     // ten sam commandId przy ponownym zamówieniu tej referencji odczyta wynik zamiast zamawiać drugi raz)
     if (extra.wyslana) return { kind: 'NIEJEDNOZNACZNY', reference, message: `${what}: Allegro jeszcze nie potwierdziło odbioru; sprawdź za kilka minut w Allegro (Wysyłam z Allegro), czy odbiór jest zamówiony, nie zamawiaj drugi raz w ciemno` }
@@ -783,16 +912,20 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
   }
 
   /**
-   * Przesyłki do zamówienia: UUID, bez powtórek, przewoźnik w Allegro = `przewoznikOdbioru`, nieanulowane. Odczyt
-   * szczegółów przesyłki (`GET /shipment-management/shipments/{id}`, tylko `carrier` i anulowanie) z limitem czasu.
-   * `inni` = przewoźnicy pominiętych przesyłek z liczbą (identyfikatory przewoźników, bez danych osób).
+   * Przesyłki do zamówienia: UUID, bez powtórek, przewoźnik w Allegro objęty „Przewoźnik odbioru” (`obejmujePrzewoznika`),
+   * nieanulowane. Odczyt szczegółów przesyłki (`GET /shipment-management/shipments/{id}`, tylko `carrier` i anulowanie)
+   * z limitem czasu. `inni` = przewoźnicy pominiętych przesyłek z liczbą (identyfikatory przewoźników, bez danych osób);
+   * `przewoznik` = przewoźnik w Allegro każdej przesyłki z `ids`.
    */
-  private async przesylkiPrzewoznika(przesylki: readonly string[]): Promise<{ ids: string[]; transport: Map<string, string | null>; inni: Map<string, number> } | { przekroczony: true }> {
+  private async przesylkiPrzewoznika(przesylki: readonly string[]): Promise<{ ids: string[]; transport: Map<string, string | null>; przewoznik: Map<string, string>; inni: Map<string, number>; bez: PrzesylkaBezOdbioru[] } | { przekroczony: true }> {
     const wszystkie = unikalnePrzesylki(przesylki)
-    const cel = this.przewoznikOdbioru
+    const cel = this.przewoznicyOdbioru
     const ids: string[] = []
     const transport = new Map<string, string | null>()
+    const przewoznik = new Map<string, string>()
     const inni = new Map<string, number>()
+    // `bez`: tylko pewna wiedza (przesyłka znana, nieanulowana, z innym przewoźnikiem), do zapisu przewoźnika w bazie hosta
+    const bez: PrzesylkaBezOdbioru[] = []
     const koniec = Date.now() + ODCZYT_PRZESYLEK_MS
     for (let i = 0; i < wszystkie.length; i += ODCZYT_PRZESYLEK_NARAZ) {
       if (Date.now() > koniec) return { przekroczony: true }
@@ -801,13 +934,17 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       czesc.forEach((id, j) => {
         const p = odczyty[j]
         const c = !p ? 'nieznany (Allegro nie zna przesyłki)' : p.anulowana ? 'anulowana' : (p.carrier ?? 'bez przewoźnika')
-        if (c === cel) {
+        if (p && !p.anulowana && p.carrier && obejmujePrzewoznika(cel, p.carrier)) {
           ids.push(id)
-          transport.set(id, p?.transport ?? null)
-        } else inni.set(c, (inni.get(c) ?? 0) + 1)
+          transport.set(id, p.transport ?? null)
+          przewoznik.set(id, p.carrier.toUpperCase())
+        } else {
+          inni.set(c, (inni.get(c) ?? 0) + 1)
+          if (p && !p.anulowana && p.carrier) bez.push({ przesylka: id, grupa: p.carrier })
+        }
       })
     }
-    return { ids, transport, inni }
+    return { ids, transport, przewoznik, inni, bez }
   }
 
   /**
@@ -818,6 +955,13 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
    * NIEJEDNOZNACZNY; odmowy przed wysłaniem = TRWALY albo PRZEJSCIOWY (nic nie zamówiono).
    */
   async zamowOdbior(req: PickupOrderRequest, reference: string): Promise<WynikOdbioru> {
+    // przesyłki odsiane przy sprawdzaniu przewoźnika idą przy każdym wyniku (host zapisuje przewoźnika przesyłki po wyniku)
+    const bez: PrzesylkaBezOdbioru[] = []
+    const w = await this.zamowOdbiorPrzesylek(req, reference, bez)
+    return bez.length ? { ...w, bezOdbioru: bez } : w
+  }
+
+  private async zamowOdbiorPrzesylek(req: PickupOrderRequest, reference: string, bez: PrzesylkaBezOdbioru[]): Promise<WynikOdbioru> {
     const what = 'zamówienie kuriera Wysyłam z Allegro'
     if (!this.odbiorWlaczony) return { kind: 'TRWALY', reference, message: ODBIOR_WYLACZONY }
     if (!(req.przesylki ?? []).some((id) => UUID_RE.test(id))) return { kind: 'TRWALY', reference, message: `${what}: brak przesyłek Wysyłam z Allegro czekających na kuriera (najpierw utwórz przesyłki)` }
@@ -834,9 +978,10 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
 
       const f = await this.przesylkiPrzewoznika(req.przesylki ?? [])
       if ('przekroczony' in f) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: Allegro długo odpowiada przy sprawdzaniu przesyłek; nic nie zamówiono, spróbuj za chwilę` }
+      bez.push(...f.bez)
       const pominiete = [...f.inni.entries()].map(([c, n]) => `${c} ×${n}`).join(', ')
       if (!f.ids.length)
-        return { kind: 'TRWALY', reference, message: `${what}: żadna z przesyłek czekających na kuriera nie jest przesyłką przewoźnika ${this.przewoznikOdbioru}${pominiete ? ` (przewoźnicy przesyłek w Allegro: ${pominiete})` : ''}; nic nie zamówiono` }
+        return { kind: 'TRWALY', reference, message: `${what}: ${powodBezPrzesylekPrzewoznika(this.przewoznicyOdbioru, pominiete)}; nic nie zamówiono` }
       // propozycje terminów: najwyżej ODBIOR_MAX_PRZESYLEK przesyłek (limit Allegro); komenda odbioru obejmuje wszystkie
       const doTerminow = f.ids.slice(0, ODBIOR_MAX_PRZESYLEK)
 
@@ -856,7 +1001,7 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
         if (!(e instanceof SourceError)) throw e
       }
       // skład do odmowy: przy osobnych odbiorach zawsze, przy innej odmowie tylko bez wspólnych terminów
-      const sklad = skladOdbioru({ propozycje, stanPropozycji, transport: f.transport, przewoznik: this.przewoznikOdbioru, przesylek: f.ids.length, inni: f.inni })
+      const sklad = skladOdbioru({ propozycje, stanPropozycji, transport: f.transport, objete: zliczPrzewoznikow(f.przewoznik), inni: f.inni })
       const t = terminOdbioru(wspolne, req.data, req.odMin, req.doMin)
       const okno = t.zAllegro && t.termin.minTime && t.termin.maxTime ? { odMin: minuty(t.termin.minTime), doMin: minuty(t.termin.maxTime) } : null
       const wyslane = t.termin.minTime && t.termin.maxTime ? { odMin: minuty(t.termin.minTime), doMin: minuty(t.termin.maxTime) } : null
@@ -873,8 +1018,12 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
         if (r.status === 403) return { kind: 'TRWALY', reference, message: `${what}: HTTP 403 — ${ZAKRES}` }
         if (r.status === 429) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: HTTP 429 (limit zapytań); nic nie zamówiono, spróbuj za chwilę`, ...(r.retryAfterMs ? { retryAfterMs: r.retryAfterMs } : {}) }
         if (r.status < 500) {
-          const s = codes(r).includes(KOD_OSOBNE_ODBIORY) ? extra.skladOsobnych : extra.sklad
-          return { kind: 'TRWALY', reference, ...(wyslane ? { okno: wyslane } : {}), message: `${what}: Allegro odrzuciło zamówienie odbioru (HTTP ${r.status}${codes(r)})${extra.podpowiedz ? `. Terminy odbioru proponowane przez Allegro: ${extra.podpowiedz}` : ''}${s ? `. ${SKLAD} ${s}` : ''}` }
+          const osobne = codes(r).includes(KOD_OSOBNE_ODBIORY)
+          const s = osobne ? extra.skladOsobnych : extra.sklad
+          // opis pola z „HTTP <status>” jak przy przesyłce; przy osobnych odbiorach
+          // zostaje komunikat z kodem, bez opisu pola (np. `shipmentIds` nie jest polem do poprawy)
+          const opis = osobne ? null : opisOdmowyPolAllegro(bledyPolAllegro(r.body), 'ODBIOR')
+          return { kind: 'TRWALY', reference, ...(wyslane ? { okno: wyslane } : {}), message: `${what}: ${opis ? `${opis} (HTTP ${r.status})` : `Allegro odrzuciło zamówienie odbioru (HTTP ${r.status}${codes(r)})`}${extra.podpowiedz ? `. ${zdanieTerminow('Allegro', extra.podpowiedz)}` : ''}${s ? `. ${SKLAD} ${s}` : ''}` }
         }
         // 5xx: komenda mogła wejść, wynik komendy rozstrzyga niżej
       }
@@ -915,7 +1064,7 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
    * transporcie). Terminy w grupie = wspólne dla jej przesyłek. Błąd odczytu odbioru albo przesyłek = wyjątek (host
    * niczego nie zamawia); błąd pytania o terminy = podział po samym transporcie, bez terminów.
    */
-  async grupyOdbioru(o: { przesylki: readonly string[]; wOdbiorze: readonly OdbiorPrzyjety[]; timeoutMs?: number; drobniej?: boolean }): Promise<{ grupy: GrupaOdbioru[]; powod: string | null }> {
+  async grupyOdbioru(o: { przesylki: readonly string[]; wOdbiorze: readonly OdbiorPrzyjety[]; timeoutMs?: number; drobniej?: boolean }): Promise<{ grupy: GrupaOdbioru[]; powod: string | null; bezOdbioru?: PrzesylkaBezOdbioru[] }> {
     if (!this.odbiorWlaczony) throw new AdapterError(ODBIOR_WYLACZONY, 'TRWALY')
     const a = this.adresOdbioru()
     if ('blad' in a) throw new AdapterError(a.blad, 'TRWALY')
@@ -943,7 +1092,8 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
     const f = await this.przesylkiPrzewoznika(wolne)
     if ('przekroczony' in f) throw new AdapterError('Allegro długo odpowiada przy sprawdzaniu przesyłek; nic nie zamówiono, spróbuj za chwilę', 'PRZEJSCIOWY')
     const pominiete = [...f.inni.entries()].map(([c, n]) => `${c} ×${n}`).join(', ')
-    if (!f.ids.length) return { grupy: [], powod: `żadna z przesyłek czekających na kuriera nie jest przesyłką przewoźnika ${this.przewoznikOdbioru}${pominiete ? ` (przewoźnicy przesyłek w Allegro: ${pominiete})` : ''}` }
+    const bez = f.bez.length ? { bezOdbioru: f.bez } : {}
+    if (!f.ids.length) return { grupy: [], powod: powodBezPrzesylekPrzewoznika(this.przewoznicyOdbioru, pominiete), ...bez }
     const doTerminow = f.ids.slice(0, ODBIOR_MAX_PRZESYLEK)
     let propozycje: unknown = null
     try {
@@ -953,22 +1103,28 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       if (!(e instanceof SourceError)) throw e
     }
     const dzis = (this.ctx.now ?? (() => new Date()))().toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' })
+    // kilku przewoźników w ustawieniu: przesyłka bez danych o transporcie dzieli się też po swoim przewoźniku w Allegro,
+    // więc paczki różnych przewoźników nie trafiają do jednego odbioru (odbiór w Allegro ma jednego przewoźnika)
+    const ustawienie = this.przewoznicyOdbioru
+    const wielu = ustawienie.wszyscy || ustawienie.lista.length > 1
     const grupy = grupujPrzesylkiOdbioru(
-      f.ids.map((id) => ({ id, transport: f.transport.get(id) ?? null })),
+      f.ids.map((id) => ({ id, transport: f.transport.get(id) ?? null, ...(wielu ? { przewoznik: f.przewoznik.get(id) ?? null } : {}) })),
       propozycje,
       { poElementach: o.drobniej === true },
     )
     return {
       grupy: grupy.map((g, i) => {
         const przewoznik = g.klucz.split('.')[0]!
+        const kto = przewoznik === 'x' ? 'transport bez nazwy przewoźnika' : przewoznik.startsWith(PREFIKS_PRZEWOZNIKA) ? `przewoźnik ${przewoznik.slice(PREFIKS_PRZEWOZNIKA.length)}` : `transport ${przewoznik}`
         return {
           klucz: g.klucz,
-          opis: grupy.length > 1 ? `odbiór ${i + 1} z ${grupy.length} (${przewoznik === 'x' ? 'transport bez nazwy przewoźnika' : `transport ${przewoznik}`})` : 'odbiór',
+          opis: grupy.length > 1 ? `odbiór ${i + 1} z ${grupy.length} (${kto})` : 'odbiór',
           przesylki: g.przesylki,
           dni: propozycje === null ? [] : dniZTerminow(wspolneTerminyOdbioru(propozycje, g.przesylki.filter((id) => doTerminow.includes(id))), dzis),
         }
       }),
       powod: null,
+      ...bez,
     }
   }
 
@@ -1012,7 +1168,21 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       }
     }
     const c = str(body['carrier'])
-    return { waybill, carrier: c && ALLEGRO_CARRIER_ID_RE.test(c) ? c : null, anulowana: str(body['canceledDate']) !== null, transport: przewoznicyTransportu(body) }
+    const carrier = c && ALLEGRO_CARRIER_ID_RE.test(c) ? c : null
+    const anulowana = str(body['canceledDate']) !== null
+    this.przewoznikPrzesylki.set(externalRef, anulowana ? null : carrier)
+    return { waybill, carrier, anulowana, transport: przewoznicyTransportu(body) }
+  }
+
+  /**
+   * Czy odbiór przesyłki zamawia ten moduł: przewoźnik przesyłki w Allegro (`carrier`) objęty „Przewoźnik odbioru”. Po
+   * utworzeniu przesyłki host pyta zaraz po numerze nadania, więc odpowiedź bierze się z tego samego odczytu. null =
+   * Allegro nie podało przewoźnika (albo przesyłka anulowana/nieznana).
+   */
+  async odbiorPrzesylki(externalRef: string): Promise<{ dotyczy: boolean; grupa: string | null } | null> {
+    if (!this.przewoznikPrzesylki.has(externalRef)) await this.przesylka(externalRef)
+    const c = this.przewoznikPrzesylki.get(externalRef) ?? null
+    return c ? { dotyczy: obejmujePrzewoznika(this.przewoznicyOdbioru, c), grupa: c } : null
   }
 
   /**

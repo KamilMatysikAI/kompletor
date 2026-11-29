@@ -343,17 +343,36 @@ function poleKonta(registry: AdapterRegistry, k: KontoPrzewoznika, key: string):
   return undefined
 }
 
+/**
+ * najwyższa długość pola tekstowego karty konta, gdy manifest nie podaje własnej. Sprawdzana
+ * przed wzorcem: formularz przyjmuje do 64 MB, a wzorzec na megabajtach tekstu potrafi zablokować serwer.
+ */
+export const MAX_DLUGOSC_POLA_KARTY = 2000
+
+/**
+ * Krótka nazwa pola do komunikatu: początek opisu z manifestu do pierwszego nawiasu, dwukropka albo
+ * średnika, najwyżej 60 znaków, zamiast całego opisu (bywa kilkaset znaków).
+ */
+export function krotkaNazwaPola(f: Pick<ConfigField, 'description' | 'key'>): string {
+  const t = f.description.split(/[(:;]/)[0]!.trim()
+  if (!t) return f.key
+  return t.length > 60 ? `${t.slice(0, 59).trimEnd()}…` : t
+}
+
 /** Wartość pola z formularza po walidacji z manifestem; pusta = null (pole wyczyszczone). */
-function wartoscPola(nazwa: string, f: ConfigField, raw: string): string | number | boolean | null {
+export function wartoscPola(nazwa: string, f: ConfigField, raw: string): string | number | boolean | null {
   if (!raw) return null
+  const pole = krotkaNazwaPola(f)
+  const max = f.maxLength ?? MAX_DLUGOSC_POLA_KARTY
+  if (raw.length > max) throw new KontoPrzewoznikaError(`${nazwa}: „${pole}” jest za długie (najwyżej ${max} znaków)`)
   if (f.type === 'number') {
     const n = Number(raw.replace(',', '.'))
-    if (!Number.isFinite(n)) throw new KontoPrzewoznikaError(`${nazwa}: „${f.description}” musi być liczbą`)
+    if (!Number.isFinite(n)) throw new KontoPrzewoznikaError(`${nazwa}: „${pole}” musi być liczbą`)
     return n
   }
   if (f.type === 'boolean') return raw === 'tak' || raw === 'true'
-  if (f.pattern && !f.pattern.test(raw)) throw new KontoPrzewoznikaError(`${nazwa}: „${f.description}” ma zły format`)
-  if (f.options && !f.options.some((x) => x.value === raw)) throw new KontoPrzewoznikaError(`${nazwa}: „${f.description}” spoza listy`)
+  if (f.pattern && !f.pattern.test(raw)) throw new KontoPrzewoznikaError(`${nazwa}: „${pole}” ma zły format${f.przyklad ? `, przykład: „${f.przyklad}”` : ''}`)
+  if (f.options && !f.options.some((x) => x.value === raw)) throw new KontoPrzewoznikaError(`${nazwa}: „${pole}” spoza listy`)
   return raw
 }
 

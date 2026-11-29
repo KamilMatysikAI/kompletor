@@ -17,7 +17,7 @@ vi.mock('../zamowienia/[id]/akcje-przesylka', () => ({
 vi.mock('./druk', () => ({ useStanowiskaDruku: () => null, DrukujNaStanowisku: () => null }))
 vi.mock('./podzial-adresu-ai', () => ({ PodzialAdresuAi: () => null }))
 
-const { NadaniePrzesylki, polaczPotwierdzenia, potwierdzeniaDoWyslania, zaznaczeniaPoOdmowie } = await import('./nadanie-przesylki')
+const { NadaniePrzesylki, poleDoPrzycisku, polaczPotwierdzenia, potwierdzeniaDoWyslania, zaznaczeniaPoOdmowie } = await import('./nadanie-przesylki')
 const { naPrzeliczeniePrzesylki, ogloszPrzeliczeniePrzesylki } = await import('./przeliczenie-przesylki-zdarzenie')
 
 const WAGA = { kod: 'waga_domyslna', tekst: 'Paczka pójdzie z wagą 1 kg: produkty nie mają wpisanej wagi, a firma nie ustawiła wagi domyślnej.' }
@@ -110,5 +110,20 @@ describe(',', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('przycisk „Popraw pole …” przy odmowie i ostrzeżeniu z polem odbiorcy', () => {
+  const ODMOWA = 'Wysyłam z Allegro: Allegro nie przyjęło przesyłki: pole Firma jest za długie. Skróć je w „Popraw adres albo punkt odbioru przed nadaniem”. Potem utwórz przesyłkę ponownie. (FIELD_TOO_LONG receiver.company)'
+  it('pole z tekstu tylko, gdy formularz poprawki jest na stronie', () => {
+    expect(poleDoPrzycisku(ODMOWA, true)).toBe('firma')
+    expect(poleDoPrzycisku(ODMOWA, false)).toBeNull()
+    expect(poleDoPrzycisku('Wysyłam z Allegro: Allegro odrzuciło przesyłkę (FIELD_TOO_LONG)', true)).toBeNull()
+    expect(poleDoPrzycisku(null, true)).toBeNull()
+  })
+  it('render statyczny (bez DOM, formularz nieznany): powód widać, przycisku nie ma', () => {
+    const html = render(stan({ przesylka: { stan: 'BLAD', blad: ODMOWA } as unknown as StanNadania['przesylka'] }))
+    expect(html).toContain('pole Firma jest za długie')
+    expect(html).not.toContain('Popraw pole Firma')
   })
 })

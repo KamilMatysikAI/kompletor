@@ -194,8 +194,11 @@ function useStanowiskaWierszy(): StanowiskoDruku[] | null {
   return lista
 }
 
-/** „Drukuj” w wierszu: jedna etykieta na stanowisko wybrane na tym urządzeniu (bez wyboru: pierwsze), raport w toaście. */
-export function DrukujWiersz({ id, powod }: { id: string; powod: string | null }) {
+/**
+ * „Drukuj” w wierszu: jedna etykieta na stanowisko wybrane na tym urządzeniu (bez wyboru: pierwsze), raport w toaście.
+ * Ten sam przycisk stoi przy każdej przesyłce w bloku „Przesyłki” karty zamówienia (tekst i wariant jak sąsiedzi).
+ */
+export function DrukujWiersz({ id, powod, tekst = 'Drukuj', wariant = 'cichy' }: { id: string; powod: string | null; tekst?: string; wariant?: 'cichy' | 'drugorzedny' }) {
   const [stan, wyslij, trwa] = useActionState<StanAkcjiPrzesylek, FormData>(akcjaPrzesylek, { komunikat: null })
   const stanowiska = useStanowiskaWierszy()
   const [klucz, setKlucz] = useState(nowyKlucz)
@@ -209,8 +212,8 @@ export function DrukujWiersz({ id, powod }: { id: string; powod: string | null }
     <>
       <ToastPoAkcji stan={stan.bledy?.length ? { ...stan, ok: false, komunikat: stan.bledy[0]!.komunikat } : stan} />
       {brak ? (
-        <Przycisk rozmiar="sm" wariant="cichy" powodWylaczenia={brak}>
-          Drukuj
+        <Przycisk rozmiar="sm" wariant={wariant} powodWylaczenia={brak}>
+          {tekst}
         </Przycisk>
       ) : (
         <form action={wyslij} className="inline">
@@ -218,8 +221,8 @@ export function DrukujWiersz({ id, powod }: { id: string; powod: string | null }
           <input type="hidden" name="zaznaczone" value={id} />
           <input type="hidden" name="stanowisko" value={st?.id ?? ''} />
           <input type="hidden" name="klucz" value={klucz} />
-          <Przycisk rozmiar="sm" wariant="cichy" type="submit" ladowanie={trwa} title={st ? `Drukuj na stanowisku „${st.name}”` : undefined}>
-            Drukuj
+          <Przycisk rozmiar="sm" wariant={wariant} type="submit" ladowanie={trwa} title={st ? `Drukuj na stanowisku „${st.name}”` : undefined}>
+            {tekst}
           </Przycisk>
         </form>
       )}

@@ -24,6 +24,7 @@ import { packOrder, shipWithoutInvoice } from '@/lib/rdzen/rozchod'
 import { zamowienieZFormularza } from '@/lib/zamowienia/formularz'
 import { przyjmijZamowienie } from '@/lib/zamowienia/ogolne'
 import { ORG_B, testDb, testSystemDb, truncateAll } from './db'
+import { tworcaKlucza } from './klucze-tworca'
 import { testAppDbUrl, testDbUrl } from './global-setup'
 import { expectInvariants, product, seedBase, stockOf } from './rdzen-fixtures'
 
@@ -62,7 +63,7 @@ afterAll(async () => {
 })
 
 const IP = '198.51.100.9'
-const token = async (db: PrismaClient = a) => (await createApiKey(db, { name: 'Hurt test', scopes: ALL_API_SCOPES }, 'uzytkownik-testowy')).token
+const token = async (db: PrismaClient = a) => (await createApiKey(db, { name: 'Hurt test', scopes: ALL_API_SCOPES }, await tworcaKlucza(db))).token
 function post(body: unknown, t: string): Promise<Response> {
   const req = new NextRequest('http://localhost:3100/api/v1/zamowienia', {
     method: 'POST',

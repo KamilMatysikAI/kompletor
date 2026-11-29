@@ -1,11 +1,11 @@
 // Lista faktur i korekt (jak „Faktury i paragony” w BaseLinkerze). Jeden odczyt ze wszystkich
 // programów: wFirma (próby `InvoiceAttempt`, korekty przy zwrotach `Return.correction*`) i KSeF bezpośrednio
-// (`KsefInvoiceDraft`: faktury VAT i korekty KOR). Klient bazy firmy (RLS), tylko odczyt.
+// (`KsefInvoiceDraft`: faktury VAT i korekty KOR). Klient bazy firmy (RLS), tylko odczyt, strony liczone w bazie.
 //
 // Nabywca: lista nie odszyfrowuje danych klientów (masowy odczyt danych osobowych bez potrzeby); kolumna mówi „firma”
-// albo „osoba prywatna”, a filtr „nabywca” szuka po e-mailu albo telefonie skrótem (jak wyszukiwarka zamówień,
+// albo „osoba prywatna”, a filtr „nabywca” szuka po e-mailu, telefonie albo NIP-ie skrótem (jak wyszukiwarka zamówień,
 // lib/klienci/odczyt.ts), nazwisk nie przeszukujemy. Pełne dane nabywcy są na karcie zamówienia i w PDF.
-import type { PrismaClient } from '@prisma/client'
+import { type InvoiceAttempt, type KsefInvoiceDraft, type PrismaClient, type Return } from '@prisma/client'
 import type { Ton } from '../panel/statusy'
 import { STATUS_KSEF_LABEL, type StatusKsef } from '../ksef/szkice'
 import { fromWarsaw, toWarsaw } from '../rdzen/kalendarz'
@@ -49,11 +49,16 @@ export interface FiltryFaktur {
   /** 1–12 */
   miesiac?: number
   rok?: number
-  /** Zamówienia z wyszukiwania po e-mailu albo telefonie (null = bez filtra). */
+  /** Zamówienia z wyszukiwania po e-mailu, telefonie albo NIP-ie (null = bez filtra). */
   zamowieniaNabywcy?: string[] | null
   tylkoBledy?: boolean
-  limit?: number
+  /** Strona: ile dokumentów (domyślnie 50, najwyżej 250) i ile pominąć od początku. */
+  ile?: number
+  pomin?: number
 }
+
+export const NA_STRONE_DOMYSLNIE = 50
+export const NA_STRONE_MAX = 250
 
 const TON: Record<StanDokumentu, Ton> = { WYSTAWIONA: 'sukces', W_KOLEJCE: 'info', BLAD: 'blad', SZKIC: 'neutralny', POZA_KSEF: 'neutralny' }
 
@@ -99,130 +104,201 @@ function zakresDat(f: FiltryFaktur): { gte: Date; lt: Date } | null {
   return { gte: fromWarsaw(`${f.rok}-01-01`, 0), lt: fromWarsaw(`${f.rok + 1}-01-01`, 0) }
 }
 
-const pasuje = (w: WierszFaktury, f: FiltryFaktur) => {
-  const n = (w.numer ?? '').toLowerCase()
-  if (f.seria && !n.startsWith(f.seria.trim().toLowerCase())) return false
-  if (f.numer && !n.includes(f.numer.trim().toLowerCase()) && !w.zamowienie.toLowerCase().includes(f.numer.trim().toLowerCase()) && !(w.ksefNumer ?? '').toLowerCase().includes(f.numer.trim().toLowerCase())) return false
-  if (f.tylkoBledy && w.stan !== 'BLAD') return false
-  return true
+// Filtry seria/numer/stan i porządek liczy baza (jedno zapytanie na stronę razem z liczbą wszystkich), więc lista
+// ma strony bez górnego limitu. Jedno stałe zapytanie na zakładkę, wszystkie filtry jako parametry: filtr pusty
+// (null) jest wyłączony warunkiem `param IS NULL OR …`. `src`: w = próba wFirmy (ostatnia próba paczki),
+// z = korekta wFirmy (zwrot), k = dokument KSeF. Daty jako ISO przeliczone na UTC (kolumny `timestamp` Prismy
+// trzymają czas UTC). Wynik: zawsze co najmniej jeden wiersz z liczbą `n`; `src`/`id` puste, gdy strona jest pusta.
+type WierszStrony = { n: number; src: 'w' | 'z' | 'k' | null; id: string | null }
+
+function parametry(f: FiltryFaktur) {
+  const d = zakresDat(f)
+  const seria = f.seria?.trim().toLowerCase() || null
+  const numer = f.numer?.trim().toLowerCase() || null
+  return {
+    od: d ? d.gte.toISOString() : null,
+    do: d ? d.lt.toISOString() : null,
+    zam: f.zamowieniaNabywcy ?? null,
+    seria,
+    numer,
+    bledy: !!f.tylkoBledy,
+  }
 }
 
-/** Lista dokumentów zakładki, najnowsze pierwsze. Bez danych osobowych (patrz nagłówek). */
-export async function listaFaktur(db: PrismaClient, f: FiltryFaktur): Promise<{ wiersze: WierszFaktury[]; wiecej: boolean }> {
-  const limit = Math.min(Math.max(f.limit ?? 100, 1), 500)
-  const daty = zakresDat(f)
+function stronaFaktur(db: PrismaClient, f: FiltryFaktur, ile: number, pomin: number): Promise<WierszStrony[]> {
+  const { od, do: przed, zam, seria, numer, bledy } = parametry(f)
+  return db.$queryRaw<WierszStrony[]>`WITH d AS (
+      SELECT * FROM (SELECT DISTINCT ON (p."orderId", p."packageNo") 'w'::text AS src, p.id, p."orderId" AS order_id,
+          p.number AS numer, NULL::text AS ksef, p.state = 'FAILED' AS blad, p."createdAt" AS data
+        FROM "InvoiceAttempt" p
+        WHERE (${od}::timestamptz IS NULL OR p."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${przed}::timestamptz IS NULL OR p."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${zam}::text[] IS NULL OR p."orderId" = ANY(${zam}::text[]))
+        ORDER BY p."orderId", p."packageNo", p."attemptNo" DESC) w
+      UNION ALL
+      SELECT 'k'::text, k.id, k."orderId", k.numer, k."ksefNumer", k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI'), k."createdAt"
+        FROM "KsefInvoiceDraft" k
+        WHERE k.rodzaj = 'VAT'
+          AND (${od}::timestamptz IS NULL OR k."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${przed}::timestamptz IS NULL OR k."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${zam}::text[] IS NULL OR k."orderId" = ANY(${zam}::text[]))
+    ), x AS (
+      SELECT d.src, d.id, d.data FROM d LEFT JOIN "Order" o ON o.id = d.order_id
+      WHERE (${seria}::text IS NULL OR left(lower(coalesce(d.numer, '')), length(${seria}::text)) = ${seria}::text)
+        AND (${numer}::text IS NULL OR strpos(lower(coalesce(d.numer, '')), ${numer}::text) > 0
+          OR strpos(lower(coalesce(o."channelNumber", o."externalId", d.order_id)), ${numer}::text) > 0
+          OR strpos(lower(coalesce(d.ksef, '')), ${numer}::text) > 0)
+        AND (NOT ${bledy}::boolean OR d.blad)
+    ), s AS (SELECT x.src, x.id, x.data FROM x ORDER BY x.data DESC, x.src, x.id DESC LIMIT ${ile}::int OFFSET ${pomin}::int)
+    SELECT (SELECT count(*)::int FROM x) AS n, s.src, s.id FROM (SELECT 1) j LEFT JOIN s ON true ORDER BY s.data DESC, s.src, s.id DESC`
+}
+
+function stronaKorekt(db: PrismaClient, f: FiltryFaktur, ile: number, pomin: number): Promise<WierszStrony[]> {
+  const { od, do: przed, zam, seria, numer, bledy } = parametry(f)
+  return db.$queryRaw<WierszStrony[]>`WITH d AS (
+      SELECT 'z'::text AS src, r.id, r."orderId" AS order_id, r."correctionDocId" AS numer, NULL::text AS ksef,
+          (r."correctionDocId" IS NULL AND COALESCE(r."correctionState"::text, 'FAILED') = 'FAILED') AS blad, r."updatedAt" AS data
+        FROM "Return" r
+        WHERE r."invoiceDocId" IS NOT NULL AND (r."correctionState" IS NOT NULL OR r."correctionDocId" IS NOT NULL)
+          AND (${od}::timestamptz IS NULL OR r."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${przed}::timestamptz IS NULL OR r."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${zam}::text[] IS NULL OR r."orderId" = ANY(${zam}::text[]))
+      UNION ALL
+      SELECT 'k'::text, k.id, k."orderId", k.numer, k."ksefNumer", k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI'), k."createdAt"
+        FROM "KsefInvoiceDraft" k
+        WHERE k.rodzaj = 'KOR'
+          AND (${od}::timestamptz IS NULL OR k."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${przed}::timestamptz IS NULL OR k."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${zam}::text[] IS NULL OR k."orderId" = ANY(${zam}::text[]))
+    ), x AS (
+      SELECT d.src, d.id, d.data FROM d LEFT JOIN "Order" o ON o.id = d.order_id
+      WHERE (${seria}::text IS NULL OR left(lower(coalesce(d.numer, '')), length(${seria}::text)) = ${seria}::text)
+        AND (${numer}::text IS NULL OR strpos(lower(coalesce(d.numer, '')), ${numer}::text) > 0
+          OR strpos(lower(coalesce(o."channelNumber", o."externalId", d.order_id)), ${numer}::text) > 0
+          OR strpos(lower(coalesce(d.ksef, '')), ${numer}::text) > 0)
+        AND (NOT ${bledy}::boolean OR d.blad)
+    ), s AS (SELECT x.src, x.id, x.data FROM x ORDER BY x.data DESC, x.src, x.id DESC LIMIT ${ile}::int OFFSET ${pomin}::int)
+    SELECT (SELECT count(*)::int FROM x) AS n, s.src, s.id FROM (SELECT 1) j LEFT JOIN s ON true ORDER BY s.data DESC, s.src, s.id DESC`
+}
+
+/**
+ * Strona dokumentów zakładki, najnowsze pierwsze, i liczba wszystkich pasujących (do „1–50 z 312”). Bez danych
+ * osobowych (patrz nagłówek). Klient bazy firmy: zapytanie surowe też idzie przez RLS.
+ */
+export async function listaFaktur(db: PrismaClient, f: FiltryFaktur): Promise<{ wiersze: WierszFaktury[]; razem: number }> {
   const zam = f.zamowieniaNabywcy ?? null
-  if (zam && !zam.length) return { wiersze: [], wiecej: false }
-  const gdzieZam = zam ? { orderId: { in: zam } } : {}
-  const POBIERZ = 1000
-  const wiersze: WierszFaktury[] = []
-  const zamowienia = new Map<string, { numer: string; firma: boolean; brutto: number }>()
-  const doZamowien = new Set<string>()
-
-  if (f.zakladka === 'faktury') {
-    const proby = await db.invoiceAttempt.findMany({ where: { ...gdzieZam, ...(daty ? { createdAt: daty } : {}) }, orderBy: [{ createdAt: 'desc' }], take: POBIERZ })
-    // ostatnia próba paczki (stare nieudane po ponowieniu nie dublują wiersza)
-    const ostatnie = new Map<string, (typeof proby)[number]>()
-    for (const p of proby) {
-      const k = `${p.orderId}|${p.packageNo}`
-      const byl = ostatnie.get(k)
-      if (!byl || p.attemptNo > byl.attemptNo) ostatnie.set(k, p)
-    }
-    for (const p of ostatnie.values()) {
-      doZamowien.add(p.orderId)
-      const s = stanWfirmy(p.state)
-      wiersze.push({
-        klucz: `w:${p.id}`,
-        rodzaj: 'faktura',
-        program: 'wfirma',
-        numer: p.number,
-        nasz: p.idExternal,
-        orderId: p.orderId,
-        zamowienie: '',
-        nabywca: 'osoba prywatna',
-        bruttoGr: null,
-        data: p.createdAt,
-        stan: s.stan,
-        stanTekst: s.tekst,
-        ton: TON[s.stan],
-        ksefNumer: null,
-        blad: p.state === 'FAILED' ? p.lastError : null,
-        pdf: p.state === 'ISSUED' && p.wfirmaDocId ? { wfirmaDocId: p.wfirmaDocId } : null,
-        ponow: p.state === 'FAILED' ? 'wfirma' : null,
-        returnId: null,
-        korygowana: null,
-      })
-    }
-  } else {
-    const zwroty = await db.return.findMany({ where: { ...gdzieZam, invoiceDocId: { not: null }, OR: [{ correctionState: { not: null } }, { correctionDocId: { not: null } }], ...(daty ? { createdAt: daty } : {}) }, orderBy: { createdAt: 'desc' }, take: POBIERZ })
-    for (const r of zwroty) {
-      doZamowien.add(r.orderId)
-      const s = r.correctionDocId ? stanWfirmy('ISSUED') : stanWfirmy(r.correctionState ?? 'FAILED')
-      wiersze.push({
-        klucz: `z:${r.id}`,
-        rodzaj: 'korekta',
-        program: 'wfirma',
-        numer: r.correctionDocId,
-        nasz: `zwrot/${r.id}`,
-        orderId: r.orderId,
-        zamowienie: '',
-        nabywca: 'osoba prywatna',
-        bruttoGr: null,
-        data: r.updatedAt,
-        stan: s.stan,
-        stanTekst: s.tekst,
-        ton: TON[s.stan],
-        ksefNumer: null,
-        blad: r.correctionState === 'FAILED' ? r.lastError : null,
-        pdf: null,
-        ponow: r.correctionState === 'FAILED' ? 'korekta-wfirma' : null,
-        returnId: r.id,
-        korygowana: r.invoiceDocId,
-      })
-    }
-  }
-
-  const ksef = await db.ksefInvoiceDraft.findMany({ where: { ...gdzieZam, rodzaj: f.zakladka === 'faktury' ? 'VAT' : 'KOR', ...(daty ? { createdAt: daty } : {}) }, orderBy: { createdAt: 'desc' }, take: POBIERZ })
-  const korygowane = new Map((await db.ksefInvoiceDraft.findMany({ where: { id: { in: ksef.flatMap((k) => (k.korygowanaId ? [k.korygowanaId] : [])) } }, select: { id: true, numer: true } })).map((k) => [k.id, k.numer]))
-  for (const k of ksef) {
-    doZamowien.add(k.orderId)
-    const s = stanKsef(k.status, k.ksefNumer)
-    wiersze.push({
-      klucz: `k:${k.id}`,
-      rodzaj: k.rodzaj === 'KOR' ? 'korekta' : 'faktura',
-      program: 'ksef',
-      numer: k.numer,
-      nasz: k.id,
-      orderId: k.orderId,
-      zamowienie: '',
-      nabywca: 'osoba prywatna',
-      bruttoGr: k.bruttoGr,
-      data: k.createdAt,
-      stan: s.stan,
-      stanTekst: s.tekst,
-      ton: TON[s.stan],
-      ksefNumer: k.ksefNumer,
-      // WYSLANA z komunikatem = stan do sprawdzenia po nieudanym odczycie: pokazujemy go, bez tonu błędu;
-      // PRZYJETA z komunikatem = dubel albo numer KSeF/UPO do sprawdzenia ręcznie
-      blad: s.stan === 'BLAD' ? (k.lastError ?? s.tekst) : k.status === 'WYSLANA' || k.status === 'PRZYJETA' ? k.lastError : null,
-      // PDF tylko dokumentu przyjętego w KSeF: wizualizacja niewysłanej faktury mogłaby trafić do klienta jako faktura
-      pdf: k.status === 'PRZYJETA' && k.numer && k.dataWystawienia ? { draftId: k.id } : null,
-      ponow: k.status === 'ODRZUCONA' || k.status === 'BLAD_WYSYLKI' || k.status === 'ZLOZONA' || k.status === 'ODLOZONA' || k.status === 'WYSLANA' ? 'ksef' : null,
-      returnId: k.returnId || null,
-      korygowana: k.korygowanaId ? (korygowane.get(k.korygowanaId) ?? null) : null,
-    })
-  }
-
-  for (const o of await db.order.findMany({ where: { id: { in: [...doZamowien] } }, select: { id: true, externalId: true, channelNumber: true, wantInvoiceNip: true, totalGross: true } }))
-    zamowienia.set(o.id, { numer: o.channelNumber ?? o.externalId, firma: o.wantInvoiceNip, brutto: Math.round(Number(o.totalGross) * 100) })
+  if (zam && !zam.length) return { wiersze: [], razem: 0 }
+  const ile = Math.min(Math.max(Math.floor(f.ile ?? NA_STRONE_DOMYSLNIE), 1), NA_STRONE_MAX)
+  const pomin = Math.max(Math.floor(f.pomin ?? 0), 0)
+  const wynik = await (f.zakladka === 'faktury' ? stronaFaktur : stronaKorekt)(db, f, ile, pomin)
+  const razem = wynik[0]?.n ?? 0
+  const strona = wynik.flatMap((r) => (r.src && r.id ? [{ src: r.src, id: r.id }] : []))
+  const ids = (src: string) => strona.filter((r) => r.src === src).map((r) => r.id)
+  const [proby, zwroty, ksef] = await Promise.all([
+    ids('w').length ? db.invoiceAttempt.findMany({ where: { id: { in: ids('w') } } }) : [],
+    ids('z').length ? db.return.findMany({ where: { id: { in: ids('z') } } }) : [],
+    ids('k').length ? db.ksefInvoiceDraft.findMany({ where: { id: { in: ids('k') } } }) : [],
+  ])
+  const doKorygowanych = ksef.flatMap((k) => (k.korygowanaId ? [k.korygowanaId] : []))
+  const korygowane = new Map(
+    (doKorygowanych.length ? await db.ksefInvoiceDraft.findMany({ where: { id: { in: doKorygowanych } }, select: { id: true, numer: true } }) : []).map((k) => [k.id, k.numer]),
+  )
+  const wg = new Map<string, WierszFaktury>()
+  for (const p of proby) wg.set(`w:${p.id}`, wierszWfirmy(p))
+  for (const r of zwroty) wg.set(`z:${r.id}`, wierszKorektyWfirmy(r))
+  for (const k of ksef) wg.set(`k:${k.id}`, wierszKsef(k, korygowane))
+  const wiersze = strona.flatMap((r) => wg.get(`${r.src}:${r.id}`) ?? [])
+  const doZamowien = [...new Set(wiersze.map((w) => w.orderId))]
+  const zamowienia = new Map(
+    (doZamowien.length ? await db.order.findMany({ where: { id: { in: doZamowien } }, select: { id: true, externalId: true, channelNumber: true, wantInvoiceNip: true, totalGross: true } }) : []).map(
+      (o) => [o.id, { numer: o.channelNumber ?? o.externalId, firma: o.wantInvoiceNip, brutto: Math.round(Number(o.totalGross) * 100) }] as const,
+    ),
+  )
   for (const w of wiersze) {
-    const z = zamowienia.get(w.orderId)
-    w.zamowienie = z?.numer ?? w.orderId
-    w.nabywca = z?.firma ? 'firma' : 'osoba prywatna'
-    if (w.bruttoGr === null && w.rodzaj === 'faktura' && z) w.bruttoGr = z.brutto
+    const zm = zamowienia.get(w.orderId)
+    w.zamowienie = zm?.numer ?? w.orderId
+    w.nabywca = zm?.firma ? 'firma' : 'osoba prywatna'
+    if (w.bruttoGr === null && w.rodzaj === 'faktura' && zm) w.bruttoGr = zm.brutto
   }
-  const wynik = wiersze.filter((w) => pasuje(w, f)).sort((a, b) => b.data.getTime() - a.data.getTime())
-  return { wiersze: wynik.slice(0, limit), wiecej: wynik.length > limit }
+  return { wiersze, razem }
+}
+
+function wierszWfirmy(p: InvoiceAttempt): WierszFaktury {
+  const s = stanWfirmy(p.state)
+  return {
+    klucz: `w:${p.id}`,
+    rodzaj: 'faktura',
+    program: 'wfirma',
+    numer: p.number,
+    nasz: p.idExternal,
+    orderId: p.orderId,
+    zamowienie: '',
+    nabywca: 'osoba prywatna',
+    bruttoGr: null,
+    data: p.createdAt,
+    stan: s.stan,
+    stanTekst: s.tekst,
+    ton: TON[s.stan],
+    ksefNumer: null,
+    blad: p.state === 'FAILED' ? p.lastError : null,
+    pdf: p.state === 'ISSUED' && p.wfirmaDocId ? { wfirmaDocId: p.wfirmaDocId } : null,
+    ponow: p.state === 'FAILED' ? 'wfirma' : null,
+    returnId: null,
+    korygowana: null,
+  }
+}
+
+function wierszKorektyWfirmy(r: Return): WierszFaktury {
+  const s = r.correctionDocId ? stanWfirmy('ISSUED') : stanWfirmy(r.correctionState ?? 'FAILED')
+  return {
+    klucz: `z:${r.id}`,
+    rodzaj: 'korekta',
+    program: 'wfirma',
+    numer: r.correctionDocId,
+    nasz: `zwrot/${r.id}`,
+    orderId: r.orderId,
+    zamowienie: '',
+    nabywca: 'osoba prywatna',
+    bruttoGr: null,
+    data: r.updatedAt,
+    stan: s.stan,
+    stanTekst: s.tekst,
+    ton: TON[s.stan],
+    ksefNumer: null,
+    blad: r.correctionState === 'FAILED' ? r.lastError : null,
+    pdf: null,
+    ponow: r.correctionState === 'FAILED' ? 'korekta-wfirma' : null,
+    returnId: r.id,
+    korygowana: r.invoiceDocId,
+  }
+}
+
+function wierszKsef(k: KsefInvoiceDraft, korygowane: Map<string, string | null>): WierszFaktury {
+  const s = stanKsef(k.status, k.ksefNumer)
+  return {
+    klucz: `k:${k.id}`,
+    rodzaj: k.rodzaj === 'KOR' ? 'korekta' : 'faktura',
+    program: 'ksef',
+    numer: k.numer,
+    nasz: k.id,
+    orderId: k.orderId,
+    zamowienie: '',
+    nabywca: 'osoba prywatna',
+    bruttoGr: k.bruttoGr,
+    data: k.createdAt,
+    stan: s.stan,
+    stanTekst: s.tekst,
+    ton: TON[s.stan],
+    ksefNumer: k.ksefNumer,
+    // WYSLANA z komunikatem = stan do sprawdzenia po nieudanym odczycie: pokazujemy go, bez tonu błędu;
+    // PRZYJETA z komunikatem = dubel albo numer KSeF/UPO do sprawdzenia ręcznie
+    blad: s.stan === 'BLAD' ? (k.lastError ?? s.tekst) : k.status === 'WYSLANA' || k.status === 'PRZYJETA' ? k.lastError : null,
+    // PDF tylko dokumentu przyjętego w KSeF: wizualizacja niewysłanej faktury mogłaby trafić do klienta jako faktura
+    pdf: k.status === 'PRZYJETA' && k.numer && k.dataWystawienia ? { draftId: k.id } : null,
+    ponow: k.status === 'ODRZUCONA' || k.status === 'BLAD_WYSYLKI' || k.status === 'ZLOZONA' || k.status === 'ODLOZONA' || k.status === 'WYSLANA' ? 'ksef' : null,
+    returnId: k.returnId || null,
+    korygowana: k.korygowanaId ? (korygowane.get(k.korygowanaId) ?? null) : null,
+  }
 }
 
 /** Miesiąc i rok „teraz” w Warszawie (domyślny filtr listy). */

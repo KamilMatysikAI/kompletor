@@ -22,7 +22,7 @@
 // osoby i nie wraca do zapraszającego; bez poczty albo przy błędzie wysyłki zostaje kopiowanie linku.
 import { randomBytes } from 'node:crypto'
 import type { MemberRole, Prisma, PrismaClient } from '@prisma/client'
-import { hashPassword, MIN_PASSWORD_LENGTH } from './hasla'
+import { hashPassword, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './hasla'
 import { SlidingLimiter } from './limiter'
 import { checkCredentials, confirmLogin, createUserWithHash, isValidEmail, normalizeEmail, startSession, tokenHash } from './sesje'
 import { permissionsOf } from './uprawnienia'
@@ -249,13 +249,13 @@ type Session = { token: string; expiresAt: Date }
  */
 export async function acceptWithLogin(
   sys: PrismaClient,
-  p: { token: string; email: string; password: string; now: Date; userAgent?: string | null },
+  p: { token: string; email: string; password: string; now: Date; userAgent?: string | null; ip?: string | null },
 ): Promise<{ ok: true; organizationId: string; session: Session } | { ok: false }> {
   const inv = await findByToken(sys, p.token)
   if (!usable(inv, p.now)) return { ok: false }
-  const cred = await checkCredentials(sys, p.email, p.password, p.now)
+  const cred = await checkCredentials(sys, p.email, p.password, p.now, p.ip)
   if (!cred.ok || inv.email !== cred.email) return { ok: false }
-  if (!(await confirmLogin(sys, cred.userId, p.now))) return { ok: false }
+  if (!(await confirmLogin(sys, cred.userId, p.now, { evenIfLocked: cred.cleanIp }))) return { ok: false }
   const out = await sys.$transaction(async (tx) => {
     const fresh = await findByToken(tx, p.token)
     if (!usable(fresh, p.now)) return { ok: false as const, reason: 'invalid' as const }
@@ -280,7 +280,7 @@ export async function acceptWithNewAccount(
 ): Promise<{ ok: true; organizationId: string; session: Session } | { ok: false }> {
   const email = normalizeEmail(p.email)
   const name = p.name.trim().slice(0, 120)
-  if (!isValidEmail(email) || !name || p.password.length < MIN_PASSWORD_LENGTH || p.password.length > 1024) return { ok: false }
+  if (!isValidEmail(email) || !name || p.password.length < MIN_PASSWORD_LENGTH || p.password.length > MAX_PASSWORD_LENGTH) return { ok: false }
   const passwordHash = await hashPassword(p.password)
   let organizationId: string
   let userId: string
@@ -335,7 +335,7 @@ export async function attemptAccept(sys: PrismaClient, input: AcceptInput, ctx: 
   if (!(deps.limiter ?? invitationIpLimiter).hit(ctx.ip, now.getTime())) return { ok: false, message: MSG_INVITE_LIMIT }
   if (input.kind === 'new') {
     if (!input.name.trim()) return { ok: false, message: MSG_INVITE_NAME }
-    if (input.password.length < MIN_PASSWORD_LENGTH || input.password.length > 1024) return { ok: false, message: MSG_INVITE_WEAK }
+    if (input.password.length < MIN_PASSWORD_LENGTH || input.password.length > MAX_PASSWORD_LENGTH) return { ok: false, message: MSG_INVITE_WEAK }
     if (input.password !== input.repeat) return { ok: false, message: MSG_INVITE_MISMATCH }
   }
   try {
@@ -346,7 +346,7 @@ export async function attemptAccept(sys: PrismaClient, input: AcceptInput, ctx: 
     }
     const r =
       input.kind === 'login'
-        ? await acceptWithLogin(sys, { token: input.token, email: input.email, password: input.password, now, userAgent: ctx.userAgent })
+        ? await acceptWithLogin(sys, { token: input.token, email: input.email, password: input.password, now, userAgent: ctx.userAgent, ip: ctx.ip })
         : await acceptWithNewAccount(sys, { token: input.token, email: input.email, name: input.name, password: input.password, now, userAgent: ctx.userAgent })
     return r.ok ? { ok: true, organizationId: r.organizationId, session: r.session } : { ok: false, message: MSG_INVITE_FAIL }
   } catch (e) {

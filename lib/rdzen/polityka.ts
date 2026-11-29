@@ -5,7 +5,7 @@ import type { ReservationPolicy } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { addBusinessDays, addDays, fromWarsaw, toWarsaw } from './kalendarz'
 import type { Db, Tx } from './stan'
-import { FAILED_ONLINE_REMINDER_HOUR, MAX_FAILED_ONLINE_HOLD_HOURS, MAX_FAILED_ONLINE_REMINDER_DAYS, MIN_FAILED_ONLINE_REMINDER_DAYS } from './polityka-limity'
+import { FAILED_ONLINE_REMINDER_HOUR, MAX_FAILED_ONLINE_HOLD_HOURS, MAX_FAILED_ONLINE_REMINDER_DAYS, MIN_FAILED_ONLINE_REMINDER_DAYS, MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS } from './polityka-limity'
 
 export type Policy = Pick<
   ReservationPolicy,
@@ -128,10 +128,12 @@ export function termsFor(createdAtChannel: Date, p: Policy): Terms {
 /**
  * Nieudana płatność online: kiedy zwolnić towar (godziny zegarowe z polityki firmy od `from`, dla zamówienia z kanału
  * od złożenia). Zamówienie po tym czasie zostaje otwarte i nieopłacone, bez rezerwacji, do zwykłego terminu anulowania
- * z `termsFor`. 0 godzin = od razu. Tryb dużego ruchu go nie zmienia.
+ * z `termsFor`. 0 godzin = od razu. Tryb dużego ruchu go nie zmienia. Płatność w toku (`wTrakcie`: klient wciąż płaci
+ * w bramce) trzyma towar co najmniej `MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS`, niezależnie od ustawienia firmy.
  */
-export function stockReleaseAtFor(from: Date, p: Policy): Date {
-  return new Date(from.getTime() + p.failedOnlinePaymentHoldHours * 3_600_000)
+export function stockReleaseAtFor(from: Date, p: Policy, opts: { wTrakcie?: boolean } = {}): Date {
+  const h = opts.wTrakcie ? Math.max(p.failedOnlinePaymentHoldHours, MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS) : p.failedOnlinePaymentHoldHours
+  return new Date(from.getTime() + h * 3_600_000)
 }
 
 /**

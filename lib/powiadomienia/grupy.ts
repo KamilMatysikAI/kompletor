@@ -33,11 +33,13 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   // rodzaje z main dodane po bazie gałęzi
   BRAK_PRZY_PAKOWANIU: 'MAGAZYN',
   DOSLANIE_ZAMIAST_ZWROTU: 'MAGAZYN',
+  SCIEZKA_ZATRZYMANA: 'MAGAZYN', // etykieta bez domkniętego pakowania, ścieżka statusów zatrzymana
   ZWROT_KANALU: 'KANAL_ZAMOWIENIA', // zwrot klienta z kanału nie założony automatycznie
   PRZESYLKA_ZWROT: 'MAGAZYN', // paczka wraca do nadawcy wg przewoźnika (oś statusów przesyłki)
   PRZESYLKA_PROBLEM: 'INNE', // przewoźnik zgłasza problem z paczką (zaginięcie, reklamacja)
   NOC_SYNC_BLAD: 'KANAL_STANY',
   WFIRMA_ODCZYT_BLAD: 'FAKTURY',
+  WFIRMA_CENY_BLAD: 'FAKTURY',
   FAKTURA_BL_BLAD: 'FAKTURY',
   FAKTURA_BL_TOWAR_W_PRACY: 'FAKTURY', // po przełączeniu, towar odłożony przy fakturze BL
   FAKTURA_BL_W_KOLEJCE: 'FAKTURY', // faktura BL po przełączeniu, zamówienie w kolejce pakowania
@@ -135,9 +137,11 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   PRZESYLKA_PROBLEM: 'Problem z paczką u przewoźnika',
   BRAK_PRZY_PAKOWANIU: 'Paczka wyszła z brakiem',
   DOSLANIE_ZAMIAST_ZWROTU: 'Dosłanie zamiast zwrotu',
+  SCIEZKA_ZATRZYMANA: 'Zamówienie stoi po etykiecie albo zmianie statusu (potrzebny człowiek)',
   ZWROT_KANALU: 'Zwrot z kanału do założenia ręcznie',
   NOC_SYNC_BLAD: 'Nocna synchronizacja stanów nieudana',
   WFIRMA_ODCZYT_BLAD: 'wFirma: odczyt stanu towaru nieudany',
+  WFIRMA_CENY_BLAD: 'wFirma: ceny do cenników nie zapisały się',
   FAKTURA_BL_BLAD: 'Błąd faktury BL',
   FAKTURA_BL_TOWAR_W_PRACY: 'Faktura z BaseLinkera, a towar nadal odłożony w Kompletorze',
   FAKTURA_BL_W_KOLEJCE: 'Faktura z BaseLinkera po przełączeniu: zamówienie w kolejce pakowania albo już spakowane',
@@ -159,6 +163,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   SPRZEDAZ_DNIA_ROZJAZD: 'Rozjazd sprzedaży dnia z BL',
   STAN_INNY_MAGAZYN: 'Stan w innym magazynie',
   PLATNOSC_PO_ANULOWANIU: 'Płatność po anulowaniu',
+  ZWROT_WPLATY: 'Zwrot wpłaty klienta po anulowaniu',
   REAKTYWACJA_PO_FAKTURZE: 'Reaktywacja po fakturze',
   USZKODZONE_DO_RW: 'Uszkodzone do RW',
   WYDANE_BEZ_DOKUMENTU: 'Wydane bez dokumentu',

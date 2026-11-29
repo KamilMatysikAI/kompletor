@@ -86,6 +86,15 @@ export interface WfGood {
   ean: string | null
   visibility: string | null
   modified: string | null
+  /** wszystkie grupy cen towaru (`good_prices`), do cenników firmy (lib/ceny/odswiezanie.ts) */
+  prices?: WfPrice[]
+}
+
+/** Cena towaru w jednej grupie cen wFirmy (nazwa grupy jak w wFirmie, np. „detaliczna”). */
+export interface WfPrice {
+  name: string
+  net: number | null
+  gross: number | null
 }
 
 function items(obj: unknown, key: string): Record<string, unknown>[] {
@@ -122,6 +131,10 @@ export function wfGoodFromApi(raw: Record<string, unknown>, vatRates: Map<string
     ean: str(raw['ean']),
     visibility: str(raw['visibility']),
     modified: str(raw['modified']),
+    prices: prices.flatMap((p) => {
+      const name = String(p['name'] ?? '').trim()
+      return name ? [{ name, net: num(p['netto']), gross: num(p['brutto']) }] : []
+    }),
   }
 }
 

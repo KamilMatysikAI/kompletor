@@ -11,6 +11,7 @@ import { odszyfrujEtykiete } from '@/lib/klienci/etykieta'
 import { BladSzyfruKlienta, KOMUNIKAT_BRAK_KLUCZA } from '@/lib/klienci/szyfr'
 import { CARRIER_LABEL } from '@/lib/panel/format'
 import type { Env } from '@/lib/sekrety'
+import { jestRodzajDodatkowej, NAZWA_RODZAJU } from './dodatkowa'
 
 /** Etykieta utworzonej przesyłki zamówienia; null = zamówienie nie ma żadnej przesyłki aktywnej (wtedy atrapa). */
 export async function etykietaPrzesylki(db: PrismaClient, orderId: string, env: Env = process.env): Promise<EtykietaDoDruku | null> {
@@ -32,11 +33,27 @@ export async function etykietaPrzesylkiPoId(db: PrismaClient, shipmentId: string
   return etykietaZWiersza(db, s, env)
 }
 
+/**
+ * Opis zlecenia druku: etykieta dodatkowej przesyłki mówi, czym jest (rodzaj i numer), żeby na stanowisku druku
+ * nie pomylić jej z etykietą głównej przesyłki tego samego zamówienia.
+ */
+export function opisEtykiety(s: Pick<Shipment, 'carrier' | 'trackingNumber' | 'extraNo' | 'extraKind'>): string {
+  const przewoznik = `${CARRIER_LABEL[s.carrier]}${s.trackingNumber ? ` ${s.trackingNumber}` : ''}`
+  if (s.extraNo <= 0) return `Etykieta ${przewoznik}`
+  const rodzaj = s.extraKind && jestRodzajDodatkowej(s.extraKind) ? NAZWA_RODZAJU[s.extraKind] : 'Dodatkowa przesyłka'
+  return `Etykieta dodatkowej przesyłki: ${rodzaj} nr ${s.extraNo}, ${przewoznik}`
+}
+
 async function etykietaZWiersza(db: PrismaClient, s: Shipment, env: Env): Promise<EtykietaDoDruku> {
   if (s.state === 'TWORZENIE') throw new BladDruku('Przesyłka właśnie powstaje u przewoźnika: odśwież kartę za chwilę.', 409)
   if (s.state === 'NIEJEDNOZNACZNA') throw new BladDruku('Nie wiadomo, czy przesyłka powstała: najpierw „Sprawdź u przewoźnika” na karcie zamówienia.', 409)
   if (!s.labelCiphertext || !s.labelIv || !s.labelAuthTag || s.labelKeyVersion === null || !s.labelFormat)
-    throw new BladDruku('Etykieta nie została jeszcze pobrana od przewoźnika: kliknij „Pobierz etykietę” na karcie zamówienia.', 409)
+    throw new BladDruku(
+      s.extraNo > 0
+        ? 'Etykieta nie została jeszcze pobrana od przewoźnika: „Pobierz etykietę od przewoźnika” przy tej dodatkowej przesyłce na karcie zamówienia (blok „Przesyłki”).'
+        : 'Etykieta nie została jeszcze pobrana od przewoźnika: kliknij „Pobierz etykietę” na karcie zamówienia.',
+      409,
+    )
   let plik: Buffer
   try {
     plik = odszyfrujEtykiete(env, organizationIdOf(db), s.id, { labelCiphertext: s.labelCiphertext, labelIv: s.labelIv, labelAuthTag: s.labelAuthTag, labelKeyVersion: s.labelKeyVersion })
@@ -44,7 +61,7 @@ async function etykietaZWiersza(db: PrismaClient, s: Shipment, env: Env): Promis
     if (e instanceof BladSzyfruKlienta) throw new BladDruku(KOMUNIKAT_BRAK_KLUCZA, 409)
     throw e
   }
-  const opis = `Etykieta ${CARRIER_LABEL[s.carrier]}${s.trackingNumber ? ` ${s.trackingNumber}` : ''}`
+  const opis = opisEtykiety(s)
   return s.labelFormat === 'ZPL' ? { zpl: plik, opis } : { pdf: plik, opis }
 }
 

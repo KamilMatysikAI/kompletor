@@ -68,6 +68,12 @@ export interface DrogaPrzesylki {
   starszychZdarzen: number
   /** dodatkowa przesyłka do zamówienia (dosyłka, zastępcza, druga paczka); null = główna */
   dodatkowa: { numer: number; rodzaj: string; powod: string; kosztNetto: number | null } | null
+  /** stan przesyłki w Kompletorze (druk etykiety tylko z utworzonej) */
+  stanPrzesylki: ShipmentState
+  /** etykieta pobrana od przewoźnika i zapisana (druk i pobranie bez pytania przewoźnika) */
+  etykieta: boolean
+  /** konto przewoźnika (do `kluczKonta` w lista.ts): konto z wyłączonym nadawaniem blokuje druk etykiety */
+  konto: { adapterKey: string; sufiks: string | null }
 }
 
 export interface DaneDrogi {
@@ -142,6 +148,8 @@ export async function drogaPaczek(db: Db, orderId: string, registry: AdapterRegi
         extraCostNet: true,
         carrier: true,
         adapterKey: true,
+        accountSuffix: true,
+        labelFetchedAt: true,
         trackingNumber: true,
         packageNo: true,
         state: true,
@@ -194,6 +202,9 @@ export async function drogaPaczek(db: Db, orderId: string, registry: AdapterRegi
         s.extraNo > 0
           ? { numer: s.extraNo, rodzaj: s.extraKind && jestRodzajDodatkowej(s.extraKind) ? NAZWA_RODZAJU[s.extraKind] : 'Dodatkowa przesyłka', powod: s.extraReason ?? '', kosztNetto: s.extraCostNet === null ? null : Number(s.extraCostNet) }
           : null,
+      stanPrzesylki: s.state,
+      etykieta: !!s.labelFetchedAt,
+      konto: { adapterKey: s.adapterKey, sufiks: s.accountSuffix },
     }
   })
 }

@@ -51,3 +51,81 @@ export function telefonZPrefiksem(v: string | null | undefined, o: { krajDomysln
 /** Komunikat dla człowieka (bez wartości numeru), gdy `telefonZPrefiksem` zwraca null. */
 export const telefonBezPrefiksu = (kto: string) =>
   `telefon ${kto} nieczytelny albo bez prefiksu kraju: popraw go (np. +48 600 100 200; numer zagraniczny z „+” i prefiksem kraju)`
+
+// ─── Telefon wymagany przed nadaniem ─────────────────────────────────────────
+//
+// Mapa wymagań per rodzina adaptera przewoźnika (pierwszy człon klucza). Źródło: kod każdego adaptera i jego
+// dokumentacja w docs/integracje/:
+//   basecourier  — wymagany zawsze (OrderDto `taker_phone`; paczkomat InPost wysyła SMS z kodem odbioru); moduł krajowy,
+//                  ale numer zagraniczny z „+” przechodzi (decyduje przewoźnik w Base Courier);
+//   inpost       — wymagany zawsze, polski 9 cyfr (ShipX `receiver.phone`, `telefonShipx`);
+//   orlenpaczka  — wymagany zawsze, polski 9 cyfr (SMS z kodem odbioru, `telefonOrlen`);
+//   pocztapolska — wymagany zawsze, polski komórkowy 9 cyfr (awizo SMS, `mobile`);
+//   dpd, gls     — opcjonalny w API (pole idzie, gdy jest); brak telefonu nie blokuje;
+//   allegro      — rozstrzyga Allegro (adapter i tak odmawia numeru nieczytelnego bez wywołania API).
+// Rodzina spoza mapy = bez sprawdzenia (nowy adapter dopisuje się tu świadomie).
+
+export type FormatTelefonu = 'DOWOLNY' | 'PL'
+
+export interface WymogTelefonu {
+  /** DOWOLNY = numer czytelny z prefiksem kraju (polski albo zagraniczny z „+”); PL = polski numer 9 cyfr. */
+  format: FormatTelefonu
+  /** Nazwa modułu w komunikacie („Base Courier”). */
+  modul: string
+}
+
+export const WYMOG_TELEFONU: Readonly<Record<string, WymogTelefonu>> = {
+  basecourier: { format: 'DOWOLNY', modul: 'Base Courier' },
+  inpost: { format: 'PL', modul: 'InPost' },
+  orlenpaczka: { format: 'PL', modul: 'Orlen Paczka' },
+  pocztapolska: { format: 'PL', modul: 'Poczta Polska' },
+}
+
+/** Wymóg telefonu odbiorcy dla klucza adaptera (np. `basecourier.zapis.v1`); null = przewoźnik nie wymaga telefonu. */
+export function wymogTelefonu(adapterKey: string | null | undefined): WymogTelefonu | null {
+  if (!adapterKey) return null
+  return WYMOG_TELEFONU[adapterKey.split('.')[0]!] ?? null
+}
+
+/** OK; BRAK = pusto albo sam prefiks kraju („+48”); ZLY = nieczytelny albo niepełny; NIE_PL = czytelny zagraniczny, a moduł chce polskiego. */
+export type OcenaTelefonu = 'OK' | 'BRAK' | 'ZLY' | 'NIE_PL'
+
+/** Ocena telefonu odbiorcy względem wymogu przewoźnika. Bez wartości numeru w wyniku. */
+export function ocenaTelefonu(v: string | null | undefined, kraj: string | null | undefined, wymog: Pick<WymogTelefonu, 'format'>): OcenaTelefonu {
+  const s = typeof v === 'string' ? v.replace(SEPARATORY, '') : ''
+  // sam prefiks kraju (sklep wstawia „+48” w puste pole) to brak numeru, nie numer niepełny
+  const bezPrefiksu = s.replace(/^(?:\+|00)/, '')
+  if (!bezPrefiksu || (s !== bezPrefiksu && /^\d{1,3}$/.test(bezPrefiksu))) return 'BRAK'
+  const t = odczytajTelefon(s, { krajDomyslny: kraj })
+  if (!t) return 'ZLY'
+  if (wymog.format === 'PL' && !t.krajowyPL) return 'NIE_PL'
+  return 'OK'
+}
+
+export const KOD_PROBLEMU_TELEFONU = 'telefon_odbiorcy'
+export const GDZIE_POPRAWIC_TELEFON = 'popraw w „Popraw adres albo punkt odbioru przed nadaniem” na karcie zamówienia'
+
+/** Komunikat dla człowieka (bez wartości numeru); `usluga` np. „Paczkomaty przez Base Courier”. */
+export function tekstProblemuTelefonu(ocena: Exclude<OcenaTelefonu, 'OK'>, usluga: string): string {
+  if (ocena === 'BRAK') return `Brak numeru telefonu klienta (wymagany dla ${usluga}): ${GDZIE_POPRAWIC_TELEFON}.`
+  if (ocena === 'NIE_PL') return `Numer telefonu klienta nie jest polskim numerem (9 cyfr), a ${usluga} go wymaga: ${GDZIE_POPRAWIC_TELEFON}.`
+  return `Numer telefonu klienta jest niepełny albo nieczytelny (wymagany dla ${usluga}, np. +48 600 100 200; numer zagraniczny z „+” i prefiksem kraju): ${GDZIE_POPRAWIC_TELEFON}.`
+}
+
+/**
+ * Problem BLAD przesyłki, gdy moduł wymaga telefonu, a odbiorca go nie ma albo ma nieczytelny; null = w porządku albo
+ * moduł telefonu nie wymaga. `przewoznik` = nazwa przewoźnika zamówienia do komunikatu (np. „Paczkomaty”).
+ */
+export function problemTelefonu(
+  adapterKey: string | null | undefined,
+  przewoznik: string,
+  odbiorca: { telefon: string | null; kraj: string | null } | null,
+): { kod: string; poziom: 'BLAD'; tekst: string } | null {
+  const w = wymogTelefonu(adapterKey)
+  if (!w || !odbiorca) return null
+  const o = ocenaTelefonu(odbiorca.telefon, odbiorca.kraj, w)
+  if (o === 'OK') return null
+  // „InPost kurier” już mówi, przez kogo; „Paczkomaty” przez Base Courier dostaje nazwę modułu
+  const usluga = !przewoznik ? w.modul : przewoznik.toLowerCase().includes(w.modul.toLowerCase()) ? przewoznik : `${przewoznik} przez ${w.modul}`
+  return { kod: KOD_PROBLEMU_TELEFONU, poziom: 'BLAD', tekst: tekstProblemuTelefonu(o, usluga) }
+}

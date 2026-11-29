@@ -2,8 +2,8 @@
 // strony trafia do historii przeglądarki i logów serwera, więc nie może nieść nazwiska; token to AES-256-GCM kluczem
 // danych klientów (CUSTOMER_DATA_KEYS), AAD wiąże go z firmą i osobą, a termin ważności (2 h) z chwilą wyszukania.
 // Inna osoba, inna firma albo przeterminowany token = brak frazy (lista bez filtra klienta).
-// w ładunku opcjonalna flaga `k` = osoba zaznaczyła „także w danych klientów (nazwisko,
-// firma)”; tylko wtedy lista szuka fragmentem (odszyfrowanie ostatnich rekordów). Token bez flagi = bez fragmentu.
+// Ten sam token niesie frazę filtra „Nabywca” na liście faktur (`nz`). W ładunku opcjonalna flaga `k` z czasów pola
+// „także w danych klientów”: lista szuka dziś po nazwisku i firmie zawsze, więc flaga nie ma już znaczenia.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import type { Env } from '../sekrety'
 import { kluczeKlientowZEnv } from './szyfr'

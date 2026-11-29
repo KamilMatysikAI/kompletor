@@ -17,7 +17,18 @@ Jeden zaszyfrowany rekord na zamówienie:
 | Kontakt | telefon, e-mail |
 | Uwagi klienta | gdy kanał je podaje albo ktoś je wpisze |
 
-Poza szyfrogramem baza trzyma tylko: skąd są dane (kanał, wpis ręczny, przeprowadzka), kiedy je odczytano, ile razy odświeżono, termin przechowywania i skróty do wyszukiwania (opis niżej). Imienia, nazwiska, miasta, ulicy, telefonu ani e-maila nie ma w żadnej jawnej kolumnie.
+Poza szyfrogramem baza trzyma tylko: skąd są dane (kanał, wpis ręczny, przeprowadzka), kiedy je odczytano, ile razy odświeżono, termin przechowywania, skróty do wyszukiwania, kod kraju dostawy i **jawne pole do szukania po imieniu, nazwisku i firmie** (opis niżej). Miasta, ulicy, telefonu, e-maila, NIP-u, loginu ani uwag nie ma w żadnej jawnej kolumnie.
+
+### Co jest jawne, a co zaszyfrowane, i dlaczego
+
+| Dane | Gdzie | Po co |
+|------|-------|-------|
+| Imię i nazwisko nabywcy i odbiorcy, nazwa firmy (nabywca, dostawa, dane do faktury) | jawnie, znormalizowane (małe litery, bez polskich znaków), w polu wyszukiwania obok szyfrogramu, z indeksem | szukanie klienta fragmentem na listach zamówień i faktur, jak w BaseLinkerze |
+| E-mail, telefon, NIP | zaszyfrowane, a obok skrót HMAC pełnej wartości | szukanie po pełnej wartości bez ujawniania jej w bazie |
+| Kod kraju dostawy | jawnie | filtr „Kraj” |
+| Adres, kod pocztowy, miasto, punkt odbioru, login, uwagi, reszta danych do faktury | tylko w szyfrogramie | podgląd z uprawnieniem, przesyłka, faktura |
+
+Imię, nazwisko i firma są jawne z wyboru: biuro szuka klienta kawałkiem nazwiska we wszystkich zamówieniach od pierwszego dnia, a szukanie w samym szyfrogramie musiałoby przy każdym wyszukaniu odszyfrowywać tysiące rekordów (i i tak nie objęłoby całej historii). Koszt: kto ma dostęp do bazy albo jej kopii, widzi nazwiska i firmy klientów (bez adresów, kontaktu i NIP-u). Kopie bazy chroni się tak jak bazę. Usunięcie danych klienta (retencja, RODO) czyści to pole razem ze skrótami.
 
 ## Skąd
 
@@ -36,7 +47,7 @@ Zapis działa, gdy:
 ## Gdzie i jak są chronione
 
 - **Baza**, tabela danych klienta, szyfrowanie AES-256-GCM. Szyfrogram jest związany z firmą i zamówieniem: nie da się go przenieść do innego zamówienia ani innej firmy.
-- **Osobny klucz** `CUSTOMER_DATA_KEYS`, inny niż klucz kluczy integracji (`APP_ENCRYPTION_KEYS`). Wyciek jednego nie odsłania drugiego. Klucz trzymaj poza bazą i osobno od kopii bazy: kopia bazy bez klucza nie pokazuje klientów.
+- **Osobny klucz** `CUSTOMER_DATA_KEYS`, inny niż klucz kluczy integracji (`APP_ENCRYPTION_KEYS`). Wyciek jednego nie odsłania drugiego. Klucz trzymaj poza bazą i osobno od kopii bazy: kopia bazy bez klucza nie pokazuje adresów, kontaktu, NIP-u ani reszty danych klienta (widać w niej tylko jawne pole wyszukiwania z imieniem, nazwiskiem i firmą, opis wyżej).
 - **Izolacja firm**: w hostingu każda firma widzi tylko swoje wiersze (blokada w bazie, nie tylko w aplikacji).
 - **Brak klucza**: zapis odmawia, karta pokazuje „Dane klienta niedostępne: brak klucza szyfrowania”, reszta systemu (zamówienia, stany, pakowanie) działa.
 
@@ -46,6 +57,8 @@ Zapis działa, gdy:
 |---|---|---|
 | Dane klienta: pełny podgląd (`klienci.dane`) | pełny podgląd na karcie, „Kopiuj adres”, wydruk karty z pełnym adresem, wyszukiwanie po kliencie, „Odśwież z kanału”, wpis ręczny | Właściciel, Biuro |
 | Dane klienta: imię, pierwsza litera nazwiska i miasto (`klienci.skrot`) | na karcie i na wydruku karty skrót „Jan T., Poznań” (pełne nazwisko i adres tylko z pełnym podglądem) | Właściciel, Biuro, Magazyn |
+
+**Uwagi klienta przy pakowaniu.** Okno pakowania, karta pakowania i zapis „Spakowano” czytają z danych klienta wyłącznie tekst uwag do zamówienia (cel „pakowanie (tylko uwagi klienta)”), dla każdej osoby z dostępem do stanowiska pakowania (`pakowanie.stanowisko`), także bez obu uprawnień powyżej. Odczyt nie zwraca żadnego innego pola, a wpis w dzienniku podglądów nie zawiera treści uwag. Zwykły podgląd danych klienta z tym celem zawsze odmawia.
 
 Uprawnienie sprawdza serwer przy każdym odczycie, nie tylko ekran: osoba z samym skrótem nie dostanie pełnych danych także przez ręczne wywołanie akcji. Automaty (przesyłka, faktura, KSeF) czytają jako „system” bez sprawdzania członkostwa; taki odczyt wolno zrobić tylko z kodu `lib/klienci/*` i workera, czego pilnuje test strażnika `tests/klienci-straznik.test.ts`. Uprawnienia zmienia się w Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia.
 
@@ -59,11 +72,13 @@ Dziennik: Ustawienia → Zespół i dostęp → Dane klientów → Dziennik podg
 
 ## Wyszukiwanie po kliencie
 
-Lista zamówień → jedno pole szukania (po klientach tylko z pełnym podglądem, fraza w adresie strony wyłącznie zaszyfrowana). Pełny e-mail, pełny numer telefonu albo NIP (10 cyfr, z „PL” i kreskami albo bez) szukamy po skrócie: `+48 500 000 000`, `0048500000000` i `500000000` to ten sam numer, wielkość liter w e-mailu nie ma znaczenia. Nazwisko albo firmę (od 3 liter, fragment, bez względu na polskie znaki) szukamy tylko po zaznaczeniu przy polu „także w danych klientów (nazwisko, firma)”, odszyfrowując w pamięci serwera dane z ostatnich 2 000 zamówień; w adresie strony jest wtedy tylko zaszyfrowany znacznik ważny 2 godziny dla tej osoby, a w dzienniku podglądów jeden wpis bez frazy. Ulicy nie przeszukujemy. Kraj dostawy (kod, np. `DE`) leży jawnie obok szyfrogramu, do filtra „Kraj”; usunięcie danych klienta czyści go razem ze skrótami. U zamówień zapisanych przed tą zmianą kraj uzupełnia administrator poleceniem `npm run klienci -- przeszyfruj --wszystkie-firmy --skroty`.
+Lista zamówień → jedno pole szukania (po klientach tylko z pełnym podglądem, fraza w adresie strony wyłącznie zaszyfrowana). Pełny e-mail, pełny numer telefonu albo NIP (10 cyfr, z „PL” i kreskami albo bez) szukamy po skrócie: `+48 500 000 000`, `0048500000000` i `500000000` to ten sam numer, wielkość liter w e-mailu nie ma znaczenia. Imię, nazwisko albo firmę (fragment od 3 liter, także ze środka słowa, bez względu na wielkość liter i polskie znaki, kilka słów w dowolnej kolejności) szukamy zawsze, bez zaznaczania czegokolwiek, po jawnym polu wyszukiwania z indeksem, we wszystkich zamówieniach i bez odszyfrowywania. W adresie strony jest tylko zaszyfrowany znacznik ważny 2 godziny dla tej osoby, w dzienniku podglądów jeden wpis z liczbą trafień, bez frazy (po samej nazwie tylko wtedy, gdy coś znaleziono). Wynik to najwyżej 500 najnowszych zamówień; gdy jest ich więcej, lista o tym mówi. Lista faktur (filtr „Nabywca”) szuka tak samo. Ulicy nie przeszukujemy. Kraj dostawy (kod, np. `DE`) leży jawnie obok szyfrogramu, do filtra „Kraj”; usunięcie danych klienta czyści go razem ze skrótami. U zamówień zapisanych przed tą zmianą kraj uzupełnia administrator poleceniem `npm run klienci -- przeszyfruj --wszystkie-firmy --skroty`.
 
-Technicznie: baza trzyma skrót (HMAC-SHA256) e-maila, telefonu i NIP-u liczony osobnym kluczem `CUSTOMER_LOOKUP_KEY` i identyfikatorem firmy. Bez klucza skrótu nie da się odwrócić nawet słownikiem wszystkich numerów telefonów, a ten sam klient w dwóch firmach ma różne skróty. Szukana fraza nie trafia do adresu strony ani do logów.
+Technicznie: baza trzyma skrót (HMAC-SHA256) e-maila, telefonu i NIP-u liczony osobnym kluczem `CUSTOMER_LOOKUP_KEY` i identyfikatorem firmy. Bez klucza skrótu nie da się odwrócić nawet słownikiem wszystkich numerów telefonów, a ten sam klient w dwóch firmach ma różne skróty. Pole do szukania po nazwie (`searchName`) ma indeks GIN z rozszerzeniem `pg_trgm` (contrib Postgresa, zakładane przez migrację; od Postgresa 13 wystarczają uprawnienia właściciela bazy). Szukana fraza nie trafia do adresu strony ani do logów.
 
-**Fragmentem w „Dodaj zamówienie”**. Formularz Zamówienia → Dodaj zamówienie → „Szukaj klienta” szuka po fragmencie nazwy, firmy, e-maila, telefonu albo NIP-u (polskie znaki bez znaczenia). Indeksu po fragmencie nie ma i nie będzie (dane są tylko w szyfrogramie), więc serwer odszyfrowuje w pamięci najnowsze 2000 rekordów klientów firmy, porównuje fragment i zwraca najwyżej 10 klientów (ten sam klient z kilku zamówień raz). Wynik idzie wyłącznie do przeglądarki osoby z pełnym podglądem, w dzienniku zostaje jeden wpis z liczbą trafień, bez frazy. Starszych klientów szukasz na liście zamówień po pełnym e-mailu albo telefonie.
+**Uzupełnienie pola u starszych zamówień.** Nowe i poprawione dane liczą pole same. Zamówienia zapisane przed tą zmianą uzupełnia administrator jeden raz: `npm run klienci -- nazwy --wszystkie-firmy` (w kontenerze: `docker compose exec web kompletor klienci nazwy --wszystkie-firmy`). Polecenie idzie partiami, odszyfrowuje każdy rekord raz, można je przerwać i uruchomić ponownie (pomija rekordy już uzupełnione), `--limit 5000` ogranicza jeden przebieg. Postęp: Ustawienia → Zespół i dostęp → Dane klientów („Szukanie po imieniu, nazwisku i firmie obejmuje X z Y zamówień”, dopóki coś zostało) albo wynik polecenia („bez pola zostało N”). Do końca uzupełnienia starsze zamówienia znajdziesz po pełnym e-mailu, telefonie albo NIP-ie.
+
+**Fragmentem w „Dodaj zamówienie”**. Formularz Zamówienia → Dodaj zamówienie → „Szukaj klienta” szuka po fragmencie nazwy, firmy, e-maila, telefonu albo NIP-u (polskie znaki bez znaczenia) i podstawia pełne dane klienta do formularza. Fragmentu e-maila i telefonu nie ma w żadnym indeksie, więc tu serwer dalej odszyfrowuje w pamięci najnowsze 2000 rekordów klientów firmy, porównuje fragment i zwraca najwyżej 10 klientów (ten sam klient z kilku zamówień raz). Wynik idzie wyłącznie do przeglądarki osoby z pełnym podglądem, w dzienniku zostaje jeden wpis z liczbą trafień, bez frazy. Starszych klientów szukasz na liście zamówień (nazwisko, firma, pełny e-mail albo telefon).
 
 **Zamówienia ręczne i z API**: dane wpisane w „Dodaj zamówienie” albo wysłane w `POST /api/v1/zamowienia` (obiekt `klient`) zapisują się jak wpis ręczny: zaszyfrowane, ze skrótami, automat kanału ich nie nadpisuje.
 
@@ -86,7 +101,7 @@ Obie wartości domyślne są **do potwierdzenia przez księgową** i można je z
 Raz na dobę Kompletor przelicza terminy i liczy rekordy po terminie (nie w chwili faktury, zwrotu czy anulowania). Termin zamówienia bez faktury liczy się od ostatniej zmiany zamówienia w stanie końcowym (odebrane, anulowane), więc późniejsza zmiana tego zamówienia, np. flaga albo uwaga, przesuwa termin.
 
 - tryb **raport** (domyślny): tylko licznik na ekranie Ustawienia → Zespół i dostęp → Dane klientów, nic nie jest usuwane;
-- tryb **usuwanie** (włącza osoba z uprawnieniem ustawień): dane po terminie są usuwane partiami. Zostaje pusty rekord z datą usunięcia, skróty do wyszukiwania są czyszczone, w dzienniku jest jeden wpis z liczbą usuniętych (bez danych).
+- tryb **usuwanie** (włącza osoba z uprawnieniem ustawień): dane po terminie są usuwane partiami. Zostaje pusty rekord z datą usunięcia, skróty i pole szukania po nazwie są czyszczone, w dzienniku jest jeden wpis z liczbą usuniętych (bez danych).
 
 ## Jak usunąć dane jednego klienta
 
@@ -125,7 +140,7 @@ Ten sam zestaw musi mieć panel i worker. Klucze trzymaj razem z innymi sekretam
 
 Stan: `npm run klienci -- stan --firma <slug>` (liczba rekordów per wersja klucza).
 
-**Zmiana klucza skrótów**: ustaw nowy `CUSTOMER_LOOKUP_KEY` i uruchom `npm run klienci -- przeszyfruj --wszystkie-firmy --skroty` (skróty liczone od nowa z odszyfrowanych danych). Do końca przeliczenia wyszukiwanie nie znajduje części zamówień.
+**Zmiana klucza skrótów**: ustaw nowy `CUSTOMER_LOOKUP_KEY` i uruchom `npm run klienci -- przeszyfruj --wszystkie-firmy --skroty` (skróty i pole szukania po nazwie liczone od nowa z odszyfrowanych danych). Do końca przeliczenia wyszukiwanie po e-mailu, telefonie i NIP-ie nie znajduje części zamówień.
 
 **Przebieg retencji teraz** (zamiast czekać do doby): `npm run klienci -- retencja --firma <slug>`.
 

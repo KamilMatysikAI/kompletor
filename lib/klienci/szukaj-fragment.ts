@@ -1,6 +1,8 @@
-// Wyszukiwanie klienta fragmentem (formularz „Dodaj zamówienie”): nazwa, firma, e-mail, telefon albo NIP.
-// Dane klientów leżą wyłącznie w szyfrogramie, więc nie ma indeksu po fragmencie: funkcja odszyfrowuje
-// w pamięci serwera najnowsze rekordy firmy (do `PRZEJRZANE_MAX`) i porównuje fragment. Wymaga `klienci.dane`
+// Wyszukiwanie klienta fragmentem w formularzu „Dodaj zamówienie”: nazwa, firma, e-mail, telefon albo NIP, z pełnym
+// rekordem do podstawienia w formularzu. Fragmentu e-maila i telefonu nie ma w żadnym indeksie (jawne pole
+// `searchName` niesie tylko imię, nazwisko i firmę, lib/klienci/nazwa-szukania.ts), więc ta podpowiedź dalej odszyfrowuje
+// w pamięci serwera najnowsze rekordy firmy (do `PRZEJRZANE_MAX`) i porównuje fragment. Listy zamówień i faktur
+// szukają bez odszyfrowania (lib/klienci/szukaj-klienta.ts). Wymaga `klienci.dane`
 // (sprawdzane tutaj, nie u wywołującego). Jeden wpis w dzienniku podglądów na zapytanie (`cel: WYSZUKIWANIE`,
 // liczba trafień i identyfikatory zamówień, których dane pokazano: przeglądu), bez frazy. Wynik (dane do podstawienia w formularzu) wraca tylko do przeglądarki osoby z
 // uprawnieniem; nie zapisuj go w logu, adresie strony ani w innej tabeli.
@@ -92,48 +94,4 @@ export async function szukajKlientaFragmentem(db: PrismaClient, fraza: string, o
   }
   await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', zakres: 'PELNY', trafienia: klienci.length, zamowienia: klienci.map((k) => k.orderId) } } })
   return { stan: 'OK', klienci, przejrzane: rows.length }
-}
-
-export const ZAMOWIENIA_MAX = 200
-
-export type WynikZamowienFragmentem = { stan: 'OK'; orderIds: string[]; przejrzane: number } | { stan: 'ZA_KROTKA' } | { stan: 'BEZ_UPRAWNIEN' } | { stan: 'BRAK_KLUCZA' }
-
-/**
- * zamówienia klientów pasujących do fragmentu (lista zamówień → „Klient”). Jak `szukajKlientaFragmentem`,
- * ale bez łączenia klientów: każde pasujące zamówienie (do ZAMOWIENIA_MAX), bo lista pokazuje zamówienia, nie osoby.
- * Do przeglądarki wracają tylko identyfikatory zamówień, nie dane. Jeden wpis w dzienniku podglądów, bez frazy.
- */
-export async function zamowieniaKlientaFragmentem(db: PrismaClient, fraza: string, o: { actorId: string; env?: Env; przejrzaneMax?: number }): Promise<WynikZamowienFragmentem> {
-  const p = await uprawnieniaOsoby(db, o.actorId)
-  if (!p.has('klienci.dane')) return { stan: 'BEZ_UPRAWNIEN' }
-  const f = String(fraza ?? '').slice(0, 120).trim()
-  if (normalizujTekst(f).length < FRAZA_MIN) return { stan: 'ZA_KROTKA' }
-  let ring
-  try {
-    ring = kluczeKlientowZEnv(o.env ?? process.env)
-  } catch (e) {
-    if (e instanceof BrakKluczaKlientow) return { stan: 'BRAK_KLUCZA' }
-    throw e
-  }
-  const organizationId = organizationIdOf(db)
-  const rows = await db.orderCustomer.findMany({
-    where: { purgedAt: null },
-    orderBy: [{ fetchedAt: 'desc' }, { id: 'desc' }],
-    take: Math.min(o.przejrzaneMax ?? PRZEJRZANE_MAX, PRZEJRZANE_MAX),
-    select: { orderId: true, ciphertext: true, iv: true, authTag: true, keyVersion: true },
-  })
-  const orderIds: string[] = []
-  for (const r of rows) {
-    let k: RekordKlienta
-    try {
-      k = odszyfrujKlienta(ring, organizationId, r.orderId, r)
-    } catch {
-      continue
-    }
-    if (!pasuje(k, f)) continue
-    orderIds.push(r.orderId)
-    if (orderIds.length >= ZAMOWIENIA_MAX) break
-  }
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', zakres: 'PELNY', lista: true, trafienia: orderIds.length } } })
-  return { stan: 'OK', orderIds, przejrzane: rows.length }
 }

@@ -63,6 +63,10 @@ Kod nie ma limitu liczby zamówień. Ograniczeniem są moc serwera i limity zapy
 
 Nie. W tej wersji panel nie ma żadnych funkcji AI.
 
+## Nie mogę się zalogować, choć hasło jest dobre („Nieprawidłowy e-mail albo hasło”)
+
+Po 5 złych hasłach z rzędu konto jest zablokowane na 15 minut dla adresu, z którego te hasła przyszły. Gdy złe hasła wpisywał ktoś inny z innego miejsca, a Ty w tym czasie nie pomyliłeś hasła, logujesz się normalnie dobrym hasłem. Gdy to Ty pomyliłeś hasło 5 razy, odczekaj 15 minut albo użyj „Nie pamiętam hasła” na stronie logowania. Ekran logowania celowo zawsze pokazuje ten sam komunikat, żeby nikt nie sprawdził, czy konto istnieje albo jest zablokowane.
+
 ## Ile osób może pracować w panelu?
 
 Bez limitu w kodzie. Każda osoba ma własne konto, rolę i uprawnienia. Opis ról w [Konfiguracji](konfiguracja.md).

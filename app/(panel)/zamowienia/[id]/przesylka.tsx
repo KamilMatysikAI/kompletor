@@ -5,9 +5,11 @@
 import type { Carrier } from '@prisma/client'
 import { Odznaka, Przycisk } from '@/app/ui'
 import { CARRIER_LABEL, money, when } from '@/lib/panel/format'
+import { walutaZamowieniaPoId } from '@/lib/rdzen/waluta'
 import type { PanelContext } from '@/lib/panel/kontekst'
-import { bramkaNadania, moznaPoprawicAdres, widokPrzesylki } from '@/lib/wysylka/nadanie'
+import { bramkaNadania, moznaPoprawicAdres, punktWybieraKanal, widokPrzesylki } from '@/lib/wysylka/nadanie'
 import { ostrzezeniaDoPotwierdzenia, podgladPrzesylki } from '@/lib/wysylka/podglad'
+import { KOD_PROBLEMU_TELEFONU, problemTelefonu } from '@/lib/wysylka/telefon'
 import { poprzedniaPrzesylka } from '@/lib/wysylka/poprzednia'
 import { stanZmianySposobu } from '@/lib/wysylka/zmiana-sposobu'
 import { NadaniePrzesylki } from '../../_komponenty/nadanie-przesylki'
@@ -26,6 +28,7 @@ export async function BlokPrzesylki({
   przewoznikKanalu,
   powodPodgladu = null,
   podzialAdresu = false,
+  telefonOdbiorcy,
 }: {
   ctx: PanelContext
   orderId: string
@@ -33,10 +36,14 @@ export async function BlokPrzesylki({
   powodPodgladu?: string | null
   /** kurier do drzwi, numer domu w jednej linii z ulicą i bez jednoznacznego podziału (z odczytu w page.tsx). */
   podzialAdresu?: boolean
+  /** telefon i kraj odbiorcy z odczytu w page.tsx (tylko pełny rekord); brak = bez ostrzeżenia przed policzeniem. */
+  telefonOdbiorcy?: { telefon: string | null; kraj: string | null }
 }) {
   const p = await podgladPrzesylki(ctx.db, orderId)
   if (!p) return <p className="muted small kz-bez-marginesu">Brak danych przesyłki dla tego zamówienia.</p>
   const z = p.zapisana
+  // kwota pobrania w walucie zamówienia („957,00 CZK”), nigdy „zł” przy koronach
+  const walutaPobrania = z?.pobranie ? await walutaZamowieniaPoId(ctx.db, orderId) : null
   const moze = ctx.permissions.has('pakowanie.stanowisko')
   // odbiór osobisty nie ma przesyłki; zamiast niej etykieta odbioru do naklejenia na paczkę
   const odbior = moze && !!p.nieDotyczy && (await czyOdbiorOsobisty(ctx.db, orderId))
@@ -45,6 +52,8 @@ export async function BlokPrzesylki({
   const nadana = moze ? await widokPrzesylki(ctx.db, orderId, now) : null
   const poprzednia = moze && !nadana ? await poprzedniaPrzesylka(ctx.db, orderId) : null
   const poprawka = ctx.permissions.has('klienci.dane') && !p.nieDotyczy && (await moznaPoprawicAdres(ctx.db, orderId))
+  // Wysyłam z Allegro: punkt wybrał kupujący w Allegro, pole punktu w poprawce tylko do odczytu (serwer też odmawia zmiany)
+  const punktZKanalu = poprawka ? await punktWybieraKanal(ctx.db, orderId) : false
   // zmiana sposobu wysyłki: dane odbiorcy (klienci.dane) i nadanie (pakowanie.stanowisko); także przy odbiorze osobistym
   const zmiana = moze && ctx.permissions.has('klienci.dane') ? await stanZmianySposobu(ctx.db, orderId) : null
   const pokazZmiane = !!zmiana && !zmiana.ukryj && zmiana.opcje.some((o) => o.klucz !== zmiana.obecna)
@@ -60,6 +69,11 @@ export async function BlokPrzesylki({
   const krokPotwierdzen = moze && !!b && !b.nieDotyczy && !b.powod && !aktywna
   const doPotwierdzenia = krokPotwierdzen ? await ostrzezeniaDoPotwierdzenia(ctx.db, orderId) : []
   const problemy = z ? z.problemy.filter((pr) => !(krokPotwierdzen && pr.poziom === 'OSTRZEZENIE' && doPotwierdzenia.some((d) => d.kod === pr.kod))) : []
+  // telefon wymagany przez moduł przewoźnika, widoczny od razu (bez „Policz przesyłkę”); policzony podgląd ma go na liście problemów
+  const brakTelefonu =
+    b?.regula && !b.nieDotyczy && !aktywna && telefonOdbiorcy && !(z?.problemy.some((pr) => pr.kod === KOD_PROBLEMU_TELEFONU) ?? false)
+      ? problemTelefonu(b.regula.adapterKey, b.carrier ? CARRIER_LABEL[b.carrier] : '', telefonOdbiorcy)
+      : null
   return (
     <div className="kz-przesylka-blok">
       {p.nieDotyczy ? (
@@ -97,7 +111,7 @@ export async function BlokPrzesylki({
             {z.pobranie ? (
               <>
                 <dt>Kwota pobrania</dt>
-                <dd className="num">{money(z.pobranie)}</dd>
+                <dd className="num">{money(z.pobranie, walutaPobrania)}</dd>
               </>
             ) : null}
             <dt>Policzono</dt>
@@ -122,6 +136,13 @@ export async function BlokPrzesylki({
       ) : (
         <p className="muted small">Jeszcze nie policzono.</p>
       )}
+      {brakTelefonu && (
+        <div className="kz-poz-znaczniki kz-odstep-gora">
+          <Odznaka ton="blad" className="kz-zawijaj">
+            {brakTelefonu.tekst}
+          </Odznaka>
+        </div>
+      )}
       {moze && !p.nieDotyczy && !aktywna && <PrzygotujPrzesylke orderId={orderId} gabaryty={p.gabaryty} ponownie={!!z} />}
       {/* etykieta próbna na stanowisko druku (atrapa „PRÓBA”), tylko dopóki nie ma prawdziwej przesyłki */}
       {moze && !p.nieDotyczy && z && (!nadana || nadana.stan === 'BLAD') && <DrukujEtykieteProbna orderId={orderId} />}
@@ -135,15 +156,18 @@ export async function BlokPrzesylki({
           gdy obok stoi nieaktywne „Zmień sposób wysyłki” z tym samym powodem, oba przyciski mają jedno zdanie powodu */}
       {/* propozycja podziału linii adresu od asystenta AI z „Zatwierdź”; po zapisie komponent zostaje z potwierdzeniem */}
       {poprawka && <PodzialAdresuAi orderId={orderId} powod={powodPodzialu} potrzebny={podzialAdresu} />}
-      {poprawka && !powodPodgladu && <PoprawAdres key={zmiana?.obecna ?? ''} orderId={orderId} />}
+      {/* akcje poboczne (poprawa adresu, zmiana sposobu wysyłki) w jednym rzędzie cichych przycisków pod głównymi */}
+      {(poprawka || pokazZmiane) && (
+      <div className="kz-przesylka-poboczne">
+      {poprawka && !powodPodgladu && <PoprawAdres key={zmiana?.obecna ?? ''} orderId={orderId} punktZKanalu={punktZKanalu} />}
       {poprawka && powodPodgladu && (
         <div className="ui-akcja">
           <div className="kz-poz-akcje">
-            <Przycisk rozmiar="sm" powodWylaczenia={powodPodgladu} aria-describedby={`pa-powod-${orderId}`}>
+            <Przycisk wariant="cichy" powodWylaczenia={powodPodgladu} aria-describedby={`pa-powod-${orderId}`}>
               Popraw adres albo punkt odbioru przed nadaniem
             </Przycisk>
             {pokazZmiane && powodZmiany === powodPodgladu && (
-              <Przycisk rozmiar="sm" powodWylaczenia={powodZmiany} aria-describedby={`pa-powod-${orderId}`}>
+              <Przycisk wariant="cichy" powodWylaczenia={powodZmiany} aria-describedby={`pa-powod-${orderId}`}>
                 Zmień sposób wysyłki
               </Przycisk>
             )}
@@ -158,7 +182,7 @@ export async function BlokPrzesylki({
         (powodZmiany ? (
           <div className="ui-akcja">
             <div className="kz-poz-akcje">
-              <Przycisk rozmiar="sm" powodWylaczenia={powodZmiany} aria-describedby={`zs-powod-${orderId}`}>
+              <Przycisk wariant="cichy" powodWylaczenia={powodZmiany} aria-describedby={`zs-powod-${orderId}`}>
                 Zmień sposób wysyłki
               </Przycisk>
             </div>
@@ -167,8 +191,10 @@ export async function BlokPrzesylki({
             </p>
           </div>
         ) : (
-          <ZmianaSposobu orderId={orderId} opcje={zmiana!.opcje} obecna={zmiana!.obecna} uwagi={zmiana!.uwagi} pobranie={zmiana!.pobranie} />
+          <ZmianaSposobu orderId={orderId} opcje={zmiana!.opcje} obecna={zmiana!.obecna} uwagi={zmiana!.uwagi} pobranie={zmiana!.pobranie} metodaDostawy={zmiana!.metodaDostawy} />
         ))}
+      </div>
+      )}
     </div>
   )
 }

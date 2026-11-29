@@ -29,6 +29,14 @@ describe('tylkoSkutkiBraku', () => {
     expect(tylkoSkutkiBraku([L('a', 6, 2)], [L('a', 8)], zgl(), zgl('a'))).toBe(false)
     expect(tylkoSkutkiBraku([L('a', 6, 2)], [L('a', 6, 1)], zgl(), zgl('a'))).toBe(true)
   })
+  it('pozycja bez produktu na karcie dopięta po zbieraniu w całości jako brak = karta ważna; z czymś do zebrania = nowa karta', () => {
+    const bez = { l: 'w', p: null, q: 1 }
+    expect(tylkoSkutkiBraku([L('a', 2), bez], [L('a', 2), { l: 'w', p: 'p-w', q: 1, b: 1 }], zgl())).toBe(true)
+    // zestaw: braki składników liczone w sztukach bazowych, więcej niż sztuk pozycji
+    expect(tylkoSkutkiBraku([bez], [{ l: 'w', p: 'p-w', q: 1, b: 3 }], zgl())).toBe(true)
+    expect(tylkoSkutkiBraku([bez], [{ l: 'w', p: 'p-w', q: 1 }], zgl())).toBe(false)
+    expect(tylkoSkutkiBraku([bez], [{ l: 'w', p: 'p-w', q: 2, b: 1 }], zgl())).toBe(false)
+  })
   it('śmieci w rejestrze wydruków = nowa karta', () => {
     expect(tylkoSkutkiBraku(null, [], zgl())).toBe(false)
   })

@@ -2,6 +2,52 @@
 
 Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
 
+## 2026.11.30
+
+Zmiany od wydania 2026.11.25. Wydanie zawiera poprawki bezpieczeństwa zgłoszone w zewnętrznym przeglądzie kodu, zalecamy aktualizację.
+
+### Aktualizacja
+
+- 4 nowe migracje bazy. Kontener wykonuje je sam przy starcie (`prisma migrate deploy`), bez ręcznych kroków.
+- Nowa zmienna `KOMPLETOR_TRUST_X_REAL_IP` (domyślnie pusta). Ustaw `1` tylko wtedy, gdy serwer przed panelem podaje adres klienta w `X-Real-IP`, a nie w `X-Forwarded-For`. Bez tego panel nie ufa już nagłówkowi `X-Real-IP`.
+- Panel wystawiony po HTTPS: ustaw `KOMPLETOR_COOKIE_SECURE=true`. Bez tego ciasteczko sesji nie ma atrybutu `Secure`; panel wypisuje teraz ostrzeżenie w logu, gdy to wykryje.
+- Zalecany limit rozmiaru żądań na serwerze przed panelem: 64 KB dla stron logowania, zaproszenia, resetu hasła i pierwszego uruchomienia, 64 MB dla reszty. Przykłady dla Caddy, nginx i Traefika są w `docs/instalacja.md`.
+
+### Bezpieczeństwo
+
+- **Blokada konta nie odcina właściciela.** Dotąd każdy, kto znał adres e-mail użytkownika, mógł złymi hasłami utrzymywać jego konto zablokowane. Teraz w czasie blokady adres, z którego nie padło złe hasło, ma jedną próbę i z poprawnym hasłem się loguje. Liczba haseł, które można sprawdzić na jednym koncie, ma górną granicę niezależną od liczby adresów.
+- **Limit treści żądań na stronach publicznych.** Formularze logowania, zaproszenia, resetu hasła i pierwszego uruchomienia odrzucają treść powyżej 64 KB. Hasło dłuższe niż 1024 znaki nie trafia do liczenia skrótu, a kolejka liczenia skrótów ma limit długości.
+- **Klucz API nie szerszy niż uprawnienia twórcy.** Klucz z danym zakresem założy tylko osoba, która ma w panelu uprawnienia do tych samych danych (np. raport sprzedaży, dodawanie zamówień, dane klienta). Lista kluczy pokazuje, kto utworzył klucz. Istniejące klucze działają bez zmian.
+- **Cena zakupu na karcie produktu** jest widoczna tylko dla osób z uprawnieniem do edycji produktów albo do raportów sprzedaży, razem z jej historią zmian.
+- **Zapis do sklepu**: „Wypchnij teraz”, „Wyślij stany ponownie” i przełączenie konta na wersję z zapisem wymagają także uprawnienia do zmiany trybu kanału.
+- **Token stanowiska druku** założy tylko osoba z uprawnieniem do stanowiska pakowania.
+- Zdjęcie zwrotu nie zostaje w pamięci przeglądarki. Eksport CSV zamówień lepiej chroni przed formułami arkusza. Nazwa pliku faktury z polskimi znakami pobiera się poprawnie.
+
+### Nowe
+
+- **Ceny w kanałach**: cenniki, źródło ceny dla konta sprzedaży, cena ręczna dla oferty i raport różnic między ceną w Kompletorze a ceną w sklepie.
+- **Wiadomość do klienta z karty zamówienia**: e-mail z szablonu albo z własną treścią, szablony z polami, które same się uzupełniają (m.in. telefon, braki), oraz wiadomość Allegro do kupującego, także z karty paczki dodatkowej i dosyłki.
+- **Zmiana statusu do przodu z całą ścieżką**: jedno kliknięcie wykonuje kroki pośrednie (spakowanie, faktura, zdjęcie ze stanu). Na karcie i jako akcja masowa, z osobnym uprawnieniem i ustawieniem firmy.
+- **Po utworzeniu etykiety**: ustawienie firmy, które domyka pakowanie po wydrukowaniu etykiety, z listą zamówień do dokończenia.
+- **Pakowanie**: „Przejmij zamówienie”, które pakuje inna osoba (osobne uprawnienie), uwagi klienta i biura w oknie pakowania, błąd zamówienia kuriera i terminy przewoźnika do wyboru w oknie.
+- **Braki**: przycisk „Towar uzupełniony” na karcie, na stanowisku i na liście Braki. Faktura paczki z brakiem obejmuje tylko to, co wyszło. Lista „Do zwrotu” ma sumę na zamówienie, „Zwrócone” dla całego zamówienia i „Wyszedł komplet” po fakturze. Wydruk zamówienia z brakami pokazuje całe zamówienie.
+- **Raporty**: podpowiedzi sprzedażowe rok do roku (ekran Raporty, API v1 i MCP), kafle sprzedaży na Pulpicie z porównaniem okresów, okres porównania zaznaczony na wykresie.
+- **Klienci**: szukanie po imieniu, nazwisku i firmie na listach zamówień i faktur. Lista faktur ma filtry, strony i szukanie nabywcy po NIP-ie.
+- **Automat kuriera dla Wysyłam z Allegro**: okno zbierania, godzina graniczna, start dnia, limit zamówień, ponowienia po błędzie przejściowym. „Przewoźnik odbioru” przyjmuje listę przewoźników albo wszystkich.
+- **Płatności**: krótka rezerwacja towaru dla nieukończonej płatności online, wpłata po terminie nie ginie przy automacie wygaszania.
+- **Karta zamówienia**: druk i pobranie etykiety przesyłki dodatkowej, „Pobierz etykietę od przewoźnika”, „Powiąż z produktem” dla pozycji bez produktu.
+- Liczniki menu odświeżają się w otwartej karcie bez przeładowania strony.
+
+### Poprawki
+
+- Telefon wymagany przez przewoźnika jest sprawdzany przed nadaniem, z czytelnym komunikatem zamiast ogólnej odmowy walidacji.
+- Wysyłam z Allegro: punkt odbioru tylko do odczytu, odmowa z nazwą pola i limity długości pól odbiorcy, czytelny opis odmowy przy niedostępnym punkcie.
+- Zmiana sposobu wysyłki: punkt tej samej sieci przechodzi bez ponownego wyboru.
+- Odbiór kuriera nie liczy paczek, które przewoźnik już ma; paczki z problemem doręczenia bez przekazania zostają w odbiorze.
+- Pakowanie: „Spakowano” odmawia, gdy zamówienie zmieniło się w trakcie pakowania.
+- „Oznacz jako opłacone” po dopłacie z karty nie dubluje dopłaty. „Wymaga działania” nie pokazuje nieopłaconych zamówień czekających na wpłatę.
+- Raport sprzedaży: rozbicie walut bez pustych wierszy, braki po spakowaniu odejmowane tak jak na fakturze. Podgląd KSeF pokazuje fakturę z numerem także przy obcej walucie. Waluta w mailach i na wydrukach.
+
 ## 2026.11.25
 
 Zmiany od pierwszego publicznego wydania (2026.11.20).

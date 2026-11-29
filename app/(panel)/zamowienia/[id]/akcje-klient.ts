@@ -17,6 +17,7 @@ import { BladOdczytuOdbiorcy, OdmowaOdczytuOdbiorcy } from '@/lib/odbiorca/pobie
 import { appModeOf } from '@/lib/organizacje'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { formatData } from '@/lib/wydruki/wspolne'
+import { przeliczPodgladPoPoprawceOdbiorcy } from '@/lib/wysylka/podglad'
 
 const ID_RE = /^[a-z0-9]{1,40}$/i
 const sciezka = (id: string) => `/zamowienia/${id}`
@@ -33,6 +34,8 @@ export async function odswiezKlienta(orderId: string): Promise<{ blad: string | 
       actorId: ctx.user.id,
     })
     await sladZapisu(ctx.db, id, ctx.user.id, { wynik: r.wynik, zrodlo: 'ODSWIEZ' })
+    // nowe dane z kanału (np. uzupełniony telefon) przeliczają podgląd z problemem odbiorcy; błąd liczenia nie psuje zapisu
+    await przeliczPodgladPoPoprawceOdbiorcy(ctx.db, id)
     // ten sam przycisk odświeża też opis i wartość zamówienia (przy otwartych kwotach); to dodatek do danych
     // klienta, więc jego błąd nie zmienia wyniku, a wymaga uprawnienia do edycji pozycji jak „Pobierz nazwy z kanału”
     if (ctx.permissions.has('zamowienia.edycja_pozycji')) {
@@ -132,6 +135,8 @@ export async function zapiszKupujacegoAkcja(form: FormData): Promise<void> {
   } catch (e) {
     w = bladDanych(e)
   }
+  // telefon kupującego idzie do przewoźnika: podgląd z czerwonym „Brak numeru telefonu” liczy się od nowa
+  if (!('blad' in w) && w.wynik !== 'ODMOWA' && w.wynik !== 'BEZ_ZMIAN') await przeliczPodgladPoPoprawceOdbiorcy(ctx.db, id)
   return poZapisieDanych(id, w, 'klient.kupujacy', '#wysylka')
 }
 

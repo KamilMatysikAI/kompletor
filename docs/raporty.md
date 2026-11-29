@@ -68,13 +68,60 @@ zer. W tabeli „Kanały” dopisek dotyczy tylko konta, którego dane zaczynaj�
   datami (np. „1–25.11.2025: 38 450,00 zł”) i zmiana w procentach.
 - **Wykres**: wartość brutto (albo liczba zamówień) w każdym dniu, tygodniu albo miesiącu. Najedź na słupek, żeby
   zobaczyć liczby. Jaśniejszy słupek to okres niepełny (np. tydzień, który zaczął się przed wybranym zakresem).
-  Pod wykresem rozwiniesz **Tabelę okresów**: pod wartością brutto każdego dnia, tygodnia albo miesiąca jest wartość
-  odpowiadającego mu okresu porównania i zmiana w procentach.
+  **Pozioma kreska** na słupku to wynik tych samych dni w okresie porównania (pary jak w tabeli okresów): przy
+  „Rok wcześniej” i „Miesiąc wcześniej” te same daty, np. tydzień 2–8.11.2026 z 2–8.11.2025, a przy pozostałych
+  trybach ten sam dzień licząc od początku zakresu. Tydzień albo miesiąc ucięty na brzegu zakresu porównuje się z tyloma
+  samymi dniami, a suma wszystkich par równa się wynikowi okresu porównania w kaflach. Słupek wyżej niż kreska =
+  sprzedaż wyższa niż w tych samych dniach okresu porównania. Para o innej liczbie dni (29.02 doliczony do 28.02,
+  dłuższy własny zakres porównania) nie ma kreski ani procentu: liczba ma dopisek, np. „(2 dni wobec 1)”. Wyjątek to
+  dwa pełne miesiące (luty 28 wobec 29 dni, miesiąc 30 wobec 31): porównują się normalnie. Legenda nad wykresem podaje
+  daty obu okresów, a podpowiedź przy słupku: wartość bieżącą, wartość porównania i zmianę w procentach. Okres bez
+  pary (np. 29.02 rok do roku) nie ma kreski. Przy „Porównanie niepełne”
+  kreska jest tylko tam, gdzie dane okresu porównania są pełne (liczba z dopiskiem „dane niepełne” zostaje w
+  podpowiedzi i tabeli); przy „Brak danych za okres porównania” i „Bez porównania” wykres jest bez kresek. Kreska
+  działa w obu zakładkach („Kwota brutto”, „Liczba”) i w podziale na dni, tygodnie i miesiące.
+  Pod wykresem rozwiniesz **Tabelę okresów**: pod liczbą zamówień i wartością brutto każdego dnia, tygodnia albo
+  miesiąca jest wynik odpowiadającego mu okresu porównania i zmiana w procentach (te same liczby co na wykresie).
 - **Kanały**: każde konto kanału z zamówieniami, wartością, sprzedażą produktów i marżą; pod wartością brutto jest
   wartość tego konta w okresie porównania. Konto, które sprzedawało tylko w okresie porównania, też ma swój wiersz.
 - **Produkty**: najlepiej sprzedające się produkty (50 na ekranie, do 1000 w pliku Excela).
 
 Na telefonie część kolumn (średnia, marża w procentach, sprzedaż brutto) chowa się, a pełne liczby są w pliku Excela.
+
+## Podpowiedzi rok do roku
+
+Pod wykresem i tabelą „Kanały”, nad tabelą „Produkty” jest sekcja **Podpowiedzi rok do roku** (Finanse → Raporty,
+adres `/raporty`, widzi ją każdy, kto widzi Raporty: domyślnie Właściciel i Biuro). Kompletor porównuje sprzedaż
+z ostatnich 28 dni (do wczoraj) z tym samym okresem rok temu. W nagłówku jest liczba podpowiedzi, pod nim 3
+najważniejsze (największa kwota pierwsza), każda w jednej linii: rodzaj, początek zdania, odnośnik **Raport**
+i przycisk **Szczegóły**. Reszta jest pod przyciskiem **Pozostałe podpowiedzi (N)**. Sekcja nie zależy od zakresu
+wybranego w filtrach: zawsze liczy ostatnie 28 dni ze wszystkich kanałów. Przy pustym zakresie raportu (brak
+sprzedaży w wybranych datach) sekcji nie widać, wybierz zakres ze sprzedażą.
+
+- **Spadek**: produkt albo kategoria sprzedaje się co najmniej o 30% gorzej niż rok temu, a towar był na stanie.
+- **Brak towaru**: sprzedaż spadła, ale przez większość dni towaru nie było, więc to brak towaru, nie słabszy popyt.
+  Dzień, w którym produkt się sprzedał, nigdy nie liczy się jako dzień bez towaru, nawet gdy stan na początku i końcu
+  dnia był zerowy (towar robiony na bieżąco, przyjęty i wydany tego samego dnia).
+- **Nadchodzi szczyt**: w najbliższych 14 dniach rok temu sprzedaż mocno rosła (np. przed Black Friday albo
+  Mikołajkami). Podpowiedź mówi, ile sprzedało się wtedy, podaje szacunek na ten rok i ile brakuje do dostępnego
+  stanu. Gdy święto ruchome (np. Wielkanoc) wypada tylko w jednym z porównywanych okien, szczytu nie pokazujemy.
+- **Wzrost ponad zapas**: produkt sprzedaje się co najmniej o 30% lepiej niż rok temu, a dostępny towar przy tym
+  tempie (razem z tym, co schodzi w zestawach) starczy na mniej niż 3 tygodnie.
+
+**Szczegóły** rozwijają pełne zdanie, liczby (rok temu, teraz, dostępne, brakuje albo dni bez towaru), pewność
+(wysoka, średnia, niska, z powodem, np. „święta w oknie nie pasują do okna sprzed roku”), odnośnik **Otwórz raport
+z tymi datami** i przycisk **Nie pokazuj**; drugi klik (**Zwiń**) je chowa. Raport z odnośnika to ten sam ekran
+z dokładnymi datami i własnym zakresem porównania, pod którym widać te same liczby w tabeli „Produkty”
+(wyjątek: towar, którego zabrakło przy pakowaniu, podpowiedź liczy jako sprzedany, a raport go odejmuje). Rok temu
+znaczy ten sam okres rok wcześniej, przesunięty tak, żeby święta trafiły na święta, dlatego odnośnik używa „Własnego
+zakresu”, a nie „Rok wcześniej”. Zastrzeżenia wspólne dla wszystkich podpowiedzi (np. Kompletor nie zna stanów
+magazynu sprzed roku, więc jeśli rok temu brakowało towaru, „rok temu” jest zaniżone) są pod przyciskiem
+**Zastrzeżenia**.
+
+**Nie pokazuj** chowa podpowiedź dla całej firmy na 30 dni (potem wraca, jeśli dalej jest prawdziwa); może to zrobić
+każdy, kto widzi Raporty. Ukryte są pod przyciskiem **Ukryte (N)** z przyciskiem **Przywróć**. Podpowiedzi to fakty
+z liczbami: co z nimi zrobić (promocja, kampania, zamówienie towaru), decydujesz Ty. Liczone są najwyżej co 30 minut.
+Szczegóły progów i kalendarza: `docs/podpowiedzi.md`.
 
 ## Jak liczymy
 
@@ -86,7 +133,7 @@ Na telefonie część kolumn (średnia, marża w procentach, sprzedaż brutto) c
 - **Inne waluty.** Zamówienie w innej walucie (np. z czeskiego Allegro w CZK) wchodzi do kwot w złotych (wartość,
   średnia, sprzedaż produktów, zwroty, marża, anulowane) po przeliczeniu ostatnim kursem średnim NBP (tabela A). To
   wartość informacyjna, nie księgowa: jeden kurs na walutę dla całego zakresu (także porównania z poprzednim okresem),
-  bez kursu z dnia zamówienia. Kurs pobiera worker przy starcie i potem raz na dobę; w weekend i święto obowiązuje
+  bez kursu z dnia zamówienia. Kurs pobiera worker przy starcie i potem co 6 h; w weekend i święto obowiązuje
   ostatnia opublikowana tabela. Koszt zakupu jest w złotych, więc marża = sprzedaż netto po przeliczeniu − koszt.
   Kwota z przeliczeniem ma znak „≈”, a pod sumą jest jedno zdanie z kursem i jego datą. Rozbicie na waluty (waluta,
   zamówienia, wartość w walucie, kurs NBP z datą, wartość w złotych, udział) pokazuje tabela „Waluty” w Raportach i
@@ -96,7 +143,10 @@ Na telefonie część kolumn (średnia, marża w procentach, sprzedaż brutto) c
   zamówienie dodane ręcznie jest w złotych. Tak samo liczy pulpit („Dziś” i wykres miesiąca) i API (`inneWaluty`).
   Karta zamówienia, lista zamówień, pakowanie i faktury zostają w walucie zamówienia.
 - **Sprzedaż produktów** to same pozycje, bez dostawy: ilość razy cena z kanału. Pozycje odrzucone, zamienione albo
-  usunięte w kanale się nie liczą (liczy się produkt, który poszedł zamiast nich).
+  usunięte w kanale się nie liczą (liczy się produkt, który poszedł zamiast nich). Towar, którego zabrakło przy
+  pakowaniu i za który klient dostaje zwrot pieniędzy albo mniejsze pobranie, też się nie liczy, tak jak na fakturze
+  paczki (zestaw odpada, gdy zabrakło składników na cały zestaw); wartość zamówień brutto zostaje kwotą z kanału.
+  Podpowiedzi zatowarowania liczą zamówione ilości razem z takimi brakami, bo klient chciał ten towar.
 - **Netto** liczymy z brutto pozycji i stawki VAT pozycji (albo produktu). Stawki „zw”, „np” (też „np I”, „np II”),
   „oo” i „0” to netto równe brutto. Pozycja bez żadnej stawki liczy się z 23%. Stawka, której raport nie rozpoznaje
   (np. literówka wpisana na karcie zamówienia), liczy się ze stawki produktu, a bez niej z 23%. Nad kaflami pojawia się
@@ -183,12 +233,49 @@ pozycje).
 
 Plik powstaje od razu, bez czekania: raport liczy baza danych, a zakres ma najwyżej 366 dni.
 
+## Kafle sprzedaży na Pulpicie
+
+Na **Pulpicie** (pierwszy ekran po zalogowaniu, adres `/pulpit`) pod kaflami „Do zrobienia teraz” jest rząd
+**Sprzedaż**: cztery kafle **Zamówienia**, **Przychód brutto**, **Sprzedane sztuki** i **Aktywne oferty**. Widzi je
+osoba z uprawnieniem **„Raporty sprzedaży i marża”** (domyślnie Właściciel i Biuro); rola Magazyn bez tego uprawnienia
+ma Pulpit bez kafli sprzedaży.
+
+- Kafle liczą **pełne dni do wczoraj włącznie**, bez dzisiejszego dnia, który jeszcze trwa (dzisiejszą sprzedaż widać
+  w bloku „Dziś” na Pulpicie). Dzięki temu rano kafle nie pokazują spadku, którego nie ma. Podpis obok nagłówka
+  „Sprzedaż” mówi wprost, jakie daty widać i z czym je porównujemy, np. „Ostatnie 30 dni do wczoraj (26.10–24.11) vs.
+  poprzedni okres (26.09–25.10)”.
+- Liczby liczy ten sam raport co ekran Raporty, więc za ten sam zakres Pulpit i Raporty pokazują te same kwoty
+  (archiwum zamówień wliczone, anulowane poza sprzedażą, inne waluty po kursie NBP, kwoty w złotych). Kafle i odnośnik
+  „Raport” otwierają Raporty z dokładnie tymi samymi datami i tym samym porównaniem.
+- Przy liczbie jest zmiana w procentach: zielona strzałka w górę to wzrost, czerwona w dół to spadek. Podpis mówi, z czym
+  porównujemy, np. „vs. 26.10–24.11.2025”.
+- **Sprzedane sztuki** to sztuki produktów po zwrotach; produkty na wagę są osobno, w kg.
+- **Aktywne oferty** to oferty powiązane z produktami na aktywnych kontach kanałów, bez porównania. Nie liczą się
+  oferty, które Kompletor zakończył w kanale przy stanie 0 (wrócą do liczby po wznowieniu). Kafel prowadzi do Produktów.
+- Gdy okres odniesienia zaczyna się przed początkiem danych w Kompletorze (archiwum zamówień albo pierwszy odczyt
+  konta), kafel pisze „brak danych sprzed …” albo „dane części kont dopiero od …” i nie pokazuje procentu, żeby nie
+  udawać wzrostu. Pełne wyjaśnienie z nazwą konta jest w linii pod kaflami.
+- Przy zakresie **bieżący miesiąc** pierwszego dnia miesiąca nie ma jeszcze pełnego dnia: kafle pokazują dzisiejsze
+  liczby bez procentu z dopiskiem „miesiąc dopiero się zaczął, porównanie od jutra”.
+- Kafle odświeżają się co około półtorej minuty (i od razu po zmianie ustawienia).
+
+**Jak ustawić kafle.** Pod kaflami kliknij przycisk **Ustaw kafle sprzedaży** (widzi go osoba z uprawnieniem do
+ustawień firmy), wybierz **Zakres** (ostatnie 7, 30 albo 90 dni albo bieżący miesiąc, zawsze do wczoraj) i **Porównanie
+z** (poprzedni okres albo ten sam okres rok wcześniej) i kliknij **Zapisz**. To ustawienie całej firmy; nowa firma ma
+domyślnie 30 dni i poprzedni okres. Poprzedni okres to tyle samo pełnych dni tuż przed zakresem, a dla bieżącego
+miesiąca te same dni miesiąc wcześniej (1–24.11 z 1–24.10). Rok do roku liczy także zamówienia z archiwum.
+
+Kafle nie mają filtra kanału ani własnych dat: inny zakres, jeden kanał albo własny okres porównania wybierzesz w
+Raportach.
+
 ## Czego ten ekran nie robi
 
 - Nie zmienia niczego w sklepach, kanałach, u przewoźników ani w programie do faktur. To sam odczyt.
 - Nie pokazuje klientów (kto kupił). Zamówienia konkretnego klienta znajdziesz na liście zamówień (Zamówienia → szukaj).
 - Nie liczy kosztu dostawy, prowizji kanałów ani kosztów reklamy: marża to sprzedaż netto minus cena zakupu towaru.
 - Nie podsumowuje stanów magazynu: braki i rezerwacje są na ekranach Braki towaru i Produkty.
+- Nie zamawia towaru ani nie uruchamia promocji z podpowiedzi: to tylko liczby, decyzja i wykonanie są po Twojej stronie.
+- Nie zmienia progów podpowiedzi (30%, 20 sztuk, 14 dni): na razie są wspólne dla wszystkich firm.
 
 ## Dla agentów AI i programistów
 
@@ -196,3 +283,6 @@ Ten sam raport daje `GET /api/v1/raporty/sprzedaz` (zakres klucza `raporty:odczy
 MCP `raport_sprzedazy` (rozdział „Agenci AI”), oba z tymi samymi parametrami porównania (`porownaj`, `porownaj_od`,
 `porownaj_do`). W kodzie porównanie dwóch dowolnych zakresów liczy `porownanieSprzedazy` w `lib/api/raporty-sprzedaz.ts`
 (zakresy podane wprost, bez parametrów adresu), a okresy porównania `lib/api/raporty-porownanie.ts`.
+
+Podpowiedzi rok do roku daje `GET /api/v1/raporty/podpowiedzi` (ten sam zakres klucza) i narzędzie MCP
+`podpowiedzi_sprzedazowe`; reguły w `docs/podpowiedzi.md`.

@@ -6,9 +6,23 @@ import { zdjecieUrl } from '@/lib/produkty/zdjecia-url'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { krokCzytnika, poEsc, poleTekstowe, PUSTY_BUFOR, type BuforCzytnika } from '@/lib/stanowisko/czytnik'
 import { GABARYTY, gabarytyDla, ocenaGabarytu, type Gabaryt } from '@/lib/stanowisko/gabaryty'
-import { komunikatPrzelaczenia, nastepneWSesji, poBrakuWPracy, poCofnieciuWPracy, podsumowanieSesji, poPrzelaczeniu, poZapisie, type PozycjaSesji } from '@/lib/stanowisko/sesja'
+import { komunikatPrzelaczenia, nastepneWSesji, poBrakuWPracy, poCofnieciuWPracy, podsumowanieSesji, poPrzelaczeniu, poZapisie, poZmianieWTrakcie, type PozycjaSesji } from '@/lib/stanowisko/sesja'
 import type { UstawieniaStanowiska } from '@/lib/stanowisko/ustawienia'
-import { dolozDoPaczki, otworzZListy, podgladSpakowanego, skanujKarte, usunBrak, zapiszBrak, zapiszWynik, type WynikAkcji, type ZamowienieEkranu } from './akcje'
+import {
+  dolozDoPaczki,
+  otworzZListy,
+  podgladSpakowanego,
+  przejmijZamowienie,
+  skanujKarte,
+  towarUzupelnionyNaStanowisku,
+  usunBrak,
+  wynikTowaruUzupelnionego,
+  zapiszBrak,
+  zapiszWynik,
+  type WynikAkcji,
+  type WynikTowaruStanowiska,
+  type ZamowienieEkranu,
+} from './akcje'
 import { StanDrukarek } from '@/app/(panel)/_komponenty/stan-drukarek'
 import { NadaniePrzesylki, zapamietaneStanowisko } from '@/app/(panel)/_komponenty/nadanie-przesylki'
 import { ogloszPrzeliczeniePrzesylki } from '@/app/(panel)/_komponenty/przeliczenie-przesylki-zdarzenie'
@@ -18,6 +32,8 @@ import { PrzyciskiRegulStanowiska } from './przyciski-regul'
 
 type Ton = 'ok' | 'info' | 'blad' | 'czerwona'
 interface Pasek {
+  /** zamówienie pakowane przez inną osobę, które ta osoba może przejąć (przycisk przy komunikacie). */
+  przejmij?: PozycjaSesji
   tekst: string
   ton: Ton
 }
@@ -49,7 +65,14 @@ interface Okno {
   spakowane?: boolean
   /** 19.11.2026: okno otwarte ponownie dla już spakowanego zamówienia: sam podgląd, bez zapisu. */
   podglad?: boolean
+  /** „Towar uzupełniony”: sprawdzanie stanu w toku i ostatni wynik pokazany w ramce „Brakuje, nie pakuj”. */
+  sprawdzam?: boolean
+  towar?: Pasek | null
 }
+
+/** Stanowisko czeka na wynik „Towar uzupełniony” (odczyt wFirmy w workerze) najwyżej tyle, pytając co `TOWAR_CO_MS`. */
+const TOWAR_NAJDLUZEJ_MS = 5 * 60_000
+const TOWAR_CO_MS = 2500
 
 /** Potwierdzenie zapisu po przejściu do następnego zamówienia: ok. 2 s, z możliwością zostania przy poprzednim. */
 const POTWIERDZENIE_MS = 2000
@@ -152,7 +175,7 @@ export function Stanowisko({
     (w: Extract<WynikAkcji, { typ: 'ok' }>, printId: string | null, pojedynczy = false, pasek: Pasek | null = null) => {
       const braki: Record<string, Brak> = {}
       for (const b of w.cwiczenie.braki) braki[b.klucz] = { fixId: b.fixId, ilosc: b.ilosc }
-      dodajDoSesji({ id: w.zamowienie.id, numer: w.zamowienie.numer, tryb: w.zamowienie.tryb, printId, stan: 'czeka', komunikat: null, czerwona: false, ...(pojedynczy ? { pojedynczy } : {}) })
+      dodajDoSesji({ id: w.zamowienie.id, numer: w.zamowienie.numer, tryb: w.zamowienie.tryb, printId, stan: 'czeka', komunikat: null, czerwona: false, przejecie: undefined, ...(pojedynczy ? { pojedynczy } : {}) })
       setOdliczanie(null)
       setPrzejscie(null)
       setOkno({ z: w.zamowienie, drillId: w.cwiczenie.drillId, zebrane: {}, braki, historia: [], uwagiOk: false, krok: 'pozycje', dialog: null, pasek, zapisano: null, zajety: false })
@@ -171,9 +194,16 @@ export function Stanowisko({
           stan: w.blokada.rodzaj === 'spakowane' ? 'spakowane' : 'blokada',
           komunikat: w.blokada.komunikat,
           czerwona: w.blokada.czerwona,
+          przejecie: w.blokada.przejecie,
         })
       }
-      return { tekst: w.blokada.komunikat, ton: (w.blokada.czerwona ? 'czerwona' : 'blad') as Ton }
+      // „pakuje je inna osoba” z prawem przejęcia: przycisk „Przejmij zamówienie” przy komunikacie
+      const przejmij: PozycjaSesji | undefined =
+        w.zamowienie && w.blokada.przejecie
+          ? { id: w.zamowienie.id, numer: w.zamowienie.numer, tryb: w.zamowienie.tryb, printId: null, stan: 'blokada', komunikat: w.blokada.komunikat, czerwona: false, przejecie: w.blokada.przejecie }
+          : undefined
+      const pk: Pasek = { tekst: w.blokada.komunikat, ton: w.blokada.czerwona ? 'czerwona' : 'blad', ...(przejmij ? { przejmij } : {}) }
+      return pk
     },
     [dodajDoSesji],
   )
@@ -330,6 +360,46 @@ export function Stanowisko({
     }
   }
 
+  // ─── przejęcie zamówienia, które pakuje inna osoba (pytanie „Przejąć?”, potem otwarcie okna) ───
+  const [pytanie, setPytanie] = useState<PozycjaSesji | null>(null)
+  const [przejmuje, setPrzejmuje] = useState(false)
+
+  function zapytajOPrzejecie(p: PozycjaSesji) {
+    if (okno && !okno.podglad && okno.krok !== 'zapisane' && okno.krok !== 'podsumowanie' && (Object.keys(okno.zebrane).length || okno.historia.length)) {
+      ustawPasekOkna({ tekst: 'Najpierw zapisz bieżące zamówienie („Spakowano” albo „Nie spakowano”) albo zamknij okno ✕.', ton: 'blad' })
+      return
+    }
+    if (p.przejecie) setPytanie(p)
+  }
+
+  async function przejmij(p: PozycjaSesji) {
+    if (!p.przejecie || przejmuje) return
+    const g = ++generacja.current
+    const wSesji = sesjaTeraz.current.find((x) => x.id === p.id)
+    const printId = wSesji?.printId ?? p.printId
+    setPrzejmuje(true)
+    try {
+      const w = await przejmijZamowienie(p.id, printId, p.przejecie.drillId)
+      if (g !== generacja.current) return
+      setPytanie(null)
+      if (w.typ === 'ok') {
+        const tekst = `${w.zamowienie.numer}: przejęte od ${p.przejecie.kto}. Odhacz pozycje od nowa, zgłoszone braki zostały.`
+        setPasek({ tekst, ton: 'ok' })
+        otworzOkno(w, printId, wSesji ? Boolean(wSesji.pojedynczy) : !wNakladce, { tekst, ton: 'ok' })
+      } else if (w.typ === 'blokada') {
+        const pk = pokazBlokade(w)
+        if (okno) ustawPasekOkna(pk)
+        else setPasek(pk)
+        // w międzyczasie przejął ktoś inny: od razu nowe pytanie z nową osobą
+        if (pk.przejmij) setPytanie(pk.przejmij)
+      }
+    } catch {
+      if (g === generacja.current) setPasek({ tekst: 'Brak połączenia z serwerem. Spróbuj jeszcze raz.', ton: 'blad' })
+    } finally {
+      setPrzejmuje(false)
+    }
+  }
+
   function usunZSesji(id: string) {
     generacja.current++
     setSesja((s) => s.filter((x) => x.id !== id))
@@ -368,7 +438,7 @@ export function Stanowisko({
           return 'otwarte'
         }
         if (w.typ !== 'blokada') return 'koniec'
-        const zmiana = { stan: (w.blokada.rodzaj === 'spakowane' ? 'spakowane' : 'blokada') as PozycjaSesji['stan'], komunikat: w.blokada.komunikat, czerwona: w.blokada.czerwona }
+        const zmiana = { stan: (w.blokada.rodzaj === 'spakowane' ? 'spakowane' : 'blokada') as PozycjaSesji['stan'], komunikat: w.blokada.komunikat, czerwona: w.blokada.czerwona, przejecie: w.blokada.przejecie }
         l = l.map((x) => (x.id === id ? { ...x, ...zmiana } : x))
         setSesja((s) => s.map((x) => (x.id === id ? { ...x, ...zmiana } : x)))
       }
@@ -560,6 +630,46 @@ export function Stanowisko({
     }
   }
 
+  // „Towar uzupełniony” w ramce „Brakuje, nie pakuj”: serwer odświeża stan brakujących pozycji ze źródła stanów i dokłada
+  // do paczki to, na co stan pozwala (jak „Jednak jest w paczce”); stan z wFirmy czyta worker, więc okno pyta o wynik.
+  // Czekanie blokuje tylko ten przycisk: reszta okna i skaner działają. Wynik trafia wyłącznie do okna, które go zleciło
+  // i dalej na niego czeka; po przejściu do innego zamówienia pytanie się kończy, a ponownie otwarte okno ma świeży stan.
+  async function towarUzupelniony() {
+    const o = okno
+    if (!o || o.zajety || o.sprawdzam) return
+    const drillId = o.drillId
+    const czekaTo = () => oknoTeraz.current?.drillId === drillId && !!oknoTeraz.current?.sprawdzam
+    setOkno({ ...o, sprawdzam: true, towar: null })
+    let r: WynikTowaruStanowiska
+    try {
+      r = await towarUzupelnionyNaStanowisku(drillId)
+      const start = Date.now()
+      while (r.typ === 'czekaj' && Date.now() - start < TOWAR_NAJDLUZEJ_MS) {
+        await new Promise((ok) => setTimeout(ok, TOWAR_CO_MS))
+        if (!czekaTo()) return
+        r = await wynikTowaruUzupelnionego(drillId, r.od)
+      }
+    } catch {
+      setOkno((x) => (x && x.drillId === drillId && x.sprawdzam ? { ...x, sprawdzam: false, towar: { tekst: 'Brak połączenia z serwerem: wynik sprawdzenia nieznany. Otwórz zamówienie jeszcze raz.', ton: 'blad' } } : x))
+      return
+    }
+    const w = r
+    setOkno((x) => {
+      if (!x || x.drillId !== drillId || !x.sprawdzam) return x
+      if (w.typ !== 'wynik') {
+        const tekst = w.typ === 'blad' ? w.komunikat : 'Sprawdzenie trwa za długo. Kliknij „Towar uzupełniony” jeszcze raz za chwilę.'
+        return { ...x, sprawdzam: false, towar: { tekst, ton: 'blad' } }
+      }
+      const stan = poCofnieciuWPracy({ pozycje: x.z.pozycje, braki: x.braki, zebrane: x.zebrane }, w.pozycje)
+      const dolozone = w.wynik === 'ZAMKNIETY' || w.wynik === 'CZESCIOWO'
+      const tekst = `Towar uzupełniony: ${w.wnioski.join(' ')}`
+      const komunikat: Pasek = { tekst, ton: w.wynik === 'BLAD' ? 'blad' : dolozone ? 'info' : 'blad' }
+      // ramka zniknęła (wszystko dołożone): wynik na pasku; inaczej w ramce, obok tego, czego dalej brakuje
+      const pusta = w.brakujace.length === 0
+      return { ...x, z: { ...x.z, pozycje: stan.pozycje, brakujace: w.brakujace }, zebrane: stan.zebrane, sprawdzam: false, towar: pusta ? null : komunikat, pasek: pusta ? komunikat : x.pasek }
+    })
+  }
+
   async function cofnij() {
     const o = okno
     if (!o || !o.historia.length || o.zajety) return
@@ -674,7 +784,18 @@ export function Stanowisko({
     try {
       const r = await zapiszWynik({ drillId: o.drillId, wynik, gabaryt, zebrane: o.zebrane, uwagiOdhaczone: o.uwagiOk })
       if (!r.ok) {
-        setOkno((x) => (x ? { ...x, zajety: false, krok: 'pozycje', pasek: { tekst: r.komunikat, ton: 'blad' } } : x))
+        const odswiez = r.odswiez
+        setOkno((x) => {
+          if (!x) return x
+          const pasek: Pasek = { tekst: r.komunikat, ton: 'blad' }
+          // zamówienie zmieniło się w trakcie zapisu: świeże pozycje, zmienione do ponownego potwierdzenia; historia „Cofnij”
+          // znika, bo cofnięcie przywróciłoby zebrane sprzed zmiany
+          if (odswiez && x.drillId === o.drillId) {
+            const stan = poZmianieWTrakcie({ tryb: x.z.tryb, pozycje: x.z.pozycje, braki: x.braki, zebrane: x.zebrane }, odswiez.pozycje)
+            return { ...x, z: { ...x.z, pozycje: stan.pozycje, brakujace: odswiez.brakujace }, zebrane: stan.zebrane, historia: [], zajety: false, krok: 'pozycje', pasek }
+          }
+          return { ...x, zajety: false, krok: 'pozycje', pasek }
+        })
         return
       }
       const tekst = wynik === 'SPAKOWANE' ? `${o.z.numer}: spakowane${o.z.tryb === 'CIEN' ? ' próbnie' : ''}${gabaryt ? ` (${GABARYTY[gabaryt]})` : ''}.` : `${o.z.numer}: zapisane „Nie spakowano”.`
@@ -754,12 +875,12 @@ export function Stanowisko({
           <div className="st-okno-body">
             <aside className="st-okno-sesja" aria-label="Zamówienia w sesji">
               <div className="st-muted st-small">W sesji: {sesja.length}</div>
-              <ListaSesji sesja={sesja} aktywne={null} onOtworz={otworzZSesji} onPodglad={pokazSpakowane} onUsun={usunZSesji} />
+              <ListaSesji sesja={sesja} aktywne={null} onOtworz={otworzZSesji} onPodglad={pokazSpakowane} onUsun={usunZSesji} onPrzejmij={zapytajOPrzejecie} />
             </aside>
             <section className="st-okno-tresc">
               {pasek && (
                 <div className={`st-pasek ${pasek.ton}`} role="status" aria-live="polite">
-                  {pasek.tekst}
+                  <TrescPaska pasek={pasek} onPrzejmij={zapytajOPrzejecie} />
                 </div>
               )}
               {nastepneWSesji(sesja, null) ? <p className="st-muted">Wybierz zamówienie z listy.</p> : <Podsumowanie sesja={sesja} onWroc={zamknijOkno} wrocNapis={wrocNapis} />}
@@ -805,7 +926,7 @@ export function Stanowisko({
             </button>
           </div>
           <div id="pasek-skanu" className={`st-pasek ${pasek?.ton ?? ''}`} role="status" aria-live="polite">
-            {pasek?.tekst ?? 'Czytnik wpisuje kod sam. Pozycje potwierdzasz dotykiem; skan pustego koszyka przy otwartym zamówieniu wkłada je do koszyka, a skan innej karty albo zajętego koszyka przełącza na tamto zamówienie.'}
+            {pasek ? <TrescPaska pasek={pasek} onPrzejmij={zapytajOPrzejecie} /> : 'Czytnik wpisuje kod sam. Pozycje potwierdzasz dotykiem; skan pustego koszyka przy otwartym zamówieniu wkłada je do koszyka, a skan innej karty albo zajętego koszyka przełącza na tamto zamówienie.'}
           </div>
         </form>
 
@@ -816,7 +937,7 @@ export function Stanowisko({
           {sesja.length === 0 ? (
             <p className="st-muted">Pusto. Skan karty albo koszyka otwiera zamówienie i dokłada je tutaj.</p>
           ) : (
-            <ListaSesji sesja={sesja} aktywne={okno?.z.id ?? null} onOtworz={otworzZSesji} onPodglad={pokazSpakowane} onUsun={usunZSesji} />
+            <ListaSesji sesja={sesja} aktywne={okno?.z.id ?? null} onOtworz={otworzZSesji} onPodglad={pokazSpakowane} onUsun={usunZSesji} onPrzejmij={zapytajOPrzejecie} />
           )}
         </section>
 
@@ -873,7 +994,7 @@ export function Stanowisko({
           <div className="st-okno-body">
             <aside className="st-okno-sesja" aria-label="Zamówienia w sesji">
               <div className="st-muted st-small">W sesji: {sesja.length}</div>
-              <ListaSesji sesja={sesja} aktywne={okno.z.id} onOtworz={otworzZSesji} onPodglad={pokazSpakowane} onUsun={usunZSesji} />
+              <ListaSesji sesja={sesja} aktywne={okno.z.id} onOtworz={otworzZSesji} onPodglad={pokazSpakowane} onUsun={usunZSesji} onPrzejmij={zapytajOPrzejecie} />
             </aside>
             <section className="st-okno-tresc">
               {przejscie && !okno.historia.length && (
@@ -886,7 +1007,7 @@ export function Stanowisko({
               )}
               {okno.pasek && (
                 <div className={`st-pasek ${okno.pasek.ton}`} role="status" aria-live="polite">
-                  {okno.pasek.tekst}
+                  <TrescPaska pasek={okno.pasek} onPrzejmij={zapytajOPrzejecie} />
                 </div>
               )}
               {okno.krok === 'podsumowanie' ? (
@@ -912,7 +1033,7 @@ export function Stanowisko({
                 <WyborGabarytu z={okno.z} zebrane={okno.zebrane} zajety={okno.zajety} onWybierz={(g) => zakoncz('SPAKOWANE', g)} onWroc={() => setOkno({ ...okno, krok: 'pozycje' })} />
               ) : (
                 <>
-                  <Pozycje okno={okno} setOkno={setOkno} zmien={zmien} wszystko={wszystkoWKoszyku} jednakJest={jednakJest} jednakWPaczce={jednakWPaczce} />
+                  <Pozycje okno={okno} setOkno={setOkno} zmien={zmien} wszystko={wszystkoWKoszyku} jednakJest={jednakJest} jednakWPaczce={jednakWPaczce} towarUzupelniony={towarUzupelniony} />
                   {/* 19.11.2026: podgląd spakowanego zamówienia: pod pozycjami przesyłka i ponowny druk etykiety */}
                   {okno.podglad && <NadaniePrzesylki orderId={okno.z.id} gabarytZPakowania={null} podzialAdresu />}
                 </>
@@ -925,11 +1046,82 @@ export function Stanowisko({
           {okno.dialog && <Okienko okno={okno} setOkno={setOkno} onBrak={zapiszBrakPozycji} onNie={() => zakoncz('NIE_SPAKOWANO', null)} onWyczysc={wyczysc} />}
         </div>
       )}
+      {pytanie?.przejecie && <PytaniePrzejecia p={pytanie} zajety={przejmuje} onTak={() => void przejmij(pytanie)} onNie={() => setPytanie(null)} />}
     </div>
   )
 }
 
-function ListaSesji({ sesja, aktywne, onOtworz, onPodglad, onUsun }: { sesja: PozycjaSesji[]; aktywne: string | null; onOtworz: (p: PozycjaSesji) => void; onPodglad: (p: PozycjaSesji) => void; onUsun: (id: string) => void }) {
+/** Tekst paska; przy „pakuje je inna osoba” z prawem przejęcia przycisk „Przejmij zamówienie”. */
+function TrescPaska({ pasek, onPrzejmij }: { pasek: Pasek; onPrzejmij: (p: PozycjaSesji) => void }) {
+  if (!pasek.przejmij) return <>{pasek.tekst}</>
+  const p = pasek.przejmij
+  return (
+    <span className="st-pasek-przejmij">
+      <span>{pasek.tekst}</span>
+      <button type="button" className="btn st-btn-przejmij" onClick={() => onPrzejmij(p)}>
+        Przejmij zamówienie
+      </button>
+    </span>
+  )
+}
+
+/**
+ * świadome potwierdzenie przejęcia. Druga osoba mogła naprawdę pakować, więc pytanie mówi, kto i od kiedy,
+ * i co stanie się z jej oknem. Esc i „Nie, zostaw” zamykają samo pytanie (okno pakowania zostaje).
+ */
+function PytaniePrzejecia({ p, zajety, onTak, onNie }: { p: PozycjaSesji; zajety: boolean; onTak: () => void; onNie: () => void }) {
+  const x = p.przejecie!
+  return (
+    <div
+      className="st-modal"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="h-przejecie"
+      aria-describedby="opis-przejecia"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return
+        e.stopPropagation()
+        onNie()
+      }}
+    >
+      <div className="st-modal-box">
+        <h2 id="h-przejecie">
+          Przejąć <span className="mono">{p.numer}</span>?
+        </h2>
+        <p>
+          Pakuje je <b>{x.kto}</b> od {x.od}. Przejąć?
+        </p>
+        <p id="opis-przejecia" className="st-muted">
+          Przejmij tylko wtedy, gdy ta osoba już go nie pakuje. Jej okno przestanie zapisywać. Pozycje odhaczysz od nowa, a zgłoszone braki zostają.
+        </p>
+        <div className="st-modal-akcje">
+          <button type="button" className="btn st-btn-duzy" onClick={onNie} autoFocus>
+            Nie, zostaw
+          </button>
+          <button type="button" className="btn primary st-btn-duzy" onClick={onTak} disabled={zajety}>
+            {zajety ? 'Przejmuję…' : 'Tak, przejmij'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ListaSesji({
+  sesja,
+  aktywne,
+  onOtworz,
+  onPodglad,
+  onUsun,
+  onPrzejmij,
+}: {
+  sesja: PozycjaSesji[]
+  aktywne: string | null
+  onOtworz: (p: PozycjaSesji) => void
+  onPodglad: (p: PozycjaSesji) => void
+  onUsun: (id: string) => void
+  onPrzejmij: (p: PozycjaSesji) => void
+}) {
   return (
     <ul className="st-sesja">
       {sesja.map((s) => (
@@ -952,6 +1144,11 @@ function ListaSesji({ sesja, aktywne, onOtworz, onPodglad, onUsun }: { sesja: Po
           <button type="button" className="st-sesja-x" onClick={() => onUsun(s.id)} aria-label={`Usuń ${s.numer} z sesji`}>
             ✕
           </button>
+          {s.stan === 'blokada' && s.przejecie && (
+            <button type="button" className="btn st-sesja-przejmij" onClick={() => onPrzejmij(s)}>
+              Przejmij zamówienie
+            </button>
+          )}
         </li>
       ))}
     </ul>
@@ -965,6 +1162,7 @@ function Pozycje({
   wszystko,
   jednakJest,
   jednakWPaczce,
+  towarUzupelniony,
 }: {
   okno: Okno
   setOkno: React.Dispatch<React.SetStateAction<Okno | null>>
@@ -972,6 +1170,7 @@ function Pozycje({
   wszystko: () => void
   jednakJest: (k: string) => void
   jednakWPaczce: (orderLineId: string) => void
+  towarUzupelniony: () => void
 }) {
   const z = okno.z
   const maUwagi = Boolean(z.komentarzKlienta || z.uwagiBiura)
@@ -1024,13 +1223,26 @@ function Pozycje({
           </ul>
           <p className="st-small">Reszta wychodzi w tej paczce. Brak zostaje u biura: dosłanie albo zwrot.</p>
           {z.tryb === 'PRACA' && (
-            <p className="st-small">
-              Masz ten towar w ręku? Kliknij „Jednak jest w paczce”: system dołoży go do paczki, jeśli jest na stanie. Gdy powie, że stanu nie ma, towar trzeba najpierw przyjąć w programie magazynowym, a potem w panelu kliknąć Produkty → „Synchronizuj stany” (
-              <a href="/produkty" target="_blank" rel="noreferrer">
-                otwórz Produkty
-              </a>
-              ).
-            </p>
+            <>
+              <div className="st-towar">
+                <button type="button" className="btn st-btn-duzy" onClick={towarUzupelniony} disabled={okno.zajety || !!okno.sprawdzam} aria-busy={!!okno.sprawdzam}>
+                  {okno.sprawdzam ? 'Sprawdzam…' : 'Towar uzupełniony'}
+                </button>
+                <span className="st-small">Towar przyjęty w programie magazynowym? System od razu sprawdzi stan i dołoży do paczki to, co już jest.</span>
+              </div>
+              {okno.towar && (
+                <p className={`st-towar-wynik ${okno.towar.ton === 'blad' ? 'blad' : ''}`} role="status">
+                  {okno.towar.tekst}
+                </p>
+              )}
+              <p className="st-small">
+                Masz ten towar w ręku? Kliknij „Jednak jest w paczce”: system dołoży go do paczki, jeśli jest na stanie. Gdy powie, że stanu nie ma, towar trzeba najpierw przyjąć w programie magazynowym i kliknąć „Towar uzupełniony” (odczyta stan od razu). Pełny odczyt wszystkich stanów: Produkty → „Synchronizuj stany” (
+                <a href="/produkty" target="_blank" rel="noreferrer">
+                  otwórz Produkty
+                </a>
+                ).
+              </p>
+            </>
           )}
         </div>
       )}

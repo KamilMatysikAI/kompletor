@@ -7,6 +7,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { kontoWPodgladzie, samonaprawaPoFakturzeBl, type SamonaprawaFakturBl, zglosDwieFaktury } from '../rdzen/faktura-bl'
+import { BEZ_KOMPLETU_PO_FAKTURZE } from '../rdzen/komplet-po-fakturze'
 import { applyBlInvoice, applyBlShippedWithoutInvoice, rozliczPozneWzFakturyBl } from '../rdzen/rozchod'
 import { toWarsaw } from '../rdzen/kalendarz'
 import { alert } from '../rdzen/stan'
@@ -523,7 +524,7 @@ export async function syncBlInvoices(db: PrismaClient, bl: BaseLinkerReadOnly, w
       }
       const [active, withoutDoc, openShortages] = await Promise.all([
         db.reservation.count({ where: { orderId, state: 'ACTIVE' } }),
-        db.pendingMovement.count({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL' } }),
+        db.pendingMovement.count({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', ...BEZ_KOMPLETU_PO_FAKTURZE } }),
         // zamówienie w całości w braku (stanu nie było przy przyjęciu) też wyszło z fakturą: braki → wydane
         db.shortage.count({ where: { orderId, state: 'OPEN' } }),
       ])

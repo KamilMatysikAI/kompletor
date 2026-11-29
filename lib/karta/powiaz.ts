@@ -9,10 +9,15 @@
 // globalne mapowanie dla wszystkich kolejnych zamówień). Oferta aktywna i powiązana z tym samym produktem (pozycja
 // została bez produktu, bo zamówienie przyszło przed powiązaniem albo przeliczenie się nie udało) → tylko `remapOrder`
 // tego zamówienia, bez ponownego zapisu oferty i audytu, i tylko w statusach, w których przelicza `przeliczZamowienia`.
+//
+// Zamówienie już zbierane albo zebrane: produkt dopinamy bez rezerwacji, a pozycja staje się brakiem
+// (`dopnijPoZbieraniu`, lib/rdzen/zamowienia.ts). Karta zbierania nie miała tego towaru, więc paczka wychodzi bez niego,
+// a brak idzie decyzją o braku jak każdy inny: domyślnie „Wyślij resztę” (zwrot pieniędzy na liście „Do zwrotu”, faktura
+// bez tej pozycji). Po spakowaniu karta odmawia jak dotąd (dokument mógł już wyjść).
 import type { PrismaClient } from '@prisma/client'
 import { KontoError, type KontoRef } from '../kanaly/konta'
 import { przypiszOferte, REMAP_STATUSES } from '../kanaly/oferty'
-import { remapOrder } from '../rdzen/zamowienia'
+import { DOPIECIE_PO_ZBIERANIU, dopnijPoZbieraniu, remapOrder } from '../rdzen/zamowienia'
 import type { WynikKarty } from './pozycje'
 
 const ID_RE = /^[a-z0-9]{1,40}$/i
@@ -51,7 +56,13 @@ export function odmowaInnegoProduktu(offerId: string, sku: string): string {
 }
 
 export const ODMOWA_PO_ZBIERANIU =
-  'Oferta jest już powiązana z tym produktem, ale zamówienie jest już dalej niż „Do realizacji” (np. po zbieraniu), więc produktu ani rezerwacji nie dopinamy.'
+  'Oferta jest już powiązana z tym produktem, ale zamówienie jest już spakowane albo dalej, więc produktu ani rezerwacji nie dopinamy.'
+
+/** Opis przy przycisku dopięcia w zamówieniu zbieranym albo zebranym (karta, `Powiaz`). */
+export const OPIS_PO_ZBIERANIU =
+  'Zamówienie jest już zbierane, a tego towaru nie było na karcie do zebrania. Produkt dopinamy bez rezerwacji, a pozycja staje się brakiem: decyzja o braku w tabeli pozycji (domyślnie „Wyślij resztę”, czyli zwrot pieniędzy na liście „Do zwrotu” i faktura bez tej pozycji).'
+
+const NIE_DOPIETO = 'Nie udało się dopiąć produktu do tego zamówienia: odśwież kartę i spróbuj ponownie albo usuń pozycję i dodaj produkt z katalogu.'
 
 export async function powiazPozycje(db: PrismaClient, w: PowiazWejscie): Promise<WynikKarty> {
   const orderId = String(w.orderId ?? '')
@@ -70,6 +81,12 @@ export async function powiazPozycje(db: PrismaClient, w: PowiazWejscie): Promise
   if (line.productId) return { zmiana: false, blad: 'Pozycja jest już powiązana z produktem.' }
   if (line.removed) return { zmiana: false, blad: 'Pozycja jest usunięta.' }
   if (!line.offerId) return { zmiana: false, blad: 'Kanał nie podał numeru oferty tej pozycji, więc nie ma czego powiązać. Usuń pozycję i dodaj produkt z katalogu.' }
+  const poZbieraniu = DOPIECIE_PO_ZBIERANIU.includes(line.order.status)
+  const dopnij = async (): Promise<WynikKarty> => {
+    const d = await dopnijPoZbieraniu(db, orderId, lineId, { actorId: w.actorId })
+    if (d.dopieto) return { zmiana: true, blad: null, info: d.brakJednostek > 0 ? 'powiaz.po-zbieraniu' : 'powiaz.po-zbieraniu-bez-stanu' }
+    return { zmiana: false, blad: d.powod === 'STATUS' ? ODMOWA_PO_ZBIERANIU : NIE_DOPIETO }
+  }
   // SKU jak przy „Utwórz produkt” (bez wielkości liter); kilka trafień różniących się wielkością liter → tylko dokładne
   const trafienia = await db.product.findMany({ where: { sku: { equals: sku, mode: 'insensitive' }, active: true }, select: { id: true, sku: true }, take: 5 })
   const product = trafienia.length === 1 ? trafienia[0] : trafienia.find((p) => p.sku === sku)
@@ -84,14 +101,22 @@ export async function powiazPozycje(db: PrismaClient, w: PowiazWejscie): Promise
     // ta sama oferta już powiązana z tym produktem: przeliczamy tylko to zamówienie, oferta zostaje bez zmian
     if (jest.qtyBasePerOffer !== sztuk)
       return { zmiana: false, blad: `Oferta jest już powiązana z tym produktem po ${jest.qtyBasePerOffer} szt. produktu na sztukę oferty. Z karty nie zmieniamy przelicznika oferty: wpisz ${jest.qtyBasePerOffer}.` }
+    if (poZbieraniu) return dopnij()
     if (!REMAP_STATUSES.includes(line.order.status)) return { zmiana: false, blad: ODMOWA_PO_ZBIERANIU }
     const r = await remapOrder(db, orderId)
     return r.mapped > 0
       ? { zmiana: true, blad: null, info: 'powiaz.dopieto' }
-      : { zmiana: false, blad: 'Nie udało się dopiąć produktu do tego zamówienia: spróbuj ponownie albo usuń pozycję i dodaj produkt z katalogu.' }
+      : { zmiana: false, blad: NIE_DOPIETO }
   }
   try {
     const r = await przypiszOferte(db, ref, { externalId: line.offerId, productId: product.id, qtyBasePerOffer: sztuk }, { actorId: w.actorId })
+    if (poZbieraniu) {
+      // oferta zapisana; to zamówienie przeliczenie pomija (po zbieraniu), więc dopinamy je jako brak
+      // odmowa dopięcia (np. zamówienie spakowane w międzyczasie) nie może wyglądać jak sukces: oferta zostaje
+      // powiązana, a biuro dostaje powód, dlaczego to zamówienie zostało bez produktu
+      const d = await dopnij()
+      return d.zmiana ? d : { zmiana: true, blad: `Powiązanie oferty zapisane, ale w tym zamówieniu produktu nie dopięto. ${d.blad ?? ''}`.trim() }
+    }
     const po = await db.orderLine.findUnique({ where: { id: lineId }, select: { productId: true } })
     if (!po?.productId) return { zmiana: true, blad: null, info: 'powiaz.bez-przeliczenia' }
     return { zmiana: true, blad: null, ...(r.remapped > 1 ? { info: 'powiaz.przeliczone' as const, n: r.remapped } : { info: 'powiaz.ok' as const }) }

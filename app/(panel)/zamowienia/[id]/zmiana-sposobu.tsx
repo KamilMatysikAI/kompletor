@@ -1,24 +1,26 @@
 'use client'
 // „Zmień sposób wysyłki” przed nadaniem (np. klient wybrał Paczkomat InPost, a chce kuriera DPD). Lista usług z reguł
 // przewoźników firmy, dane odbiorcy jak w poprawce adresu (otwarcie formularza = wpis w dzienniku podglądów), punkt
-// poprzedniego przewoźnika nie przechodzi na nowego. Bramki (tryb pracy, przesyłka, status, pobranie, Allegro) sprawdza
+// poprzedniego przewoźnika przechodzi na nowego tylko w tej samej sieci punktów (siec-punktow.ts). Bramki (tryb pracy, przesyłka, status, pobranie, Allegro) sprawdza
 // serwer; formularz tylko podpowiada, czego nowa usługa potrzebuje.
 import { useState, useTransition } from 'react'
+import type { Carrier } from '@prisma/client'
 import type { PoprawkaDostawy } from '@/lib/klienci/poprawka'
+import { punktTejSamejSieci } from '@/lib/wysylka/siec-punktow'
 import type { OpcjaWysylki, RodzajDostawy } from '@/lib/wysylka/zmiana-sposobu'
 import { daneDoPoprawkiAkcja, zmienSposobAkcja, type WynikPrzyciskuPrzesylki } from './akcje-przesylka'
 import { POLA } from './popraw-adres'
 import { WyszukiwarkaPunktow } from './wyszukiwarka-punktow'
 
 const PODPOWIEDZ: Record<RodzajDostawy, string> = {
-  PUNKT: 'Ta usługa dowozi do punktu odbioru: podaj punkt nowego przewoźnika.',
+  PUNKT: 'Ta usługa dowozi do punktu odbioru: podaj punkt nowego przewoźnika. Punkt tej samej sieci (np. paczkomat wybrany przez kupującego w Allegro) zostaje w polu.',
   ADRES: 'Kurier jedzie pod adres: podaj ulicę, kod pocztowy i miasto. Punkt odbioru zostanie usunięty.',
   ADRES_LUB_PUNKT: 'Podaj adres odbiorcy (ulica, kod i miasto są wymagane zawsze). Dostawa do punktu tego przewoźnika: dopisz jego kod; puste pole = kurier pod adres. Punkt poprzedniego przewoźnika tu nie pasuje.',
   ODBIOR: 'Klient odbierze paczkę osobiście: dane odbiorcy zostają bez zmian.',
   Z_KANALU: 'Usługę i odbiorcę bierze Allegro z zamówienia: dane odbiorcy w Kompletorze zostają bez zmian.',
 }
 
-export function ZmianaSposobu({ orderId, opcje, obecna, uwagi, pobranie }: { orderId: string; opcje: OpcjaWysylki[]; obecna: string | null; uwagi: string[]; pobranie: boolean }) {
+export function ZmianaSposobu({ orderId, opcje, obecna, uwagi, pobranie, metodaDostawy = null }: { orderId: string; opcje: OpcjaWysylki[]; obecna: string | null; uwagi: string[]; pobranie: boolean; metodaDostawy?: string | null }) {
   const [dane, setDane] = useState<PoprawkaDostawy | null | undefined>(undefined)
   const [klucz, setKlucz] = useState('')
   const [punkt, setPunkt] = useState('')
@@ -36,9 +38,12 @@ export function ZmianaSposobu({ orderId, opcje, obecna, uwagi, pobranie }: { ord
     setKlucz(k)
     setWynik(null)
     setZWyszukiwarki(false)
-    // punkt przechodzi tylko przy tym samym przewoźniku (inny moduł); paczkomat jako punkt DPD poszedłby w złe miejsce
+    // punkt zostaje przy tym samym przewoźniku (inny moduł) i w tej samej sieci punktów (paczkomat z „Allegro Paczkomaty
+    // InPost” na Paczkomaty); paczkomat jako punkt DPD poszedłby w złe miejsce, więc wtedy pole jest puste
     const op = opcje.find((o) => o.klucz === k)
-    setPunkt(op && op.carrier === obecnyPrzewoznik ? (dane?.punkt ?? '') : '')
+    const staryPunkt = dane?.punkt ?? null
+    const zostaje = !!op && (op.carrier === obecnyPrzewoznik || punktTejSamejSieci(op.carrier, staryPunkt, { carrier: (obecnyPrzewoznik as Carrier | null) ?? null, metodaDostawy, punkt: staryPunkt }))
+    setPunkt(zostaje ? (staryPunkt ?? '') : '')
   }
   const zapisz = (form: FormData) =>
     start(async () => {
@@ -56,7 +61,7 @@ export function ZmianaSposobu({ orderId, opcje, obecna, uwagi, pobranie }: { ord
   const pola = wybrana && (wybrana.rodzaj === 'PUNKT' || wybrana.rodzaj === 'ADRES' || wybrana.rodzaj === 'ADRES_LUB_PUNKT')
   return (
     <details onToggle={otworz}>
-      <summary className="btn small">Zmień sposób wysyłki przed nadaniem (np. Paczkomat → kurier DPD)</summary>
+      <summary className="btn ghost">Zmień sposób wysyłki przed nadaniem (np. Paczkomat → kurier DPD)</summary>
       {dane === undefined ? (
         <p className="small muted">Wczytuję…</p>
       ) : (

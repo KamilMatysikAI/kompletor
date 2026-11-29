@@ -1,6 +1,6 @@
 // Pytanie o płatność po nieudanej płatności online (Woo `failed` przy bramce online): przypomnienie rano następnego dnia
 // (ustawienie firmy „Zapytaj o płatność po … dni”), ta sama reguła planu `mail.brak-platnosci` z wariantem „Nieudana
-// płatność online” (dane do przelewu z Danych firmy). Zwykłe nieopłacone (przelew tradycyjny, pending) bez zmian.
+// płatność online” (dane do przelewu z Danych firmy). Zwykłe nieopłacone (przelew tradycyjny, pending bez metody) bez zmian.
 // Do tego druga część przeliczenia `nieudane-platnosci-woo`: otwarte zamówienia z kopią `failed` bez znacznika.
 // Przez prawdziwą mapę adaptera (`wooOrderFromApi`) i odczyt kanału (`handleChannelOrder`). Dane fikcyjne.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
@@ -80,10 +80,10 @@ const flagi = (o: { flags: unknown }) => (o.flags ?? {}) as Record<string, unkno
 const planyMaila = (d = db) => d.plannedAction.findMany({ where: { rule: 'mail.brak-platnosci' } })
 
 describe('pytanie o płatność następnego dnia', () => {
-  it('tylko nieudana płatność online nieopłacona: przypomnienie w piątek 9:00 i plan z wariantem; przelew tradycyjny i pending wg zwykłych terminów, bez wariantu', async () => {
+  it('tylko nieudana płatność online nieopłacona: przypomnienie w piątek 9:00 i plan z wariantem; przelew tradycyjny i pending bez metody wg zwykłych terminów, bez wariantu', async () => {
     await handleChannelOrder(db, acc, woo('501', 'failed', min(10)), min(11))
     await handleChannelOrder(db, acc, woo('502', 'on-hold', min(10), { metoda: 'bacs' }), min(11))
-    await handleChannelOrder(db, acc, woo('503', 'pending', min(10)), min(11))
+    await handleChannelOrder(db, acc, woo('503', 'pending', min(10), { metoda: '' }), min(11))
     const zwykle = termsFor(T0, await getPolicy(db)).remindAt
     expect((await zamowienie('501')).remindAt!.toISOString()).toBe(PIATEK_9.toISOString())
     expect((await zamowienie('502')).remindAt!.toISOString()).toBe(zwykle.toISOString())
@@ -110,8 +110,21 @@ describe('pytanie o płatność następnego dnia', () => {
     await expectInvariants(db)
   })
 
+  it('pending z bramką online (klient nie dokończył płatności): pytanie o płatność w piątek 9:00, plan maila z wariantem nieudanej płatności', async () => {
+    await handleChannelOrder(db, acc, woo('509', 'pending', min(10), { metoda: 'paypo' }), min(11))
+    const o = await zamowienie('509')
+    expect(o.remindAt!.toISOString()).toBe(PIATEK_9.toISOString())
+    expect((await runReservationExpiry(db, { now: poMinucie(PIATEK_9) })).reminders).toBe(1)
+    await planujAkcje(db, { now: poMinucie(PIATEK_9) })
+    const plany = await planyMaila()
+    expect(plany).toHaveLength(1)
+    expect(plany[0]).toMatchObject({ targetId: o.id, state: 'PLANNED' })
+    expect(plany[0]!.vars).toMatchObject({ wariant: 'nieudana-platnosc', terminAnulowania: o.reservationDeadline!.toISOString() })
+    await expectInvariants(db)
+  })
+
   it('znacznik przychodzi po 2 dniach (piątek 9:00 minęła): pytanie o płatność najbliższego ranka, nie od razu', async () => {
-    await handleChannelOrder(db, acc, woo('505', 'pending', min(10)), min(11))
+    await handleChannelOrder(db, acc, woo('505', 'pending', min(10), { metoda: '' }), min(11))
     // sobota 17.10 14:00 w Warszawie: bramka znów odrzuciła płatność
     const sobota = new Date('2026-10-17T12:00:00.000Z')
     await handleChannelOrder(db, acc, woo('505', 'failed', sobota), poMinucie(sobota))
@@ -203,7 +216,7 @@ describe('pytanie o płatność następnego dnia', () => {
 describe('przeliczenie otwartych zamówień z kopią failed bez znacznika', () => {
   /** Tak zostawił je odczyt sprzed rozpoznawania nieudanej płatności online: otwarte, bez znacznika, kopia `failed`. */
   async function otwarteBezZnacznika(id: string, opts: { status?: string; metoda?: string; paid?: Date } = {}): Promise<string> {
-    await handleChannelOrder(db, acc, woo(id, opts.status ?? 'pending', min(10), opts), min(11))
+    await handleChannelOrder(db, acc, woo(id, opts.status ?? 'pending', min(10), { metoda: '', ...opts }), min(11))
     const o = await zamowienie(id)
     await db.channelOrderSnapshot.updateMany({ where: { channel: 'WOO', channelAccountId: 'sd', externalId: id }, data: { channelStatus: 'failed' } })
     expect(flagi(o).nieudanaPlatnoscOnline).not.toBe(true)

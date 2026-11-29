@@ -14,27 +14,47 @@ import { brakJednakWPaczceInTx, cofnijBrakNaPolceInTx, markMissingInTx, Shortage
 import { moveOrderInTx } from '@/lib/rdzen/przejscia'
 import { blokadaPakowaniaFakturaBl } from '@/lib/rdzen/faktura-bl'
 import { PackError, packOrderInTx } from '@/lib/rdzen/rozchod'
-import { advisoryLock, runTx, type Tx } from '@/lib/rdzen/stan'
+import { kluczBlokadyPakowania, OKNO_PAKOWANIA_MS } from '@/lib/rdzen/okno-pakowania'
+import { zdejmijCelSciezkiTx } from '@/lib/rdzen/sciezka-cel'
+import { advisoryLock, orderLockKey, runTx, type Tx } from '@/lib/rdzen/stan'
 import { TransitionError } from '@/lib/rdzen/statusy'
 import { zwolnijKoszykZamowienia } from '@/lib/koszyki/koszyki'
+import { nazwyOsobFirmy } from '@/lib/panel/ustawienia-rezerwacji'
 import { odczytajSkan } from './kod'
 import { kartaZKodu } from './rozpoznaj-kod'
 import { ustawieniaStanowiska } from './ustawienia'
 import { gabarytyDla, isGabaryt, type Gabaryt } from './gabaryty'
 import type { PozycjaSesji } from './sesja'
-import { MAX_ZAMOWIEN, takaSamaMigawka, tylkoSkutkiBraku, wczytajZamowienia, type ZamowienieStanowiska } from './zamowienia'
+import { MAX_ZAMOWIEN, takaSamaMigawka, tylkoSkutkiBraku, wczytajZamowienia, zKomentarzemKlienta, zmianaWTrakcie, type ZamowienieStanowiska } from './zamowienia'
 
 type Db = PrismaClient
+
+/** Gdzie biuro zmienia „Poczekaj na towar” (dopisek do odmowy pakowania; karta zamówienia, sekcja „Pozycje”). */
+export const GDZIE_DECYZJA_O_BRAKU =
+  'Decyzję zmienia biuro: Zamówienia → to zamówienie → sekcja „Pozycje” → kolumna „Decyzja o braku” (np. „Wyślij resztę”) i „Zapisz decyzje”.'
 
 /** Kto „zamknął” wpis stanowiska w PRACY: `cofnijBrak` odmawia, bo rezerwacja i stan już się zmieniły. */
 export const ZAPIS_PRACA = 'system:praca'
 /** Statusy, z których `packOrder` przyjmuje spakowanie (T9). */
 const DO_PAKOWANIA_PRACA = new Set(['DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE'])
 /** Po tylu minutach cudze niezakończone okno w PRACY uznajemy za porzucone i można je przejąć. */
-export const PRZEJECIE_OKNA_MS = 30 * 60_000
+export const PRZEJECIE_OKNA_MS = OKNO_PAKOWANIA_MS
 
 /** Błąd akcji stanowiska z komunikatem dla pakującego. */
 export class BladStanowiska extends Error {}
+
+/** zdarzenie zamówienia „Pakowanie przejęte” (kto przejął = autor zdarzenia, od kogo i od kiedy w danych). */
+export const ZDARZENIE_PRZEJECIA = 'PAKOWANIE_PRZEJETE'
+
+/**
+ * Okno pakowania jest już zamknięte (zapisane albo przejęte przez inną osobę). Przy przejęciu akcja stanowiska
+ * zamienia ten błąd na komunikat „przejęte przez …” (`zKomunikatemPrzejecia`), inaczej zostaje ten tekst.
+ */
+class OknoZamkniete extends BladStanowiska {
+  constructor(readonly drillId: string) {
+    super('To zamówienie jest już zapisane w ćwiczeniu')
+  }
+}
 
 export type RodzajBlokady =
   | 'nieznany' // nie karta albo karta innej firmy (nie zdradzamy, że istnieje)
@@ -51,6 +71,17 @@ export interface Blokada {
   komunikat: string
   /** Czerwona karta „nie pakuj” (odłóż koszyk). */
   czerwona: boolean
+  /**
+   * rodzaj „zajete”: osoba z uprawnieniem `pakowanie.przejecie` może przejąć to okno. `drillId` = okno, które
+   * zobaczyła w pytaniu; przejęcie przechodzi tylko, gdy pod blokadą to nadal to samo okno (wyścig dwóch przejmujących).
+   */
+  przejecie?: { kto: string; od: string; drillId: string }
+}
+
+/** Kto otwiera okno: `mozePrzejac` = uprawnienie `pakowanie.przejecie` (sprawdza akcja serwera z sesji osoby). */
+export interface KtoPakuje {
+  userId: string
+  mozePrzejac?: boolean
 }
 
 export interface OtwarteCwiczenie {
@@ -70,10 +101,14 @@ class OdmowaOtwarcia extends Error {
   constructor(
     readonly rodzaj: RodzajBlokady,
     komunikat: string,
+    /** „zajete”: cudze świeże okno (komunikat z imieniem składa `otworzZamowienie` po wycofaniu transakcji). */
+    readonly okno?: { id: string; actorId: string; startedAt: Date },
   ) {
     super(komunikat)
   }
 }
+
+const godzina = (d: Date) => d.toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit' })
 
 const NIEZNANY: Blokada = {
   rodzaj: 'nieznany',
@@ -109,7 +144,7 @@ export async function ocenZamowienie(db: Db, z: ZamowienieStanowiska, karta: { p
     const numer = o ? await blokadaPakowaniaFakturaBl(db, o) : null
     if (numer) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: faktura ${numer} z BaseLinkera, zamówienie kończy BaseLinker. Odłóż koszyk i przekaż kartę biuru.`, czerwona: true }
   }
-  if (z.czekaNaTowar) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: biuro czeka na towar. Odłóż koszyk.`, czerwona: true }
+  if (z.czekaNaTowar) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: biuro czeka na towar. Odłóż koszyk. ${GDZIE_DECYZJA_O_BRAKU}`, czerwona: true }
   if (!z.pozycje.length && z.brakujace.length) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: brakuje wszystkich pozycji, nie ma czego wysłać. Odłóż koszyk.`, czerwona: true }
   if (z.tylkoBezStanu) return { rodzaj: 'nie_pakuj', komunikat: `${z.numer}: same produkty bez stanu (np. e-book) — nie ma czego pakować.`, czerwona: false }
   return null
@@ -172,14 +207,17 @@ export async function sprawdzSkan(
 }
 
 /** Skan karty → zamówienie otwarte w ćwiczeniu albo komunikat dla paska pod polem skanu. */
-export async function rozpoznajSkan(db: Db, tekst: string, kto: { userId: string }, now = new Date()): Promise<WynikSkanu> {
+export async function rozpoznajSkan(db: Db, tekst: string, kto: KtoPakuje, now = new Date()): Promise<WynikSkanu> {
   const s = await sprawdzSkan(db, tekst)
   if (s.typ === 'blokada') return s
   return otworzZamowienie(db, s.zamowienie.id, kto, s.karta, now)
 }
 
-/** Otwarcie zamówienia z listy sesji; `printId` = karta zeskanowana wcześniej (sprawdzana ponownie). */
-export async function otworzZSesji(db: Db, orderId: string, printId: string | null, kto: { userId: string }, now = new Date()): Promise<WynikSkanu> {
+/**
+ * Otwarcie zamówienia z listy sesji; `printId` = karta zeskanowana wcześniej (sprawdzana ponownie). `opcje.przejmij` =
+ * id cudzego okna potwierdzonego w pytaniu „Przejąć?”.
+ */
+export async function otworzZSesji(db: Db, orderId: string, printId: string | null, kto: KtoPakuje, now = new Date(), opcje: { przejmij?: string | null; sys?: () => PrismaClient } = {}): Promise<WynikSkanu> {
   organizationIdOf(db)
   if (typeof orderId !== 'string' || !/^[a-z0-9]{1,40}$/i.test(orderId)) return { typ: 'blokada', blokada: NIEZNANY, zamowienie: null }
   let karta: { printId: string; printNo: number } | null = null
@@ -187,7 +225,7 @@ export async function otworzZSesji(db: Db, orderId: string, printId: string | nu
     const w = await db.orderCardPrint.findFirst({ where: { id: printId, orderId }, select: { id: true, printNo: true } })
     if (w) karta = { printId: w.id, printNo: w.printNo }
   }
-  return otworzZamowienie(db, orderId, kto, karta, now)
+  return otworzZamowienie(db, orderId, kto, karta, now, opcje)
 }
 
 /**
@@ -198,13 +236,18 @@ export async function otworzZSesji(db: Db, orderId: string, printId: string | nu
  * zamyka się jako „Nie spakowano”. T7 daje zwykle wydruk; gdy zamówienie jest jeszcze albo znów w DO_REALIZACJI
  * (T7 odmówione przy wydruku, „Nie spakowano” i powrót z tą samą kartą), robi je otwarcie okna, żeby przydział nie zmieniał
  * paczki pod ręką. Sam skan statusu nie zmienia. Status czytany pod blokadą, bo ocena `z` jest sprzed niej.
+ *
+ * cudze świeże okno można przejąć bez czekania 30 minut: osoba z `pakowanie.przejecie` potwierdza pytanie
+ * „Pakuje je X od 15:28. Przejąć?”, a `opcje.przejmij` niesie id okna z tego pytania. Ta sama osoba w innej karcie nie
+ * jest blokowana wcale (wraca do swojego okna).
  */
 export async function otworzZamowienie(
   db: Db,
   orderId: string,
-  kto: { userId: string },
+  kto: KtoPakuje,
   karta: { printId: string; printNo: number } | null = null,
   now = new Date(),
+  opcje: { przejmij?: string | null; sys?: () => PrismaClient } = {},
 ): Promise<WynikSkanu> {
   const [z] = await wczytajZamowienia(db, [orderId])
   if (!z) return { typ: 'blokada', blokada: NIEZNANY, zamowienie: null }
@@ -212,7 +255,7 @@ export async function otworzZamowienie(
   if (blokada) return { typ: 'blokada', blokada, zamowienie: { id: z.id, numer: z.numer, tryb: z.tryb } }
   const cwiczenie = await runTx(db, async (tx) => {
     await advisoryLock(tx, `pakowanie:${organizationIdOf(db)}:${z.id}`)
-    if (z.tryb === 'PRACA') await zajmijOkno(tx, z, kto, now)
+    if (z.tryb === 'PRACA') await zajmijOkno(tx, z, kto, now, opcje.przejmij ?? null)
     const otwarte = await tx.packDrill.findFirst({
       where: { orderId: z.id, actorId: kto.userId, outcome: null },
       orderBy: { startedAt: 'desc' },
@@ -241,22 +284,83 @@ export async function otworzZamowienie(
     throw e
   })
   if (cwiczenie instanceof OdmowaOtwarcia) {
-    return { typ: 'blokada', blokada: { rodzaj: cwiczenie.rodzaj, komunikat: cwiczenie.message, czerwona: false }, zamowienie: { id: z.id, numer: z.numer, tryb: z.tryb } }
+    const blokada: Blokada = cwiczenie.okno
+      ? await blokadaZajete(db, z.numer, cwiczenie.okno, kto, opcje)
+      : { rodzaj: cwiczenie.rodzaj, komunikat: cwiczenie.message, czerwona: false }
+    return { typ: 'blokada', blokada, zamowienie: { id: z.id, numer: z.numer, tryb: z.tryb } }
   }
-  return { typ: 'ok', zamowienie: z, cwiczenie }
+  // komentarz klienta dopiero do otwartego okna (zamówienie zablokowane nie czyta danych klienta)
+  const [zk] = await zKomentarzemKlienta(db, [z], { actorId: kto.userId, miejsce: 'OKNO' })
+  return { typ: 'ok', zamowienie: zk ?? z, cwiczenie }
 }
 
-/** PRACA, pod blokadą pakowania: czy wolno otworzyć okno, przejęcie porzuconego i rozpoczęcie zbierania. */
-async function zajmijOkno(tx: Tx, z: ZamowienieStanowiska, kto: { userId: string }, now: Date): Promise<void> {
+/**
+ * Imię osoby tej firmy (członkostwo w `db`, nazwa z klienta systemowego). Komunikat pakującego nie może paść przez
+ * odczyt nazwy: przy błędzie zostaje „inna osoba”.
+ */
+async function imieOsoby(db: Db, userId: string, sys?: () => PrismaClient): Promise<string> {
+  try {
+    return (await nazwyOsobFirmy(db, [userId], sys ? { sys } : {})).get(userId) ?? 'inna osoba'
+  } catch (e) {
+    console.error('[stanowisko] nazwa osoby do komunikatu przejęcia', e instanceof Error ? e.message : e)
+    return 'inna osoba'
+  }
+}
+
+/** Komunikat i propozycja przejęcia przy cudzym świeżym oknie (poza transakcją: imię osoby z członkostwa w firmie). */
+async function blokadaZajete(
+  db: Db,
+  numer: string,
+  okno: { id: string; actorId: string; startedAt: Date },
+  kto: KtoPakuje,
+  opcje: { przejmij?: string | null; sys?: () => PrismaClient },
+): Promise<Blokada> {
+  const kim = await imieOsoby(db, okno.actorId, opcje.sys)
+  const od = godzina(okno.startedAt)
+  if (!kto.mozePrzejac) {
+    return { rodzaj: 'zajete', czerwona: false, komunikat: `${numer}: pakuje je ${kim} od ${od}. Odłóż kartę. Przejąć je może osoba z uprawnieniem do przejmowania zamówień, a samo zwolni się po 30 minutach od otwarcia.` }
+  }
+  // pytanie „Przejąć?” dotyczyło innego okna: ktoś przejął w międzyczasie, więc pytamy jeszcze raz o to, które jest teraz
+  const przejmij = opcje.przejmij ?? null
+  const wMiedzyczasie = przejmij && przejmij !== okno.id ? 'W międzyczasie zamówienie przejęła inna osoba. ' : ''
+  return {
+    rodzaj: 'zajete',
+    czerwona: false,
+    komunikat: `${wMiedzyczasie}${numer}: pakuje je ${kim} od ${od}. Jeśli nikt go już nie pakuje, przejmij zamówienie.`,
+    przejecie: { kto: kim, od, drillId: okno.id },
+  }
+}
+
+/**
+ * PRACA, pod blokadą pakowania: czy wolno otworzyć okno, przejęcie (porzuconego albo potwierdzone) i
+ * rozpoczęcie zbierania. Przejęte okno kończy się jako „Nie spakowano”, więc stara karta przeglądarki nic już nie zapisze
+ * (każdy zapis sprawdza wynik okna pod tą samą blokadą); ślad: zdarzenie `PAKOWANIE_PRZEJETE` w historii zamówienia.
+ * Zgłoszone braki są już w rdzeniu i zostają; odhaczenia i gabaryt żyją tylko w przeglądarce, więc nowa osoba zaczyna je od zera.
+ */
+async function zajmijOkno(tx: Tx, z: ZamowienieStanowiska, kto: KtoPakuje, now: Date, przejmij: string | null): Promise<void> {
   const { status } = await tx.order.findUniqueOrThrow({ where: { id: z.id }, select: { status: true } })
   if (!DO_PAKOWANIA_PRACA.has(status)) throw new OdmowaOtwarcia('status', `${z.numer}: tego statusu nie pakujemy — odłóż kartę.`)
   const cudze = await tx.packDrill.findMany({ where: { orderId: z.id, outcome: null, actorId: { not: kto.userId } }, orderBy: { startedAt: 'desc' } })
-  const zywe = cudze.find((c) => now.getTime() - c.startedAt.getTime() < PRZEJECIE_OKNA_MS)
-  if (zywe) {
-    const od = zywe.startedAt.toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit' })
-    throw new OdmowaOtwarcia('zajete', `${z.numer}: pakuje je inna osoba (od ${od}) — odłóż kartę; okno porzucone przejmiesz po 30 minutach.`)
+  const zywe = cudze.filter((c) => now.getTime() - c.startedAt.getTime() < PRZEJECIE_OKNA_MS)
+  // przejęcie tylko świadome (id okna z pytania), z uprawnieniem i gdy żywe okno jest dokładnie tym z pytania
+  const zgoda = zywe.length === 1 && kto.mozePrzejac === true && przejmij === zywe[0]!.id
+  if (zywe.length && !zgoda) {
+    const w = zywe[0]!
+    throw new OdmowaOtwarcia('zajete', `${z.numer}: pakuje je inna osoba.`, { id: w.id, actorId: w.actorId, startedAt: w.startedAt })
   }
-  if (cudze.length) await tx.packDrill.updateMany({ where: { id: { in: cudze.map((c) => c.id) } }, data: { outcome: 'NIE_SPAKOWANO', finishedAt: now } })
+  if (cudze.length) {
+    await tx.packDrill.updateMany({ where: { id: { in: cudze.map((c) => c.id) } }, data: { outcome: 'NIE_SPAKOWANO', finishedAt: now } })
+    const glowne = zywe[0] ?? cudze[0]!
+    await tx.orderEvent.create({
+      data: {
+        orderId: z.id,
+        kind: ZDARZENIE_PRZEJECIA,
+        actorId: `user:${kto.userId}`,
+        createdAt: now,
+        data: { od: glowne.actorId, odGodz: glowne.startedAt.toISOString(), porzucone: zywe.length === 0, okna: cudze.map((c) => c.id) },
+      },
+    })
+  }
   if (status !== 'DO_REALIZACJI') return
   try {
     await moveOrderInTx(tx, z.id, 'ZBIERANIE', { now, actorId: `user:${kto.userId}` })
@@ -266,11 +370,32 @@ async function zajmijOkno(tx: Tx, z: ZamowienieStanowiska, kto: { userId: string
   }
 }
 
-async function otwarteCwiczenie(db: Db, drillId: string) {
+/**
+ * komunikat błędu akcji stanowiska dla pakującego. Okno zamknięte przez przejęcie (zdarzenie
+ * `PAKOWANIE_PRZEJETE` z tym oknem) mówi, kto i kiedy przejął, i że z tej karty nic się już nie zapisze; reszta bez zmian.
+ */
+export async function komunikatStanowiska(db: Db, e: BladStanowiska, opcje: { sys?: () => PrismaClient } = {}): Promise<string> {
+  if (!(e instanceof OknoZamkniete)) return e.message
+  const okno = await db.packDrill.findUnique({ where: { id: e.drillId }, select: { orderId: true } })
+  if (!okno) return e.message
+  const zdarzenia = await db.orderEvent.findMany({ where: { orderId: okno.orderId, kind: ZDARZENIE_PRZEJECIA }, orderBy: { createdAt: 'desc' }, take: 20, select: { actorId: true, createdAt: true, data: true } })
+  const p = zdarzenia.find((x) => {
+    const d = x.data && typeof x.data === 'object' && !Array.isArray(x.data) ? (x.data as Record<string, unknown>) : {}
+    return Array.isArray(d['okna']) && d['okna'].includes(e.drillId)
+  })
+  if (!p) return e.message
+  const userId = p.actorId.startsWith('user:') ? p.actorId.slice(5) : p.actorId
+  const kim = await imieOsoby(db, userId, opcje.sys)
+  const [z] = await wczytajZamowienia(db, [okno.orderId])
+  return `${z?.numer ?? 'Zamówienie'}: przejęte przez ${kim} o ${godzina(p.createdAt)}. Pakuje je teraz ta osoba, z tego okna nic się już nie zapisze. Zamknij okno.`
+}
+
+/** Otwarte okno pakowania i jego zamówienie (zamknięte, nieznane = BladStanowiska). */
+export async function otwarteCwiczenie(db: Db, drillId: string) {
   if (typeof drillId !== 'string' || !/^[a-z0-9]{1,40}$/i.test(drillId)) throw new BladStanowiska('Nieznane ćwiczenie — otwórz zamówienie jeszcze raz')
   const d = await db.packDrill.findUnique({ where: { id: drillId } })
   if (!d) throw new BladStanowiska('Nieznane ćwiczenie — otwórz zamówienie jeszcze raz')
-  if (d.outcome) throw new BladStanowiska('To zamówienie jest już zapisane w ćwiczeniu')
+  if (d.outcome) throw new OknoZamkniete(d.id)
   const [z] = await wczytajZamowienia(db, [d.orderId])
   if (!z) throw new BladStanowiska('Nieznane zamówienie')
   return { d, z }
@@ -305,7 +430,7 @@ export async function naPolceNieBylo(
   if (!p.productId) throw new BladStanowiska('Pozycja bez produktu — zamówienie do wyjaśnienia przez biuro')
   if (!Number.isInteger(a.ilosc) || a.ilosc < 1 || a.ilosc > p.ilosc) throw new BladStanowiska(`Ilość od 1 do ${iloscPozycji(p.ilosc, p.jednostka)}`)
   return runTx(db, async (tx) => {
-    await advisoryLock(tx, `pakowanie:${organizationIdOf(db)}:${d.orderId}`)
+    await advisoryLock(tx, kluczBlokadyPakowania(organizationIdOf(db), d.orderId))
     const jest = await tx.packDrillFix.findFirst({ where: { drillId: d.id, orderLineId: p.orderLineId, productId: p.productId!, state: { not: 'WITHDRAWN' } } })
     if (jest) {
       // CLOSED = biuro już poprawiło wFirmę o tę ilość; stanowisko tego faktu nie edytuje
@@ -334,9 +459,9 @@ async function brakNaprawde(db: Db, d: { id: string; orderId: string }, z: Zamow
   if (!orderLineId || !productId) throw new BladStanowiska('Pozycja bez produktu — zamówienie do wyjaśnienia przez biuro')
   if (!Number.isInteger(a.ilosc) || a.ilosc < 1) throw new BladStanowiska('Ilość od 1')
   const wynik = await runTx(db, async (tx): Promise<WynikBraku> => {
-    await advisoryLock(tx, `pakowanie:${organizationIdOf(db)}:${d.orderId}`)
+    await advisoryLock(tx, kluczBlokadyPakowania(organizationIdOf(db), d.orderId))
     const okno = await tx.packDrill.findUniqueOrThrow({ where: { id: d.id }, select: { outcome: true } })
-    if (okno.outcome) throw new BladStanowiska('To zamówienie jest już zapisane w ćwiczeniu')
+    if (okno.outcome) throw new OknoZamkniete(d.id)
     if (await tx.packDrill.findFirst({ where: { orderId: d.orderId, outcome: 'SPAKOWANE' }, select: { id: true } })) throw new BladStanowiska(`${z.numer}: już spakowane — brak zgłoś biuru`)
     const jest = await tx.packDrillFix.findFirst({ where: { drillId: d.id, orderLineId, productId, state: { not: 'WITHDRAWN' } } })
     const dotad = jest?.qtyBase ?? 0
@@ -399,9 +524,9 @@ export interface WynikCofniecia {
  */
 async function cofnijBrakNaprawde(db: Db, d: { id: string; orderId: string }, a: { fixId: string; userId: string }, now: Date): Promise<WynikCofniecia> {
   const wrocilo = await runTx(db, async (tx) => {
-    await advisoryLock(tx, `pakowanie:${organizationIdOf(db)}:${d.orderId}`)
+    await advisoryLock(tx, kluczBlokadyPakowania(organizationIdOf(db), d.orderId))
     const okno = await tx.packDrill.findUniqueOrThrow({ where: { id: d.id }, select: { outcome: true } })
-    if (okno.outcome) throw new BladStanowiska('To zamówienie jest już zapisane w ćwiczeniu')
+    if (okno.outcome) throw new OknoZamkniete(d.id)
     const fix = await tx.packDrillFix.findFirst({ where: { id: a.fixId, drillId: d.id, closedBy: ZAPIS_PRACA, state: { not: 'WITHDRAWN' } } })
     if (!fix) return 0 // drugi klik: już cofnięte
     let r: { units: number }
@@ -440,9 +565,9 @@ export async function dolozBrakDoPaczki(db: Db, a: { drillId: string; orderLineI
   if (z.tryb !== 'PRACA') throw new BladStanowiska('Konto sklepu jest w podglądzie: braki prowadzi BaseLinker')
   if (typeof a.orderLineId !== 'string' || !z.brakujace.some((b) => b.orderLineId === a.orderLineId)) throw new BladStanowiska('Tej pozycji nie ma w ramce „Brakuje” — odśwież okno')
   const units = await runTx(db, async (tx) => {
-    await advisoryLock(tx, `pakowanie:${organizationIdOf(db)}:${d.orderId}`)
+    await advisoryLock(tx, kluczBlokadyPakowania(organizationIdOf(db), d.orderId))
     const okno = await tx.packDrill.findUniqueOrThrow({ where: { id: d.id }, select: { outcome: true } })
-    if (okno.outcome) throw new BladStanowiska('To zamówienie jest już zapisane w ćwiczeniu')
+    if (okno.outcome) throw new OknoZamkniete(d.id)
     try {
       return (await brakJednakWPaczceInTx(tx, a.orderLineId, { now, actorId: `user:${a.userId}` })).units
     } catch (e) {
@@ -465,23 +590,71 @@ export interface ZakonczenieCwiczenia {
   userId: string
 }
 
-/** Zapis wyniku ćwiczenia. „Spakowano” wymaga każdej pozycji zebranej albo z „na półce nie było” i gabarytu. */
-export async function zakonczCwiczenie(db: Db, a: ZakonczenieCwiczenia, now = new Date()): Promise<{ wynik: 'SPAKOWANE' | 'NIE_SPAKOWANO' }> {
-  const { d, z } = await otwarteCwiczenie(db, a.drillId)
+/** Komunikat odmowy zapisu, gdy pozycje zamówienia zmieniły się w chwili „Spakowano”. */
+export const ZMIANA_W_TRAKCIE = 'Zamówienie zmieniło się w trakcie pakowania: sprawdź pozycje i potwierdź jeszcze raz'
+
+/**
+ * „Spakowano” odmówione, bo pozycje pod blokadą pakowania różnią się od tych, które pakujący potwierdził. Nic nie jest
+ * zapisane; akcja serwera oddaje oknu świeże pozycje (`orderId`), żeby pakujący sprawdził paczkę i potwierdził jeszcze raz.
+ */
+export class ZamowienieZmienione extends BladStanowiska {
+  constructor(readonly orderId: string) {
+    super(ZMIANA_W_TRAKCIE)
+  }
+}
+
+/**
+ * Zapis wyniku ćwiczenia. „Spakowano” wymaga każdej pozycji zebranej albo z „na półce nie było” i gabarytu.
+ *
+ * Pozycje i braki do bilansu czyta pod blokadą pakowania i blokadą zamówienia: pierwszą biorą akcje stanowiska i biura
+ * („Jednak jest w paczce”, także z „Towar uzupełniony” w tle, cofnięcie braku z biura), drugą rdzeń (braki, przydział,
+ * zmiany z kanału), więc między odczytem a spakowaniem nic już nie dołoży ani nie odejmie pozycji. Gdy stan pod blokadą różni się od odczytu sprzed niej albo od tego, co wysłało okno (`zmianaWTrakcie`),
+ * „Spakowano” odmawia bez zapisu (`ZamowienieZmienione`). „Nie spakowano” nie odmawia: nie wydaje towaru ani nie wystawia
+ * faktury, a decyzja o odłożeniu koszyka jest ważna przy każdym stanie pozycji; rejestr okna dostaje pozycje spod blokady.
+ * `opcje.przedBlokada` = punkt zatrzymania między odczytem a blokadą (tylko testy wyścigu).
+ */
+export async function zakonczCwiczenie(
+  db: Db,
+  a: ZakonczenieCwiczenia,
+  now = new Date(),
+  opcje: { przedBlokada?: () => Promise<void> } = {},
+): Promise<{ wynik: 'SPAKOWANE' | 'NIE_SPAKOWANO' }> {
+  const otwarte = await otwarteCwiczenie(db, a.drillId)
+  const d = otwarte.d
   if (a.wynik !== 'SPAKOWANE' && a.wynik !== 'NIE_SPAKOWANO') throw new BladStanowiska('Nieznany wynik')
+  // „Spakowano” sprawdza odhaczenie wg tych samych uwag, które okno pokazało (ten sam odczyt, miejsce ZAPIS). Odszyfrowanie
+  // uwag klienta zostaje tu, przed blokadami; odczyt pod blokadą (niżej) nie niesie komentarza klienta, więc wymóg
+  // odhaczenia bierze komentarz z tego odczytu, a uwagi biura ze świeżego
+  const przed = a.wynik === 'SPAKOWANE' ? ((await zKomentarzemKlienta(db, [otwarte.z], { actorId: a.userId, miejsce: 'ZAPIS' }))[0] ?? otwarte.z) : otwarte.z
   // edycja z kanału przy otwartym oknie: czytelny powód zamiast bilansu „nie wszystko zebrane”; twardo pilnuje `packOrderInTx`
-  if (a.wynik === 'SPAKOWANE' && z.tryb === 'PRACA' && z.kartaNieaktualna) throw new BladStanowiska(`${z.numer}: zamówienie zmieniło się w kanale po wydruku — wydrukuj kartę ponownie i zbierz według nowej.`)
+  const kartaNieaktualna = (z: ZamowienieStanowiska) =>
+    new BladStanowiska(`${z.numer}: zamówienie zmieniło się w kanale po wydruku — wydrukuj kartę ponownie i zbierz według nowej.`)
+  if (a.wynik === 'SPAKOWANE' && przed.tryb === 'PRACA' && przed.kartaNieaktualna) throw kartaNieaktualna(przed)
+  await opcje.przedBlokada?.()
   return runTx(db, async (tx) => {
-    await advisoryLock(tx, `pakowanie:${organizationIdOf(db)}:${d.orderId}`)
+    await advisoryLock(tx, kluczBlokadyPakowania(organizationIdOf(db), d.orderId))
     // brak zamknięty przez biuro w trakcie ćwiczenia nadal jest brakiem tej paczki; cofnięty — nie
     const teraz = await tx.packDrill.findUniqueOrThrow({ where: { id: d.id }, include: { fixes: { where: { state: { not: 'WITHDRAWN' } } } } })
-    if (teraz.outcome) throw new BladStanowiska('To zamówienie jest już zapisane w ćwiczeniu')
+    if (teraz.outcome) throw new OknoZamkniete(d.id)
+    // rdzeń (braki, przydział, zmiany z kanału) bierze blokadę zamówienia, nie pakowania: bierzemy obie
+    // (kolejność jak automat ścieżki: pakowanie → zamówienie) i dopiero wtedy czytamy pozycje; `packOrderInTx` bierze
+    // blokadę zamówienia ponownie w tej samej transakcji, więc rezerwacje, które spakuje, to te z porównania
+    const klucz = await tx.order.findUniqueOrThrow({ where: { id: d.orderId }, select: { organizationId: true, channel: true, channelAccountId: true, externalId: true } })
+    await advisoryLock(tx, orderLockKey(klucz))
+    const [z] = await wczytajZamowienia(db, [d.orderId], { tx })
+    if (!z) throw new BladStanowiska('Nieznane zamówienie')
+    const zmiana = zmianaWTrakcie(przed, z, a.zebrane)
+    if (a.wynik === 'SPAKOWANE' && zmiana) throw new ZamowienieZmienione(d.orderId)
+    if (a.wynik === 'SPAKOWANE' && z.tryb === 'PRACA' && z.kartaNieaktualna) throw kartaNieaktualna(z)
     // PRACA: `z.pozycje` są już po odjęciu zgłoszonych braków (trafiły do rdzenia), więc do bilansu pozycji nie wchodzą
     const brak = new Map(z.tryb === 'PRACA' ? [] : teraz.fixes.map((f) => [`${f.orderLineId}:${f.productId}`, f.qtyBase]))
     const linie = z.pozycje.map((p) => {
-      const zeb = Number(a.zebrane?.[p.klucz] ?? 0)
-      if (!Number.isInteger(zeb) || zeb < 0 || zeb > p.ilosc) throw new BladStanowiska(`${p.nazwa}: zebrane od 0 do ${p.ilosc}`)
       const b = brak.get(p.klucz) ?? 0
+      let zeb = Number(a.zebrane?.[p.klucz] ?? 0)
+      if (!Number.isInteger(zeb) || zeb < 0) throw new BladStanowiska(`${p.nazwa}: zebrane od 0 do ${p.ilosc}`)
+      // „Nie spakowano” po zmianie: rejestr okna z pozycji spod blokady, zebrane najwyżej tyle, ile jest teraz do zebrania
+      // nadmiar ponad `p.ilosc` bez zmiany jest niemożliwy: `zmianaWTrakcie` uznaje go za zmianę (wyżej odmowa albo przycięcie)
+      if (zmiana) zeb = Math.min(zeb, Math.max(0, p.ilosc - b))
       if (zeb + b > p.ilosc) throw new BladStanowiska(`${p.nazwa}: zebrane i „na półce nie było” razem więcej niż ${p.ilosc}`)
       return { l: p.orderLineId, p: p.productId, q: p.ilosc, zebrane: zeb, brak: b }
     })
@@ -490,11 +663,11 @@ export async function zakonczCwiczenie(db: Db, a: ZakonczenieCwiczenia, now = ne
       if (await tx.packDrill.findFirst({ where: { orderId: d.orderId, outcome: 'SPAKOWANE' }, select: { id: true } })) {
         throw new BladStanowiska(`${z.numer}: już spakowane w tym ćwiczeniu`)
       }
-      if (z.czekaNaTowar) throw new BladStanowiska(`${z.numer}: biuro czeka na towar — odłóż koszyk („Nie spakowano”)`)
+      if (z.czekaNaTowar) throw new BladStanowiska(`${z.numer}: biuro czeka na towar — odłóż koszyk („Nie spakowano”). ${GDZIE_DECYZJA_O_BRAKU}`)
       const niezebrane = linie.filter((l) => l.zebrane + l.brak < l.q)
       if (niezebrane.length) throw new BladStanowiska(`Nie wszystko zebrane (${niezebrane.length} poz.) — dozbieraj albo „Nie ma w koszyku”`)
       if (!linie.some((l) => l.zebrane > 0)) throw new BladStanowiska('Nic nie zebrane — to „Nie spakowano”')
-      if ((z.komentarzKlienta || z.uwagiBiura) && !a.uwagiOdhaczone) throw new BladStanowiska('Najpierw odhacz komentarz klienta i uwagi biura')
+      if ((przed.komentarzKlienta || z.uwagiBiura || przed.uwagiBiura) && !a.uwagiOdhaczone) throw new BladStanowiska('Najpierw odhacz komentarz klienta i uwagi biura (jeśli ich nie widzisz, zamknij okno i otwórz zamówienie jeszcze raz: uwagi doszły po otwarciu)')
       if (!isGabaryt(a.gabaryt) || !gabarytyDla(z.carrier).includes(a.gabaryt)) throw new BladStanowiska('Wybierz gabaryt paczki')
       // firma z koszykami może wymagać skanu koszyka (zamówienie zebrane do koszyka, nie z ręki)
       if (!z.koszyk && (await ustawieniaStanowiska(tx, organizationIdOf(db))).koszykWymagany) throw new BladStanowiska(`${z.numer}: zeskanuj koszyk, w którym jest to zamówienie`)
@@ -517,6 +690,9 @@ export async function zakonczCwiczenie(db: Db, a: ZakonczenieCwiczenia, now = ne
     }
     // koszyk wraca: zamówienie znowu czeka na dostawę i można je zebrać od nowa; gdy nie jest w zbieraniu, zostaje
     if (a.wynik === 'NIE_SPAKOWANO' && z.tryb === 'PRACA') {
+      // decyzja osoby ma pierwszeństwo: automat dokończenia ścieżki tego zamówienia sam już nie spakuje (zdjęcie celu
+      // bierze blokadę zamówienia po blokadzie pakowania; status czytany już pod nią)
+      await zdejmijCelSciezkiTx(tx, d.orderId, { wstrzymaj: { actorId: `user:${a.userId}`, powod: 'Nie spakowano na stanowisku', now } })
       const { status } = await tx.order.findUniqueOrThrow({ where: { id: d.orderId }, select: { status: true } })
       if (status === 'ZBIERANIE') await moveOrderInTx(tx, d.orderId, 'DO_REALIZACJI', { now, actorId: `user:${a.userId}` })
     }

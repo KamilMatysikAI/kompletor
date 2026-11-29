@@ -1,0 +1,27 @@
+/* ekran Ceny w kanałach: formularze z pól `@/app/ui` w rzędzie (przycisk na linii pól), na telefonie pola na całą
+   szerokość; panele „Zmień cennik”, „Nowy cennik” i cen ręcznych oddzielone linią w karcie. */
+.cn-form { align-items: flex-end; }
+.cn-form .field { margin: 0; flex: 1 1 160px; max-width: 260px; }
+.cn-form .field.cn-waluta,
+.cn-form .field.cn-narzut,
+.cn-form .field.cn-kwota { flex: 0 1 110px; max-width: 120px; }
+.cn-form .field.cn-szukaj { flex: 2 1 240px; max-width: 380px; }
+.cn-wiersz { margin-bottom: 0; }
+.cn-panel { border-top: 1px solid var(--line); margin-top: var(--s4); padding-top: var(--s4); }
+.cn-panel-pierwszy { border-top: 0; margin-top: 0; padding-top: 0; }
+.cn-panel h3 { margin: 0 0 var(--s2); font-size: 15px; }
+.cn-panel .filters { margin-bottom: var(--s2); }
+.cn-usun { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.cn-uwaga { margin: var(--s2) 0 0; }
+.cn-podsum { margin: 0; padding: 0; list-style: none; }
+.cn-podsum a.chip { text-decoration: none; }
+.cn-podsum a.chip:hover { text-decoration: underline; }
+@media (max-width: 640px) {
+  .cn-form .field,
+  .cn-form .field.cn-szukaj { flex: 1 1 100%; max-width: none; }
+  .cn-form .field.cn-waluta,
+  .cn-form .field.cn-narzut,
+  .cn-form .field.cn-kwota { flex: 1 1 100px; max-width: none; }
+  .cn-podsum a.chip { display: inline-flex; align-items: center; min-height: 32px; }
+  .cn-reczna { display: inline-flex; align-items: center; min-height: 32px; }
+}

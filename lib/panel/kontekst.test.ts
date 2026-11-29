@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const stan = vi.hoisted(() => ({ sciezka: '/pulpit' as string | null, sesja: null as unknown }))
+const stan = vi.hoisted(() => ({ sciezka: '/pulpit' as string | null, sesja: null as unknown, opcje: [] as unknown[] }))
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/headers', () => ({
@@ -22,10 +22,16 @@ vi.mock('next/navigation', () => ({
   },
 }))
 vi.mock('@/lib/db', () => ({ systemPrisma: () => ({}), prismaForOrg: (id: string) => ({ org: id }) }))
-vi.mock('@/lib/auth/sesje', () => ({ SESSION_COOKIE: 'kompletor_sesja', resolveSession: async () => stan.sesja }))
+vi.mock('@/lib/auth/sesje', () => ({
+  SESSION_COOKIE: 'kompletor_sesja',
+  resolveSession: async (_sys: unknown, _token: unknown, opcje?: unknown) => {
+    stan.opcje.push(opcje)
+    return stan.sesja
+  },
+}))
 vi.mock('@/lib/auth/zaproszenia', () => ({ invitationInfo: async () => null, isTokenShape: () => false }))
 
-const { requireLayoutSession, requireSession } = await import('./kontekst')
+const { currentSession, currentSessionBezDotyku, requireLayoutSession, requireSession } = await import('./kontekst')
 
 function sesja(mustChangePassword: boolean) {
   return { mustChangePassword, permissions: new Set(['panel.podglad']), organization: { organizationId: 'org-1' }, user: { id: 'u-1' } }
@@ -90,5 +96,14 @@ describe('strażnik: żaden layout nie woła requireSession/requirePermission', 
     const galaz = src.indexOf('who.mustChangePassword')
     expect(galaz).toBeGreaterThan(-1)
     expect(galaz).toBeLessThan(src.indexOf('await requireLayoutSession()'))
+  })
+})
+
+describe('sesja dla tras odpytywanych automatem', () => {
+  it('currentSessionBezDotyku woła resolveSession z touch: false; currentSession bez tej opcji (przedłuża jak dotąd)', async () => {
+    stan.opcje = []
+    await currentSessionBezDotyku()
+    await currentSession()
+    expect(stan.opcje).toEqual([{ touch: false }, undefined])
   })
 })

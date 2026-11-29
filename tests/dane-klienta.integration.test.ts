@@ -447,7 +447,11 @@ describe('wydruk karty', () => {
     expect(mag).not.toContain('Testowy')
     expect(mag).not.toContain(ULICA)
     expect(mag).not.toContain(TELEFON)
-    const cele = (await db.auditLog.findMany({ where: { entity: PODGLAD_AUDIT, entityId: id }, orderBy: { createdAt: 'asc' } })).map((w) => (w.after as { cel: string; zakres: string }).zakres)
+    // wpisy WYDRUK (adres i skrót); uwagi klienta na kartę mają osobny cel PAKOWANIE (tests/stanowisko-uwagi)
+    const cele = (await db.auditLog.findMany({ where: { entity: PODGLAD_AUDIT, entityId: id }, orderBy: { createdAt: 'asc' } }))
+      .map((w) => w.after as { cel: string; zakres: string })
+      .filter((w) => w.cel === 'WYDRUK')
+      .map((w) => w.zakres)
     expect(cele).toEqual(['PELNY', 'SKROT'])
     // serwer druku: bajty karty (mogą mieć adres) usunięte zaraz po wyniku, nie po 7 dniach
     const st = await stanowiskoZTokenem(db)

@@ -2,7 +2,7 @@
 // `raportSprzedazy`, bez danych klientów. Kwoty jako liczby z formatem, produkt bez ceny zakupu z opisem zamiast marży.
 import type { Miary, RaportSprzedazy } from '@/lib/api/raporty-sprzedaz'
 import { rozbicieWalut, zmianaProcent } from '@/lib/api/raporty-sprzedaz'
-import { OPIS_TRYBU, porownanieNiepelne, uwagaPorownania } from '@/lib/api/raporty-porownanie'
+import { dniPary, dniSlownie, OPIS_TRYBU, porownanieNiepelne, uwagaPorownania } from '@/lib/api/raporty-porownanie'
 import type { Arkusz, KolumnaArkusza, Komorka, TypKolumny } from '@/lib/arkusz/xlsx'
 import { notkaWalut, obceZApi, opisWalut } from '@/lib/panel/sumy-walut'
 
@@ -123,13 +123,18 @@ export function arkuszeRaportuSprzedazy(r: RaportSprzedazy, opisKonta: string): 
       ...(P ? [{ naglowek: 'Porównanie od', typ: 'tekst', szerokosc: 13 } as KolumnaArkusza, { naglowek: 'Porównanie do', typ: 'tekst', szerokosc: 13 } as KolumnaArkusza] : []),
       ...KOL_POR,
     ],
-    wiersze: r.okresy.map((o) => [
-      o.okres,
-      o.okresDo,
-      ...miary(o),
-      ...(P ? [o.porownanie?.od ?? null, o.porownanie?.do ?? null] : []),
-      ...miaryPor(o, o.porownanie, o.porownanie?.daneNiepelne ?? true, o.porownanie?.daneNiepelne ? 'dane niepełne' : null),
-    ]),
+    wiersze: r.okresy.map((o) => {
+      // para o innej liczbie dni (29.02, dłuższy własny zakres) bez zmiany w procentach, z liczbą dni w uwagach
+      const d = o.porownanie ? dniPary(o, r, o.porownanie, r.grupuj) : null
+      const inneDni = d && !d.porownywalna ? `${dniSlownie(d.teraz)} wobec ${d.wczesniej}` : null
+      return [
+        o.okres,
+        o.okresDo,
+        ...miary(o),
+        ...(P ? [o.porownanie?.od ?? null, o.porownanie?.do ?? null] : []),
+        ...miaryPor(o, o.porownanie, (o.porownanie?.daneNiepelne ?? true) || !!inneDni, o.porownanie?.daneNiepelne ? 'dane niepełne' : inneDni),
+      ]
+    }),
   }
   const konta: Arkusz = {
     nazwa: 'Kanały',

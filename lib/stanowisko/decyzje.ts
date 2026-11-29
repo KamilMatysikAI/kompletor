@@ -8,8 +8,10 @@ import { Prisma, type OrderStatus, type PrismaClient, type ShortageAction } from
 import { organizationIdOf } from '@/lib/db'
 import { brakJednakWPaczceInTx, cofnijBrakNaPolceInTx, shipLater, ShortageActionError, swapProduct, type WynikJednakWPaczce } from '@/lib/rdzen/brakuje'
 import { cancelPicking } from '@/lib/rdzen/przejscia'
+import { kluczBlokadyPakowania } from '@/lib/rdzen/okno-pakowania'
 import { advisoryLock, runTx } from '@/lib/rdzen/stan'
 import { TransitionError } from '@/lib/rdzen/statusy'
+import { kwotyZwrotuBrakow } from '@/lib/zwroty/kwota-braku'
 import { BladStanowiska, ZAPIS_PRACA } from './cwiczenie'
 
 type Db = PrismaClient
@@ -116,8 +118,9 @@ async function zwolnijZbieranie(db: Db, orderId: string, userId: string): Promis
 /**
  * Biuro: „Wyszedł komplet” z karty zamówienia albo listy Braki towaru → „Do zwrotu”. Magazyn spakował całość
  * mimo ramki „Brakuje, nie pakuj”, bo towar leżał na półce, choć nie był jeszcze przyjęty na stan. Rdzeń
- * (`brakJednakWPaczceInTx`) zamyka brak bez zwrotu i dopisuje paczce rezerwację, gdy stan pozwala; fakturę na całość
- * wystawia potem „Ponów fakturę” (albo kolejka, gdy faktura jeszcze nie szła). Tylko konto w PRACY: w podglądzie rdzeń
+ * (`brakJednakWPaczceInTx`) zamyka brak bez zwrotu, gdy stan pozwala. Przed fakturą dopisuje paczce rezerwację i fakturę na
+ * całość wystawia kolejka (albo „Ponów fakturę” po błędzie). Po wystawionej fakturze zdejmuje towar ze stanu ruchem
+ * „wydane bez dokumentu”, a brakującą część biuro dofakturowuje w wFirmie (alert z kwotą). Tylko konto w PRACY: w podglądzie rdzeń
  * nie ma braków (BaseLinker jest źródłem prawdy). Pod blokadą pakowania, jak „Jednak jest na półce”.
  */
 export async function wyszedlKomplet(db: Db, a: { orderLineId: string; userId: string }, now = new Date()): Promise<WynikJednakWPaczce> {
@@ -127,10 +130,14 @@ export async function wyszedlKomplet(db: Db, a: { orderLineId: string; userId: s
   if (!line) throw new BladStanowiska('Nieznana pozycja')
   const konto = await db.channelConfig.findFirst({ where: { channel: line.order.channel, channelAccountId: line.order.channelAccountId }, select: { statusMode: true } })
   if (konto?.statusMode !== 'PRACA') throw new BladStanowiska('Konto sklepu jest w podglądzie: braki prowadzi BaseLinker')
+  // kwota braków czekających na zwrot albo pomniejszonego pobrania (ta sama co na liście „Do zwrotu”): po fakturze trafia
+  // do alertu „dofakturuj”
+  const doZwrotu = await db.shortage.findMany({ where: { orderLineId: a.orderLineId, state: { in: ['REFUND_PENDING', 'COD_REDUCED'] } }, select: { id: true, orderId: true, orderLineId: true, productId: true, qtyBase: true } })
+  const kwotyBrakowGr = doZwrotu.length ? await kwotyZwrotuBrakow(db as PrismaClient, doZwrotu) : undefined
   return runTx(db, async (tx) => {
-    await advisoryLock(tx, `pakowanie:${org}:${line.orderId}`)
+    await advisoryLock(tx, kluczBlokadyPakowania(org, line.orderId))
     try {
-      return await brakJednakWPaczceInTx(tx, a.orderLineId, { now, actorId: `user:${a.userId}` })
+      return await brakJednakWPaczceInTx(tx, a.orderLineId, { now, actorId: `user:${a.userId}`, ...(kwotyBrakowGr ? { kwotyBrakowGr } : {}) })
     } catch (e) {
       if (e instanceof ShortageActionError) throw new BladStanowiska(e.message)
       throw e
@@ -155,7 +162,7 @@ export async function jednakJestZBiura(db: Db, a: { orderLineId: string; product
   const konto = await db.channelConfig.findFirst({ where: { channel: line.order.channel, channelAccountId: line.order.channelAccountId }, select: { statusMode: true } })
   if (konto?.statusMode !== 'PRACA') throw new BladStanowiska('Konto sklepu jest w podglądzie: brak cofasz na stanowisku pakowania („Jednak jest”)')
   return runTx(db, async (tx) => {
-    await advisoryLock(tx, `pakowanie:${org}:${line.orderId}`)
+    await advisoryLock(tx, kluczBlokadyPakowania(org, line.orderId))
     let r: { qty: number; units: number }
     try {
       r = await cofnijBrakNaPolceInTx(tx, a.orderLineId, a.productId, { now, actorId: `user:${a.userId}` })

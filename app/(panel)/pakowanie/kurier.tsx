@@ -8,13 +8,49 @@
 // (lib/wysylka/kurier-widok.ts), wcześniejsze próby zwinięte, a przy niewiadomej dwa przyciski rozstrzygnięcia.
 // Przewoźnik po przesyłkach (Wysyłam z Allegro, `poPrzesylkach`): bez liczby paczek i wagi (zamówienie obejmuje
 // przesyłki z numerem nadania); terminy przewoźnika to te same podpowiedzi przy polach godzin co przedziały DPD.
-import { useActionState, useRef, useState } from 'react'
+// Odmowa zamówienia zostaje w otwartym oknie (nad przyciskami, z fokusem) razem z wpisanymi wartościami; terminy, które
+// przewoźnik podał w odmowie, są przyciskami wpisującymi dzień i godziny. Przycisk okna stoi w grupie akcji paska,
+// a wynik częściowy w komunikatach pod paskiem (`PasekKuriera` + `WynikZamowienia`).
+import { createContext, useActionState, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Baner, Modal, PoleLiczbowe, PoleTekstowe, Przycisk, ToastPoAkcji } from '@/app/ui'
-import { etykietaOdbioru, godzinyPoOdczycie, hm, kluczPrzedzialu, liniePaskaKuriera, opisZlecenia, przesylekSlowo, scalOdbioryPaska, podpowiedziNaDzien, powodPoLudzku, trybOknaKuriera, UWAGA_BEZ_LISTY, type DostepnoscOkna, type ZlecenieKuriera } from '@/lib/wysylka/kurier-widok'
+import { dzienTerminu, etykietaOdbioru, godzinyPoOdczycie, hm, kluczPrzedzialu, liniePaskaKuriera, najblizszyDzienZPrzedzialami, opisTerminu, opisZlecenia, przesylekSlowo, scalOdbioryPaska, podpowiedziNaDzien, powodPoLudzku, trybOknaKuriera, uwagaNajblizszegoDnia, UWAGA_BEZ_LISTY, type BladOknaKuriera, type DostepnoscOkna, type TerminPrzewoznika, type ZlecenieKuriera } from '@/lib/wysylka/kurier-widok'
 import { wybierzPrzedzial, type RegulaPrzedzialu } from '@/lib/wysylka/kurier-regula'
 import { przedzialyKurieraAkcja, rozstrzygnijKurieraAkcja, zamowKurieraAkcja, type StanKuriera } from './akcje'
 
 const START: StanKuriera = { komunikat: null }
+
+/** Wynik częściowy zamówienia kuriera: zostaje w komunikatach pod paskiem do zamknięcia ręcznego (nie znika jak toast). */
+const WynikCtx = createContext<{ wynik: string | null; ustaw: (w: string | null) => void } | null>(null)
+
+/** Pasek jednego przewoźnika: wspólny stan wyniku między przyciskiem okna (akcje) a komunikatami pod nagłówkiem. */
+export function PasekKuriera({ children }: { children: ReactNode }) {
+  const [wynik, ustaw] = useState<string | null>(null)
+  return <WynikCtx.Provider value={{ wynik, ustaw }}>{children}</WynikCtx.Provider>
+}
+
+function BanerWyniku({ wynik, zamknij }: { wynik: string; zamknij: () => void }) {
+  return (
+    <Baner
+      ton="info"
+      rola="status"
+      tytul="Wynik zamówienia kuriera:"
+      akcja={
+        <Przycisk type="button" rozmiar="sm" wariant="cichy" onClick={zamknij}>
+          Zamknij
+        </Przycisk>
+      }
+    >
+      {wynik}
+    </Baner>
+  )
+}
+
+/** Wynik częściowy w komunikatach paska (miejsce w układzie wskazuje strona; bez `PasekKuriera` nic nie pokazuje). */
+export function WynikZamowienia() {
+  const c = useContext(WynikCtx)
+  if (!c?.wynik) return null
+  return <BanerWyniku wynik={c.wynik} zamknij={() => c.ustaw(null)} />
+}
 
 export interface DomyslneKuriera {
   data: string
@@ -37,11 +73,20 @@ export function ZamowKuriera({ carrier, label, powod, domyslne, zlecenia, zamowi
   const [otwarty, setOtwarty] = useState(false)
   // „Zamów drugi raz” obok „Ponów nieudany odbiór”: świadomy wybór osoby, okno ostrzega przed drugim podjazdem
   const [chceDrugi, setChceDrugi] = useState(false)
-  // wynik częściowy (część odbiorów przyjęta): zostaje przy pasku do zamknięcia ręcznego, nie znika jak toast
-  const [czesciowy, setCzesciowy] = useState<string | null>(null)
+  // wynik częściowy (część odbiorów przyjęta): zostaje w komunikatach paska do zamknięcia ręcznego, nie znika jak toast;
+  // bez `PasekKuriera` baner stoi przy przycisku (jak dotąd)
+  const pasek = useContext(WynikCtx)
+  const [czesciowyTu, setCzesciowyTu] = useState<string | null>(null)
+  const setCzesciowy = pasek ? pasek.ustaw : setCzesciowyTu
+  // odmowa: błąd w otwartym oknie (zostaje do kolejnej próby albo zamknięcia okna)
+  const [blad, setBlad] = useState<BladOknaKuriera | null>(null)
+  const bladRef = useRef<HTMLDivElement>(null)
   const [data, setData] = useState(domyslne.data)
   const [od, setOd] = useState(domyslne.od)
   const [doG, setDoG] = useState(domyslne.do)
+  // liczba i waga jako stan: po odmowie okno zostaje z wpisanymi wartościami (formularz z akcją czyści pola niekontrolowane)
+  const [liczba, setLiczba] = useState(String(domyslne.liczba || 1))
+  const [waga, setWaga] = useState(domyslne.waga ? String(domyslne.waga) : '')
   // godziny wpisane albo wybrane przez osobę nie są nadpisywane domyślnymi z odczytu przedziałów
   // (ref, nie stan: odczyt przedziałów wraca po kilku sekundach i decyzja o godzinach bierze wartość z chwili powrotu)
   const reczneRef = useRef(false)
@@ -60,8 +105,13 @@ export function ZamowKuriera({ carrier, label, powod, domyslne, zlecenia, zamowi
     const w = await zamowKurieraAkcja(p, f)
     if (w.ok) setOtwarty(false)
     setCzesciowy(w.ok && w.ton === 'info' ? (w.komunikat ?? null) : null)
+    setBlad(w.ok ? null : (w.blad ?? { tekst: w.komunikat ?? 'Nie udało się zamówić kuriera.', kod: null, terminy: [] }))
     return w
   }, START)
+  // czytnik ekranu i klawiatura trafiają na błąd zaraz po odpowiedzi (okno zostaje otwarte)
+  useEffect(() => {
+    if (blad) bladRef.current?.focus()
+  }, [blad])
   /** Domyślne godziny dla dnia z przedziałów przewoźnika (podpowiedzi) wg reguły; null = bez zmiany. */
   const domyslneGodziny = (d: DostepnoscOkna | null, dzien: string) => {
     const lista = podpowiedziNaDzien(d, dzien, kontekst.dzis, kontekst.terazMin).podpowiedzi
@@ -90,9 +140,12 @@ export function ZamowKuriera({ carrier, label, powod, domyslne, zlecenia, zamowi
   const otworz = (drugiRaz: boolean) => {
     setChceDrugi(drugiRaz)
     setOtwarty(true)
+    setBlad(null)
     ustawDate(domyslne.data)
     setOd(domyslne.od)
     setDoG(domyslne.do)
+    setLiczba(String(domyslne.liczba || 1))
+    setWaga(domyslne.waga ? String(domyslne.waga) : '')
     setReczne(false)
     void pobierz()
   }
@@ -105,7 +158,16 @@ export function ZamowKuriera({ carrier, label, powod, domyslne, zlecenia, zamowi
     // po nieudanym odczycie próbujemy jeszcze raz
     if (!laduje && dost?.tryb === 'POLA' && dost.uwaga === UWAGA_BEZ_LISTY) void pobierz()
   }
+  /** Termin podany przez przewoźnika: wpisuje dzień i godziny (osoba wybrała, odczyt przedziałów ich nie nadpisze). */
+  const wybierzTermin = (t: TerminPrzewoznika) => {
+    ustawDate(t.dzien)
+    setOd(hm(t.odMin))
+    setDoG(hm(t.doMin))
+    setReczne(true)
+  }
   const naDzien = podpowiedziNaDzien(dost, data, kontekst.dzis, kontekst.terazMin)
+  // przewoźnik nie ma przedziałów na wybrany dzień, a zna inny: podpowiedź dnia zamiast „wpisz godziny”
+  const najblizszy = naDzien.podpowiedzi.length ? null : najblizszyDzienZPrzedzialami(dost, data, kontekst.dzis)
   const wybrany = `${od}-${doG}`
   const ileP = (n: number) => `${n} ${przesylekSlowo(n)}`
   // tryb przycisku przy pasku: dzień domyślny; tryb okna: dzień wybrany w oknie (po zmianie dnia okno mówi, co zamówi)
@@ -117,33 +179,20 @@ export function ZamowKuriera({ carrier, label, powod, domyslne, zlecenia, zamowi
   const tytul = drugi ? `Zamówić drugi raz kuriera ${label}?` : ponow ? `Ponów nieudany odbiór ${label}` : `Zamów kuriera ${label}`
   return (
     <>
-      {/* wynik częściowy: baner przy pasku zamiast toastu (toast znika po kilku sekundach) */}
-      <ToastPoAkcji stan={stan.ton === 'info' ? null : stan} />
-      {czesciowy && (
-        <Baner
-          ton="info"
-          rola="status"
-          tytul="Wynik zamówienia kuriera:"
-          akcja={
-            <Przycisk type="button" rozmiar="sm" wariant="cichy" onClick={() => setCzesciowy(null)}>
-              Zamknij
-            </Przycisk>
-          }
-        >
-          {czesciowy}
-        </Baner>
-      )}
+      {/* toast tylko po przyjętym zamówieniu: odmowa stoi w otwartym oknie, wynik częściowy w komunikatach paska */}
+      <ToastPoAkcji stan={stan.ton === 'info' ? null : stan} bledy={false} />
+      {!pasek && czesciowyTu && <BanerWyniku wynik={czesciowyTu} zamknij={() => setCzesciowyTu(null)} />}
       {naPasku.tryb === 'PONOW' ? (
         <>
           <Przycisk wariant="drugorzedny" powodWylaczenia={powod} onClick={() => otworz(false)}>
             Ponów nieudany odbiór ({ileP(naPasku.przesylek)})
           </Przycisk>
-          <Przycisk wariant="cichy" rozmiar="sm" powodWylaczenia={powod} onClick={() => otworz(true)}>
+          <Przycisk wariant="cichy" powodWylaczenia={powod} onClick={() => otworz(true)}>
             Zamów drugi raz
           </Przycisk>
         </>
       ) : (
-        <Przycisk wariant={naPasku.tryb === 'DRUGI' ? 'cichy' : 'drugorzedny'} rozmiar={naPasku.tryb === 'DRUGI' ? 'sm' : undefined} powodWylaczenia={powod} onClick={() => otworz(false)}>
+        <Przycisk wariant={naPasku.tryb === 'DRUGI' ? 'cichy' : 'drugorzedny'} powodWylaczenia={powod} onClick={() => otworz(false)}>
           {naPasku.tryb === 'DRUGI' ? 'Zamów drugi raz' : `Zamów kuriera ${label}`}
         </Przycisk>
       )}
@@ -194,7 +243,16 @@ export function ZamowKuriera({ carrier, label, powod, domyslne, zlecenia, zamowi
               ))}
             </div>
           )}
-          {naDzien.uwaga && <p className="muted small">{naDzien.uwaga}</p>}
+          {najblizszy ? (
+            <div className="kurier-podpowiedzi" role="group" aria-label="Najbliższy dzień z wolnymi przedziałami">
+              <span className="muted small">{uwagaNajblizszegoDnia(data, najblizszy, kontekst.dzis)}</span>
+              <Przycisk type="button" rozmiar="sm" onClick={() => (setReczne(false), zmienDzien(najblizszy))}>
+                Wybierz {dzienTerminu(najblizszy, kontekst.dzis)}
+              </Przycisk>
+            </div>
+          ) : (
+            naDzien.uwaga && <p className="muted small">{naDzien.uwaga}</p>
+          )}
           {naDzien.podpowiedzi.length > 0 && <p className="muted small">Możesz wpisać też inne godziny: przewoźnik przyjmie albo odrzuci je przy zamówieniu.</p>}
           {poPrzesylkach ? (
             !ponow && (
@@ -204,11 +262,39 @@ export function ZamowKuriera({ carrier, label, powod, domyslne, zlecenia, zamowi
             )
           ) : (
             <div className="kurier-godziny">
-              <PoleLiczbowe id={`k-liczba-${carrier}`} name="liczba" etykieta="Liczba paczek" defaultValue={domyslne.liczba || 1} min={1} max={500} required />
-              <PoleLiczbowe id={`k-waga-${carrier}`} name="waga" etykieta="Waga łączna" jednostka="kg" defaultValue={domyslne.waga || ''} min={0.01} step={0.01} required />
+              <PoleLiczbowe id={`k-liczba-${carrier}`} name="liczba" etykieta="Liczba paczek" value={liczba} onChange={(e) => setLiczba(e.target.value)} min={1} max={500} required />
+              <PoleLiczbowe id={`k-waga-${carrier}`} name="waga" etykieta="Waga łączna" jednostka="kg" value={waga} onChange={(e) => setWaga(e.target.value)} min={0.01} step={0.01} required />
             </div>
           )}
           {!ponow && <p className="muted small">Numer zlecenia pojawi się przy pasku kuriera.</p>}
+          {blad && (
+            // nad przyciskami: treść po ludzku, terminy przewoźnika jako przyciski, kod techniczny na końcu
+            <div ref={bladRef} tabIndex={-1} className="kurier-blad" aria-labelledby={`k-blad-${carrier}`}>
+              <Baner ton="blad" rola="alert">
+                <p id={`k-blad-${carrier}`} className="kurier-blad-tekst">
+                  {blad.tekst}
+                </p>
+                {blad.terminy.length > 0 && (
+                  <div className="kurier-podpowiedzi" role="group" aria-label="Terminy, które podał przewoźnik">
+                    <span className="small">Terminy, które podał przewoźnik (kliknij, żeby wpisać):</span>
+                    {blad.terminy.map((t) => {
+                      const wybrany = t.dzien === data && hm(t.odMin) === od && hm(t.doMin) === doG
+                      return (
+                        <Przycisk key={`${t.dzien}-${t.odMin}-${t.doMin}`} type="button" rozmiar="sm" wariant="drugorzedny" aria-pressed={wybrany} onClick={() => wybierzTermin(t)}>
+                          {opisTerminu(t, kontekst.dzis)}
+                        </Przycisk>
+                      )
+                    })}
+                  </div>
+                )}
+                {blad.kod && (
+                  <p className="small kurier-kod">
+                    Kod przewoźnika: <span className="mono">{blad.kod}</span>
+                  </p>
+                )}
+              </Baner>
+            </div>
+          )}
           <div className="ui-modal-stopka">
             <Przycisk type="button" wariant="cichy" onClick={() => setOtwarty(false)}>
               Anuluj
@@ -273,7 +359,7 @@ function Zlecenie({ z, label, dzis, podjazd = false }: { z: ZlecenieKuriera; lab
   const szczegoly = z.recznie ? z.powod : p?.szczegoly ?? (z.stan === 'NIEJEDNOZNACZNY' ? z.powod : null)
   return (
     <div className="kurier-zlecenie">
-      <span className={z.stan === 'ZAMOWIONY' ? 'chip leaf' : 'chip amber'}>{opisZlecenia(z, label, dzis, { podjazd })}</span>
+      <p className={`kurier-msg ${z.stan === 'ZAMOWIONY' ? 'is-ok' : z.stan === 'BLAD' ? 'is-blad' : 'is-uwaga'}`}>{opisZlecenia(z, label, dzis, { podjazd })}</p>
       {szczegoly && (
         <details className="kurier-szczegoly">
           <summary>szczegóły</summary>

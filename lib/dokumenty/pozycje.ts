@@ -26,6 +26,8 @@
 //   `rabat-niepewny-podzial`. Runda 3: reszta groszy tylko na pozycję płatną (gratis za 0 zł nigdy), pozycja
 //   z korektą ≤ 0 = `cena-zero-po-rabacie`, rabat bez płatnej pozycji = `rabat-bez-platnej-pozycji`; stop
 //   `rabat-niepewny-podzial` dopiero powyżej 1% wartości pozycji (`PROG_PEWNOSCI_RABATU_PROC`);
+// - brak po spakowaniu (zwrot pieniędzy, mniejsze pobranie: `BRAKI_POZA_DOKUMENTEM`) liczy się jak sztuki odrzucone
+//   (`pozycjeZamowienia`, parametr `braki`): dokument paczki obejmuje to, co w niej wyszło;
 // - bezpiecznik: suma linii = kwota zamówienia bez pozycji odrzuconych, co do grosza, inaczej problem.
 //
 // Problemy mają pole `dotyczyProgramu`: brak pola = problem dokumentu w każdym programie (np. pozycja bez produktu);
@@ -90,6 +92,11 @@ export interface PozycjaZamowienia {
   pokryte?: number
   /** Pozycja pierwotna: błąd rodziny zamian (np. usunięty zamiennik) — problem `zamiennik-<kod>`, dokument staje. */
   bladZamiany?: BladZamiany
+  /**
+   * zestaw z brakami po spakowaniu, które nie dają pełnych zestawów (składnikom brakuje różnej liczby zestawów albo
+   * części zestawu): nie wiadomo, ile zestawów wyszło w paczce, więc problem `KOD_BRAKOW_ZESTAWU` i dokument staje.
+   */
+  brakiZestawuNiepelne?: true
 }
 
 /** Linia dokumentu. Ten sam kształt dla każdego programu; `goodId` czyta tylko wFirma. */
@@ -213,8 +220,11 @@ export function towaryPoRabacieGr(w: Pick<WejsciePozycji, 'totalGross' | 'kosztW
   return resztaZaokraglenGr(przedGr, poGr, sztuk) ? poGr : null
 }
 
+/** Pola pozycji, z których liczy się rabat na całe zamówienie (`rabatDokumentu`). */
+export type PozycjaRabatu = Pick<PozycjaZamowienia, 'qty' | 'naOferte' | 'cenaBruttoGr' | 'zamiennik'>
+
 /** Wartość pozycji z kanału (bez zamienników) i ich sztuki oferty: podstawa reguły rabatu. */
-function podstawaRabatu(pozycje: readonly PozycjaZamowienia[]): { przedGr: number; sztuk: number } {
+function podstawaRabatu(pozycje: readonly PozycjaRabatu[]): { przedGr: number; sztuk: number } {
   let przedGr = 0
   let sztuk = 0
   for (const p of pozycje) {
@@ -231,7 +241,7 @@ function podstawaRabatu(pozycje: readonly PozycjaZamowienia[]): { przedGr: numbe
  * Nowe zamówienie Woo ma ceny po rabacie z adaptera: tu widać tylko resztę zaokrągleń, więc false. Rabat ponad sufit
  * też false (to nie rabat, dokument i tak staje). Używa go też faktura paczki dodatkowej (pyta o zamówienie główne).
  */
-export function rabatLiczonyNaDokumencie(w: Pick<WejsciePozycji, 'totalGross' | 'kosztWysylki' | 'pozycje' | 'rabatMaksProcent'>): boolean {
+export function rabatLiczonyNaDokumencie(w: Pick<WejsciePozycji, 'totalGross' | 'kosztWysylki' | 'rabatMaksProcent'> & { pozycje: readonly PozycjaRabatu[] }): boolean {
   const { przedGr, sztuk } = podstawaRabatu(w.pozycje)
   const poGr = towaryPoRabacieGr(w, przedGr, sztuk)
   return poGr !== null && !resztaZaokraglenGr(przedGr, poGr, sztuk) && rabatPonadProgPewnosci(przedGr, poGr) && rabatWSuficie(przedGr - poGr, przedGr, w.rabatMaksProcent ?? DOMYSLNY_SUFIT_RABATU_PROC)
@@ -249,6 +259,32 @@ export const PROG_PEWNOSCI_RABATU_PROC = 1
 /** Czy rabat (przed − po) przekracza próg pewności (`PROG_PEWNOSCI_RABATU_PROC` wartości pozycji). */
 export const rabatPonadProgPewnosci = (przedGr: number, poGr: number | null): boolean => poGr !== null && (przedGr - poGr) * 100 > przedGr * PROG_PEWNOSCI_RABATU_PROC
 
+/**
+ * Rabat na całe zamówienie tak, jak liczy go dokument: podstawa (`przedGr`, sztuki oferty), towary po rabacie (`poGr`;
+ * null = bez rozkładania albo rabat ponad sufit), czy ceny się skaluje, i cena za sztukę oferty każdej pozycji (`ceny`,
+ * kolejność jak `pozycje`). Jedno źródło dla `zlozPozycjeDokumentu` i kwoty zwrotu za brak (lib/zwroty/kwota-braku.ts):
+ * brak po spakowaniu schodzi z dokumentu po tej cenie, więc lista „Do zwrotu” liczy tą samą i spadek dokumentu = kwota
+ * zwrotu co do grosza. Reszta groszy (`korekta` w `zlozPozycjeDokumentu`) zostaje na dokumencie, więc dokument + zwrot =
+ * wartość pozycji po rabacie.
+ */
+export function rabatDokumentu(w: Pick<WejsciePozycji, 'totalGross' | 'kosztWysylki' | 'rabatMaksProcent'> & { pozycje: readonly PozycjaRabatu[] }): {
+  przedGr: number
+  sztuk: number
+  poGr: number | null
+  rabatPonadSufit: boolean
+  skaluj: boolean
+  ceny: number[]
+} {
+  const { przedGr, sztuk } = podstawaRabatu(w.pozycje)
+  const towaryGr = towaryPoRabacieGr(w, przedGr, sztuk)
+  const sufit = w.rabatMaksProcent ?? DOMYSLNY_SUFIT_RABATU_PROC
+  const rabatPonadSufit = towaryGr !== null && towaryGr < przedGr && !rabatWSuficie(przedGr - towaryGr, przedGr, sufit)
+  const poGr = rabatPonadSufit ? null : towaryGr
+  const skaluj = poGr !== null && !resztaZaokraglenGr(przedGr, poGr, sztuk)
+  const ceny = w.pozycje.map((p) => (skaluj ? cenaPoRabacieGr(p.cenaBruttoGr, przedGr, poGr) : p.cenaBruttoGr))
+  return { przedGr, sztuk, poGr, rabatPonadSufit, skaluj, ceny }
+}
+
 /** Linie dokumentu z pozycji zamówienia (czysta funkcja, wspólna dla programów). */
 export function zlozPozycjeDokumentu(w: WejsciePozycji): PozycjeDokumentu {
   const problemy: Problem[] = []
@@ -259,13 +295,7 @@ export function zlozPozycjeDokumentu(w: WejsciePozycji): PozycjeDokumentu {
   // na pierwszej zwykłej pozycji (`korektaGr`). Runda 2: gdy różnica mieści się w reszcie zaokrągleń (ceny już po
   // rabacie z adaptera), cen nie skalujemy drugi raz, tylko dokładamy korektę; rabat ponad sufit nie jest rabatem.
   const zKanalu = (p: PozycjaZamowienia) => p.zamiennik === undefined
-  const { przedGr, sztuk } = podstawaRabatu(w.pozycje)
-  const towaryGr = towaryPoRabacieGr(w, przedGr, sztuk)
-  const sufit = w.rabatMaksProcent ?? DOMYSLNY_SUFIT_RABATU_PROC
-  const rabatPonadSufit = towaryGr !== null && towaryGr < przedGr && !rabatWSuficie(przedGr - towaryGr, przedGr, sufit)
-  const poGr = rabatPonadSufit ? null : towaryGr
-  const skaluj = poGr !== null && !resztaZaokraglenGr(przedGr, poGr, sztuk)
-  const ceny = w.pozycje.map((p) => (skaluj ? cenaPoRabacieGr(p.cenaBruttoGr, przedGr, poGr) : p.cenaBruttoGr))
+  const { przedGr, poGr, rabatPonadSufit, skaluj, ceny } = rabatDokumentu(w)
   let korekta: { i: number; gr: number } | null = null
   if (poGr !== null) {
     const poCenachGr = w.pozycje.reduce((s, p, i) => s + (zKanalu(p) ? wartoscPozycjiGr(p.qty, p.naOferte, ceny[i]!) : 0), 0)
@@ -330,6 +360,7 @@ export function zlozPozycjeDokumentu(w: WejsciePozycji): PozycjeDokumentu {
     const korektaGr = korekta?.i === i ? korekta.gr : 0
     if (p.zamiennik) problemy.push({ kategoria: 'INNE', kod: `zamiennik-${p.zamiennik}`, sku: p.sku })
     if (p.bladZamiany) problemy.push({ kategoria: 'INNE', kod: `zamiennik-${p.bladZamiany}`, sku: p.sku })
+    if (p.brakiZestawuNiepelne) problemy.push({ kategoria: 'INNE', kod: KOD_BRAKOW_ZESTAWU, sku: p.sku })
     // zamiennik: sztuki pozycji pierwotnej, już w kwocie zamówienia (pozycja pierwotna liczy je w pełnej wartości)
     if (p.zamiennik === undefined) {
       pelneGr += wartoscPozycjiGr(p.qty, p.naOferte, p.cenaBruttoGr) + korektaGr
@@ -417,12 +448,25 @@ export const KOMUNIKAT_RABATU_BEZ_PLATNEJ =
 export const KOMUNIKAT_RABATU =
   'Zamówienie ma rabat na całe zamówienie (np. program lojalnościowy sklepu), a ceny pozycji w Kompletorze są sprzed rabatu. Przy pobraniu albo przy paczce wysłanej osobno Kompletor nie umie pewnie podzielić kwoty między towar, wysyłkę i paczki, więc faktura nie została wystawiona, a „Ponów fakturę” tego nie zmieni. Wystaw fakturę ręcznie w programie do faktur na kwotę, którą zapłacił klient (przy paczkach osobno: jedna faktura na całe zamówienie albo podział zgodny z zapłatą). Potem na karcie zamówienia (Zamówienia → to zamówienie) kliknij „Wyślij bez faktury”, a w sekcji „Dokument sprzedaży” kliknij „Dokument wystawiony”.'
 
+/** kod problemu „braki składników zestawu po spakowaniu nie dają pełnych zestawów” (`brakiZestawuNiepelne`). */
+export const KOD_BRAKOW_ZESTAWU = 'braki-zestawu-niepelne'
+
+/**
+ * komunikat dla biura przy `braki-zestawu-niepelne`. Składnikom zestawu brakuje różnej liczby zestawów,
+ * więc nie wiadomo, ile zestawów wyszło w paczce; faktura nie wychodzi sama. Droga ręczna jak przy zamienniku
+ * (`KOMUNIKAT_ZAMIENNIKA`): faktura w programie, „Wyślij bez faktury”, „Dokument wystawiony”.
+ */
+export const komunikatBrakowZestawu = (sku: string | null): string =>
+  `Braki składników zestawu ${sku ?? '(bez SKU)'} nie dają pełnych zestawów (składnikom brakuje różnej liczby zestawów), więc Kompletor nie wie, ile zestawów wyszło w paczce. Faktura nie została wystawiona. Wystaw ją ręcznie w programie do faktur na to, co wyszło w paczce, potem na karcie zamówienia (Zamówienia → to zamówienie) kliknij „Wyślij bez faktury”, a w sekcji „Dokument sprzedaży” kliknij „Dokument wystawiony”. Albo popraw braki tej pozycji i kliknij „Ponów fakturę”.`
+
 /** Komunikat zamiennika, gdy wśród problemów jest kod `zamiennik-*`; null = brak takiego problemu. */
 export const komunikatZamiennika = (problemy: readonly Problem[]): string | null => (problemy.some((p) => p.kod.startsWith('zamiennik-')) ? KOMUNIKAT_ZAMIENNIKA : null)
 
 /** Komunikat dla biura, gdy dokument staje na problemie z gotową drogą ręczną (zamiennik, rabat niepewny); inaczej null. */
 export const komunikatDokumentu = (problemy: readonly Problem[]): string | null =>
-  komunikatZamiennika(problemy) ?? (problemy.some((p) => p.kod === KOD_RABATU_NIEPEWNEGO) ? KOMUNIKAT_RABATU : problemy.some((p) => p.kod === KOD_RABATU_BEZ_PLATNEJ) ? KOMUNIKAT_RABATU_BEZ_PLATNEJ : null)
+  komunikatZamiennika(problemy) ??
+  (problemy.some((p) => p.kod === KOD_BRAKOW_ZESTAWU) ? komunikatBrakowZestawu(problemy.find((p) => p.kod === KOD_BRAKOW_ZESTAWU)!.sku ?? null) : null) ??
+(problemy.some((p) => p.kod === KOD_RABATU_NIEPEWNEGO) ? KOMUNIKAT_RABATU : problemy.some((p) => p.kod === KOD_RABATU_BEZ_PLATNEJ) ? KOMUNIKAT_RABATU_BEZ_PLATNEJ : null)
 
 /** Problemy, które dotyczą danego programu (bez pola = każdego). */
 export function problemyProgramu(problemy: readonly Problem[], program: ProgramDokumentow): Problem[] {
@@ -457,20 +501,97 @@ export function kosztWysylkiZamowienia(o: { parentOrderId: string | null; shippi
 export const kluczOferty = (channel: string, konto: string, oferta: string) => `${channel}|${konto}|${oferta}`
 
 /**
+ * stany braku, które zdejmują towar z dokumentu sprzedaży paczki. Brak po spakowaniu
+ * (`packOrderInTx`, lib/rdzen/rozchod.ts) nie zmienia `OrderLine.qtyRejected`: paczka wyszła bez tych sztuk, a klient
+ * dostaje za nie zwrot (REFUND_PENDING → REFUNDED po „Zwrócone”) albo mniejsze pobranie (COD_REDUCED). Dokument ma
+ * objąć to, co wyszło w paczce, więc te sztuki liczą się jak odrzucone (`pozycjeZamowienia`, parametr `braki`).
+ * Poza listą: OPEN i SHIP_LATER (przed spakowaniem, paczka jeszcze może je dostać), RESOLVED (dostał rezerwację, np.
+ * „Wyszedł komplet”), CANCELLED (odrzucone przy akceptacji: sztuki są już w `qtyRejected`).
+ */
+export const BRAKI_POZA_DOKUMENTEM = ['REFUND_PENDING', 'REFUNDED', 'COD_REDUCED'] as const
+
+/** Wybór braków do `pozycjeZamowienia` (`include: { shortages: WYBOR_BRAKOW_POZA_DOKUMENTEM }` przy odczycie zamówienia). */
+export const WYBOR_BRAKOW_POZA_DOKUMENTEM = {
+  where: { state: { in: [...BRAKI_POZA_DOKUMENTEM] } },
+  select: { orderLineId: true, productId: true, qtyBase: true },
+} satisfies Prisma.ShortageFindManyArgs
+
+/** Brak tej paczki zdjęty z dokumentu (`BRAKI_POZA_DOKUMENTEM`): pozycja, produkt (składnik przy zestawie) i jednostki bazowe. */
+export interface BrakPozaDokumentem {
+  orderLineId: string
+  productId: string
+  qtyBase: number
+}
+
+/**
+ * Jednostki pozycji (sztuki bazowe; przy zestawie liczba zestawów) zdjęte z dokumentu przez braki po spakowaniu.
+ * Zestaw: tyle zestawów, ile brakuje każdego składnika (min po składnikach, w dół), jak `rejectShortagesAtAcceptance`
+ * (lib/rdzen/brakuje.ts). Pozycja bez produktu w `products` = 0. Najwyżej tyle, ile pozycja ma jeszcze na dokumencie
+ * (`qty − qtyRejected`). Braki składników, które nie dają pełnych zestawów, oznacza `zestawyZBrakamiNiepelnymi`.
+ */
+export function jednostkiBrakowPozaDokumentem(o: Pick<OrderRow, 'lines'>, products: Map<string, ProductRow>, braki: readonly BrakPozaDokumentem[]): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const [id, r] of rozliczBrakiPozycji(o, products, braki)) if (r.jednostek > 0) out.set(id, r.jednostek)
+  return out
+}
+
+/**
+ * Zestawy (id pozycji), których braki po spakowaniu nie dają pełnych zestawów: składnikom brakuje różnej liczby
+ * zestawów (A brakuje na 1 zestaw, B na 0), części zestawu (1 szt. składnika liczonego po 2 na zestaw) albo brak dotyczy
+ * produktu spoza składu. Liczba zestawów w paczce jest wtedy niepewna (rdzeń liczy ją z rezerwacji pierwszego
+ * składnika, `buildInvoiceLines`), więc dokument staje z `KOD_BRAKOW_ZESTAWU` zamiast wyjść na pełny zestaw.
+ */
+export function zestawyZBrakamiNiepelnymi(o: Pick<OrderRow, 'lines'>, products: Map<string, ProductRow>, braki: readonly BrakPozaDokumentem[]): Set<string> {
+  return new Set([...rozliczBrakiPozycji(o, products, braki)].filter(([, r]) => !r.pelne).map(([id]) => id))
+}
+
+/** Braki po spakowaniu pozycji: jednostki zdjęte z dokumentu i czy braki dają pełne jednostki (zestaw). */
+function rozliczBrakiPozycji(o: Pick<OrderRow, 'lines'>, products: Map<string, ProductRow>, braki: readonly BrakPozaDokumentem[]): Map<string, { jednostek: number; pelne: boolean }> {
+  const out = new Map<string, { jednostek: number; pelne: boolean }>()
+  if (!braki.length) return out
+  for (const l of o.lines) {
+    if (l.removed || !l.productId) continue
+    const zLinii = braki.filter((b) => b.orderLineId === l.id)
+    if (!zLinii.length) continue
+    const p = products.get(l.productId)
+    if (!p) continue
+    const czesci = p.kind === 'BUNDLE' ? p.bundleComponents.map((c) => ({ productId: c.componentId, naJednostke: c.qtyBase })) : [{ productId: p.id, naJednostke: 1 }]
+    if (!czesci.length || czesci.some((c) => !(c.naJednostke > 0))) continue
+    // jednostki pozycji, na które brakuje każdego składnika (ułamek = część zestawu)
+    const naCzesc = czesci.map((c) => zLinii.filter((b) => b.productId === c.productId).reduce((s, b) => s + b.qtyBase, 0) / c.naJednostke)
+    const jednostek = Math.min(Math.floor(Math.min(...naCzesc)), Math.max(0, l.qty - l.qtyRejected))
+    const spozaSkladu = zLinii.some((b) => !czesci.some((c) => c.productId === b.productId))
+    const pelne = p.kind !== 'BUNDLE' || (!spozaSkladu && naCzesc.every((n) => n === naCzesc[0] && Number.isInteger(n)))
+    out.set(l.id, { jednostek: Math.max(0, jednostek), pelne })
+  }
+  return out
+}
+
+/**
  * Pozycje zamówienia z wierszy bazy: pozycje usunięte pominięte, nazwa księgowa produktu, stawka z pozycji albo produktu,
  * składniki zestawu z mapy `products` (musi zawierać też składniki). `offers`: klucz `kluczOferty` → qtyBasePerOffer.
+ * `braki` = braki po spakowaniu tej paczki (`WYBOR_BRAKOW_POZA_DOKUMENTEM`): ich jednostki liczą się jak odrzucone,
+ * więc dokument obejmuje to, co wyszło w paczce, a jego kwota maleje o wartość braków (wysyłka i rabat bez zmian, bo
+ * liczą się z pełnej wartości pozycji). Bez `braki` = jak dotąd (podgląd BL, kwoty pobrania).
  */
-export function pozycjeZamowienia(o: OrderRow, products: Map<string, ProductRow>, offers: Map<string, number>): PozycjaZamowienia[] {
+export function pozycjeZamowienia(o: OrderRow, products: Map<string, ProductRow>, offers: Map<string, number>, braki: readonly BrakPozaDokumentem[] = []): PozycjaZamowienia[] {
   const out: PozycjaZamowienia[] = []
+  const przelicznikOferty = (offerId: string) => offers.get(kluczOferty(o.channel, o.channelAccountId, offerId))
+  // jednostki braków po spakowaniu doliczone do odrzuconych tylko w pamięci (baza bez zmian)
+  const zBrakow = jednostkiBrakowPozaDokumentem(o, products, braki)
+  const niepelne = zestawyZBrakamiNiepelnymi(o, products, braki)
+  const linie = zBrakow.size ? o.lines.map((l) => (zBrakow.has(l.id) ? { ...l, qtyRejected: l.qtyRejected + zBrakow.get(l.id)! } : l)) : o.lines
   // OrderLine.offerId = id oferty w kanale. Bez produktu (oferta nieaktywna albo nieznana) ingest zostawił qty w sztukach kanału.
-  // Zamiennik (bez oferty) dostaje przelicznik pozycji pierwotnej.
-  const prz = przelicznikiPozycji(o.lines, (offerId) => offers.get(kluczOferty(o.channel, o.channelAccountId, offerId)))
+  // Zamiennik (bez oferty) dostaje przelicznik pozycji pierwotnej. Przesunięcia i jednostki pokryte rodziny zamian liczą
+  // się z ilości po brakach; poprawność zamiennika („więcej niż odrzucono”) z ilości w bazie, żeby brak po spakowaniu
+  // nie przepuścił zamiennika ponad odrzucone sztuki.
+  const prz = { ...przelicznikiPozycji(linie, przelicznikOferty), ...(zBrakow.size ? { zamienniki: przelicznikiPozycji(o.lines, przelicznikOferty).zamienniki } : {}) }
   const rodzina = (id: string) => ({
     ...(prz.przesuniecie.get(id) ? { przesuniecie: prz.przesuniecie.get(id)! } : {}),
     ...(prz.pokryte.has(id) ? { pokryte: prz.pokryte.get(id)! } : {}),
     ...(prz.bledyPierwotnych.has(id) ? { bladZamiany: prz.bledyPierwotnych.get(id)! } : {}),
   })
-  for (const l of o.lines) {
+  for (const l of linie) {
     if (l.removed) continue
     const p = l.productId ? products.get(l.productId) : undefined
     const naOferte = prz.naOferte.get(l.id) ?? 1
@@ -487,6 +608,7 @@ export function pozycjeZamowienia(o: OrderRow, products: Map<string, ProductRow>
       jednostka: p.unit,
       wfirmaGoodId: p.wfirmaGoodId,
       stawkaVat: l.vatRate ?? p.vatRate,
+      ...(niepelne.has(l.id) ? { brakiZestawuNiepelne: true as const } : {}),
       ...(p.kind === 'BUNDLE'
         ? {
             skladniki: p.bundleComponents.flatMap((c) => {

@@ -6,12 +6,15 @@
 // (wzór układu TwojOMS, MIT): nagłówek = numer, status, klient, kwota, akcja główna, „Wydruki” i „Więcej”.
 // Kanał, numery w sklepie i w BaseLinkerze, paczki, daty i źródło przeszły do karty „Szczegóły zamówienia”
 // (szczegoly.tsx), każda informacja raz. „Drukuj kartę” i „Pobierz PDF karty” są w osobnym menu „Wydruki”.
+// „Napisz do klienta” obok przycisków głównych otwiera formularz w sekcji „Wiadomości do klienta” (napisz-przycisk.tsx);
+// powód nieaktywności ten sam co przy wysyłce w formularzu (page.tsx liczy go raz).
 import Link from 'next/link'
 import type { DaneKarty } from '@/lib/karta/dane'
 import { numeryKarty } from '@/lib/karta/opis'
 import { channelPrefix, money } from '@/lib/panel/format'
 import { DrukujKarte } from './drukuj-karte'
 import { KopiujDane } from './kopiuj'
+import { NapiszPrzycisk } from './napisz-przycisk'
 import { PrzyciskiCoDalej } from './praca'
 import { ZmianaStatusu } from './status-dowolny'
 import { GrupaMenu, klasyPrzycisku, MenuAkcji, Odznaka, POZYCJA_MENU, Przycisk, PrzyciskLink, StatusZamowienia } from '@/app/ui'
@@ -20,7 +23,7 @@ import type { EtykietaStatusuFirmy } from '@/lib/panel/statusy'
 // numer z kanału (numer BL małą linią pod tytułem) zamiast uciętego UUID, klient obok numeru (pełne imię i nazwisko z
 // `klienci.dane`, skrót z `klienci.skrot`; tekst liczy page.tsx z jednego odczytu danych klienta) i strzałki do
 // sąsiednich zamówień w kolejności listy.
-export function Naglowek({ d, uprawnienia, klient, statusFirmy }: { d: DaneKarty; uprawnienia: ReadonlySet<string>; klient: string | null; statusFirmy?: EtykietaStatusuFirmy | null }) {
+export function Naglowek({ d, uprawnienia, klient, statusFirmy, napisz }: { d: DaneKarty; uprawnienia: ReadonlySet<string>; klient: string | null; statusFirmy?: EtykietaStatusuFirmy | null; napisz?: { cel: string; powod: string | null } }) {
   const { o } = d
   const numer = numeryKarty(o, d.linkKanalu)
   const prefiks = channelPrefix(o.channel, d.nazwaKonta)
@@ -78,6 +81,7 @@ export function Naglowek({ d, uprawnienia, klient, statusFirmy }: { d: DaneKarty
         </div>
         {d.coDalej && <PrzyciskiCoDalej orderId={o.id} stan={d.coDalej} filtr="glowne" />}
         {d.podglad?.coDalej && <PrzyciskiCoDalej orderId={o.id} stan={d.podglad.coDalej} filtr="glowne" wspolnyPowod={d.podglad.powody.status} />}
+        {napisz && <NapiszPrzycisk cel={napisz.cel} powod={uprawnienia.has('zamowienia.wiadomosci') ? napisz.powod : 'Brak uprawnienia „Karta zamówienia: wiadomość do klienta”'} />}
         {uprawnienia.has('pakowanie.stanowisko') && (
           <MenuAkcji etykieta="Wydruki" opis="Wydruki zamówienia">
             <DrukujKarte orderId={o.id} />

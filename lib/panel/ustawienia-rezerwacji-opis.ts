@@ -1,7 +1,7 @@
 // Ustawienia → Zasady rezerwacji: opis słowami, odczyt formularza i czytelna historia zmian.
 // Czyste funkcje bez bazy (używa ich też formularz w przeglądarce) — testy w ustawienia-rezerwacji-opis.test.ts.
 import type { Policy } from '@/lib/rdzen/polityka'
-import { FAILED_ONLINE_REMINDER_HOUR, MAX_FAILED_ONLINE_HOLD_HOURS, MAX_FAILED_ONLINE_REMINDER_DAYS, MIN_FAILED_ONLINE_REMINDER_DAYS } from '@/lib/rdzen/polityka-limity'
+import { FAILED_ONLINE_REMINDER_HOUR, MAX_FAILED_ONLINE_HOLD_HOURS, MAX_FAILED_ONLINE_REMINDER_DAYS, MIN_FAILED_ONLINE_REMINDER_DAYS, MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS } from '@/lib/rdzen/polityka-limity'
 
 export type PolicyDaysKey = Exclude<keyof Policy, 'seasonMode'>
 
@@ -120,9 +120,15 @@ export function hours(n: number): string {
 /** Przykład słowami dla nieudanej płatności online; niepoprawna liczba = null. */
 export function failedOnlineExample(h: number): string | null {
   if (!Number.isInteger(h) || h < 0 || h > MAX_FAILED_ONLINE_HOLD_HOURS) return null
+  const wToku = h < MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS ? ` (nieukończona, gdy klient jeszcze płaci: ${hours(MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS)})` : ''
   return h === 0
-    ? 'nieudana płatność online: towar od razu wraca do sprzedaży, a zamówienie czeka na płatność do zwykłego terminu'
-    : `nieudana płatność online: towar czeka ${hours(h)} od złożenia zamówienia, potem wraca do sprzedaży, a zamówienie czeka na płatność do zwykłego terminu`
+    ? `nieudana albo nieukończona płatność online: towar od razu wraca do sprzedaży${wToku}, a zamówienie czeka na płatność do zwykłego terminu`
+    : `nieudana albo nieukończona płatność online: towar czeka ${hours(h)} od złożenia zamówienia${wToku}, potem wraca do sprzedaży, a zamówienie czeka na płatność do zwykłego terminu`
+}
+
+/** Jedno zdanie dla biura o dolnej granicy trzymania towaru przy płatności w toku (formularz zasad rezerwacji). */
+export function inProgressFloorNote(): string {
+  return `Zamówienie, za które klient wciąż płaci w bramce (sklep czeka na płatność), trzyma towar co najmniej ${hours(MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS)} od złożenia, nawet przy krótszym ustawieniu, żeby nikt nie kupił go w trakcie płacenia; odrzucona płatność tej granicy nie ma.`
 }
 
 /** „1 dzień”, „3 dni” (biernik, dni kalendarzowe). */

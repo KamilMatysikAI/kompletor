@@ -57,6 +57,8 @@ export interface ZrodloPodgladu {
   odbiorcaPrzelewu?: string | null
   /** Numer zamówienia ze sklepu (bez przedrostka konta) do tytułu przelewu. */
   numerWSklepie?: string | null
+  /** waluta zamówienia do kwoty w przypomnieniu o płatności (jak w wysyłce); brak = PLN (dane przykładowe). */
+  waluta?: string | null
   /** Informacje dla biura zebrane przy zbieraniu danych (przepisywane do `Podglad.informacje`). */
   informacje?: string[]
   /** Towar zamówienia już zwolniony po nieudanej płatności online. */
@@ -150,6 +152,7 @@ export function daneMaila<R extends RodzajPlanu>(rodzaj: R, vars: Vars, z: Zrodl
         imie: null,
         numerZamowienia: nr,
         kwotaGr: num(vars.kwotaGr, d.kwotaGr),
+        ...(z.waluta ? { waluta: z.waluta } : {}),
         dniDoAnulowania: num(vars.dniDoAnulowania, d.dniDoAnulowania),
         terminAnulowania: date(vars.terminAnulowania),
         pozycje,
@@ -162,6 +165,7 @@ export function daneMaila<R extends RodzajPlanu>(rodzaj: R, vars: Vars, z: Zrodl
         imie: null,
         numerZamowienia: nr,
         kwotaGr: num(vars.kwotaGr, d.kwotaGr),
+        ...(z.waluta ? { waluta: z.waluta } : {}),
         rachunek: przyklad ? (z.rachunek ?? d.rachunek) : (z.rachunek ?? RACHUNEK_ZASTEPCZY),
         ...(z.odbiorcaPrzelewu ? { odbiorcaPrzelewu: z.odbiorcaPrzelewu } : {}),
         ...(z.numerWSklepie ? { numerWSklepie: z.numerWSklepie } : {}),

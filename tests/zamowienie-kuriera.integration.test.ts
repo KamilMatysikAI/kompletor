@@ -2,6 +2,7 @@
 // (wyłączone = ekran i baza jak dotąd), propozycja z harmonogramu odbiorów i paczek czekających na kuriera, jedno
 // zamówienie na dzień (drugie kliknięcie i kliknięcia równoległe bez drugiego żądania), świadome drugie zamówienie,
 // konto bez zapisu, tryb podglądu, odmowa DPD, przerwane połączenie. Dane fikcyjne, zero połączeń z DPD.
+import type { ShipmentTrackState } from '@prisma/client'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
@@ -39,11 +40,11 @@ async function firma(konto: Record<string, unknown> = KONTO, praca = true): Prom
 }
 
 /** Spakowane zamówienie z przesyłką DPD z numerem listu (czeka na kuriera). */
-async function paczka(wagaKg: number): Promise<void> {
+async function paczka(wagaKg: number, sledzenie: { handedOverAt?: Date; trackState?: ShipmentTrackState } = {}): Promise<void> {
   const pid = await product(db, `HERB-${Math.random().toString(36).slice(2, 8)}`, 50)
   const r = await ingestOrder(db, order([{ productId: pid, qty: 1, unitPriceGross: 30 }], { deliveryMethod: 'Kurier DPD', paymentState: 'PAID', totalGross: 30 }), { now: PIATEK })
   await db.order.update({ where: { id: r.orderId! }, data: { status: 'SPAKOWANE' } })
-  await db.shipment.create({ data: { orderId: r.orderId!, packageNo: 1, reference: `ref-${r.orderId}`, state: 'UTWORZONA', adapterKey: 'dpd.services.zapis.v1', carrier: 'DPD', weightKg: wagaKg, externalRef: `000${Math.floor(Math.random() * 1e9)}U` } })
+  await db.shipment.create({ data: { orderId: r.orderId!, packageNo: 1, reference: `ref-${r.orderId}`, state: 'UTWORZONA', adapterKey: 'dpd.services.zapis.v1', carrier: 'DPD', weightKg: wagaKg, externalRef: `000${Math.floor(Math.random() * 1e9)}U`, handedOverAt: sledzenie.handedOverAt ?? null, trackState: sledzenie.trackState ?? null } })
 }
 
 beforeEach(async () => {
@@ -81,6 +82,24 @@ describe('zamówienie kuriera DPD', () => {
     await paczka(1.5)
     await paczka(2)
     expect((await stanZamawianiaKuriera(db, deps())).get('DPD')).toMatchObject({ powod: null, propozycja: { data: '2026-11-23', odMin: 780, doMin: 900 }, paczki: { liczba: 2, wagaKg: 3.5 }, zlecenia: [] })
+  })
+
+  it('paczki, które przewoźnik już ma albo zakończone wg śledzenia, poza licznikiem i wagą paska; bez śledzenia liczone jak dotąd', async () => {
+    await firma()
+    await paczka(1.5)
+    await paczka(2, { trackState: 'UTWORZONA' })
+    await paczka(3, { handedOverAt: new Date(PIATEK.getTime() - 86_400_000), trackState: 'W_DRODZE' })
+    await paczka(4, { trackState: 'DORECZONA' })
+    await paczka(5, { handedOverAt: new Date(PIATEK.getTime() - 3600_000) })
+    expect((await stanZamawianiaKuriera(db, deps())).get('DPD')).toMatchObject({ paczki: { liczba: 2, wagaKg: 3.5 } })
+  })
+
+  it('problem bez daty przekazania liczy się na pasku; problem po przekazaniu nie', async () => {
+    await firma()
+    await paczka(1.5, { trackState: 'PROBLEM' })
+    await paczka(2, { handedOverAt: new Date(PIATEK.getTime() - 86_400_000), trackState: 'PROBLEM' })
+    await paczka(3, { trackState: 'NIEUDANE_DORECZENIE' })
+    expect((await stanZamawianiaKuriera(db, deps())).get('DPD')).toMatchObject({ paczki: { liczba: 2, wagaKg: 4.5 } })
   })
 
   it('zamówienie: jedno żądanie z oknem i paczkami, numer zlecenia w bazie i na pasku; drugie kliknięcie = to samo zlecenie bez żądania', async () => {

@@ -24,7 +24,8 @@ export interface DaneKarty {
   opis: string
   cena: string
   vat: string
-  cenaZakupu: string
+  /** brak = osoba nie widzi ceny zakupu (lib/produkty/cena-zakupu.ts): pole nie trafia na kartę */
+  cenaZakupu?: string
   netto: string
   waga: string
   dlugosc: string
@@ -135,10 +136,12 @@ export function EdycjaKarty({ d, canEdit, ai }: { d: DaneKarty; canEdit: boolean
           <span className="lbl">Cena netto</span>
           <output className="input">{d.netto}</output>
         </div>
-        <div className="field">
-          <label htmlFor="k-zakup">Cena zakupu netto</label>
-          <input className="input" id="k-zakup" {...(roHandlowe ? {} : { name: 'cenaZakupu' })} defaultValue={d.cenaZakupu} inputMode="decimal" readOnly={roHandlowe} {...inv(state, 'cenaZakupu')} />
-        </div>
+        {d.cenaZakupu !== undefined && (
+          <div className="field">
+            <label htmlFor="k-zakup">Cena zakupu netto</label>
+            <input className="input" id="k-zakup" {...(roHandlowe ? {} : { name: 'cenaZakupu' })} defaultValue={d.cenaZakupu} inputMode="decimal" readOnly={roHandlowe} {...inv(state, 'cenaZakupu')} />
+          </div>
+        )}
       </div>
       {d.kind === 'STOCKED' && (
         <>

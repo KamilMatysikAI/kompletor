@@ -6,7 +6,8 @@
 // Komunikaty bez danych klienta: tylko nazwy pól.
 import type { Prisma, PrismaClient } from '@prisma/client'
 import type { Env } from '../sekrety'
-import { przesylkaPodBlokada } from '../wysylka/nadanie'
+import { przesylkaPodBlokada, punktWybieraKanal } from '../wysylka/nadanie'
+import { KOD_PACZKOMATU_RE, KOD_PACZKOPUNKTU_RE, KOD_PUNKTU_ORLEN_RE, PUNKT_Z_ALLEGRO } from '../wysylka/siec-punktow'
 import { daneKlienta, PODGLAD_AUDIT } from './odczyt'
 import { PUSTY_REKORD, type RekordKlienta } from './rekord'
 import { normalizujTelefon } from './skroty'
@@ -39,6 +40,30 @@ export interface PoprawkaDostawy {
 
 const KOD_PL = /^\d{2}-\d{3}$/
 const PUNKT = /^[A-Za-z0-9_-]{2,40}$/
+/** Znane kształty kodów punktów (paczkomat, PaczkoPunkt InPost, Orlen Paczka, DPD Pickup „PL…”). */
+const ZNANY_KOD = [KOD_PACZKOMATU_RE, KOD_PACZKOPUNKTU_RE, KOD_PUNKTU_ORLEN_RE, /^PL\d{3,}$/i]
+export const PUNKT_SAM_KOD = 'Punkt odbioru: wklej sam kod punktu (np. POZ08M), bez nazwy i adresu'
+
+/**
+ * Kod punktu z wklejonego tekstu: sam kod bez zmian; z nazwą albo adresem („Paczkomat POZ08M”, „POZ08M, ul. …”) tylko
+ * jednoznaczny kod (jeden znany kształt kodu albo, gdy żadnego, jedyne słowo z literami i cyframi). Null = nie wiadomo
+ * który (formularz prosi o sam kod). Numer domu („12A”) i kod pocztowy kodem punktu nie są.
+ */
+export function kodPunktuZTekstu(v: string): string | null {
+  const t = v.trim()
+  if (PUNKT.test(t)) return t
+  const slowa = t.split(/[\s,;:()[\]"'„”«»|]+/).map((s) => s.replace(/\.+$/, '')).filter((s) => PUNKT.test(s) && /[A-Za-z]/.test(s) && /\d/.test(s))
+  const jedyny = (l: string[]) => {
+    const u = [...new Set(l.map((s) => s.toUpperCase()))]
+    return u.length === 1 ? l.find((s) => s.toUpperCase() === u[0])! : null
+  }
+  const znane = slowa.filter((s) => ZNANY_KOD.some((re) => re.test(s.toUpperCase())))
+  if (znane.length) return jedyny(znane)
+  // bez znanego kształtu kod musi zaczynać się literą; odpadają kody pocztowe (także „PL-60-002”), numery domów
+  // i nazwy ulic z cyfrą na początku („12AB”, „3-go”, „1000-lecia”) oraz identyfikatory w rodzaju UUID
+  const reszta = slowa.filter((s) => /^[A-Za-z]/.test(s) && !/\d{2}-\d{3}/.test(s) && !/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(s) && (s.match(/[A-Za-z]/g) ?? []).length >= 2)
+  return jedyny(reszta)
+}
 
 function pole(form: FormData, nazwa: string, etykieta: string, max = 200): string | null {
   const v = String(form.get(nazwa) ?? '').trim()
@@ -58,7 +83,13 @@ export function poprawkaZFormularza(form: FormData): PoprawkaDostawy {
     kodPocztowy: pole(form, 'kod', 'Kod pocztowy', 10),
     miasto: pole(form, 'miasto', 'Miasto'),
     telefon: pole(form, 'telefon', 'Telefon', 30),
-    punkt: pole(form, 'punkt', 'Punkt odbioru', 40),
+    // wklejony punkt z nazwą albo adresem: kod wyciąga `kodPunktuZTekstu`, długi tekst jest dopuszczalny
+    punkt: pole(form, 'punkt', 'Punkt odbioru', 200),
+  }
+  if (p.punkt) {
+    const kod = kodPunktuZTekstu(p.punkt)
+    if (!kod) throw new BladPoprawki(/[\s,;:()]/.test(p.punkt) ? PUNKT_SAM_KOD : 'Punkt odbioru: kod z liter, cyfr, „-” i „_” (np. POZ08M)', 'punkt')
+    p.punkt = kod
   }
   if (!p.imieNazwisko && !p.firma) throw new BladPoprawki('Podaj imię i nazwisko albo firmę odbiorcy', 'imie')
   const adres = p.ulica || p.numerDomu || p.kodPocztowy || p.miasto
@@ -66,7 +97,6 @@ export function poprawkaZFormularza(form: FormData): PoprawkaDostawy {
   if (adres && (!p.ulica || !p.kodPocztowy || !p.miasto)) throw new BladPoprawki('Adres dostawy: ulica, kod pocztowy i miasto razem', !p.ulica ? 'ulica' : !p.kodPocztowy ? 'kod' : 'miasto')
   if (p.kodPocztowy && !KOD_PL.test(p.kodPocztowy)) throw new BladPoprawki('Kod pocztowy w formacie NN-NNN', 'kod')
   if (p.telefon && !normalizujTelefon(p.telefon)) throw new BladPoprawki('Telefon: co najmniej 9 cyfr', 'telefon')
-  if (p.punkt && !PUNKT.test(p.punkt)) throw new BladPoprawki('Punkt odbioru: kod z liter, cyfr, „-” i „_” (np. POZ08M)', 'punkt')
   return p
 }
 
@@ -124,7 +154,7 @@ export type WynikPoprawki = { wynik: 'ZAPISANO'; pola: string[] } | { wynik: 'BE
  * (cel POPRAWKA, zakres PELNY wymaga `klienci.dane`). Zamówienie bez rekordu: poprawka zaczyna od pustego (zamówienie
  * ręczne albo kanał bez danych). Rekord usunięty (retencja, RODO) = odmowa.
  */
-export async function poprawDostawe(db: PrismaClient, orderId: string, p: PoprawkaDostawy, o: { actorId: string; env?: Env; now?: Date; /** punkt wybrany z wyszukiwarki punktów */ zrodloPunktu?: 'FORMULARZ' | 'WYSZUKIWARKA'; /** Dodatkowy zapis w tej samej transakcji, pod blokadą przesyłki (zmiana sposobu wysyłki); BladPoprawki = odmowa, nic nie zapisane. */ wTransakcji?: (tx: Prisma.TransactionClient) => Promise<void> }): Promise<WynikPoprawki> {
+export async function poprawDostawe(db: PrismaClient, orderId: string, p: PoprawkaDostawy, o: { actorId: string; env?: Env; now?: Date; /** punkt wybrany z wyszukiwarki punktów */ zrodloPunktu?: 'FORMULARZ' | 'WYSZUKIWARKA'; /** Dodatkowy zapis w tej samej transakcji, pod blokadą przesyłki (zmiana sposobu wysyłki); BladPoprawki = odmowa, nic nie zapisane. */ wTransakcji?: (tx: Prisma.TransactionClient) => Promise<void>; /** punkt nowego przewoźnika przy zmianie sposobu wysyłki (obecny moduł zaraz przestaje obowiązywać) */ punktNowegoSposobu?: boolean }): Promise<WynikPoprawki> {
   const env = o.env ?? process.env
   const d = await daneKlienta(db, orderId, { actorId: o.actorId, zakres: 'PELNY', cel: 'POPRAWKA', env })
   if (d.stan === 'BEZ_UPRAWNIEN' || d.stan === 'SKROT') return { wynik: 'ODMOWA', powod: 'Poprawka adresu wymaga uprawnienia do pełnych danych klientów.' }
@@ -133,6 +163,9 @@ export async function poprawDostawe(db: PrismaClient, orderId: string, p: Popraw
   const stary = d.stan === 'PELNY' ? d.rekord : PUSTY_REKORD
   const pola = zmienionePola(stary, p)
   if (!pola.length) return { wynik: 'BEZ_ZMIAN' }
+  // Wysyłam z Allegro bierze punkt z propozycji dostawy Allegro: nowy (albo usunięty) punkt na karcie nie zmieniłby
+  // przesyłki, więc go nie przyjmujemy (adres, telefon i nazwisko poprawiają się dalej); wyjście = zmiana sposobu wysyłki
+  if (pola.includes('punkt') && !o.punktNowegoSposobu && (await punktWybieraKanal(db, orderId))) return { wynik: 'ODMOWA', powod: PUNKT_Z_ALLEGRO }
   // zapis pod blokadą przesyłki zamówienia, z ponownym sprawdzeniem, że przesyłka nie powstała w międzyczasie
   const przesylka = async (tx: Prisma.TransactionClient) => {
     if (await przesylkaPodBlokada(tx, orderId)) throw new BladPoprawki(PRZESYLKA_JEST)

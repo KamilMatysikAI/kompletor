@@ -13,7 +13,9 @@
 #   KOMPLETOR_SEED           preset firmy przy starcie: nazwa pliku z seed/presety albo prywatne/presety, `demo` (fikcyjne)
 #   KOMPLETOR_PRESET_PLIK    ścieżka presetu w kontenerze (własny plik zamontowany w nakładce compose)
 #   KOMPLETOR_NADPISANIA_KATALOG  katalog plików nadpisań ofert firm w kontenerze (zamontowany w nakładce compose)
-#   KOMPLETOR_COOKIE_SECURE  true za reverse proxy z HTTPS (ciasteczko sesji tylko po https)
+#   KOMPLETOR_COOKIE_SECURE  true za reverse proxy z HTTPS (ciasteczko sesji tylko po https); ustaw zawsze, gdy panel
+#                            jest otwierany po https (docs/instalacja.md, „Wystawienie za HTTPS”)
+#   KOMPLETOR_TRUST_X_REAL_IP  1 tylko, gdy serwer przed panelem ustawia X-Real-IP, a X-Forwarded-For nie
 #   KOMPLETOR_OBRAZ          nazwa obrazu (domyślnie kompletor:lokalny, budowany z tego repo)
 # Kopie zapasowe: wolumeny `pg_data`, `sekrety` i `zdjecia` razem (README, „Kopie zapasowe”).
 name: kompletor
@@ -79,6 +81,7 @@ services:
       # bez bramki Basic Auth: panel ma własne logowanie, a adres jest tylko na 127.0.0.1
       BASIC_AUTH_DISABLED: '1'
       COOKIE_SECURE: ${KOMPLETOR_COOKIE_SECURE:-false}
+      TRUST_X_REAL_IP: ${KOMPLETOR_TRUST_X_REAL_IP:-}
     ports:
       - '127.0.0.1:${KOMPLETOR_PORT:-3000}:3000'
     depends_on:

@@ -10,6 +10,8 @@ import { hintAllocate, mergeFlags } from './rezerwacja'
 import { wydajZMagazynuWlasnegoInTx } from './rozchod'
 import { advisoryLock, type Db, DEFAULT_WAREHOUSE, orderLockKey, runTx, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
+import { zamknijAlertySciezki } from './sciezka-alerty'
+import { zdejmijCelSciezkiTx, zdejmijOsiagnietyCelTx } from './sciezka-cel'
 import { fakturyWWalucie, obcaWaluta, walutaCzekaNaPonowieniePoId, walutaZamowieniaPoId } from './waluta'
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
 import { assertTransition, TransitionError } from './statusy'
@@ -189,7 +191,14 @@ export async function moveOrderInTx(tx: Tx, orderId: string, to: OrderStatus, ct
     },
   })
   // zbieranie przerwane: braki znowu biorą dostawę (4.4 pkt 3), także towar, który przyszedł w trakcie zbierania
-  if (to === 'DO_REALIZACJI') await hintAllocate(tx, orderId, now)
+  if (to === 'DO_REALIZACJI') {
+    await hintAllocate(tx, orderId, now)
+    // przerwane zbieranie to decyzja osoby: automat dokończenia ścieżki tego zamówienia sam już nie spakuje
+    await zdejmijCelSciezkiTx(tx, orderId, { wstrzymaj: { actorId: ctx.actorId ?? 'panel', powod: 'Przerwane zbieranie', now } })
+  }
+  // cel ścieżki osiągnięty tą drogą (przycisk, automat, stanowisko) schodzi tu, nie dopiero w przebiegu workera (flagi z blokady)
+  else await zdejmijOsiagnietyCelTx(tx, o, to)
+  await zamknijAlertySciezki(tx, orderId, to, now) // alert ścieżki zamyka stan, nie wołający
   // „Wysłane” po doręczeniu odczytanym wcześniej (odmowa przy pierwszym podejściu, ręczna zmiana później): reguły osi
   // statusów przesyłki wracają do kolejki zaległych, inaczej „Odebrane” nie nastąpi, bo stan paczki już się nie zmieni.
   // Jedno miejsce dla każdej drogi do „Wysłane” (przyjazd kuriera, śledzenie, karta, akcja masowa, automat). Bez

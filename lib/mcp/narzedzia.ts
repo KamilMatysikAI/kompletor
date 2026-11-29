@@ -13,6 +13,8 @@ import { PRODUCT_KINDS, productBySku, productSearchQuery, searchProducts } from 
 import { dayReport, reportQuery, reservationsReport, shortagesReport } from '@/lib/api/raporty'
 import { raportSprzedazy, zapytanieSprzedazy } from '@/lib/api/raporty-sprzedaz'
 import { TRYBY_POROWNANIA } from '@/lib/api/raporty-porownanie'
+import { PODPOWIEDZI_LIMIT_MAKS, podpowiedziApi, zapytaniePodpowiedzi } from '@/lib/api/podpowiedzi'
+import { RODZAJE_PODPOWIEDZI } from '@/lib/podpowiedzi/silnik'
 import { readStock } from '@/lib/api/stany'
 import { statusDictionaryFirmy } from '@/lib/api/statusy'
 import { automatyFirmy } from '@/lib/api/automaty'
@@ -541,6 +543,72 @@ const raportSprzedazyTool: McpTool = {
   },
 }
 
+// podpowiedzi sprzedażowe rok do roku (ta sama funkcja co GET /api/v1/raporty/podpowiedzi i sekcja
+// „Podpowiedzi” na ekranie Raporty). Fakty z liczbami; rekomendację formułuje agent, decyzję podejmuje człowiek.
+const OKNO_OUT: JsonSchema = { type: 'object', properties: { od: { type: 'string' }, do: { type: 'string' } }, required: ['od', 'do'] }
+const SPRZEDAZ_OUT: JsonSchema = { type: 'object', properties: { ilosc: { type: 'number' }, brutto: { type: 'number' }, zamowien: { type: 'integer' } }, required: ['ilosc', 'brutto', 'zamowien'] }
+const podpowiedziSprzedazoweTool: McpTool = {
+  name: 'podpowiedzi_sprzedazowe',
+  title: 'Podpowiedzi sprzedażowe rok do roku',
+  description: [
+    'Gotowe porównanie z tym samym okresem rok temu (28 dni do wczoraj, przesunięte o 52 tygodnie, z dopasowaniem świąt: Wielkanoc, Black Friday, Mikołajki itd.): spadek (sprzedaje się wyraźnie gorzej niż rok temu), szczyt (w najbliższych 14 dniach rok temu sprzedaż mocno rosła; liczby.prognoza to szacunek z korektą o obecny trend, liczby.brakuje wobec stanu dostępnego), wzrost (rośnie szybciej, niż starczy zapasu; liczby.zapasDni, z zużyciem w sprzedanych zestawach), brak_towaru (spadek, ale w tych dniach nie było towaru, czyli to nie spadek popytu). Gdy święto wypada tylko w jednym z porównywanych okien, szczytu nie ma, a spadek i wzrost mówią to w zdaniu.',
+    'To FAKTY policzone przez Kompletor z historii sprzedaży i ruchów stanu, z liczbami źródłowymi (sprzedaż teraz i rok temu: ilość w sztukach albo gramach, brutto w zł, zamówienia; dni z towarem; stan dostępny), nie rekomendacje. Pole `raport` to odnośnik do ekranu Raporty (pokaż go użytkownikowi) z parametrami od, do, porownaj=wlasny, porownaj_od, porownaj_do: przed wnioskiem sprawdź liczby narzędziem `raport_sprzedazy` z tymi parametrami i produktow=1000 (domyślnie raport zwraca 50 produktów), da te same liczby (spadek, wzrost, brak towaru: liczby.teraz i liczby.rokTemu; szczyt: liczby.szczytRokTemu i liczby.przedSzczytemRokTemu); wyjątek: podpowiedź liczy popyt, więc towar, którego zabrakło przy pakowaniu (zwrot pieniędzy albo mniejsze pobranie), jest w niej sprzedany, a raport go odejmuje — przy różnicy do decyzji o zamówieniu towaru bierz liczbę z podpowiedzi, nie mniejszą z raportu. Tabela produktów raportu pochodzi z okresu od–do: produktu bez sprzedaży w tym okresie (zwykle brak_towaru) w niej nie ma, wtedy zamień okresy miejscami (od, do ↔ porownaj_od, porownaj_do).',
+    'Pole uwagi to zastrzeżenia wspólne dla całej listy (np. jeden rok historii, brak stanów sprzed roku, stan wspólny przy filtrze konta): podaj je użytkownikowi raz. pewnosc.poziom: niska = wada danych tej podpowiedzi (niepelne_dane_rok_temu: konto kanału z kontaNiepelne ma dane od późniejszego dnia; kalendarz_przyblizony: święta w oknach nie pasują do siebie; malo_dni_z_towarem: stan zerowy przez ponad 7 z 28 dni, czyli liczby.dniTempa poniżej 21; historia_stanow_niepelna: ponad 7 z 28 dni o nieznanym stanie), srednia = mniejsza wada (stan_nieznany_dni: do 7 dni sprzed pierwszego ruchu stanu firmy albo produktu; kanal_odtworzony_z_faktur: część sprzedaży rok temu ma kanał odtworzony z faktur; stan_wspolny: stan dzielony z zestawami albo innymi kanałami), wysoka = bez znaczników. Przy niskiej pewności powiedz to wprost. Liczby dni: liczby.dniZTowarem (znany stan z towarem) + dniBezTowaru (znany stan zerowy) + dniNieznane = dniOkna; liczby.tempoDzienne = sprzedaż z 28 dni / liczby.dniTempa (dni okna bez dni bez towaru, najmniej 14; dni nieznane w nim zostają); liczby.historiaStanowNiepelna = ponad 7 dni nieznanych. liczby.zapasDni: 0 = towaru nie ma, poniżej 1 = mniej niż dzień (dodatni zapas najmniej 0,1).',
+    'Rekomendację (kampania, promocja, zamówienie towaru, ile dokupić) formułujesz Ty na podstawie tych liczb i podajesz je w odpowiedzi; decyzję podejmuje człowiek. Pole ukryta = obsługa ukryła podpowiedź w panelu („Nie pokazuj”). Użyj przy pytaniach „co sprzedaje się gorzej niż rok temu?”, „co przygotować na Black Friday?”, „czego zabraknie w grudniu?”. Same agregaty, bez klientów. Wynik liczony najwyżej co 30 minut (pole stanNa).',
+  ].join(' '),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      rodzaj: { type: 'array', items: { type: 'string', enum: [...RODZAJE_PODPOWIEDZI] }, maxItems: RODZAJE_PODPOWIEDZI.length, description: 'Tylko te rodzaje (domyślnie wszystkie).' },
+      limit: { type: 'integer', minimum: 1, maximum: PODPOWIEDZI_LIMIT_MAKS, description: 'Ile podpowiedzi (domyślnie 20), największa kwota pierwsza.' },
+      konto: str('Tylko jedno konto kanału, np. WOO:sklep (klucz z raport_sprzedazy konta[].konto).', 120),
+      ukryte: { type: 'string', enum: ['pokaz', 'bez'], description: 'pokaz (domyślnie): także ukryte w panelu, z ukryta: true; bez: bez nich.' },
+    },
+    additionalProperties: false,
+  },
+  outputSchema: {
+    type: 'object',
+    properties: {
+      stanNa: { type: 'string' },
+      okna: { type: 'object' },
+      kotwice: { type: 'object' },
+      uwagi: { type: 'array', items: { type: 'string' } },
+      konto: { type: ['string', 'null'] },
+      wszystkich: { type: 'integer' },
+      ukrytych: { type: 'integer' },
+      podpowiedzi: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            rodzaj: { type: 'string', enum: [...RODZAJE_PODPOWIEDZI] },
+            obiekt: { type: 'object' },
+            okres: OKNO_OUT,
+            okresRokTemu: OKNO_OUT,
+            liczby: { type: 'object', properties: { teraz: SPRZEDAZ_OUT, rokTemu: SPRZEDAZ_OUT }, required: ['teraz', 'rokTemu'] },
+            zdanie: { type: 'string' },
+            raport: { type: 'string' },
+            pewnosc: { type: 'object', properties: { poziom: { type: 'string', enum: ['wysoka', 'srednia', 'niska'] }, znaczniki: { type: 'array', items: { type: 'string' } } }, required: ['poziom', 'znaczniki'] },
+            ukryta: { type: 'boolean' },
+          },
+          required: ['id', 'rodzaj', 'obiekt', 'okres', 'okresRokTemu', 'liczby', 'zdanie', 'raport', 'pewnosc', 'ukryta'],
+        },
+      },
+    },
+    required: ['stanNa', 'okna', 'uwagi', 'konto', 'wszystkich', 'ukrytych', 'podpowiedzi'],
+  },
+  scope: 'mcp:odczyt',
+  heavy: true,
+  limitArg: 'limit',
+  annotations: { title: 'Podpowiedzi sprzedażowe', ...READ, idempotentHint: false },
+  async run(ctx, a) {
+    const q = zapytaniePodpowiedzi({ rodzaj: optList(a.rodzaj), limit: optInt(a.limit), konto: optStr(a.konto), ukryte: optStr(a.ukryte) })
+    const r = await podpowiedziApi(ctx.db, q, ctx.now())
+    return { data: r as unknown as Record<string, unknown>, items: r.podpowiedzi.length }
+  },
+}
+
 /** Wszystkie narzędzia, w stałej kolejności (spec: `tools/list` SHOULD być deterministyczne). */
 // automatyczne akcje firmy (tylko odczyt)
 const automaty: McpTool = {
@@ -562,7 +630,7 @@ const automaty: McpTool = {
   },
 }
 
-export const TOOLS: readonly McpTool[] = [zamowieniaLista, zamowienieSzczegoly, stany, produktySzukaj, produktSzczegoly, statusy, raportDnia, braki, rezerwacje, raportSprzedazyTool, automaty]
+export const TOOLS: readonly McpTool[] = [zamowieniaLista, zamowienieSzczegoly, stany, produktySzukaj, produktSzczegoly, statusy, raportDnia, braki, rezerwacje, raportSprzedazyTool, podpowiedziSprzedazoweTool, automaty]
 
 export const TOOL_NAMES = TOOLS.map((t) => t.name)
 

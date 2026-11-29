@@ -47,7 +47,7 @@ describe('powodZPol', () => {
 
 describe('pobranie na karcie i w dokumentach', () => {
   it('rozliczenie pobrania: nic nie zapłacono (pobranie to nie wpłata), bez różnicy', () => {
-    expect(rozliczenie({ totalGross: '644.96', paymentState: 'COD', flags: {} }, [])).toEqual({ zamowienieGr: 64496, zaplaconoGr: 0, roznicaGr: 0, pokaz: false, pobranie: true })
+    expect(rozliczenie({ totalGross: '644.96', paymentState: 'COD', flags: {} }, [])).toEqual({ zamowienieGr: 64496, zaplaconoGr: 0, roznicaGr: 0, pokaz: false, pobranie: true, zwrotMaxGr: 0, zwrotWplaty: false })
     expect(rozliczenie({ totalGross: '644.96', paymentState: 'PAID', flags: {} }, [])).toMatchObject({ zaplaconoGr: 64496, pobranie: false })
   })
   it('sposób płatności przy pobraniu: „Za pobraniem”, nie tytuł metody sprzed zmiany', () => {

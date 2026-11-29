@@ -11,6 +11,7 @@ import {
   HOURS_KEY,
   REMINDER_DAYS_KEY,
   failedOnlineExample,
+  inProgressFloorNote,
   failedOnlineReminderExample,
   maxOf,
   minOf,
@@ -146,7 +147,7 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
         <legend className="sr">Nieudana płatność online</legend>
         <div className="card-head">
           <h2 aria-hidden="true">Nieudana płatność online</h2>
-          <span className="muted small">Bramka odrzuciła płatność (np. BLIK albo karta), zamówienie zostaje nieopłacone (w obu trybach tak samo)</span>
+          <span className="muted small">Bramka odrzuciła płatność (np. BLIK albo karta) albo klient nie dokończył płatności w bramce (np. PayU, PayPo), zamówienie zostaje nieopłacone (w obu trybach tak samo)</span>
         </div>
         {bezDanychPrzelewu && (
           <div className="banner amber" role="status">
@@ -164,11 +165,13 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
           {example(failedOnlineReminderExample(num(v[REMINDER_DAYS_KEY])), maxOf(REMINDER_DAYS_KEY))}
         </div>
         <p className="small" style={{ marginBottom: 0 }}>
-          Godziny zegarowe od złożenia zamówienia, także w weekend; 0 = towar od razu wraca do sprzedaży. Po tym czasie towar
+          Godziny zegarowe od złożenia zamówienia, także w weekend; 0 = towar od razu wraca do sprzedaży. {inProgressFloorNote()} Po tym czasie towar
           wraca do sprzedaży, ale zamówienie nie jest anulowane ani u nas, ani w sklepie: czeka na płatność do zwykłego
           terminu z trybu wyżej i dopiero wtedy jest anulowane jak każde nieopłacone. Gdy klient zapłaci, zamówienie idzie do
           realizacji i rezerwuje to, co jest na stanie (reszta na liście braków). Gdy wybierze przelew tradycyjny, towar
-          wraca do zamówienia od razu. Przelew tradycyjny od początku i pozostałe nieopłacone czekają zwykły termin.
+          wraca do zamówienia od razu. Przelew tradycyjny od początku i pozostałe nieopłacone czekają zwykły termin, tak samo
+          zamówienie, którego wpłatę bramka dopiero potwierdza (sklep wstrzymał je do potwierdzenia): pieniądze mogły już
+          wyjść od klienta, więc towar czeka, a zwolniony wcześniej wraca do zamówienia.
         </p>
         <p className="small" style={{ marginBottom: 0 }}>
           Pytanie o płatność to mail „Nieudana płatność online” (zamiast zwykłego przypomnienia o płatności): rano, o 9:00,

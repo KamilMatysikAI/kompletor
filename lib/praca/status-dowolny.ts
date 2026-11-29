@@ -21,6 +21,7 @@ import { STATUS_LABEL } from '@/lib/panel/format'
 import { lockOrder, moveOrderInTx, powodOdmowy } from '@/lib/rdzen/przejscia'
 import { hintAllocate, mergeFlags } from '@/lib/rdzen/rezerwacja'
 import { runTx } from '@/lib/rdzen/stan'
+import { zdejmijCelSciezkiTx } from '@/lib/rdzen/sciezka-cel'
 import { zwolnijKoszykPoStatusie } from '@/lib/koszyki/zwolnienie'
 import { canTransition, TransitionError } from '@/lib/rdzen/statusy'
 import { cancelOrder, clarifyOrder } from '@/lib/rdzen/zamowienia'
@@ -29,6 +30,8 @@ import type { FaktyEkranu } from './przejscia-ekran'
 import { kontoZamowienia, pracaDostepna } from './wlacznik'
 import { sortujStatusy, wybierzStatusFirmy, type StatusFirmyT } from '@/lib/panel/statusy'
 import { statusyFirmy } from '@/lib/panel/statusy-firmy-dane'
+import type { KodZatrzymania } from '@/lib/rdzen/sciezka'
+import { PREFIKS_SCIEZKI, stanOpcjiSciezki, wykonajSciezkeReczna } from './status-sciezka'
 
 type Db = PrismaClient
 
@@ -106,7 +109,7 @@ export interface OpcjaWyboru {
   /** wartość pola formularza: status rdzenia albo `F:<klucz statusu firmy>` */
   wartosc: string
   etykieta: string
-  droga: Droga | 'NAZWA' | null
+  droga: Droga | 'NAZWA' | 'SCIEZKA' | null
   powod: string | null
 }
 
@@ -148,6 +151,8 @@ export interface ZlecenieStatusu {
   powod: unknown
   userId: string
   uprawnienia: ReadonlySet<string>
+  /** opcja „z całą ścieżką” (`S:…`) wymaga potwierdzonej listy kroków. */
+  potwierdzonaSciezka?: boolean
 }
 
 const BEZ_UPRAWNIENIA = 'Zmiana statusu z listy wymaga uprawnienia „Zmiana statusu na dowolny dozwolony” (Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).'
@@ -159,7 +164,7 @@ export function powodZmiany(v: unknown): string | null {
   return s.length >= POWOD_MIN && s.length <= POWOD_MAX ? s : null
 }
 
-export type WynikZmiany = { blad: string | null; zmiana: boolean }
+export type WynikZmiany = { blad: string | null; zmiana: boolean; info?: string | null; kod?: KodZatrzymania | null }
 
 /** Zmiana statusu z karty: bramki, uprawnienie, powód, lista dozwolonych i wykonanie właściwą drogą. */
 export async function zmienStatus(db: Db, z: ZlecenieStatusu, env: Record<string, string | undefined> = process.env): Promise<WynikZmiany> {
@@ -175,6 +180,11 @@ export async function zmienStatus(db: Db, z: ZlecenieStatusu, env: Record<string
   if (!dostepna) return { blad: WYLACZONE, zmiana: false }
   const powod = powodZmiany(z.powod)
   if (!powod) return { blad: `Podaj powód zmiany statusu (od ${POWOD_MIN} do ${POWOD_MAX} znaków): zostanie w historii zamówienia.`, zmiana: false }
+  // „z całą ścieżką” (`S:<cel>`, `S:F:<klucz>`): kroki pośrednie wspólną funkcją rdzenia, po potwierdzeniu
+  if (z.status.startsWith(PREFIKS_SCIEZKI)) {
+    const w = await wykonajSciezkeReczna(db, { orderId: o.id, status: z.status, powod, userId: z.userId, uprawnienia: z.uprawnienia, potwierdzone: z.potwierdzonaSciezka === true })
+    return { blad: w.blad, zmiana: w.zmiana, info: w.info, kod: w.wynik?.zatrzymanie?.kod ?? null }
+  }
   // status firmy `F:<klucz>` → jego status bazowy; przypisanie wprost po udanym przejściu
   let firmy: StatusFirmyT | null = null
   let cel = z.status
@@ -190,9 +200,17 @@ export async function zmienStatus(db: Db, z: ZlecenieStatusu, env: Record<string
     if (!firmy) return { blad: null, zmiana: false } // podwójne kliknięcie
     const teraz = await db.order.findUnique({ where: { id: o.id }, select: { companyStatus: true } })
     if (teraz?.companyStatus === firmy.key) return { blad: null, zmiana: false }
-    const n = await db.order.updateMany({ where: { id: o.id, status: cel }, data: { companyStatus: firmy.key } })
-    if (!n.count) return { blad: 'Ta akcja nie pasuje do obecnego stanu zamówienia: odśwież kartę.', zmiana: false }
-    await db.orderEvent.create({ data: { orderId: o.id, kind: STATUS_RECZNIE, actorId: `user:${z.userId}`, data: { z: o.status, na: cel, powod, statusFirmy: firmy.key, nazwa: firmy.name } } })
+    const f = firmy
+    // przypisanie, wpis i zdjęcie celu w jednej transakcji: ręczna decyzja człowieka wyłącza dokończenie wcześniejszej
+    // ścieżki (trwały cel i czekający status firmy), a odrzucona zmiana zostawia cel
+    const ok = await runTx(db, async (tx) => {
+      const n = await tx.order.updateMany({ where: { id: o.id, status: cel }, data: { companyStatus: f.key } })
+      if (!n.count) return false
+      await tx.orderEvent.create({ data: { orderId: o.id, kind: STATUS_RECZNIE, actorId: `user:${z.userId}`, data: { z: o.status, na: cel, powod, statusFirmy: f.key, nazwa: f.name } } })
+      await zdejmijCelSciezkiTx(tx, o.id)
+      return true
+    })
+    if (!ok) return { blad: 'Ta akcja nie pasuje do obecnego stanu zamówienia: odśwież kartę.', zmiana: false }
     return { blad: null, zmiana: true }
   }
   const opcja = opcjeStatusu(o, await faktyEkranu(db, o), z.uprawnienia).find((x) => x.status === cel)
@@ -214,6 +232,8 @@ export async function zmienStatus(db: Db, z: ZlecenieStatusu, env: Record<string
             await zwolnijKoszykPoStatusie(tx, o.id, to)
           } else await moveOrderInTx(tx, o.id, to, { actorId })
           await tx.orderEvent.create({ data: { orderId: o.id, kind: STATUS_RECZNIE, actorId, data: wpis } })
+          // ręczna decyzja człowieka wyłącza dokończenie wcześniejszej ścieżki
+          await zdejmijCelSciezkiTx(tx, o.id)
         })
         break
       case 'COFNIECIE':
@@ -222,16 +242,18 @@ export async function zmienStatus(db: Db, z: ZlecenieStatusu, env: Record<string
           if (cur.status !== z_ || cur.pendingAction) throw new TransitionError('Ta akcja nie pasuje do obecnego stanu zamówienia: odśwież kartę.')
           await tx.order.update({ where: { id: o.id }, data: { status: to, ...(to === 'DO_REALIZACJI' ? { flags: mergeFlags(cur, { kartaNieaktualna: undefined }) } : {}) } })
           await tx.orderEvent.create({ data: { orderId: o.id, kind: STATUS_RECZNIE, actorId, data: { ...wpis, cofniecie: true } } })
+          await zdejmijCelSciezkiTx(tx, o.id, { wstrzymaj: { actorId, powod: 'Cofnięcie statusu', now: new Date() } })
           if (to === 'DO_REALIZACJI') await hintAllocate(tx, o.id, new Date()) // jak przerwane zbieranie: braki znowu biorą dostawę
         })
         break
       case 'ANULUJ': {
-        // anulowanie ma własną transakcję rdzenia (zwolnienie rezerwacji, stan w kanale); wpis z powodem zaraz po nim
+        // anulowanie ma własną transakcję rdzenia (zwolnienie rezerwacji, stan w kanale, zdjęcie celu ścieżki); wpis z powodem zaraz po nim
         const st = await cancelOrder(db, o.id, { actorId })
         await db.orderEvent.create({ data: { orderId: o.id, kind: STATUS_RECZNIE, actorId, data: { ...wpis, na: st, ...(st !== 'ANULOWANE' ? { odlozone: true } : {}) } } })
         break
       }
       case 'WYJASNIJ': {
+        // cel ścieżki zdejmuje rdzeń w tej samej transakcji (odrzucona zmiana zostawia cel)
         const ok = await clarifyOrder(db, o.id, `ręcznie: ${powod}`, { allowed: [z_], actorId })
         if (!ok) return { blad: 'Ta akcja nie pasuje do obecnego stanu zamówienia: odśwież kartę.', zmiana: false }
         await db.orderEvent.create({ data: { orderId: o.id, kind: STATUS_RECZNIE, actorId, data: wpis } })
@@ -258,5 +280,8 @@ export async function stanZmianyStatusu(db: Db, orderId: string, uprawnienia: Re
     return null
   }
   const [opcje, sf, cs] = await Promise.all([faktyEkranu(db, o).then((f) => opcjeStatusu(o, f, uprawnienia)), statusyFirmy(db), db.order.findUnique({ where: { id: o.id }, select: { companyStatus: true } })])
-  return opcjeZeStatusamiFirmy(opcje, sf.statusy, { status: o.status, carrier: o.carrier, companyStatus: cs?.companyStatus ?? null })
+  // cele dalsze niż następny, z całą ścieżką (gdy firma i uprawnienie pozwalają); zwykła opcja ma pierwszeństwo
+  const bezposrednie = new Set<string>(opcje.filter((x) => x.droga && !x.powod).map((x) => x.status))
+  const sciezki = await stanOpcjiSciezki(db, o.id, uprawnienia, bezposrednie, env)
+  return [...opcjeZeStatusamiFirmy(opcje, sf.statusy, { status: o.status, carrier: o.carrier, companyStatus: cs?.companyStatus ?? null }), ...sciezki.map((x) => ({ wartosc: x.wartosc, etykieta: x.etykieta, droga: 'SCIEZKA' as const, powod: null }))]
 }

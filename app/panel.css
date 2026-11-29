@@ -1076,6 +1076,18 @@ details.agent summary { cursor: pointer; font-weight: 600; min-height: 32px; dis
 .kz-wiersz { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: flex-end; }
 .kz-wiersz .btn, .kz-dodaj .btn, .kz-zmien .btn { min-height: 44px; }
 .kz-wiersz input { min-height: 44px; }
+/* sekcja „Przesyłka”: gabaryt i „Policz” w jednym wierszu tej samej wysokości (do 760 px jeden pod drugim, pełna
+   szerokość); odstęp do „Utwórz przesyłkę” jako padding, żeby nie znikał przy łączeniu marginesów; utworzenie w równej siatce;
+   poprawa adresu i zmiana sposobu wysyłki jako ciche przyciski w jednym rzędzie pod linią (otwarty formularz na całą szerokość) */
+.kz-policz { flex-wrap: nowrap; padding-bottom: var(--odstep-3); }
+.kz-policz > .field { flex: 0 1 280px; }
+.kz-policz select.input, .kz-policz .btn { min-height: 44px; }
+.kz-przesylka-blok .np-utworz { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--odstep-2); align-items: stretch; }
+.kz-przesylka-blok .np-utworz .btn { width: 100%; justify-content: center; text-align: center; white-space: normal; }
+.kz-przesylka-poboczne { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--odstep-1) var(--odstep-3); margin-top: var(--odstep-3); padding-top: var(--odstep-2); border-top: 1px solid var(--kolor-linia); }
+.kz-przesylka-poboczne > details[open], .kz-przesylka-poboczne > .ui-akcja { flex-basis: 100%; }
+.kz-przesylka-poboczne summary.btn.ghost, .kz-przesylka-poboczne .btn.ghost { padding-inline: var(--odstep-2); font-size: var(--tekst-sm); font-weight: var(--waga-srednia); color: var(--kolor-link); text-align: left; white-space: normal; }
+.kz-przesylka-poboczne summary.btn.ghost:hover { text-decoration: underline; }
 .kz-notatki { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s3); }
 .kz-notatka { margin: 2px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .kz-notatki textarea, .kz-uklad textarea { width: 100%; max-width: 100%; box-sizing: border-box; }
@@ -1087,6 +1099,10 @@ details.agent summary { cursor: pointer; font-weight: 600; min-height: 32px; dis
   .kz-akcje .btn, .kz-akcje summary.btn { width: 100%; justify-content: center; }
   .kz-kwota { align-self: flex-start; }
   .kz-wiersz { flex-direction: column; align-items: stretch; }
+  .kz-policz > .field { flex-basis: auto; }
+  .kz-przesylka-blok .np-utworz { grid-template-columns: minmax(0, 1fr); }
+  .kz-przesylka-poboczne { flex-direction: column; align-items: stretch; }
+  .kz-przesylka-poboczne summary.btn.ghost { width: 100%; justify-content: flex-start; }
   .kz-poz-akcje { flex-direction: column; align-items: stretch; }
   .kz-poz-akcje .btn, .kz-zmien > summary, .kz-dodaj > summary { width: 100%; justify-content: center; }
   .seg a { min-height: 44px; }
@@ -1156,6 +1172,9 @@ output.input { display: flex; align-items: center; }
 /* Braki towaru — decyzja w wierszu i masowa */
 .braki-decyzja, .ui-akcja-masowa { display: flex; flex-wrap: wrap; align-items: center; gap: var(--odstep-2, 8px); }
 .braki-decyzja .input, .ui-akcja-masowa .input { width: auto; min-width: 170px; }
+/* „Towar uzupełniony” przy produkcie (lista Braki, widok po produkcie): przycisk i wynik ostatniego sprawdzenia pod nim */
+.braki-towar-kom { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 340px; }
+.braki-towar { display: inline-flex; }
 @media (min-width: 761px) { .przew-tbl select.input { min-width: 150px; } }
 
 /* szkielet przy haśle startowym (bez menu bocznego): sama treść, wyśrodkowana jak ekran logowania */
@@ -1164,14 +1183,34 @@ output.input { display: flex; align-items: center; }
 
 /* kolejka pakowania — akcje kuriera, „Pakuj” w wierszu, lokalizacja przy pozycji, większe pola wyboru
    w widoku „Wygodnie” (cel dotykowy ≥ 44 px, nie tylko na telefonie) */
-.c-group-akcje { display: flex; flex-wrap: wrap; align-items: center; gap: var(--odstep-2); }
-/* Zamówienie kuriera: osobny wiersz pod paskiem kuriera (numer zlecenia, godziny, przycisk z oknem) */
-.c-group-kurier { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--odstep-2); }
-.c-group-kurier .chip { white-space: normal; }
-.kurier-linia, .kurier-zlecenie { display: flex; flex-wrap: wrap; align-items: center; gap: var(--odstep-2); }
+/* Pasek przewoźnika: nagłówek (info po lewej, jedna grupa akcji po prawej, wszystkie przyciski tej samej wysokości),
+   pod nim komunikaty na całą szerokość, każdy w osobnej linii z kreską w kolorze stanu */
+.c-group { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 0; }
+.c-group-glowa { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--odstep-2) var(--odstep-3); }
+.c-group-info { flex: 1 1 340px; min-width: 0; }
+.c-group-akcje { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--odstep-2); }
+/* tylko przyciski samej grupy (okno „Zamów kuriera” też stoi w grupie, jego formularz ma własny układ) */
+.c-group-akcje > .btn, .c-group-akcje > form > .btn { min-height: var(--wys-kontrolki); white-space: nowrap; }
+.c-group-komunikaty { display: grid; gap: var(--odstep-1); margin-top: var(--odstep-2); padding-top: var(--odstep-2); border-top: 1px solid rgb(26 30 43 / 0.12); }
+.c-group-komunikaty:empty { display: none; }
+.c-group-komunikaty .banner { margin: 0; }
+.kurier-msg { flex: 1 1 320px; min-width: 0; margin: 0; padding: 2px 0 2px var(--odstep-2); border-left: 3px solid var(--kolor-linia-mocna); font-size: var(--tekst-sm); line-height: var(--interlinia); color: var(--kolor-tekst-2); overflow-wrap: anywhere; }
+.kurier-msg.is-ok { border-left-color: var(--kolor-sukces-linia); color: var(--kolor-sukces); font-weight: var(--waga-polmocna); }
+.kurier-msg.is-blad { border-left-color: var(--kolor-blad); color: var(--kolor-blad); }
+.kurier-msg.is-uwaga { border-left-color: var(--kolor-kropka-ostrzezenie); color: var(--kolor-ostrzezenie); }
+.kurier-linia, .kurier-zlecenie { display: flex; flex-wrap: wrap; align-items: center; gap: var(--odstep-1) var(--odstep-2); }
+.kurier-linia > .kurier-zlecenie { flex: 1 1 100%; }
 .kurier-linia { flex-basis: 100%; }
 .kurier-proby { flex-basis: 100%; }
-.kurier-proby > summary, .kurier-szczegoly > summary { cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; font-size: var(--tekst-sm, 13px); color: var(--kolor-tekst-2); }
+.kurier-proby > summary, .kurier-szczegoly > summary { cursor: pointer; min-height: var(--wys-kontrolki-sm); display: inline-flex; align-items: center; font-size: var(--tekst-sm, 13px); color: var(--kolor-tekst-2); }
+/* błąd w oknie „Zamów kuriera”: nad przyciskami, z fokusem po odpowiedzi; terminy przewoźnika jako przyciski */
+.kurier-blad { border-radius: var(--promien); }
+.kurier-blad:focus, .kurier-blad:focus-visible { outline: 3px solid var(--kolor-focus); outline-offset: 2px; }
+.kurier-blad .banner { margin: 0; }
+.kurier-blad .banner > div { display: grid; gap: var(--odstep-2); }
+.kurier-blad-tekst, .kurier-kod { margin: 0; overflow-wrap: anywhere; }
+.kurier-kod { color: var(--kolor-tekst-2); }
+.kurier-podpowiedzi .btn[aria-pressed='true'] { background: var(--kolor-ciemny); border-color: var(--kolor-ciemny); color: var(--kolor-tekst-odwrotny); }
 .kurier-proby > .kurier-zlecenie { margin-top: var(--odstep-2); }
 .kurier-okno { display: grid; gap: var(--odstep-3); }
 .kurier-godziny { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--odstep-3); }
@@ -1222,9 +1261,11 @@ output.input { display: flex; align-items: center; }
   .zones { flex-wrap: nowrap; overflow-x: auto; padding-bottom: var(--odstep-1); }
   .zones .btn { flex: none; }
   .c-group { margin-top: var(--odstep-2); padding: var(--odstep-2); }
-  .c-group-akcje { width: 100%; flex-wrap: nowrap; }
-  .c-group-akcje > *, .c-group-akcje form .btn { flex: 1 1 0; }
-  .c-group-akcje form { display: flex; }
+  /* akcje pod nagłówkiem na całą szerokość: równe przyciski, zawijane po dwa (trzeci na całą szerokość) */
+  .c-group-akcje { width: 100%; justify-content: stretch; }
+  .c-group-akcje > * { flex: 1 1 150px; }
+  .c-group-akcje > .btn, .c-group-akcje > form > .btn { width: 100%; justify-content: center; white-space: normal; }
+  .c-group-akcje > form { display: flex; }
   .sel-all { margin-bottom: 0; }
 }
 /* domknięte @media (max-width: 700px) — po scaleniu brakowało „}”, więc wszystko niżej

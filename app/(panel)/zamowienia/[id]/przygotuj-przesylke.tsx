@@ -21,7 +21,7 @@ export function PrzygotujPrzesylke({ orderId, gabaryty, ponownie }: { orderId: s
       }
     })
   return (
-    <div className="kz-wiersz kz-odstep-gora">
+    <div className="kz-wiersz kz-odstep-gora kz-policz">
       {gabaryty.length > 1 && (
         <Wybor
           id={`pp-gabaryt-${orderId}`}
@@ -31,7 +31,7 @@ export function PrzygotujPrzesylke({ orderId, gabaryty, ponownie }: { orderId: s
           opcje={[{ wartosc: '', etykieta: 'z pakowania albo podpowiedź' }, ...gabaryty.map((g) => ({ wartosc: g.kod, etykieta: g.nazwa }))]}
         />
       )}
-      <Przycisk rozmiar="sm" ladowanie={pending} onClick={przygotuj}>
+      <Przycisk ladowanie={pending} onClick={przygotuj}>
         {ponownie ? 'Policz przesyłkę ponownie' : 'Policz przesyłkę'}
       </Przycisk>
     </div>

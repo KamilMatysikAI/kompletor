@@ -26,6 +26,7 @@ import { INPOST_SHIPX_ZAPIS_KEY } from '@/lib/adaptery/inpost-zapis'
 import { MCP_PROTOCOL_LATEST } from '@/lib/mcp/protokol'
 import { validate } from '@/lib/mcp/schemat'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
+import { tworcaKlucza } from './klucze-tworca'
 import { testAppDbUrl, testDbUrl } from './global-setup'
 import { bundle, order, product, seedBase } from './rdzen-fixtures'
 
@@ -58,7 +59,7 @@ afterAll(async () => {
 })
 
 const IP = '198.51.100.21' // pula dokumentacyjna
-const key = async (db: PrismaClient, scopes: ApiScope[] = ['mcp:odczyt'], name = 'Agent testowy') => (await createApiKey(db, { name, scopes }, 'uzytkownik-testowy')).token
+const key = async (db: PrismaClient, scopes: ApiScope[] = ['mcp:odczyt'], name = 'Agent testowy') => (await createApiKey(db, { name, scopes }, await tworcaKlucza(db))).token
 
 type Body = Record<string, unknown>
 let rid = 0
@@ -138,7 +139,7 @@ function keysOf(v: unknown, out = new Set<string>()): Set<string> {
 
 describe('MCP: uwierzytelnienie i zakresy', () => {
   it('brak, zły format, nieznany, odwołany klucz i firma nieaktywna: 401 z WWW-Authenticate Bearer, ta sama treść', async () => {
-    const revoked = await createApiKey(a, { name: 'stary', scopes: ['mcp:odczyt'] }, 'u')
+    const revoked = await createApiKey(a, { name: 'stary', scopes: ['mcp:odczyt'] }, await tworcaKlucza(a))
     await revokeApiKey(a, revoked.id, 'u')
     const inactive = await key(b)
     await sys.organization.update({ where: { id: ORG_B }, data: { active: false } })
@@ -167,7 +168,7 @@ describe('MCP: uwierzytelnienie i zakresy', () => {
   })
 
   it('lastUsedAt klucza podbity przy pierwszym wywołaniu (jak API v1)', async () => {
-    const k = await createApiKey(a, { name: 'agent', scopes: ['mcp:odczyt'] }, 'u')
+    const k = await createApiKey(a, { name: 'agent', scopes: ['mcp:odczyt'] }, await tworcaKlucza(a))
     expect((await a.apiKey.findUniqueOrThrow({ where: { id: k.id } })).lastUsedAt).toBeNull()
     await call(k.token, 'statusy')
     expect((await a.apiKey.findUniqueOrThrow({ where: { id: k.id } })).lastUsedAt).not.toBeNull()
@@ -220,6 +221,7 @@ describe('MCP: brak danych osobowych w wynikach', () => {
       ['braki', {}],
       ['rezerwacje', {}],
       ['raport_sprzedazy', {}],
+      ['podpowiedzi_sprzedazowe', {}],
       ['automaty', {}],
     ]
     expect(new Set(calls.map(([n]) => n))).toEqual(new Set(TOOLS.map((x) => x.name))) // każde narzędzie w teście
@@ -261,7 +263,7 @@ describe('MCP: protokół', () => {
     const l1 = await modern(t, 'tools/list')
     const l2 = await modern(t, 'tools/list')
     const tools = (l1.json.result as { tools: { name: string; annotations: Body; inputSchema: Body }[] }).tools
-    expect(tools.map((x) => x.name)).toEqual(['zamowienia_lista', 'zamowienie_szczegoly', 'stany', 'produkty_szukaj', 'produkt_szczegoly', 'statusy', 'raport_dnia', 'braki', 'rezerwacje', 'raport_sprzedazy', 'automaty'])
+    expect(tools.map((x) => x.name)).toEqual(['zamowienia_lista', 'zamowienie_szczegoly', 'stany', 'produkty_szukaj', 'produkt_szczegoly', 'statusy', 'raport_dnia', 'braki', 'rezerwacje', 'raport_sprzedazy', 'podpowiedzi_sprzedazowe', 'automaty'])
     expect(JSON.stringify(l1.json.result)).toBe(JSON.stringify(l2.json.result))
     expect(l1.json.result).toMatchObject({ resultType: 'complete', ttlMs: 300000, cacheScope: 'public', _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'kompletor' } } })
     for (const x of tools) expect(x.annotations, x.name).toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false })
@@ -422,14 +424,16 @@ describe('MCP: limity i dziennik', () => {
 })
 
 describe('MCP: kontekst z sesji panelu (pod asystenta)', () => {
-  it('panel.podglad = mcp:odczyt; bez uprawnienia odmowa; wpis dziennika ze źródłem PANEL i osobą', async () => {
+  it('panel.podglad + ustawienia + raporty.sprzedaz = mcp:odczyt; bez nich odmowa; wpis dziennika ze źródłem PANEL i osobą', async () => {
     await seedA()
-    const ok = contextFromPanel({ db: a, organizationId: ORG_A, userId: 'osoba-testowa', permissions: new Set(['panel.podglad']) })
+    const ok = contextFromPanel({ db: a, organizationId: ORG_A, userId: 'osoba-testowa', permissions: new Set(['panel.podglad', 'ustawienia', 'raporty.sprzedaz']) })
     const r = await callTool(ok, 'stany', { sku: ['TEST-PRZYPRAWA'] })
     expect(r.status).toBe('OK')
     expect(r.result.structuredContent).toMatchObject({ pozycje: [{ sku: 'TEST-PRZYPRAWA' }] })
     const no = contextFromPanel({ db: a, organizationId: ORG_A, userId: 'osoba-testowa', permissions: new Set(['ustawienia']) })
     expect((await callTool(no, 'stany', { sku: ['TEST-PRZYPRAWA'] })).status).toBe('ODMOWA')
+    // sam podgląd panelu (np. rola Magazyn) nie daje narzędzi z marżą i automatami
+    expect(contextFromPanel({ db: a, organizationId: ORG_A, userId: 'osoba-testowa', permissions: new Set(['panel.podglad']) }).scopes.size).toBe(0)
     expect(await a.mcpCall.findMany({ orderBy: { createdAt: 'asc' }, select: { source: true, userId: true, apiKeyId: true, result: true } })).toEqual([
       { source: 'PANEL', userId: 'osoba-testowa', apiKeyId: null, result: 'OK' },
       { source: 'PANEL', userId: 'osoba-testowa', apiKeyId: null, result: 'ODMOWA' },

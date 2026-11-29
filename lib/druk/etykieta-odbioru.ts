@@ -12,6 +12,7 @@ import type { PaymentState, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
 import { odbiorcaNaEtykieteOdbioru, type OdbiorcaEtykietyOdbioru } from '@/lib/klienci/wydruk'
 import { rozliczenie } from '@/lib/karta/platnosci'
+import { normalizujWalute, obcaWaluta, walutaZamowienia } from '@/lib/rdzen/waluta'
 import { wczytajZamowienia } from '@/lib/stanowisko/zamowienia'
 import { doBufora, formatDataGodzina, FONT, FONT_B, kreskiKodu128, MM, nowyDokument, rysujKod128, type Dokument } from '@/lib/wydruki/wspolne'
 import type { EtykietaDoDruku } from './etykieta'
@@ -21,7 +22,8 @@ export const NAPIS_ODBIORU = 'ODBIÓR OSOBISTY'
 
 export type PlatnoscNaEtykiecie =
   | { stan: 'OPLACONE' }
-  | { stan: 'DO_ZAPLATY'; kwotaGr: number }
+  /** `waluta` zamówienia (brak = PLN, „zł”); zamówienie w CZK pokazuje „CZK”, nigdy „zł”. */
+  | { stan: 'DO_ZAPLATY'; kwotaGr: number; waluta?: string }
   /** Zamówienie w kilku paczkach bez pełnej wpłaty: kwotę podaje karta zamówienia (bez zgadywania podziału). */
   | { stan: 'DO_ZAPLATY_BEZ_KWOTY' }
 
@@ -59,11 +61,13 @@ export function platnoscNaEtykiecie(
   o: { totalGross: { toString(): string } | number; paymentState: PaymentState; flags: unknown },
   wpisy: Parameters<typeof rozliczenie>[1],
   wKilkuPaczkach: boolean,
+  waluta?: string | null,
 ): PlatnoscNaEtykiecie {
   const r = rozliczenie(o, wpisy)
   const doZaplatyGr = r.pobranie ? r.zamowienieGr - r.zaplaconoGr : r.roznicaGr
   if (doZaplatyGr <= 0) return { stan: 'OPLACONE' }
-  return wKilkuPaczkach ? { stan: 'DO_ZAPLATY_BEZ_KWOTY' } : { stan: 'DO_ZAPLATY', kwotaGr: doZaplatyGr }
+  if (wKilkuPaczkach) return { stan: 'DO_ZAPLATY_BEZ_KWOTY' }
+  return obcaWaluta(waluta) ? { stan: 'DO_ZAPLATY', kwotaGr: doZaplatyGr, waluta: normalizujWalute(waluta) } : { stan: 'DO_ZAPLATY', kwotaGr: doZaplatyGr }
 }
 
 /** „600 100 200”, „+48 600 100 200”; inny zapis bez zmian. */
@@ -77,13 +81,14 @@ export function telefonNaEtykiete(t: string | null | undefined): string | null {
   return `${m[1] ? '+48 ' : ''}${n.slice(0, 3)} ${n.slice(3, 6)} ${n.slice(6)}`
 }
 
-export function kwotaTekst(gr: number): string {
-  return `${(gr / 100).toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} zł`
+/** „12,50 zł”; inna waluta niż PLN z kodem („957,00 CZK”). */
+export function kwotaTekst(gr: number, waluta?: string | null): string {
+  return `${(gr / 100).toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${obcaWaluta(waluta) ? normalizujWalute(waluta) : 'zł'}`
 }
 
 export function platnoscTekst(p: PlatnoscNaEtykiecie): string {
   if (p.stan === 'OPLACONE') return 'OPŁACONE'
-  if (p.stan === 'DO_ZAPLATY') return `DO ZAPŁATY: ${kwotaTekst(p.kwotaGr)}`
+  if (p.stan === 'DO_ZAPLATY') return `DO ZAPŁATY: ${kwotaTekst(p.kwotaGr, p.waluta)}`
   return 'DO ZAPŁATY (kwota na karcie)'
 }
 
@@ -257,9 +262,11 @@ export async function daneEtykietyOdbioru(db: PrismaClient, orderId: string, now
   organizationIdOf(db)
   const o = await db.order.findUnique({
     where: { id: orderId },
-    select: { id: true, carrier: true, status: true, parentOrderId: true, packageNo: true, totalGross: true, paymentState: true, flags: true },
+    select: { id: true, channel: true, channelAccountId: true, externalId: true, carrier: true, status: true, parentOrderId: true, packageNo: true, totalGross: true, paymentState: true, flags: true },
   })
   if (!o || o.carrier !== 'OSOBISTY' || o.status === 'ANULOWANE') return null
+  // kwota do zapłaty w walucie zamówienia (paczka dodatkowa po zamówieniu głównym)
+  const waluta = await walutaZamowienia(db, o)
   const [z] = await wczytajZamowienia(db, [orderId])
   if (!z) return null
   const glowne = o.parentOrderId ?? o.id
@@ -278,7 +285,7 @@ export async function daneEtykietyOdbioru(db: PrismaClient, orderId: string, now
     kod: kodNaEtykiete(z.kodZamowienia, wydruk?.printNo ?? null) ?? '',
     odbiorca: actorId ? await odbiorcaNaEtykieteOdbioru(db, orderId, actorId) : null,
     paczka: { nr: o.parentOrderId ? o.packageNo : 1, z: z_ },
-    platnosc: platne ? platnoscNaEtykiecie(platne, wpisy, z_ > 1) : { stan: 'DO_ZAPLATY_BEZ_KWOTY' },
+    platnosc: platne ? platnoscNaEtykiecie(platne, wpisy, z_ > 1, waluta) : { stan: 'DO_ZAPLATY_BEZ_KWOTY' },
     spakowano: pakowanie?.finishedAt ?? null,
     wydrukowano: now,
     proba: z.tryb === 'CIEN',

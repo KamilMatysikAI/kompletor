@@ -110,6 +110,10 @@ Pod nazwą produktu widać jego źródło danych: „dodany w panelu”, „z of
 **Dane produktu** to formularz z przyciskiem **„Zapisz zmiany”**: SKU, nazwa, EAN, cena brutto, VAT, cena zakupu,
 lokalizacja na półce, próg niskiego stanu, waga, wymiary, opis.
 
+**Cenę zakupu** (pole i jej zmiany w „Historii”) widzi tylko osoba z uprawnieniem „Dodawanie i edycja produktów” albo
+„Raporty sprzedaży i marża”. Pozostali (np. rola Magazyn) nie dostają jej wcale: pola nie ma na karcie, a wpis
+historii pokazuje samą „zmianę” bez kwoty. Zapis karty przez taką osobę ceny zakupu nie rusza.
+
 - Produkt **z wFirmy**: cena, VAT, cena zakupu i nazwa na fakturze są tylko do odczytu z dopiskiem „z wFirmy,
   zmieniasz w wFirmie” (odświeża je import). Nazwę w panelu, EAN, półkę, wagę, wymiary i opis zmieniasz tutaj.
 - Pozostałe produkty: wszystko edytowalne; nazwa na fakturze idzie za nazwą produktu.
@@ -435,6 +439,11 @@ Produkt bez stanu dodany ekranem „Dodaj produkt” trafia na tę listę sam.
   produktu to osobna decyzja.
 - Usunięcie SKU z listy nie kasuje produktu i nie zmienia jego rodzaju.
 - Każda zmiana zostaje w historii zmian.
+
+## Ceny w kanałach
+
+Przycisk **„Ceny w kanałach”** nad listą: jaka cena powinna być w każdej ofercie (z cennika detalicznego, hurtowego
+albo ceny ręcznej), skąd jest i kiedy odświeżona, oraz gdzie kanał ma inną. Opis w [Cenach w kanałach](ceny.md).
 
 ## Czego te ekrany nie robią
 

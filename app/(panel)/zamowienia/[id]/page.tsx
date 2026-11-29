@@ -16,7 +16,8 @@ import { Suspense } from 'react'
 import { Baner } from '@/app/ui'
 import { daneKarty } from '@/lib/karta/dane'
 import { komunikatZAdresu } from '@/lib/karta/komunikaty'
-import { szczegolyBledu } from '@/lib/karta/komunikaty-serwer'
+import { powodSciezki, szczegolyBledu } from '@/lib/karta/komunikaty-serwer'
+import { PotwierdzenieSciezki } from './potwierdz-sciezke'
 import { potrzebnyPodzialRekordu } from '@/lib/klienci/adres-ai'
 import { daneKlienta, powodBrakuKlienta, type DaneKlienta, type PowodBraku } from '@/lib/klienci/odczyt'
 import { imieNazwiskoMiasto, skrotTekst } from '@/lib/klienci/rekord'
@@ -38,7 +39,13 @@ import { Szczegoly } from './szczegoly'
 import { ToastZAdresu } from './toast-z-adresu'
 import './karta.css'
 import { Zwroty } from './zwroty'
+import { ID_NAPISZ, powodNapisz, Wiadomosci } from './wiadomosci'
 import { PrzyciskiRegul } from './przyciski-regul'
+import { TowarUzupelniony } from './towar-uzupelniony'
+import { OdswiezajFakture } from './odswiezaj-fakture'
+import { stanSprawdzenia } from '@/lib/karta/towar-uzupelniony'
+import { ZLECENIE_WAZNE_MS } from '@/lib/rdzen/towar-uzupelniony'
+import { zrodloStanu } from '@/lib/rdzen/zrodlo-stanu'
 
 export const metadata = { title: 'Zamówienie' }
 
@@ -70,9 +77,20 @@ export default async function Zamowienie({ params, searchParams }: Props) {
   // karta otwarta skanem, wklejeniem albo z „Szukaj” mówi, po czym ją otwarto
   const otwarte = informacjaOOtwarciu((k) => (typeof sp[k] === 'string' ? (sp[k] as string) : null))
   const braki = o.shortages.some((s) => s.state === 'OPEN') || o.fixes.length > 0
+  // „Towar uzupełniony”: przy otwartym braku (także „dośle później” czekające na towar), z uprawnieniem do decyzji o brakach
+  const brakDoSprawdzenia = o.shortages.some((s) => s.state === 'OPEN' || s.state === 'SHIP_LATER')
+  const sprawdzenie = brakDoSprawdzenia ? await stanSprawdzenia(ctx.db, o.id) : null
+  const zWfirmy = brakDoSprawdzenia && (await zrodloStanu(ctx.db)) === 'WFIRMA'
+  const mozeSprawdzic = brakDoSprawdzenia && ctx.permissions.has('braki.decyzje')
+  // „Napisz do klienta”: jeden powód nieaktywności dla przycisku w nagłówku i wysyłki w formularzu
+  const mozeNapisac = ctx.permissions.has('zamowienia.wiadomosci')
+  const napiszStan = mozeNapisac ? await powodNapisz(ctx.db, d, klient) : null
+  const powodWiadomosci = napiszStan?.powod ?? null
   return (
     <>
-      <Naglowek d={d} uprawnienia={ctx.permissions} klient={klientNaglowek} statusFirmy={statusFirmy} />
+      <Naglowek d={d} uprawnienia={ctx.permissions} klient={klientNaglowek} statusFirmy={statusFirmy} napisz={{ cel: ID_NAPISZ, powod: powodWiadomosci }} />
+      {/* okno potwierdzenia zmiany statusu z całą ścieżką (lista kroków przed zapisem) */}
+      {typeof sp.sciezka === 'string' && <PotwierdzenieSciezki orderId={o.id} wartosc={sp.sciezka} powod={await powodSciezki()} />}
       {/* przyciski automatycznych akcji firmy (Ustawienia → Automatyczne akcje) */}
       <PrzyciskiRegul db={ctx.db} orderId={o.id} mozna={ctx.permissions.has('zamowienia.przejscia')} />
       <Suspense fallback={null}>
@@ -114,9 +132,36 @@ export default async function Zamowienie({ params, searchParams }: Props) {
             {flags.doWyjasnienia ?? 'System nie rozstrzygnął zamówienia sam.'}
           </Baner>
         )}
-        {braki && (
-          <Baner ton="blad" rola="note" tytul="Brakuje towaru.">
-            Decyzję dla każdej brakującej pozycji wybierasz w kolumnie „Decyzja o braku” w pozycjach (bez wchodzenia w edycję); reszta zamówienia może iść dalej.
+        {(braki || (brakDoSprawdzenia && mozeSprawdzic)) && (
+          // sam „dośle później” (decyzja już podjęta): spokojniejsza ramka, tylko dla osób, które mogą kliknąć „Towar uzupełniony”
+          <Baner
+            ton={braki ? 'blad' : 'info'}
+            rola="note"
+            tytul={braki ? 'Brakuje towaru.' : 'Paczka czeka na towar.'}
+            akcja={mozeSprawdzic ? <TowarUzupelniony orderId={o.id} trwa={!!sprawdzenie?.trwa} zWfirmy={zWfirmy} /> : undefined}
+          >
+            {braki
+              ? 'Decyzję dla każdej brakującej pozycji wybierasz w kolumnie „Decyzja o braku” w pozycjach (bez wchodzenia w edycję); reszta zamówienia może iść dalej.'
+              : 'Brakujące pozycje mają decyzję „dośle później”: wyjdą osobną paczką, gdy towar wróci.'}
+            {mozeSprawdzic && (zWfirmy ? ' Brakujący towar już jest i jest przyjęty w wFirmie? Kliknij „Towar uzupełniony”: system od razu odczyta stan i przydzieli towar.' : ' Brakujący towar już jest na stanie? Kliknij „Towar uzupełniony”: system od razu przydzieli towar.')}
+            {sprawdzenie?.trwa && (
+              <>
+                {' '}
+                <span role="status">Sprawdzam stan w wFirmie…</span>
+                <OdswiezajFakture najdluzejMs={ZLECENIE_WAZNE_MS} />
+              </>
+            )}
+            {sprawdzenie && !sprawdzenie.trwa && sprawdzenie.wnioski.length > 0 && (
+              // wynik osobnym blokiem: pierwsze zdanie, potem po jednej linii na produkt
+              <span className="kz-towar-wynik" role="status">
+                <b>Ostatnie sprawdzenie ({sprawdzenie.kiedy.toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit' })}):</b> {sprawdzenie.wnioski[0]}
+                {sprawdzenie.wnioski.slice(1).map((w, i) => (
+                  <span key={i} className="kz-towar-linia">
+                    {w}
+                  </span>
+                ))}
+              </span>
+            )}
           </Baner>
         )}
         {d.coDalej?.bezPaczki && (
@@ -133,13 +178,15 @@ export default async function Zamowienie({ params, searchParams }: Props) {
         <Szczegoly d={d} />
       </div>
       <div className="kz-dwie">
-        <Dostawa d={d} ctx={ctx} podzialAdresu={klient?.stan === 'PELNY' && potrzebnyPodzialRekordu(klient.rekord)} />
+        <Dostawa d={d} ctx={ctx} podzialAdresu={klient?.stan === 'PELNY' && potrzebnyPodzialRekordu(klient.rekord)} telefonOdbiorcy={klient?.stan === 'PELNY' ? { telefon: klient.rekord.telefon, kraj: klient.rekord.dostawa?.kraj ?? null } : undefined} />
         <Platnosc d={d} uprawnienia={ctx.permissions} />
       </div>
       <div className="kz-dwie">
         <Faktura d={d} ctx={ctx} />
         <div className="kz-kolumna">
           <Zwroty d={d} />
+          {/* wiadomości nad notatkami (uwaga z 27.11: przycisk trudno było znaleźć); skrót też w nagłówku */}
+          <Wiadomosci db={ctx.db} d={d} klient={klient} uprawnienia={ctx.permissions} napisz={napiszStan} />
           <Notatki d={d} uprawnienia={ctx.permissions} />
         </div>
       </div>

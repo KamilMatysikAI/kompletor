@@ -54,6 +54,8 @@ export const CAPABILITIES = [
   'offers.publish',
   // zamówienie podjazdu kuriera po paczki dnia (PickupOrderer), za wyłącznikiem konta „Zamawianie kuriera z Kompletora”
   'shipment.pickup',
+  // wiadomość do kupującego w kanale sprzedaży (OrderMessageSender), za osobnym wyłącznikiem konta, wysyła człowiek z karty
+  'order.message',
 ] as const
 export type Capability = (typeof CAPABILITIES)[number]
 
@@ -62,6 +64,11 @@ export interface CapabilityRateLimit {
   requestsPerMinute: number
   /** Najwięcej wywołań tej zdolności naraz w jednym procesie (brak = bez limitu). */
   maxConcurrent?: number
+  /**
+   * Zapas żetonów na szczyt (brak = `requestsPerMinute`, pełna minuta). 1 przy 60/min = najwyżej jedno wywołanie na
+   * sekundę we wszystkich procesach (kubełek jest w bazie), także przy kilku kliknięciach naraz.
+   */
+  pojemnosc?: number
 }
 
 export interface RateLimit {
@@ -98,6 +105,13 @@ export interface ConfigField {
   description: string
   /** Dla type=string: wymagany kształt (np. adres https). */
   pattern?: RegExp
+  /**
+   * dla type=string najwyższa długość, sprawdzana przed `pattern` (zapis karty konta i rejestr),
+   * żeby długie wejście nie trafiło do wzorca. Karta konta bez tego pola stosuje `MAX_DLUGOSC_POLA_KARTY`.
+   */
+  maxLength?: number
+  /** krótki przykład poprawnej wartości do komunikatu o złym formacie. */
+  przyklad?: string
   /** Self-host: wartość może przyjść z env `<config.envPrefix>_<envSuffix>`, gdy nie ma jej w konfiguracji konta. */
   envSuffix?: string
   /** dla type=string lista dozwolonych wartości z etykietami (panel pokazuje listę wyboru, rejestr sprawdza). */
@@ -407,13 +421,31 @@ export interface ChannelOrder {
   paymentState: PaymentState
   paymentMethod: string
   /**
-   * Bramka płatności online odrzuciła płatność (np. Woo `failed` przy BLIK albo karcie), a metoda nie jest przelewem
-   * tradycyjnym ani pobraniem. Rdzeń trzyma wtedy towar tylko przez krótki czas z zasad rezerwacji firmy.
-   * Brak = kanał tego nie rozróżnia (zwykłe terminy nieopłaconych).
+   * Płatność bramką online nieudana albo nieukończona: bramka odrzuciła płatność (np. Woo `failed` przy BLIK albo
+   * karcie) albo sklep wciąż czeka na płatność, której klient w bramce nie dokończył (np. Woo `pending` z metodą
+   * online), a metoda nie jest przelewem tradycyjnym ani pobraniem. Rdzeń trzyma wtedy towar tylko przez krótki czas
+   * z zasad rezerwacji firmy, liczony od złożenia. Brak = kanał tego nie rozróżnia (zwykłe terminy nieopłaconych).
    */
   paymentFailedOnline?: boolean
+  /**
+   * Płatność bramką online w toku: klient wciąż może płacić w bramce (np. Woo `pending` z metodą online), w odróżnieniu
+   * od płatności odrzuconej. Razem z `paymentFailedOnline`; rdzeń trzyma wtedy towar co najmniej
+   * `MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS` od złożenia, choćby zasady firmy dawały krócej.
+   */
+  paymentOnlineInProgress?: boolean
+  /**
+   * Bramka online przyjęła płatność do potwierdzenia, a sklep czeka na jej wynik (np. Woo `on-hold` z metodą online:
+   * wpłata w weryfikacji albo do odebrania w panelu bramki). Pieniądze mogły już wyjść od klienta, więc rdzeń nie
+   * skraca rezerwacji, a skrócenie z wcześniejszego odczytu zdejmuje (towar zwolniony wraca do zamówienia).
+   */
+  paymentOnlineConfirming?: boolean
   /** Metoda płatności offline (przelew tradycyjny, czek, pobranie) wg identyfikatora metody z kanału, nie nazwy. */
   paymentOffline?: boolean
+  /**
+   * Kwota wpłaty brutto podana przez kanał przy częściowej wpłacie (`paymentState` PARTIAL); brak = kanał
+   * kwoty nie podaje. Opisowa: rdzeń pokazuje ją w powodzie „niedopłata” i w rozliczeniu karty, stanu z niej nie liczy.
+   */
+  paidAmount?: number | null
   totalGross: number
   currency: string
   deliveryMethod: string | null
@@ -605,6 +637,14 @@ export interface ChannelOfferRow {
   priceGross?: number | null
   vatRate?: string | null
   imageUrls?: string[]
+  /**
+   * (opcjonalne): cena promocyjna brutto trwającej promocji w kanale i jej koniec. `priceGross` jest wtedy ceną
+   * regularną (sprzed promocji). Tylko do raportu cen: Kompletor promocji nie zapisuje ani nie nadpisuje.
+   */
+  promoPriceGross?: number | null
+  promoUntil?: Date | null
+  /** (opcjonalne): waluta ceny oferty (kod ISO), gdy kanał ją podaje; brak = nieznana */
+  currency?: string | null
 }
 
 export interface OfferPage {
@@ -793,6 +833,26 @@ export interface OrderRecipient {
   uwagi?: string | null
 }
 
+/** Wiadomość do kupującego w kanale sprzedaży, przypięta do zamówienia. Tekst bez HTML; login tylko w pamięci. */
+export interface OrderMessageRequest {
+  /** numer zamówienia w kanale (Order.externalId). */
+  externalId: string
+  /** login kupującego od hosta (dane klienta przez bramkę odbiorcy); brak = odmowa bez żądania, adapter nic nie doczytuje. */
+  login: string | null
+  text: string
+}
+
+export type OrderMessageResult =
+  | { kind: 'OK'; messageId: string | null; threadId: string | null }
+  /** PRZEJSCIOWY = nic nie wyszło, można spróbować za chwilę; NIEJEDNOZNACZNY = mogła wyjść (zerwane po wysłaniu). */
+  /** Bez `errorClass`: wynik wiadomości nie liczy się do zdrowia konta (osłona hosta pomija go jawnie). */
+  | { kind: 'PRZEJSCIOWY' | 'TRWALY' | 'NIEJEDNOZNACZNY'; message: string; retryAfterMs?: number }
+
+export interface OrderMessageSender {
+  /** Jedno żądanie wysyłki, bez ponowień. Komunikaty bez treści wiadomości i bez loginu. */
+  sendOrderMessage(req: OrderMessageRequest): Promise<OrderMessageResult>
+}
+
 export interface RecipientReader {
   /**
    * Odbiorca zamówienia z API kanału, bez pamięci podręcznej. Brak zamówienia = AdapterError TRWALY; pole złego typu =
@@ -911,6 +971,28 @@ export type WynikOdbioru = WriteOutcome & {
   okno?: { odMin: number; doMin: number } | null
   /** Ile przesyłek objęło zamówienie (moduły z `pickupPerShipment`: tylko przesyłki przewoźnika, który przyjeżdża). */
   przesylek?: number | null
+  /** Przesyłki odsiane, bo ich odbioru ten moduł nie zamawia (inny przewoźnik u pośrednika); host zapisuje przewoźnika przesyłki (fakt). */
+  bezOdbioru?: readonly PrzesylkaBezOdbioru[]
+}
+
+/**
+ * Przesyłka, której odbioru moduł nie zamawia (moduły z `pickupPerShipment`): przewoźnik przesyłki u pośrednika jest
+ * inny niż ten, u którego moduł zamawia odbiór (Wysyłam z Allegro: np. paczka nadawana w automacie). `grupa` =
+ * identyfikator tego przewoźnika (krótki, bez danych osób). Tylko pewna wiedza: przesyłka nieznana, anulowana albo bez
+ * przewoźnika tu nie trafia.
+ */
+export interface PrzesylkaBezOdbioru {
+  przesylka: string
+  grupa: string
+}
+
+/**
+ * Czy odbiór przesyłki zamawia ten moduł (odczyt bez skutku, po utworzeniu przesyłki); host zapisuje z tego tylko `grupa`
+ * (przewoźnika przesyłki), a decyzję liczy przy wyborze przesyłek z bieżącym ustawieniem konta. null = nie wiadomo (przewoźnik
+ * jeszcze nie podał przewoźnika transportu). Błąd odczytu = wyjątek; host traktuje go jak null.
+ */
+export interface PickupApplicability {
+  odbiorPrzesylki(externalRef: string): Promise<{ dotyczy: boolean; grupa: string | null } | null>
 }
 
 export interface PickupOrderer {
@@ -953,7 +1035,7 @@ export interface PickupGrouping {
    * `drobniej`: podział awaryjny po odmowie „osobne odbiory” dla grupy, którą zwykły podział złożył razem;
    * przewoźnik dzieli wtedy najdrobniej, jak umie (Allegro: po elementach odpowiedzi z propozycjami terminów).
    */
-  grupyOdbioru(o: { przesylki: readonly string[]; wOdbiorze: readonly OdbiorPrzyjety[]; timeoutMs?: number; drobniej?: boolean }): Promise<{ grupy: GrupaOdbioru[]; powod: string | null }>
+  grupyOdbioru(o: { przesylki: readonly string[]; wOdbiorze: readonly OdbiorPrzyjety[]; timeoutMs?: number; drobniej?: boolean }): Promise<{ grupy: GrupaOdbioru[]; powod: string | null; bezOdbioru?: readonly PrzesylkaBezOdbioru[] }>
 }
 
 /** Przedział podjazdu z dostępności przewoźnika (minuty od północy, Warszawa). */
@@ -1210,6 +1292,10 @@ export function hasShipmentPreparer(a: ChannelAdapter): a is ChannelAdapter & Sh
   return declares(a, 'shipment.prepare') && typeof (a as Partial<ShipmentPreparer>).prepareShipment === 'function'
 }
 
+export function hasOrderMessageSender(a: ChannelAdapter): a is ChannelAdapter & OrderMessageSender {
+  return declares(a, 'order.message') && !a.manifest.readOnly && typeof (a as Partial<OrderMessageSender>).sendOrderMessage === 'function'
+}
+
 export function hasRecipientReader(a: ChannelAdapter): a is ChannelAdapter & RecipientReader {
   return declares(a, 'orders.recipient') && typeof (a as Partial<RecipientReader>).getOrderRecipient === 'function'
 }
@@ -1231,6 +1317,10 @@ export function hasPickupAvailability(a: ChannelAdapter): a is ChannelAdapter & 
 
 export function hasPickupGrouping(a: ChannelAdapter): a is ChannelAdapter & PickupGrouping {
   return declares(a, 'shipment.pickup') && a.manifest.pickupPerShipment === true && typeof (a as Partial<PickupGrouping>).grupyOdbioru === 'function'
+}
+
+export function hasPickupApplicability(a: ChannelAdapter): a is ChannelAdapter & PickupApplicability {
+  return declares(a, 'shipment.pickup') && a.manifest.pickupPerShipment === true && typeof (a as Partial<PickupApplicability>).odbiorPrzesylki === 'function'
 }
 
 export function hasPickupOrderer(a: ChannelAdapter): a is ChannelAdapter & PickupOrderer {

@@ -17,8 +17,11 @@ export const SEKRETY_KONTA_RE = /^[A-Z][A-Z0-9]{0,15}$/
 /** Pola konfiguracji, których panel nie pokazuje: ustawia je host albo self-host (env), nie osoba w panelu. */
 export const POLA_UKRYTE = new Set(['envPrefix', 'baseUrl', 'nadawca', 'sekretyKonta', 'zapisWlaczony'])
 
-/** Pola karty „Wysyłam z Allegro” (konto `allegro`): zamawianie kuriera; reszta konfiguracji zostaje w regułach. */
-export const POLA_WYSYLAM_Z_ALLEGRO = ['zamawianieKuriera', 'przewoznikOdbioru'] as const
+/**
+ * Pola karty „Wysyłam z Allegro” (konto `allegro`): zamawianie kuriera (ręczne i automat) i limity długości pól odbiorcy;
+ * reszta konfiguracji zostaje w regułach.
+ */
+export const POLA_WYSYLAM_Z_ALLEGRO = ['zamawianieKuriera', 'zamawianieKurieraAutomat', 'zamawianieKurieraAutomatLimit', 'przewoznikOdbioru', 'limityPolOdbiorcy'] as const
 
 /**
  * Ustawienia ukryte związane z serwerem konkretnego przewoźnika: przy zmianie modułu reguły na moduł innego

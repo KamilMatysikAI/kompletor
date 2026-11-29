@@ -1,7 +1,7 @@
 // lista zamówień przez klienta firmy (RLS). Dane wyłącznie testowe (zmyślone produkty, klienci,
 // zamówienia).
 //  1. jedno pole szukania: numer, e-mail (skrót), telefon (skrót), NIP (skrót), SKU, numer przesyłki, nazwisko
-//     (fragment tylko z „także w danych klientów”); bez uprawnienia tylko zamówienia; eksport
+//     i firma fragmentem (jawne pole z indeksem); bez uprawnienia tylko zamówienia; eksport
 //     i „na wszystkich stronach” liczą ten sam zbiór; `kb` spoza słownika, cudzy token, 9 cyfr;
 //  2. termin wysyłki i widok „Po terminie” wg harmonogramu odbiorów, licznik w menu = widok;
 //  3. liczniki menu z jednego groupBy równe dotychczasowym (grupy, przewoźnicy, statusy firmy);
@@ -89,18 +89,23 @@ describe('jedno pole szukania (R6)', () => {
     expect((await szukaj('SKU-PRZYPRAWA')).ids).toEqual([zSku])
     expect((await szukaj('999888777')).ids).toEqual([zPrzes])
     const slady = () => sys.auditLog.count({ where: { actorId: szef, entityId: 'wyszukiwanie' } })
-    // fraza z literami bez „także w danych klientów” nie odszyfrowuje klientów i nie pisze wpisu w dzienniku
+    // nazwa produktu, która nie trafia w żadnego klienta: bez „w tym klientów” i bez wpisu w dzienniku
     const przed = await slady()
     const produkt = await szukaj('SKU-PRZYPRAWA')
     expect(produkt.ids).toEqual([zSku])
-    expect(produkt.szukanie).toMatchObject({ klientow: null, przejrzane: null, wKlientach: false })
-    expect((await szukaj('szukana')).ids).toEqual([])
+    expect(produkt.szukanie).toMatchObject({ klientow: null, obciete: false })
     expect(await slady()).toBe(przed)
-    const fr = await szukaj('szukana', szef, true, true)
+    // nazwisko fragmentem bez zaznaczania czegokolwiek (jak w BaseLinkerze), też ze środka słowa i bez polskich znaków
+    const fr = await szukaj('szukana')
     expect(fr.ids).toEqual([zEmail])
-    expect(fr.szukanie).toMatchObject({ fraza: 'szukana', klientow: 1, wKlientach: true })
+    expect(fr.szukanie).toMatchObject({ fraza: 'szukana', klientow: 1, obciete: false })
     expect(await slady()).toBe(przed + 1)
     expect(fr.ids).not.toContain(zB)
+    expect((await szukaj('ZUKAN')).ids).toEqual([zEmail])
+    expect((await szukaj('ewa firmowa')).ids).toEqual([zNip])
+    expect((await szukaj('firmowa ewa')).ids).toEqual([zNip])
+    // stary token z flagą „także w danych klientów” działa tak samo
+    expect((await szukaj('szukana', szef, true, true)).ids).toEqual([zEmail])
 
     // bez uprawnienia do danych klientów: fraza jawnie, tylko zamówienia (e-mail niczego nie znajduje)
     expect((await szukaj('NR-777001', mag, false)).ids).toEqual([zNumer])

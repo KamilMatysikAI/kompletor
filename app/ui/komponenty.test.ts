@@ -137,6 +137,20 @@ describe('komponenty app/ui', () => {
     expect(dwa).not.toContain('id="ui-filtry-pola"')
   })
 
+  it('PasekFiltrow naWierzchu: pola rozwinięte od razu, bez przycisku „Filtry”, licznik przy „Wyczyść filtry”', () => {
+    const t = html(h(ui.PasekFiltrow, { akcja: '/faktury', naWierzchu: true, zwijane: true, aktywne: 2, wyczysc: '/faktury' }, h('select', { name: 'x' })))
+    expect(t).toContain('data-na-wierzchu="tak"')
+    expect(t).not.toContain('data-zwijane')
+    expect(t).not.toContain('ui-filtry-przelacz')
+    expect(t).toMatch(/class="ui-filtry-pola" id="[^"]+" data-otwarte="tak"/)
+    expect(t).toContain('Wyczyść filtry (2)')
+    // bez `naWierzchu` jak dotąd: przycisk z licznikiem, pola zwinięte
+    const z = html(h(ui.PasekFiltrow, { akcja: '/a', zwijane: true, aktywne: 2, wyczysc: '/a' }, h('select', { name: 'x' })))
+    expect(z).toContain('Filtry (2)')
+    expect(z).toContain('data-otwarte="nie"')
+    expect(z).toContain('>Wyczyść filtry<')
+  })
+
   it('PasekZapisu: przyciski z komponentu Przycisk, przy zapisie kręciołek i aria-busy z `ladowanie`', () => {
     const spoczynek = html(h(ui.PasekZapisu, {}))
     expect(spoczynek).toContain('<button type="button" class="btn" disabled="">Anuluj</button>')

@@ -11,6 +11,7 @@
 //      remis = wcześniejszy początek.
 // Dla DPD daje to: przed 10:45 okno 09:00–17:00, potem do 13:45 okno 14:00–17:00, później dziś nic (automat czeka na
 // kolejny dzień odbioru z harmonogramu).
+import type { GrupaOdbioru } from '../adaptery/kontrakt'
 import type { PrzedzialOdbioru } from './kurier-widok'
 
 export interface PrzedzialReguly extends PrzedzialOdbioru {
@@ -46,6 +47,15 @@ export const REGULA_OGOLNA: RegulaPrzedzialu = { zapasMin: 15, znane: [] }
 /** Reguła modułu wysyłki (rodzina klucza adaptera, np. `dpd.services.zapis.v1` → DPD). */
 export function regulaPrzedzialu(adapterKey: string): RegulaPrzedzialu {
   return adapterKey.split('.')[0] === 'dpd' ? REGULA_DPD : REGULA_OGOLNA
+}
+
+/**
+ * Stan paczki dla reguły automatu z danych śledzenia w bazie, tym samym kryterium co pasek i ręczne zamówienie
+ * (`czekaNaKuriera`, `GDZIE_CZEKA_NA_KURIERA` w zapytaniu hosta, więc każda paczka tutaj czeka): była sprawdzana
+ * (stan drogi w bazie) = PRZED_NADANIEM; bez śladu śledzenia = null.
+ */
+export function statusAutomatu(s: { trackState: string | null }): 'PRZED_NADANIEM' | null {
+  return s.trackState === null ? null : 'PRZED_NADANIEM'
 }
 
 const ten = (a: PrzedzialOdbioru, b: PrzedzialOdbioru) => a.odMin === b.odMin && a.doMin === b.doMin
@@ -103,7 +113,11 @@ export const ZAPAS_SLEDZENIA_MIN = 120
 export interface PaczkaAutomatu {
   wagaKg: number
   utworzonaMs: number
-  /** Stan ze śledzenia (PRZED_NADANIEM | PRZEKAZANA | DORECZONA | NIEZNANY); null = jeszcze nie sprawdzana. */
+  /**
+   * Stan ze śledzenia w słowniku reguły: PRZED_NADANIEM = czeka na kuriera wg wspólnego kryterium `czekaNaKuriera`
+   * (lib/wysylka/stany-przesylki.ts), PRZEKAZANA | DORECZONA = przewoźnik już ma paczkę; null = jeszcze nie sprawdzana.
+   * Nigdy surowy kod przewoźnika (u DPD liczbowy): host podaje go przez `statusAutomatu`.
+   */
   status: string | null
   sprawdzonaMs: number | null
 }
@@ -260,4 +274,254 @@ export function ocenAutomatu(w: WejscieAutomatu): DecyzjaAutomatu {
     return { decyzja: 'STOP', powod, alert: true }
   }
   return { decyzja: 'ZAMOW', przedzial: p, ponowienie: automatu.length > 0 }
+}
+
+// ─── Automat modułów po przesyłkach (Wysyłam z Allegro) ───────────────────
+//
+// REGUŁA (do potwierdzenia przez właściciela firmy; zmiana = stałe niżej):
+//   1. dzień = pierwszy dzień odbioru z harmonogramu firmy z oknem, które da się jeszcze zamówić; godzina graniczna dziś
+//      = `zamkniecieDnia` z lib/wysylka/podjazd.ts („wyślemy dziś do” albo koniec okna minus zapas, co wcześniej), a po
+//      „Przyjechał” harmonogram od razu przechodzi na kolejny dzień odbioru (automat tego dnia już nie zamawia);
+//   2. zamówienie obejmuje przesyłki, które nie są w żadnym przyjętym odbiorze (lista przesyłek zleceń, także
+//      wczorajszych: tylko z naszego zapisu, bez odczytu wczorajszego odbioru u przewoźnika; ręczne zamawianie i pasek
+//      biorą tylko zlecenia od dziś) i czekają na kuriera wg `czekaNaKuriera`; przesyłka sprzed dzisiejszej północy
+//      tylko z udanym odczytem śledzenia z ostatnich `ZAPAS_SLEDZENIA_MIN` minut;
+//   3. automat zaczyna dzień o `START_DNIA_MIN` (przesyłki z poprzednich dni idą w pierwszym zamówieniu dnia), potem
+//      zamawia, gdy najstarsza przesyłka czeka `OKNO_ZBIERANIA_MIN`, a najpóźniej `OSTATNIE_ZAMOWIENIE_MIN` przed
+//      godziną graniczną (najwcześniej `OPOZNIENIE_AUTOMATU_MIN` po przesyłce); przesyłki na kolejny dzień czekają na
+//      start tamtego dnia;
+//   4. najwyżej `limit` przyjętych zamówień automatu na konto i dzień (ustawienie konta, domyślnie
+//      `LIMIT_ZAMOWIEN_DOMYSLNY`); ostatnie miejsce w limicie czeka na ostatnie zamówienie dnia;
+//   5. błąd przejściowy (sieć, limit zapytań, 5xx, długa odpowiedź) = ponowienie z rosnącym odstępem, bez liczenia do
+//      limitu odmów; pewna odmowa przesyłki (wskazana w powodzie albo dwie odmowy z jej udziałem) wyłącza ją z
+//      automatu do zmiany jej stanu albo ręcznego zamówienia, a jedna odmowa grupy bez wskazania dzieli ją przy
+//      kolejnej próbie na pojedyncze przesyłki;
+//   6. automat staje na dzień (z alertem i zdaniem „automat zatrzymany dziś” na pasku): `MAX_ODMOW_PO_PRZESYLKACH`
+//      kliknięć z samymi pewnymi odmowami bez wyjaśnienia (pewna odmowa bez wysłania liczy się tak samo), niewiadoma,
+//      ręczne „nie przyjął”.
+
+/** Okno zbierania: automat zamawia, gdy najstarsza przesyłka czeka tyle minut (kolejne dołączają do zamówienia). */
+export const OKNO_ZBIERANIA_MIN = 60
+/** Ostatnie zamówienie na dziś tyle minut przed godziną graniczną. */
+export const OSTATNIE_ZAMOWIENIE_MIN = 30
+/** Początek dnia pracy automatu (czas polski): wcześniej nie zamawia, także dla przesyłek z poprzednich dni. */
+export const START_DNIA_MIN = 7 * 60
+/** Najwięcej kliknięć automatu z samymi pewnymi odmowami (bez przesyłki, która je wyjaśnia) na dzień odbioru. */
+export const MAX_ODMOW_PO_PRZESYLKACH = 2
+/** Domyślny limit przyjętych zamówień automatu na konto i dzień (pole konta `zamawianieKurieraAutomatLimit`). */
+export const LIMIT_ZAMOWIEN_DOMYSLNY = 3
+/** Tyle pewnych odmów z udziałem przesyłki wyłącza ją z automatu. */
+export const ODMOWY_PRZESYLKI_STOP = 2
+
+/** Odstęp ponowienia po n-tym błędzie przejściowym z rzędu: 5, 10, 20, potem co 30 minut. */
+export const odstepPonowieniaMin = (n: number) => Math.min(30, 5 * 2 ** Math.max(0, n - 1))
+
+/** Limit przyjętych zamówień z pola konta: liczba całkowita 1–20, inaczej domyślny. */
+export function limitZamowien(v: unknown): number {
+  const n = typeof v === 'string' && v.trim() ? Number(v) : v
+  return typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 20 ? n : LIMIT_ZAMOWIEN_DOMYSLNY
+}
+
+/** Zlecenie odbioru konta z listą przesyłek (do wyłączeń przesyłek i limitów). */
+export interface WierszOdbioru {
+  /** Id zlecenia (do kluczy alertów); opcjonalne w danych testowych. */
+  id?: string
+  stan: string
+  dzien: string
+  /** Numery przesyłek z komendy zlecenia; pusta = zlecenie sprzed listy przesyłek. */
+  refs: readonly string[]
+  /** `failureKind` zlecenia (TRWALY, PRZEJSCIOWY, NIEJEDNOZNACZNY, RECZNE). */
+  rodzaj: string | null
+  automat: boolean
+  /** createdAt = chwila odczytu listy kliknięcia (wspólna dla wierszy jednego kliknięcia). */
+  klikMs: number
+  /** updatedAt = chwila wyniku. */
+  wynikMs: number
+  powod: string | null
+}
+
+/** Pewna odmowa przewoźnika (nie przejściowa, nie ręczne „nie przyjął”). */
+export const odmowaPewna = (w: Pick<WierszOdbioru, 'stan' | 'rodzaj'>) => w.stan === 'BLAD' && w.rodzaj === 'TRWALY'
+
+export interface OcenaPrzesylki {
+  /** Wyłączona z automatu: wymaga ręcznej decyzji. */
+  wylaczona: boolean
+  /** Jedna pewna odmowa grupy bez wskazania: kolejna próba wysyła tę przesyłkę osobno. */
+  pojedynczo: boolean
+  /** Najnowsza odmowa z jej udziałem (powód do alertu). */
+  odmowa: WierszOdbioru | null
+}
+
+/**
+ * Stan przesyłki po odmowach (pkt 5 reguły). Liczą się pewne odmowy z jej udziałem po ostatniej zmianie stanu przesyłki
+ * (`stanOdMs`, np. trackStateSince) i po ostatnim ręcznym zamówieniu z jej udziałem (wiersz człowieka, który nie jest
+ * odmową).
+ */
+export function ocenPrzesylkePoOdmowach(ref: string, wiersze: readonly WierszOdbioru[], stanOdMs: number | null): OcenaPrzesylki {
+  const jej = wiersze.filter((w) => w.refs.includes(ref))
+  const reset = Math.max(stanOdMs ?? 0, ...jej.filter((w) => !w.automat && w.stan !== 'BLAD').map((w) => w.klikMs))
+  const odmowy = jej.filter((w) => odmowaPewna(w) && w.wynikMs > reset).sort((a, b) => b.wynikMs - a.wynikMs)
+  const wskazana = odmowy.some((w) => (w.powod ?? '').includes(ref))
+  const wylaczona = wskazana || odmowy.length >= ODMOWY_PRZESYLKI_STOP
+  return { wylaczona, pojedynczo: !wylaczona && odmowy.length === 1 && odmowy[0]!.refs.length > 1, odmowa: odmowy[0] ?? null }
+}
+
+/**
+ * Przewoźnicy u pośrednika, dla których automat na dzień odbioru `dzien` przestaje zamawiać kuriera (stosowane tylko,
+ * gdy „Przewoźnik odbioru” obejmuje kilku przewoźników): zlecenia automatu z pewną odmową, w których wszystkie przesyłki
+ * mają tego samego znanego przewoźnika, w co najmniej MAX_ODMOW_PO_PRZESYLKACH różnych kliknięciach. Liczy się każde
+ * takie zlecenie, także w kliknięciu z przyjętym odbiorem innego przewoźnika. Przesyłki takiego przewoźnika automat
+ * traktuje jak wyłączone, więc ich odmowy nie zatrzymują automatu dla paczek pozostałych przewoźników konta.
+ * `przewoznicy` = przewoźnik po numerze przesyłki (wielkie litery); przesyłka bez wpisu = nieznany (zlecenie się nie liczy).
+ */
+export function przewoznicyBezOdbioruNaDzien(zamowienia: readonly WierszOdbioru[], dzien: string | null, przewoznicy: ReadonlyMap<string, string>): Set<string> {
+  const out = new Set<string>()
+  if (!dzien) return out
+  const kliki = new Map<string, Set<number>>()
+  for (const z of zamowienia) {
+    if (z.dzien !== dzien || !z.automat || !odmowaPewna(z) || !z.refs.length) continue
+    const c = new Set(z.refs.map((r) => przewoznicy.get(r) ?? ''))
+    if (c.size !== 1 || c.has('')) continue
+    const [p] = [...c] as [string]
+    kliki.set(p, (kliki.get(p) ?? new Set<number>()).add(z.klikMs))
+  }
+  for (const [p, k] of kliki) if (k.size >= MAX_ODMOW_PO_PRZESYLKACH) out.add(p)
+  return out
+}
+
+export interface PrzesylkaAutomatu {
+  ref: string
+  utworzonaMs: number
+  /** Ostatni UDANY odczyt śledzenia (ms) albo null; liczy się przy przesyłkach sprzed dzisiejszej północy. */
+  sprawdzonaMs: number | null
+  /** Wyłączona z automatu po odmowach (`ocenPrzesylkePoOdmowach`). */
+  wylaczona: boolean
+}
+
+/** Stan automatu konta na dzień odbioru (zapisywany przez host): błędy przejściowe z rzędu i zatrzymanie. */
+export interface StanAutomatuDnia {
+  przejsciowe: number
+  ostatniaMs: number | null
+  /** Pewne odmowy bez wysłania (nic nie zarezerwowano): liczą się do limitu odmów dnia. */
+  bezWyslania: number
+  /** Lista przesyłek (`podpisListy`) ostatniej odmowy bez wysłania: ta sama lista nie wraca do przewoźnika. */
+  lista: string | null
+  /** Powód ostatniej odmowy bez wysłania (dla paska). */
+  powod: string | null
+}
+
+export const STAN_AUTOMATU_PUSTY: StanAutomatuDnia = { przejsciowe: 0, ostatniaMs: null, bezWyslania: 0, lista: null, powod: null }
+
+/** Podpis listy przesyłek (posortowane numery; krótki skrót przy długiej liście). */
+export function podpisListy(refs: readonly string[]): string {
+  const s = [...refs].sort().join(',')
+  if (s.length <= 200) return s
+  let h = 5381
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0
+  return `${refs.length}:${h.toString(36)}`
+}
+
+export interface WejscieAutomatuPoPrzesylkach {
+  /** Dzień odbioru z harmonogramu z oknem, które da się jeszcze zamówić; null = brak harmonogramu. */
+  dzien: string | null
+  dzis: string
+  terazMs: number
+  terazMin: number
+  dzienRoboczy: boolean
+  /** Godzina graniczna dziś (`zamkniecieDnia`), gdy dzień odbioru to dziś; null = brak. */
+  granicaMin: number | null
+  startMin: number
+  polnocDzisMs: number
+  /** Przesyłki konta poza przyjętymi odbiorami (to samo co licznik na pasku). */
+  przesylki: readonly PrzesylkaAutomatu[]
+  /** Zlecenia konta (ostatnie dni). */
+  zamowienia: readonly WierszOdbioru[]
+  limit: number
+  stan: StanAutomatuDnia
+}
+
+export type DecyzjaPoPrzesylkach =
+  /** `lista` = podpis listy przesyłek, które automat chce zamówić (`podpisListy`). */
+  | { decyzja: 'ZAMOW'; nowe: number; drugi: boolean; lista: string }
+  /** `kiedyMin` = minuta (dziś), o której automat zamówi, jeśli nic się nie zmieni; null = nie dziś albo nie wiadomo. */
+  | { decyzja: 'CZEKA'; powod: string; nowe: number; kiedyMin: number | null; poPrzyjetym?: boolean }
+  /** `zatrzymany` = automat stoi do końca dnia (pasek: „automat zatrzymany dziś”). */
+  | { decyzja: 'STOP'; powod: string; alert: boolean; nowe: number; zatrzymany: boolean }
+
+const slowoPrzesylek = (n: number) => (n === 1 ? 'przesyłka' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'przesyłki' : 'przesyłek')
+const dzienDM = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`
+const ileCzeka = (n: number) => `${n} ${slowoPrzesylek(n)} ${n === 1 ? 'czeka' : slowoPrzesylek(n) === 'przesyłki' ? 'czekają' : 'czeka'} na kuriera`
+const zatrzymany = (powod: string, alert: boolean, nowe: number): DecyzjaPoPrzesylkach => ({ decyzja: 'STOP', powod, alert, nowe, zatrzymany: true })
+
+/** Kliknięcia (chwile odczytu listy) z przyjętym zleceniem automatu na dzień. */
+export function przyjeteAutomatu(zamowienia: readonly WierszOdbioru[], dzien: string): number {
+  return new Set(zamowienia.filter((z) => z.dzien === dzien && z.automat && z.stan === 'ZAMOWIONY').map((z) => z.klikMs)).size
+}
+
+/** Czy automat modułu po przesyłkach ma teraz zamówić odbiór (reguła na górze sekcji). Czysta, bez sieci. */
+export function ocenAutomatuPoPrzesylkach(w: WejscieAutomatuPoPrzesylkach): DecyzjaPoPrzesylkach {
+  if (w.zamowienia.some((z) => z.stan === 'TWORZENIE')) return { decyzja: 'STOP', powod: 'zamówienie odbioru jest w toku', alert: false, nowe: 0, zatrzymany: false }
+  if (w.zamowienia.some((z) => z.stan === 'NIEJEDNOZNACZNY'))
+    return zatrzymany('nie wiadomo, czy przewoźnik przyjął jedno z zamówień odbioru (alert już jest): sprawdź w Allegro, zaznacz wynik przy pasku i zamów ręcznie, jeśli trzeba', false, 0)
+  const pewne = w.przesylki.filter((p) => !p.wylaczona && (p.utworzonaMs >= w.polnocDzisMs || (p.sprawdzonaMs !== null && p.sprawdzonaMs >= w.terazMs - ZAPAS_SLEDZENIA_MIN * 60_000)))
+  const n = pewne.length
+  if (!w.dzien) return { decyzja: 'STOP', powod: 'brak harmonogramu odbiorów tego przewoźnika (Ustawienia → Wysyłka i druk → Przewoźnicy), więc automat nie wie, na który dzień zamówić odbiór', alert: false, nowe: n, zatrzymany: false }
+  if (!w.dzienRoboczy) return { decyzja: 'STOP', powod: 'dzień odbioru z harmonogramu jest dniem wolnym', alert: false, nowe: n, zatrzymany: false }
+  const dnia = w.zamowienia.filter((z) => z.dzien === w.dzien)
+  if (dnia.some((z) => z.stan === 'BLAD' && z.rodzaj === 'RECZNE')) return zatrzymany('zamówienie odbioru na ten dzień zaznaczono ręcznie jako nieprzyjęte; kolejne zamówienie tylko ręcznie', false, n)
+  // limit odmów: kliknięcia bez żadnego przyjętego odbioru, z pewną odmową, której nie wyjaśnia wyłączona przesyłka,
+  // i pewne odmowy bez wysłania
+  const wylaczone = new Set(w.przesylki.filter((p) => p.wylaczona).map((p) => p.ref))
+  const przyjeteKliki = new Set(dnia.filter((z) => z.stan === 'ZAMOWIONY').map((z) => z.klikMs))
+  const odmowy = new Set(dnia.filter((z) => z.automat && odmowaPewna(z) && !przyjeteKliki.has(z.klikMs) && !z.refs.some((r) => wylaczone.has(r))).map((z) => z.klikMs)).size + w.stan.bezWyslania
+  if (odmowy >= MAX_ODMOW_PO_PRZESYLKACH) return zatrzymany(`przewoźnik ${odmowy} razy odrzucił zamówienie automatu na ten dzień${w.stan.powod ? ` (ostatnio: ${w.stan.powod})` : ' (powody w alertach)'}; zamów ręcznie`, true, n)
+  if (!n) {
+    if (w.przesylki.some((p) => !p.wylaczona))
+      return { decyzja: 'CZEKA', powod: `${w.przesylki.filter((p) => !p.wylaczona).length} ${slowoPrzesylek(w.przesylki.filter((p) => !p.wylaczona).length)} sprzed dziś bez świeżego odczytu śledzenia: automat zamówi odbiór, gdy przewoźnik potwierdzi, że dalej czekają (albo zamów ręcznie)`, nowe: 0, kiedyMin: null }
+    return { decyzja: 'CZEKA', powod: 'zamówi odbiór po pierwszej przesyłce z numerem nadania', nowe: 0, kiedyMin: null }
+  }
+  if (w.dzien !== w.dzis) return { decyzja: 'CZEKA', powod: `${ileCzeka(n)} na ${dzienDM(w.dzien)}: automat zamówi odbiór w dniu odbioru od ${hm(w.startMin)}`, nowe: n, kiedyMin: null }
+  if (w.terazMin < w.startMin) return { decyzja: 'CZEKA', powod: `${ileCzeka(n)}: automat zamówi odbiór od ${hm(w.startMin)}`, nowe: n, kiedyMin: w.startMin }
+  const ostatnie = w.granicaMin === null ? null : w.granicaMin - OSTATNIE_ZAMOWIENIE_MIN
+  const poOstatnim = ostatnie !== null && w.terazMin >= ostatnie
+  const uzyte = przyjeteAutomatu(w.zamowienia, w.dzien)
+  if (uzyte >= w.limit) return { decyzja: 'STOP', powod: `${ileCzeka(n)}, a automat złożył już dziś ${uzyte} ${uzyte === 1 ? 'zamówienie' : uzyte < 5 ? 'zamówienia' : 'zamówień'} odbioru (limit konta): pojadą w następnym dniu odbioru albo zamów ręcznie`, alert: false, nowe: n, zatrzymany: false }
+  if (!poOstatnim && ostatnie !== null && w.limit > 1 && uzyte >= w.limit - 1)
+    return { decyzja: 'CZEKA', powod: `${ileCzeka(n)}: automat zamówi odbiór o ${hm(ostatnie)} (ostatnie zamówienie dnia, limit ${w.limit} zamówień)`, nowe: n, kiedyMin: ostatnie }
+  if (w.stan.przejsciowe > 0 && w.stan.ostatniaMs !== null) {
+    const ponowMs = w.stan.ostatniaMs + odstepPonowieniaMin(w.stan.przejsciowe) * 60_000
+    if (w.terazMs < ponowMs) {
+      const kiedy = w.terazMin + Math.ceil((ponowMs - w.terazMs) / 60_000)
+      return { decyzja: 'CZEKA', powod: `${ileCzeka(n)}: poprzednia próba nie doszła do przewoźnika (chwilowy błąd), automat ponowi o ${hm(kiedy)}`, nowe: n, kiedyMin: kiedy }
+    }
+  }
+  const lista = podpisListy(pewne.map((p) => p.ref))
+  if (w.stan.lista !== null && w.stan.lista === lista)
+    return { decyzja: 'CZEKA', powod: `${ileCzeka(n)}, ale poprzednia próba dla tych przesyłek nic nie zamówiła${w.stan.powod ? ` (${w.stan.powod})` : ''}: automat spróbuje znowu z nową przesyłką, albo zamów ręcznie`, nowe: n, kiedyMin: null }
+  const drugi = dnia.some((z) => z.stan === 'ZAMOWIONY')
+  const najstarsza = Math.min(...pewne.map((p) => p.utworzonaMs))
+  const czeka = Math.floor((w.terazMs - najstarsza) / 60_000)
+  if (czeka >= OKNO_ZBIERANIA_MIN || (czeka >= OPOZNIENIE_AUTOMATU_MIN && poOstatnim)) return { decyzja: 'ZAMOW', nowe: n, drugi, lista }
+  const zaOkno = w.terazMin + (OKNO_ZBIERANIA_MIN - czeka)
+  const zaOpoznienie = w.terazMin + Math.max(0, OPOZNIENIE_AUTOMATU_MIN - czeka)
+  const kiedy = Math.max(zaOpoznienie, ostatnie === null ? zaOkno : Math.min(zaOkno, ostatnie))
+  const kto = drugi ? `${n} ${slowoPrzesylek(n)} ${n === 1 ? 'powstała' : slowoPrzesylek(n) === 'przesyłki' ? 'powstały' : 'powstało'} po zamówieniu odbioru` : ileCzeka(n)
+  if (w.granicaMin !== null && kiedy >= w.granicaMin) return { decyzja: 'CZEKA', powod: `${kto} tuż przed godziną graniczną (${hm(w.granicaMin)}): automat zamówi ${n === 1 ? 'ją' : 'je'} w następnym dniu odbioru, albo zamów ręcznie`, nowe: n, kiedyMin: null, poPrzyjetym: drugi }
+  return { decyzja: 'CZEKA', powod: `${kto}: automat zamówi ${n === 1 ? 'ją' : 'je'} o ${hm(kiedy)}`, nowe: n, kiedyMin: kiedy, poPrzyjetym: drugi }
+}
+
+/** Grupy z przesyłkami `pojedynczo` wydzielonymi do własnych grup (klucz grupy + `.j<n>`, ten sam przewoźnik transportu). */
+export function wydzielPojedyncze(grupy: readonly GrupaOdbioru[], pojedynczo: ReadonlySet<string>): GrupaOdbioru[] {
+  const out: GrupaOdbioru[] = []
+  for (const g of grupy) {
+    const osobne = g.przesylki.filter((id) => pojedynczo.has(id))
+    if (!osobne.length || g.przesylki.length < 2) {
+      out.push(g)
+      continue
+    }
+    const reszta = g.przesylki.filter((id) => !pojedynczo.has(id))
+    if (reszta.length) out.push({ ...g, przesylki: reszta })
+    osobne.forEach((id, i) => out.push({ ...g, klucz: `${g.klucz || 'odbior'}.j${i + 1}`, opis: `${g.opis}, przesyłka osobno`, przesylki: [id] }))
+  }
+  return out
 }

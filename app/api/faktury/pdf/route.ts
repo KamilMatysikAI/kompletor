@@ -5,7 +5,7 @@
 // w dzienniku podglądów danych klienta. Plik nie jest zapisywany po naszej stronie. Żądanie z obcej strony dostaje 403.
 // Dokument, który się nie złożył, jest pomijany, a liczba pominiętych idzie w nagłówku `x-pominiete`.
 import type { NextRequest } from 'next/server'
-import { BladPdfFaktury, pdfFakturyZamowienia, type PdfFaktury } from '@/lib/dokumenty/pdf'
+import { BladPdfFaktury, naglowekPobrania, pdfFakturyZamowienia, type PdfFaktury } from '@/lib/dokumenty/pdf'
 import { pdfDokumentuKsef, polaczPdf } from '@/lib/dokumenty/pdf-ksef'
 import { appModeOf } from '@/lib/organizacje'
 import { requirePermissionApi } from '@/lib/stanowisko/sesja-api'
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest): Promise<Response> {
     const pojedynczy = jeden ? `k:${jeden}` : req.nextUrl.searchParams.getAll('k').length === 1 ? req.nextUrl.searchParams.get('k')! : null
     if (pojedynczy) {
       const pdf = await jeden1(pojedynczy)
-      return new Response(new Uint8Array(pdf.bytes), { headers: { 'content-type': pdf.contentType, 'content-disposition': `inline; filename="${pdf.nazwaPliku}"`, 'cache-control': 'no-store' } })
+      return new Response(new Uint8Array(pdf.bytes), { headers: { 'content-type': pdf.contentType, 'content-disposition': naglowekPobrania(pdf.nazwaPliku), 'cache-control': 'no-store' } })
     }
     const klucze = [...new Set(req.nextUrl.searchParams.getAll('k'))].slice(0, MAX)
     if (!klucze.length) return Response.json({ error: 'Nie wybrano dokumentów' }, { status: 400 })

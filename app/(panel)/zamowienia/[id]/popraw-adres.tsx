@@ -8,7 +8,8 @@
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { WyszukiwarkaPunktow } from './wyszukiwarka-punktow'
 import type { PoprawkaDostawy } from '@/lib/klienci/poprawka'
-import { naPoprawkeAdresu, ogloszPoprawkeAdresu } from '../../_komponenty/poprawka-adresu-zdarzenie'
+import { PUNKT_Z_ALLEGRO } from '@/lib/wysylka/siec-punktow'
+import { idFormularzaPoprawki, naOtwarciePoprawki, naPoprawkeAdresu, ogloszPoprawkeAdresu } from '../../_komponenty/poprawka-adresu-zdarzenie'
 import { daneDoPoprawkiAkcja, poprawAdresAkcja, type WynikPrzyciskuPrzesylki } from './akcje-przesylka'
 
 export const POLA: { nazwa: string; klucz: keyof PoprawkaDostawy; etykieta: string; autocomplete?: string }[] = [
@@ -23,7 +24,9 @@ export const POLA: { nazwa: string; klucz: keyof PoprawkaDostawy; etykieta: stri
   { nazwa: 'punkt', klucz: 'punkt', etykieta: 'Punkt odbioru (np. kod paczkomatu)' },
 ]
 
-export function PoprawAdres({ orderId }: { orderId: string }) {
+// `punktZKanalu`: Wysyłam z Allegro bierze punkt z propozycji dostawy Allegro, więc pole punktu jest tylko do odczytu
+// (wartość idzie w formularzu bez zmian, serwer i tak odmawia zmiany), a wyszukiwarki punktów nie ma
+export function PoprawAdres({ orderId, punktZKanalu = false }: { orderId: string; punktZKanalu?: boolean }) {
   const [dane, setDane] = useState<PoprawkaDostawy | null | undefined>(undefined)
   // klucz formularza: po udanym zapisie pola startują od zapisanych wartości (defaultValue liczy się tylko przy montażu)
   const [wersja, setWersja] = useState(0)
@@ -52,6 +55,30 @@ export function PoprawAdres({ orderId }: { orderId: string }) {
       }),
     [orderId],
   )
+  // przycisk przy odmowie przewoźnika albo ostrzeżeniu podglądu („pole Firma jest za długie”) otwiera
+  // formularz i stawia kursor w tym polu, gdy pola są już wczytane (inaczej po wczytaniu, efekt niżej)
+  const [polePoFokusie, setPolePoFokusie] = useState<string | null>(null)
+  useEffect(
+    () =>
+      naOtwarciePoprawki(orderId, (pole) => {
+        if (!POLA.some((p) => p.nazwa === pole)) return
+        const d = szczegoly.current
+        if (!d) return
+        d.open = true
+        d.scrollIntoView({ block: 'start', behavior: 'smooth' })
+        setPolePoFokusie(pole)
+      }),
+    [orderId],
+  )
+  useEffect(() => {
+    if (!polePoFokusie || dane === undefined) return
+    const el = document.getElementById(`pa-${polePoFokusie}`)
+    if (el instanceof HTMLInputElement) {
+      el.focus()
+      el.select()
+    }
+    setPolePoFokusie(null)
+  }, [polePoFokusie, dane, wersja])
   const otworz = (e: React.SyntheticEvent<HTMLDetailsElement>) => {
     if (e.currentTarget.open && dane === undefined) start(async () => setDane(await daneDoPoprawkiAkcja(orderId)))
   }
@@ -73,8 +100,8 @@ export function PoprawAdres({ orderId }: { orderId: string }) {
   }
   const bladPola = wynik?.blad && wynik.pole && POLA.some((p) => p.nazwa === wynik.pole) ? wynik.pole : null
   return (
-    <details ref={szczegoly} onToggle={otworz}>
-      <summary className="btn small">Popraw adres albo punkt odbioru przed nadaniem</summary>
+    <details ref={szczegoly} onToggle={otworz} id={idFormularzaPoprawki(orderId)}>
+      <summary className="btn ghost">Popraw adres albo punkt odbioru przed nadaniem</summary>
       {dane === undefined ? (
         <p className="small muted">Wczytuję…</p>
       ) : (
@@ -91,8 +118,14 @@ export function PoprawAdres({ orderId }: { orderId: string }) {
                   autoComplete={p.autocomplete ?? 'off'}
                   ref={p.nazwa === 'punkt' ? punkt : undefined}
                   onInput={p.nazwa === 'punkt' ? () => setZWyszukiwarki(false) : undefined}
+                  {...(p.nazwa === 'punkt' && punktZKanalu ? { readOnly: true, 'aria-describedby': 'pa-punkt-allegro' } : {})}
                   {...(bladPola === p.nazwa ? { 'aria-invalid': true as const, 'aria-describedby': `pa-${p.nazwa}-blad` } : {})}
                 />
+                {p.nazwa === 'punkt' && punktZKanalu && (
+                  <p className="small muted" id="pa-punkt-allegro">
+                    {PUNKT_Z_ALLEGRO}
+                  </p>
+                )}
                 {bladPola === p.nazwa && (
                   <p className="ui-blad" id={`pa-${p.nazwa}-blad`} role="alert">
                     {wynik!.blad}
@@ -101,13 +134,15 @@ export function PoprawAdres({ orderId }: { orderId: string }) {
               </div>
             ))}
           </div>
-          <WyszukiwarkaPunktow
-            orderId={orderId}
-            onWybierz={(nazwa) => {
-              if (punkt.current) punkt.current.value = nazwa
-              setZWyszukiwarki(true)
-            }}
-          />
+          {!punktZKanalu && (
+            <WyszukiwarkaPunktow
+              orderId={orderId}
+              onWybierz={(nazwa) => {
+                if (punkt.current) punkt.current.value = nazwa
+                setZWyszukiwarki(true)
+              }}
+            />
+          )}
           {zWyszukiwarki && <input type="hidden" name="punkt_z_wyszukiwarki" value="tak" />}
           <p className="small muted">Zmiana zapisuje się w dzienniku podglądów danych klientów (Ustawienia → Zespół i dostęp → Dane klientów). Dane do faktury i e-mail zostają bez zmian.</p>
           <div className="actions">

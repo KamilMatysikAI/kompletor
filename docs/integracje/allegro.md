@@ -44,6 +44,7 @@ Przy „Połącz z Allegro” zaznaczasz funkcje. Kompletor prosi Allegro tylko 
 | Status i numer nadania w zamówieniu | `allegro:api:orders:write` | nie |
 | Stany ofert | `allegro:api:sale:offers:read` + `allegro:api:sale:offers:write` | nie |
 | Nadawanie Wysyłam z Allegro | `allegro:api:shipments:read` + `allegro:api:shipments:write` | nie |
+| Wiadomości do kupujących (Centrum wiadomości) | `allegro:api:messaging` | nie |
 
 Funkcje zapisu zaznaczasz świadomie. Nawet z takim zakresem Kompletor niczego w Allegro nie zmienia, dopóki konto ma tryb „Tylko podgląd” albo wyłączony zapis. Nowe połączenie **zastępuje** poprzednie, więc zaznacz komplet funkcji naraz; dotychczasowe połączenie działa, dopóki nie zatwierdzisz nowego. Ekran konta pokazuje, na co pozwala obecne połączenie („Kompletor może: …”). Zakres bierzemy z odpowiedzi Allegro, nie z prośby: przy połączeniu i przy każdym odświeżeniu tokena zapisujemy `scope`, który Allegro faktycznie przyznało (`ALLEGRO_TOKEN_SCOPE`, w tej samej rotacji co para tokenów), więc ekran pokazuje stan po stronie Allegro. Gdy Allegro nie zwróci zakresu, zostaje poprzedni.
 
@@ -109,10 +110,42 @@ Przed pierwszym prawdziwym kontem: test na koncie sandbox Allegro (adres `https:
 - **Włączenie nadawania:** w regule przewoźnika Allegro moduł „Wysyłam z Allegro (nadawanie, etykieta i anulowanie za wyłącznikiem)” (`allegro.wysylam.zapis.v1`) i wyłącznik nadawania (`zapisWlaczony`). Do czasu ekranu edycji reguł ustawia to administrator instancji. Bez tego blok „Przesyłka” dalej tylko liczy paczkę i mówi, czego brakuje. Format etykiety (`formatEtykiety`: PDF albo ZPL dla drukarki termicznej) ustala się w tej samej regule, bo Allegro wybiera go przy tworzeniu przesyłki. Potrzebna jest też zgoda „Nadawanie Wysyłam z Allegro” na połączeniu konta.
 - **Tworzenie:** metodę dostawy, punkt odbioru i nadawcę Allegro bierze z zamówienia, Kompletor podaje gabaryt, wagę, pobranie i adres z karty zamówienia. Przesyłka powstaje komendą, którą Allegro przetwarza chwilę; Kompletor czeka na wynik (kilkanaście sekund). Zgubiona odpowiedź albo podwójne kliknięcie nie tworzą drugiej płatnej etykiety: Kompletor pyta Allegro o tę samą komendę. Gdy Allegro wciąż tworzy przesyłkę, karta pokazuje „Do sprawdzenia u przewoźnika” i przycisk „Sprawdź u przewoźnika”.
 - **Odrzucenie:** gdy Allegro odrzuci przesyłkę (np. złe wymiary), przesyłka ma stan „Nie utworzono” z kodem błędu Allegro. Po poprawce można kliknąć ponownie.
+- **Odrzucenie z powodu pola:** gdy Allegro wskaże pole (np. `FIELD_TOO_LONG` dla `receiver.company`), powód mówi, które pole poprawić i gdzie: „Allegro nie przyjęło przesyłki: pole Firma jest za długie. Skróć je w „Popraw adres albo punkt odbioru przed nadaniem”. Potem utwórz przesyłkę ponownie.”, a kod i nazwa pola Allegro stoją w nawiasie na końcu. Na karcie zamówienia pod powodem jest przycisk „Popraw pole Firma”: otwiera formularz poprawki z kursorem w tym polu (widzą go osoby z prawem do pełnych danych klientów, poza trybem podglądu; stanowisko pakowania pokazuje sam tekst). Pola spoza formularza mają swoje miejsce w tekście (waga i wymiary: blok „Przesyłka”; nadawca: dane nadawcy w Allegro; opis i dodatkowe dane: przychodzą z propozycji dostawy Allegro, Kompletor ich nie wypełnia). Nazwa pola nigdy nie niesie jego wartości: treści błędu Allegro (`message`, `userMessage`) nie trafiają do komunikatów ani historii, bo mogą powtarzać dane odbiorcy. Nazwę pola Allegro (`path`) Kompletor pokazuje tylko wtedy, gdy zna jej kształt (np. `receiver.company`, `packages.weight`); klucze dodatkowych danych przesyłki skraca do `additionalProperties`, a nieznaną ścieżkę pomija i zostaje sam kod. Odmowa zamówienia odbioru z błędem adresu (`address.*`) wskazuje Dane firmy. Przy `REQUIRES_SEPARATE_PICKUPS` (osobne odbiory) zostaje komunikat o podziale, bez opisu pola. Kompletor niczego sam nie skraca.
+- **Limity długości pól odbiorcy:** Allegro nie publikuje limitów (specyfikacja adresu odbiorcy ich nie podaje), zależą od przewoźnika metody dostawy. Firma wpisuje je w Ustawienia → Wysyłka i druk → Przewoźnicy → przycisk „Konta przewoźników” → karta „Wysyłam z Allegro”, pole „Limity długości pól odbiorcy”, np. `Allegro One: firma=30; InPost: firma=40` (fragment nazwy metody dostawy zamówienia, dwukropek, pola: `firma`, `odbiorca`, `ulica` z numerem domu i lokalu, `miasto`; wpis bez nazwy metody dotyczy każdej). Pole jest puste, dopóki firma czegoś nie wpisze. Gdy pole odbiorcy jest dłuższe, podgląd i krok „Sprawdź przed nadaniem” pokazują pomarańczowe ostrzeżenie z długością i limitem (bez wartości) i przycisk „Popraw pole Firma”. Po zapisie poprawki ostrzeżenie znika samo. Pakujący może je też świadomie zaznaczyć i nadać z pełną nazwą (limit wpisany przez firmę bywa nieścisły). Ostrzeżenie trzeba potwierdzić człowiekiem, więc automat „utwórz przesyłkę” pomija takie zamówienie (krok „pominięty” z powodem „Przed utworzeniem przesyłki zaznacz…”, bez nazwy pola), a nadanie masowe odsyła je na kartę („Otwórz zamówienie i potwierdź na karcie”); nazwę pola widać dopiero na karcie zamówienia. Świadoma decyzja: ostrzeżenie widzi każdy, kto widzi blok „Przesyłka” (także bez prawa do pełnych danych klientów i na stanowisku), bo niesie tylko nazwę pola, liczbę znaków i limit, nie wartość; pakujący i tak widzi dane odbiorcy na etykiecie. Wpis dłuższy niż 500 znaków albo w złym formacie (np. `firma=0`) karta odrzuca z przykładem poprawnego wpisu. Obserwacja z 25.11.2026: Allegro One Kurier odrzucił nazwę firmy o 32 znakach, przyjął 22.
 - **Anulowanie:** „Anuluj przesyłkę” z pytaniem przed wykonaniem. Działa tylko, gdy konto Allegro jest w trybie „Aktywny” (jak tworzenie przesyłki). Po anulowaniu zamówienie nie ma numeru nadania, numer anulowanej przesyłki nie idzie już do Allegro (zostaje w historii zamówienia), a nową przesyłkę można utworzyć od razu.
 - **Etykieta:** drukuje się sama na stanowisku po utworzeniu; „Pobierz etykietę” i „Drukuj etykietę ponownie” w sekcji „Przesyłka”.
 - **Śledzenie:** co 15 minut Kompletor czyta w Allegro historię statusów paczki (sam odczyt, bez nowej zgody przy połączeniu konta). Gdy Allegro pokazuje paczkę „w drodze”, „wydaną do doręczenia”, „czekającą w punkcie” albo „awizo”, zamówienie z „Do wysłania” przechodzi samo do „Wysłane” (bez kliknięcia „Przyjechał”). Doręczenie zapisuje się w historii zamówienia. Status u przewoźnika widać pod stanem przesyłki na liście przesyłek ([Przesyłki](../przesylki.md)) i w historii zamówienia. Szczegóły techniczne: „Wysyłam z Allegro” (`docs/wysylam-z-allegro.md`).
 - **Link do śledzenia:** numer nadania paczki Wysyłam z Allegro jest linkiem do strony śledzenia Allegro (`allegro.pl/allegrodelivery/sledzenie-paczki`, nowa karta) na liście przesyłek (menu → „Przesyłki”), na liście zamówień i na karcie zamówienia w sekcji „Przesyłka”; ten sam link dostaje klient w mailu „Faktura”, gdy zamówienie ma jedną paczkę.
+
+## Wiadomości do kupujących
+
+Z karty zamówienia z Allegro można napisać do kupującego w Centrum wiadomości Allegro („Napisz do klienta” →
+„Wyślij jako: wiadomość Allegro”, [Karta zamówienia](../karta-zamowienia.md#wiadomości-do-klienta)). Kompletor wysyła
+jedną wiadomość na kliknięcie: `POST /messaging/messages` z loginem kupującego i numerem zamówienia, sam tekst do
+2000 znaków, bez załączników, bez ponowień. Login kupującego bierze z zapisanych danych klienta. Gdy danych klienta jeszcze nie ma, a zapis
+danych klientów na instancji jest włączony, Kompletor najpierw zapisuje dane kupującego z Allegro (tak jak przy
+nadaniu przesyłki, ze śladem odczytu) i bierze login z nich. Przy wyłączonym zapisie danych albo gdy w zapisanych
+danych nie ma loginu wysyłka odmawia bez żądania do Allegro; login uzupełnisz przyciskiem „Odśwież z kanału” na
+karcie. Allegro przyjmuje najwyżej jedną wiadomość na sekundę: kolejna wysyłka z tego konta czeka na swoją kolej
+(do 10 s), a wynik wiadomości (także odmowa) nie zmienia licznika błędów połączenia konta. Z karty paczki dodatkowej albo dosyłki (numer z dopiskiem `#paczka-n`,
+`#dosle-n`) wiadomość idzie w wątku zamówienia głównego: Allegro zna tylko numer zamówienia, więc Kompletor podaje go
+bez dopisku, a login bierze z danych klienta zamówienia głównego. W historii wiadomość zostaje na karcie, z której ją
+wysłano.
+
+Włączenie (właściciel konta Allegro, raz):
+
+1. Na [apps.developer.allegro.pl](https://apps.developer.allegro.pl), w aplikacji, której Client ID jest zapisany
+   w Kompletorze, zaznacz uprawnienie **„Zarządzanie Centrum wiadomości”** (`allegro:api:messaging`) i zapisz.
+   Allegro nie dodaje nowych uprawnień samo; aplikacje założone przed 17.01.2022 mają wszystkie.
+2. W Kompletorze na koncie Allegro kliknij **„Połącz ponownie z Allegro”** i zaznacz **„Wiadomości do kupujących”** obok
+   dotychczasowych funkcji (nowe połączenie zastępuje poprzednie), potem zatwierdź w oknie Allegro.
+3. Na tym samym koncie, przy włączonym zapisie, zaznacz **„Wiadomości do kupujących z Kompletora”** i zapisz.
+
+Bez któregoś kroku kanał „wiadomość Allegro” jest na karcie niedostępny z powodem; odmowa Allegro przy braku zgody
+(HTTP 403) nie wyłącza konta, odczyt zamówień działa dalej. Przełączenie konta na wersję tylko do odczytu i z powrotem
+zostawia wiadomości wyłączone. Zasady treści Allegro: bez faktur, statusu wysyłki, przypomnień o płatności, próśb
+o ocenę, kopii powiadomień Allegro i kierowania poza Allegro. Zwrot przedpłaty idzie tylko przez Allegro Finanse, więc
+szablon „Brak towaru” przy takim zamówieniu nie prosi o numer konta.
 
 ## Czego Kompletor nie robi w Allegro
 
@@ -126,6 +159,7 @@ Przed pierwszym prawdziwym kontem: test na koncie sandbox Allegro (adres `https:
 - Nie zmienia statusu zamówienia w Kompletorze po anulowaniu przesyłki. Numer nadania, który już zdążył pójść do Allegro, zostaje tam do czasu nowej przesyłki (jej numer go zastępuje); numer jeszcze niewysłany do Allegro Kompletor wstrzymuje.
 - Gdy Allegro długo tworzy przesyłkę (ponad 30 s), przycisk wraca z komunikatem „Allegro jeszcze tworzy przesyłkę”; przesyłka ma wtedy od razu stan „Do sprawdzenia u przewoźnika” i wynik pobiera przycisk „Sprawdź u przewoźnika”. Dopiero przesyłka, która utknęła w tworzeniu po awarii serwera, czeka na ten przycisk ok. 13,5 minuty (najgorszy czas żywego wywołania Wysyłam z Allegro z minutą zapasu; wcześniej mogłoby się z nim ścigać).
 - Nie wysyła niczego, gdy konto jest w trybie „Tylko podgląd”, ma wyłączony zapis albo nie ma zgody na daną funkcję.
+- Nie czyta jeszcze odpowiedzi kupujących z Centrum wiadomości i nie wysyła załączników ani odpowiedzi w istniejących wątkach.
 
 ## Do potwierdzenia na koncie sandbox
 

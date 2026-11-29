@@ -6,7 +6,7 @@ import { requirePermission } from '@/lib/panel/kontekst'
 import { isPickupCarrier, markCarrierArrived } from '@/lib/pakowanie/dane'
 import { CARRIER_SHORT } from '@/lib/pakowanie/harmonogram'
 import { toWarsaw } from '@/lib/rdzen/kalendarz'
-import type { DostepnoscOkna } from '@/lib/wysylka/kurier-widok'
+import { bladOknaKuriera, powodPoLudzku, type BladOknaKuriera, type DostepnoscOkna } from '@/lib/wysylka/kurier-widok'
 import { opisZlecenia, przedzialyKuriera, rozstrzygnijKuriera, zamowKuriera, type WynikOdbioruGrupy } from '@/lib/wysylka/zamowienie-kuriera'
 import { podsumowanieOdbiorow } from '@/lib/wysylka/kurier-podsumowanie'
 
@@ -32,6 +32,8 @@ export interface StanKuriera {
   komunikat: string | null
   /** `info` = wynik częściowy (okno się zamyka, toast nie jest zielony ani czerwony) */
   ton?: 'info'
+  /** nic nie zamówiono: błąd pokazany w otwartym oknie (treść, kod przewoźnika, terminy, które przewoźnik podał) */
+  blad?: BladOknaKuriera
 }
 
 const godzina = (v: FormDataEntryValue | null): number => {
@@ -65,14 +67,29 @@ export async function zamowKurieraAkcja(_prev: StanKuriera, form: FormData): Pro
   // przewoźnik wymaga osobnych odbiorów: jedno podsumowanie per przewoźnik; okno zamyka się, gdy przyjęto
   // choć jeden odbiór (nieudana część zostaje linią pod paskiem z „Ponów nieudany odbiór”)
   const p = podsumowanieOdbiorow(w.odbiory, etykieta, dzis)
-  return { ok: p.ok, komunikat: p.komunikat, ...(p.ton === 'info' ? { ton: 'info' as const } : {}) }
+  if (p.ok) return { ok: true, komunikat: p.komunikat, ...(p.ton === 'info' ? { ton: 'info' as const } : {}) }
+  // nic nie przyjęto: okno zostaje otwarte z błędem i terminami, które podali przewoźnicy odbiorów
+  const wOknie = podsumowanieOdbiorow(w.odbiory, etykieta, dzis, { wOknie: true })
+  const powody = w.odbiory.map((o) => ('powod' in o.wynik ? o.wynik.powod : null))
+  return { ok: false, komunikat: p.komunikat, blad: bladOknaKuriera(wOknie.komunikat, powody, dzis) }
+}
+
+/** Wynik bez przyjętego zamówienia: komunikat jak dotąd i błąd do okna (bez zdania z terminami i bez kodu w treści). */
+function bladKuriera(komunikat: string, wOknie: string, powod: string | null, dzis: string): StanKuriera {
+  return { ok: false, komunikat, blad: bladOknaKuriera(wOknie, [powod], dzis) }
 }
 
 function komunikatKuriera(w: WynikOdbioruGrupy, etykieta: string, dzis: string): StanKuriera {
-  if (w.wynik === 'ODMOWA') return { ok: false, komunikat: w.powod }
-  if (w.wynik === 'BLAD') return { ok: false, komunikat: opisZlecenia(w.zlecenie, etykieta, dzis) }
-  if (w.wynik === 'POTWIERDZ_DRUGI') return { ok: false, komunikat: `${opisZlecenia(w.zlecenie, etykieta, dzis)}. ${w.powod}` }
-  if (w.wynik === 'NIEJEDNOZNACZNY') return { ok: false, komunikat: opisZlecenia(w.zlecenie, etykieta, dzis) }
+  if (w.wynik === 'ODMOWA') return bladKuriera(w.powod, powodPoLudzku(w.powod, { wOknie: true, dzis })?.tekst ?? w.powod, w.powod, dzis)
+  if (w.wynik === 'BLAD') return bladKuriera(opisZlecenia(w.zlecenie, etykieta, dzis), opisZlecenia(w.zlecenie, etykieta, dzis, { wOknie: true }), w.powod, dzis)
+  if (w.wynik === 'POTWIERDZ_DRUGI') {
+    const k = `${opisZlecenia(w.zlecenie, etykieta, dzis)}. ${w.powod}`
+    return bladKuriera(k, k, null, dzis)
+  }
+  if (w.wynik === 'NIEJEDNOZNACZNY') {
+    const k = opisZlecenia(w.zlecenie, etykieta, dzis)
+    return bladKuriera(k, k, null, dzis)
+  }
   if (w.istnialo) return { ok: true, komunikat: `${opisZlecenia(w.zlecenie, etykieta, dzis)} (zamówiony wcześniej, nie zamówiono drugi raz).` }
   return { ok: true, komunikat: `${opisZlecenia(w.zlecenie, etykieta, dzis)}.` }
 }

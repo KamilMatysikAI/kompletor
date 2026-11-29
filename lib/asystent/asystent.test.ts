@@ -45,6 +45,8 @@ describe('fragmenty Pomocy do pytania', () => {
     expect(fragmentyPomocy('jak zrobić korektę faktury?').length).toBeGreaterThan(0)
     expect(fragmentyPomocy('co znaczy Do wyjaśnienia?').length).toBeGreaterThan(0)
     expect(fragmentyPomocy('jak wydrukować etykietę przesyłki?').length).toBeGreaterThan(0)
+    // brak telefonu klienta przy paczkomacie: odpowiedź z komunikatów bloku „Przesyłka”
+    expect(fragmentyPomocy('co znaczy brak numeru telefonu klienta przy przesyłce?').map((f) => f.href)).toContain('/pomoc/przesylki#co-znacza-komunikaty-w-bloku-przesylka')
   })
 })
 

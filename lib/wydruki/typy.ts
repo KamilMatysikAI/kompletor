@@ -41,6 +41,11 @@ export interface PozycjaKarty {
    * (/, 26.10.2026; walidacja w obraz.ts).
    */
   miniatura?: Buffer | null
+  /**
+   * Brakująca część pozycji (system nie ma jej do wydania): wiersz w tej samej tabeli z oznaczeniem „BRAK NA STANIE,
+   * sprawdź na półce” i szarym tłem, nie wlicza się do sumy sztuk do zebrania. Brak pola = zwykła pozycja.
+   */
+  brak?: boolean
 }
 
 export interface KartaZamowieniaDane {
@@ -85,6 +90,8 @@ export interface PozycjaInformacyjna {
   jednostka: Jednostka
   /** „brak” = brak na stanie (nie do wydania), „bez stanu” = produkt bez wysyłki (np. e-book); brak = zwykła pozycja. */
   oznaczenie?: 'brak' | 'bez stanu' | null
+  /** półka (regał-półka-miejsce), w wierszu jako „Lokalizacja: …”; brak = bez tej informacji. */
+  lokalizacja?: string | null
 }
 
 /**

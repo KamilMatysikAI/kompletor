@@ -10,3 +10,22 @@ export const PROG_TLA_PRZESYLEK = 10
 export const MAKS_PRZESYLEK = 500
 /** Najwięcej etykiet w jednym pliku PDF i przesyłek w jednym protokole (pobranie w żądaniu, bez kolejki; lista wysyłkowa ma limit 200 zamówień). */
 export const MAKS_PLIKU = 200
+
+export const POWOD_BEZ_UPRAWNIENIA_ETYKIETY = 'Etykiety drukuje osoba z dostępem do stanowiska pakowania.'
+export const POWOD_BEZ_ETYKIETY = 'Etykieta nie została pobrana: „Pobierz etykietę” na karcie zamówienia.'
+/** dodatkowa przesyłka: „Pobierz etykietę od przewoźnika” stoi przy niej w bloku „Przesyłki” karty */
+export const POWOD_BEZ_ETYKIETY_DODATKOWEJ = 'Etykieta tej dodatkowej przesyłki nie została pobrana: „Pobierz etykietę od przewoźnika” przy tej przesyłce na karcie zamówienia (blok „Przesyłki”).'
+
+/**
+ * Powód nieaktywnego „Etykieta”/„Drukuj” przy jednej przesyłce (lista przesyłek i blok „Przesyłki” karty
+ * zamówienia, te same bramki co serwer); null = wolno. `wylaczone` = powód konta z wyłączonym nadawaniem.
+ * Status zamówienia (np. Wysłane, Odebrane) nie blokuje: liczy się tylko stan przesyłki i zapisany plik.
+ */
+export function powodEtykietyPrzesylki(p: { mozeMagazyn: boolean; wylaczone: string | null; stan: string; etykieta: boolean; dodatkowa?: boolean }): string | null {
+  if (!p.mozeMagazyn) return POWOD_BEZ_UPRAWNIENIA_ETYKIETY
+  if (p.wylaczone) return p.wylaczone
+  if (p.stan === 'ANULOWANA') return 'Przesyłka anulowana: etykieta nie nadaje się do nadania.'
+  if (p.stan !== 'UTWORZONA') return 'Przesyłka nie jest utworzona u przewoźnika.'
+  if (!p.etykieta) return p.dodatkowa ? POWOD_BEZ_ETYKIETY_DODATKOWEJ : POWOD_BEZ_ETYKIETY
+  return null
+}

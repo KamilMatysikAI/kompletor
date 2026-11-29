@@ -1,7 +1,9 @@
 // karty z listy zamówień drukują się dla każdego zaznaczonego zamówienia. Wysłane, anulowane, z samym
 // produktem bez stanu (e-book), z brakiem całego towaru i bez numeru do kodu karty dostają wydruk informacyjny: bez
 // wiersza w OrderCardPrint, bez kodu, bez zmian statusu, flag i historii. Karty do zbierania bez zmian (rejestr, T7).
-// Kolejka pakowania (bez `informacyjne`) zachowuje się jak dotąd. Trasa: błąd z formularza = strona HTML, fetch = JSON.
+// Kolejka pakowania (bez `informacyjne`) pomija wysłane, anulowane i e-booki jak dotąd, a zamówienie z samymi brakami
+// drukuje informacyjnie. Każdy wydruk ma całe zamówienie: braki w tabeli z oznaczeniem „BRAK NA STANIE”.
+// Trasa: błąd z formularza = strona HTML, fetch = JSON.
 // Dane wyłącznie testowe (zmyślone produkty, numery zamówień i adresy e-mail w domenie .test).
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -11,7 +13,7 @@ import { cancelOrder, ingestOrder } from '@/lib/rdzen/zamowienia'
 import { BladKart, drukujKarty } from '@/lib/stanowisko/karty'
 import { ORG_A, testDb, testSystemDb, truncateAll } from './db'
 import { testAppDbUrl, testDbUrl } from './global-setup'
-import { order, product, seedBase, T0 } from './rdzen-fixtures'
+import { bundle, order, product, seedBase, T0 } from './rdzen-fixtures'
 
 let ciasteczko: string | undefined
 vi.mock('server-only', () => ({}))
@@ -110,13 +112,33 @@ describe('karty z listy zamówień: wydruk informacyjny', () => {
 
   })
 
-  it('kolejka pakowania (bez `informacyjne`): jak dotąd — same takie zamówienia = 422 z komunikatem po ludzku, nic nie zapisane', async () => {
+  it('kolejka pakowania (bez `informacyjne`): same wysłane, anulowane i e-booki = 422 z komunikatem po ludzku, nic nie zapisane', async () => {
     const z = await czteryInformacyjne()
-    const e = await drukujKarty(db, [z.wyslane, z.anulowane, z.tylkoEbook, z.bezTowaru], KTO, at(M)).catch((x: unknown) => x)
+    const e = await drukujKarty(db, [z.wyslane, z.anulowane, z.tylkoEbook], KTO, at(M)).catch((x: unknown) => x)
     expect(e).toBeInstanceOf(BladKart)
     expect((e as BladKart).status).toBe(422)
     expect((e as BladKart).message).toMatch(/^Żadne z zaznaczonych zamówień nie ma towaru do zebrania/)
     expect(await db.orderCardPrint.count()).toBe(0)
+  })
+
+  it('kolejka pakowania: zamówienie z samymi brakami drukuje się w całości (informacyjnie, z lokalizacją), bez karty, rejestru i zmian', async () => {
+    const z = await czteryInformacyjne()
+    await db.stock.updateMany({ where: { productId: (await db.product.findFirstOrThrow({ where: { sku: 'B' } })).id }, data: { location: 'C-2-5' } })
+    const przed = await stan()
+    const w = await drukujKarty(db, [z.wyslane, z.bezTowaru], KTO, at(M))
+    expect(w.wydruki).toEqual([])
+    expect(w.pominiete.map((p) => p.orderId)).toEqual([z.wyslane])
+    expect(w.informacyjne.map((i) => [i.orderId, i.powod])).toEqual([[z.bezTowaru, 'brakuje całego towaru']])
+    expect(await db.orderCardPrint.count()).toBe(0)
+    expect(await stan()).toBe(przed)
+    const strony = await tekstStron(w.pdf)
+    expect(strony).toHaveLength(2) // informacyjna + strona „Pominięto”
+    expect(strony[0]).toContain('Wydruk informacyjny: brakuje całego towaru')
+    expect(strony[0]).toContain('Towar testowy B')
+    expect(strony[0]).toContain('Lokalizacja: C-2-5')
+    expect(strony[0]).toContain('BRAK NA STANIE')
+    expect(strony[0]).toContain('sprawdź na półce')
+    expect(strony[1]).toContain('Pominięto')
   })
 
   it('mieszane zaznaczenie (2 do zbierania + 2 informacyjne) = 4 strony w kolejności zaznaczenia, 2 wiersze rejestru, T7 tylko dla kart', async () => {
@@ -144,7 +166,7 @@ describe('karty z listy zamówień: wydruk informacyjny', () => {
 
   })
 
-  it('częściowy brak w karcie do zbierania: brakująca część widoczna jako „BRAK, NIE PAKOWAĆ”, migawka jak dotąd', async () => {
+  it('częściowy brak w karcie do zbierania: brakująca część w tabeli z oznaczeniem i w uwagach „BRAK, NIE PAKOWAĆ”, migawka jak dotąd', async () => {
     const malo = await product(db, 'C', 1)
     const jest = await product(db, 'D', 5)
     const id = await zamowienie([{ productId: malo, qty: 3 }, { productId: jest, qty: 1 }])
@@ -152,8 +174,47 @@ describe('karty z listy zamówień: wydruk informacyjny', () => {
     expect(w.informacyjne).toEqual([])
     const [s] = await tekstStron(w.pdf)
     expect(s).toContain('BRAK, NIE PAKOWAĆ: Towar testowy C: 2 szt.')
+    // tabela: Towar testowy C dwa razy (1 szt. do zebrania + 2 szt. brak), oznaczenie przy braku, suma bez braku
+    expect(s!.match(/Towar testowy C/g)).toHaveLength(3) // uwagi + 2 wiersze tabeli
+    expect(s).toContain('BRAK NA STANIE, sprawdź na półce')
+    expect(s).toContain('Pozycji: 3 · razem 2 szt. · z brakiem: 1')
     const wpis = await db.orderCardPrint.findFirstOrThrow({ where: { orderId: id } })
     expect((wpis.lines as { b?: number }[]).some((l) => l.b === 2)).toBe(true)
+  })
+
+  it('zestaw z brakiem składnika: składniki zestawu na karcie z oznaczeniem braku obok towaru do zebrania; T7 i rejestr jak dotąd', async () => {
+    // rezerwacja zestawu jest w całości: brak jednego składnika = brak całego zestawu (oba składniki w brakach)
+    const jest = await product(db, 'F', 5)
+    const brak = await product(db, 'G', 0)
+    const inny = await product(db, 'H', 5)
+    const zestaw = await bundle(db, 'ZEST-1', [{ id: jest, qty: 1 }, { id: brak, qty: 2 }])
+    const id = await zamowienie([{ productId: zestaw, qty: 1 }, { productId: inny, qty: 1 }])
+    const w = await drukujKarty(db, [id], KTO, at(M))
+    expect(w.wydruki.map((x) => [x.orderId, x.printNo, x.zbieranie])).toEqual([[id, 1, true]])
+    expect(w.pominiete).toEqual([])
+    expect(w.informacyjne).toEqual([])
+    const [s] = await tekstStron(w.pdf)
+    expect(s).toContain('Towar testowy H')
+    expect(s).toContain('Towar testowy F')
+    expect(s).toContain('Towar testowy G')
+    expect(s!.match(/z zestawu Zestaw ZEST-1/g)?.length).toBeGreaterThanOrEqual(2)
+    expect(s!.match(/BRAK NA STANIE, sprawdź na półce/g)).toHaveLength(2)
+    expect(s).toContain('Pozycji: 3 · razem 1 szt. · z brakiem: 2')
+    expect((await db.order.findUniqueOrThrow({ where: { id } })).status).toBe('ZBIERANIE')
+  })
+
+  it('zestaw z samymi brakami z kolejki pakowania: wydruk informacyjny z oboma składnikami zestawu', async () => {
+    const jest = await product(db, 'F', 5)
+    const brak = await product(db, 'G', 0)
+    const zestaw = await bundle(db, 'ZEST-2', [{ id: jest, qty: 1 }, { id: brak, qty: 2 }])
+    const id = await zamowienie([{ productId: zestaw, qty: 1 }])
+    const w = await drukujKarty(db, [id], KTO, at(M))
+    expect(w.wydruki).toEqual([])
+    expect(w.informacyjne.map((i) => i.powod)).toEqual(['brakuje całego towaru'])
+    const [s] = await tekstStron(w.pdf)
+    expect(s).toContain('Towar testowy F')
+    expect(s).toContain('Towar testowy G')
+    expect(s!.match(/BRAK NA STANIE/g)).toHaveLength(2)
   })
 
   it('zamówienie bez numeru do kodu karty: z listy wydruk informacyjny, z kolejki pakowania 422 jak dotąd', async () => {

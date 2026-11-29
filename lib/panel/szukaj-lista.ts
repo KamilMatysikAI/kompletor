@@ -1,19 +1,18 @@
 // (R6 przeglądu TwojOMS): wyszukiwanie na liście zamówień z adresu strony → filtry listy. Jedno miejsce dla
 // ekranu, eksportu CSV i akcji „na wszystkich stronach”, żeby wszystkie trzy liczyły ten sam zbiór zamówień.
 //  - `qz` (jedno pole szukania): fraza zaszyfrowana dla tej osoby (lib/klienci/fraza-token.ts, 2 h). Szukamy po
-//    zamówieniach (`q`: numer, numer przesyłki, SKU, EAN, nazwa produktu) i, z uprawnieniem `klienci.dane`, po klientach:
-//    e-mail, telefon, NIP przez skróty HMAC (bez odszyfrowania). Fraza z literami fragmentem nazwiska albo firmy
-//    (odszyfrowanie najnowszych rekordów w pamięci serwera, lib/klienci/szukaj-fragment.ts) tylko wtedy, gdy osoba
-//    zaznaczyła „także w danych klientów” (flaga `k` w tokenie; nazwa produktu czy SKU nie odszyfrowuje
-//    klientów i nie pisze wpisu w dzienniku podglądów przy każdej stronie). Wynik = suma.
+//    zamówieniach (`q`: numer, numer przesyłki, SKU, EAN, nazwa produktu) i, z uprawnieniem `klienci.dane`, po klientach
+//    (lib/klienci/szukaj-klienta.ts): e-mail, telefon, NIP przez skróty HMAC, imię, nazwisko i firma fragmentem po
+//    jawnym polu z indeksem, bez odszyfrowania i bez zaznaczania czegokolwiek (jak w BaseLinkerze). Wynik = suma.
+//    Flaga `k` w starszych tokenach („także w danych klientów”) nie ma już znaczenia.
 //  - 9 cyfr najpierw jako numer zamówienia: gdy trafia w numer, nie szukamy telefonu klienta (bez
 //    wpisu w dzienniku przy każdym odświeżeniu).
 //  - `q` jawnie (osoba bez `klienci.dane` albo stary link): tylko zamówienia.
 //  - `kh`/`kr` i `kf` (linki, pole „Klient”): jak dotąd, sam klient.
 import type { PrismaClient } from '@prisma/client'
 import { otworzFraze, otworzTokenFrazy } from '../klienci/fraza-token'
-import { szukajKlientaPoFrazie, szukajPoSkrocie } from '../klienci/odczyt'
-import { FRAZA_MIN, normalizujTekst, zamowieniaKlientaFragmentem } from '../klienci/szukaj-fragment'
+import { szukajPoSkrocie } from '../klienci/odczyt'
+import { ZAMOWIEN_KLIENTA_MAX, zamowieniaKlienta } from '../klienci/szukaj-klienta'
 import type { Env } from '../sekrety'
 import { filtryZ, warunkiNumeru, type FiltryListy } from './zamowienia-lista'
 
@@ -25,14 +24,12 @@ export interface StanSzukania {
   fraza: string | null
   /** zamówień klientów pasujących do frazy (null = po klientach nie szukano) */
   klientow: number | null
-  /** przy szukaniu fragmentem: ile ostatnich rekordów klientów przejrzano */
-  przejrzane: number | null
+  /** zamówień klientów było więcej niż ZAMOWIEN_KLIENTA_MAX: lista ma najnowsze */
+  obciete: boolean
   /** komunikat dla osoby (wygasłe wyszukiwanie, brak klucza, brak uprawnienia, za krótka fraza) */
   komunikat: string | null
-  /** fraza z `qz` szuka także fragmentem w danych klientów (pole „także w danych klientów”) */
-  wKlientach: boolean
   /** stary link `kh`/`kf`: opis wyniku */
-  stary: { rodzaj: 'email' | 'telefon' | 'fragment'; ile: number; przejrzane?: number } | null
+  stary: { rodzaj: 'email' | 'telefon' | 'fragment'; ile: number } | null
 }
 
 export interface KontekstSzukania {
@@ -68,7 +65,7 @@ async function trafiaWNumer(db: PrismaClient, fraza: string): Promise<boolean> {
 export async function filtryZSzukaniem(sp: Parametry, k: KontekstSzukania): Promise<{ f: FiltryListy; szukanie: StanSzukania }> {
   const f = filtryZ(sp)
   const env = k.env ?? process.env
-  const s: StanSzukania = { fraza: f.q ?? null, klientow: null, przejrzane: null, komunikat: komunikatZ(one(sp.kb)), wKlientach: false, stary: null }
+  const s: StanSzukania = { fraza: f.q ?? null, klientow: null, obciete: false, komunikat: komunikatZ(one(sp.kb)), stary: null }
   const qz = one(sp.qz) ?? ''
   // token bez uprawnienia (link od kolegi, odebrany dostęp) nie znika bez słowa
   if (!k.canKlient) return { f, szukanie: qz && !s.komunikat ? { ...s, komunikat: CUDZE } : s }
@@ -79,18 +76,12 @@ export async function filtryZSzukaniem(sp: Parametry, k: KontekstSzukania): Prom
     const fraza = t.fraza
     f.q = fraza.slice(0, 100)
     s.fraza = fraza
-    s.wKlientach = t.klienci
-    const r = (await trafiaWNumer(k.db, fraza)) ? ({ stan: 'INNA_FRAZA' } as const) : await szukajKlientaPoFrazie(k.db, fraza, { actorId: k.actorId, env })
+    const r = (await trafiaWNumer(k.db, fraza)) ? ({ stan: 'INNA_FRAZA' } as const) : await zamowieniaKlienta(k.db, fraza, { actorId: k.actorId, env, limit: ZAMOWIEN_KLIENTA_MAX })
     if (r.stan === 'OK') {
       f.idsKlienta = r.orderIds
-      s.klientow = r.orderIds.length
-    } else if (r.stan === 'INNA_FRAZA' && t.klienci && /\p{L}/u.test(fraza) && normalizujTekst(fraza).length >= FRAZA_MIN) {
-      const fr = await zamowieniaKlientaFragmentem(k.db, fraza, { actorId: k.actorId, env })
-      if (fr.stan === 'OK') {
-        f.idsKlienta = fr.orderIds
-        s.klientow = fr.orderIds.length
-        s.przejrzane = fr.przejrzane
-      }
+      // zero trafień po samej nazwie (fraza to numer albo produkt) nie dopisuje „w tym klientów: 0”
+      s.klientow = r.orderIds.length || r.rodzaje.length ? r.orderIds.length : null
+      s.obciete = r.obciete
     } else if (r.stan === 'BRAK_KLUCZA') s.komunikat = KOMUNIKATY.klucz!
     return { f, szukanie: s }
   }
@@ -108,10 +99,13 @@ export async function filtryZSzukaniem(sp: Parametry, k: KontekstSzukania): Prom
   if (kf) {
     const fraza = otworzFraze(env, k.organizationId, k.actorId, kf)
     if (!fraza) return { f, szukanie: { ...s, komunikat: WYGASLO } }
-    const fr = await zamowieniaKlientaFragmentem(k.db, fraza, { actorId: k.actorId, env })
+    const fr = await zamowieniaKlienta(k.db, fraza, { actorId: k.actorId, env, limit: ZAMOWIEN_KLIENTA_MAX })
     f.ids = fr.stan === 'OK' ? fr.orderIds : []
     s.fraza = fraza
-    if (fr.stan === 'OK') s.stary = { rodzaj: 'fragment', ile: fr.orderIds.length, przejrzane: fr.przejrzane }
+    if (fr.stan === 'OK') {
+      s.stary = { rodzaj: 'fragment', ile: fr.orderIds.length }
+      s.obciete = fr.obciete
+    }
   }
   return { f, szukanie: s }
 }

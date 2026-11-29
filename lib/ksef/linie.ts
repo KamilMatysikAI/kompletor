@@ -4,7 +4,7 @@
 // dotyczy tylko wFirmy), zamiast listy kodów; kody VAT i forma płatności konta wFirmy w ogóle tu nie powstają.
 // Pozycja bez produktu zostaje problemem (nie wiemy, co sprzedano). Nie używamy `buildInvoiceLines` (lib/rdzen/rozchod.ts):
 // zawyża kwotę przy `qtyBasePerOffer > 1`.
-import { KOD_RABATU_BEZ_PLATNEJ, KOD_RABATU_NIEPEWNEGO, KOMUNIKAT_RABATU, KOMUNIKAT_RABATU_BEZ_PLATNEJ, KOMUNIKAT_ZAMIENNIKA, type Problem, problemyProgramu, type WejsciePozycji, zlozPozycjeDokumentu } from '../dokumenty/pozycje'
+import { KOD_BRAKOW_ZESTAWU, KOD_RABATU_BEZ_PLATNEJ, KOD_RABATU_NIEPEWNEGO, KOMUNIKAT_RABATU, KOMUNIKAT_RABATU_BEZ_PLATNEJ, KOMUNIKAT_ZAMIENNIKA, komunikatBrakowZestawu, type Problem, problemyProgramu, type WejsciePozycji, zlozPozycjeDokumentu } from '../dokumenty/pozycje'
 import type { ProblemFa3, WierszFa3 } from './fa3/typy'
 
 const TEKSTY: Record<string, string> = {
@@ -25,7 +25,8 @@ const TEKSTY: Record<string, string> = {
 }
 
 export function problemZFaktury(p: Problem): ProblemFa3 {
-  return { kod: p.kod, pole: p.sku ? `pozycja SKU ${p.sku}` : 'Fa.FaWiersz', tekst: TEKSTY[p.kod] ?? 'Problem pozycji faktury.' }
+  const tekst = p.kod === KOD_BRAKOW_ZESTAWU ? komunikatBrakowZestawu(p.sku ?? null) : (TEKSTY[p.kod] ?? 'Problem pozycji faktury.')
+  return { kod: p.kod, pole: p.sku ? `pozycja SKU ${p.sku}` : 'Fa.FaWiersz', tekst }
 }
 
 export interface LinieKsef {

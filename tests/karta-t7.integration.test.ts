@@ -62,14 +62,15 @@ describe('T7: zbieranie od wydruku karty', () => {
     expect(await db.orderEvent.count({ where: { orderId: id } })).toBe(ev)
   })
 
-  it('brak wszystkiego: bez pustej karty, zostaje w DO_REALIZACJI, sąsiednie zamówienie rusza', async () => {
+  it('brak wszystkiego: bez pustej karty (wydruk informacyjny), zostaje w DO_REALIZACJI, sąsiednie zamówienie rusza', async () => {
     const a = await product(db, 'A', 5)
     const b = await product(db, 'B', 0)
     const bezTowaru = (await zamowienie([{ productId: b, qty: 1 }])).id
     const zTowarem = (await zamowienie([{ productId: a, qty: 1 }])).id
-    const { wydruki, pominiete } = await drukujKarty(db, [bezTowaru, zTowarem], KTO, at(M))
+    const { wydruki, pominiete, informacyjne } = await drukujKarty(db, [bezTowaru, zTowarem], KTO, at(M))
     expect(wydruki.map((w) => [w.orderId, w.zbieranie])).toEqual([[zTowarem, true]])
-    expect(pominiete.map((p) => p.orderId)).toEqual([bezTowaru])
+    expect(pominiete).toEqual([])
+    expect(informacyjne.map((x) => [x.orderId, x.powod])).toEqual([[bezTowaru, 'brakuje całego towaru']])
     expect((await get(bezTowaru)).status).toBe('DO_REALIZACJI')
     expect((await get(zTowarem)).status).toBe('ZBIERANIE')
   })

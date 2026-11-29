@@ -89,7 +89,9 @@ export function Platnosc({ d, uprawnienia }: { d: DaneKarty; uprawnienia: Readon
   // które akcje pasują do stanu zamówienia (bez trybu i uprawnień)
   const naOplacone = nieoplacone && o.status !== 'ANULOWANE'
   const naDoplate = o.paymentState !== 'COD'
-  const naZwrot = p.roznicaGr < 0
+  const naZwrot = p.zwrotMaxGr > 0
+  // anulowane z wpłatą klienta: wpłata jest do zwrotu, nie „do dopłaty”
+  const wplataDoZwrotu = o.status === 'ANULOWANE' && p.zwrotWplaty && p.zaplaconoGr > 0
   const powodZmiany = tryb0(d) ?? (uprawnienia.has('zamowienia.oznacz_oplacone') ? null : BEZ_OPLACONE) ?? p.zmiana.powod
   const etykietaZmiany = ZMIANA[p.zmiana.kierunek].etykieta
   const doOdbioru = p.pobranie && p.zaplaconoGr === 0
@@ -118,7 +120,9 @@ export function Platnosc({ d, uprawnienia }: { d: DaneKarty; uprawnienia: Readon
           <>
             <dt>Różnica</dt>
             <dd className="num">
-              {p.roznicaGr > 0 ? (
+              {wplataDoZwrotu ? (
+                <Odznaka ton="blad">Do zwrotu {money(p.zaplaconoGr / 100, d.waluta)}</Odznaka>
+              ) : p.roznicaGr > 0 ? (
                 <Odznaka ton="ostrzezenie">Do dopłaty {money(p.roznicaGr / 100, d.waluta)}</Odznaka>
               ) : p.roznicaGr < 0 ? (
                 <Odznaka ton="blad">Do zwrotu {money(-p.roznicaGr / 100, d.waluta)}</Odznaka>
@@ -132,14 +136,14 @@ export function Platnosc({ d, uprawnienia }: { d: DaneKarty; uprawnienia: Readon
           <>
             <dt>Towar wraca do sprzedaży</dt>
             <dd>
-              {o.status === 'DO_WYJASNIENIA' && o.stockReleaseAt <= now ? 'po wyjaśnieniu' : when(o.stockReleaseAt, now)} (płatność online się nie udała)
+              {o.status === 'DO_WYJASNIENIA' && o.stockReleaseAt <= now ? 'po wyjaśnieniu' : when(o.stockReleaseAt, now)} (płatność online nieudana albo nieukończona)
             </dd>
           </>
         )}
         {o.stockReleasedAt && nieoplacone && (
           <>
             <dt>Towar zwolniony</dt>
-            <dd>{when(o.stockReleasedAt, now)}: płatność online się nie udała, zamówienie czeka na płatność. Po wpłacie zarezerwujemy to, co będzie na stanie.</dd>
+            <dd>{when(o.stockReleasedAt, now)}: płatność online nieudana albo nieukończona, zamówienie czeka na płatność. Po wpłacie zarezerwujemy to, co będzie na stanie.</dd>
           </>
         )}
         {o.reservationDeadline && nieoplacone && (
@@ -179,9 +183,17 @@ export function Platnosc({ d, uprawnienia }: { d: DaneKarty; uprawnienia: Readon
           (powodWplaty ? <Nieaktywny etykieta="Zapisz dopłatę" powod={powodWplaty} /> : <FormularzWplaty klucz="dp" waluta={d.waluta} orderId={o.id} akcja={zapiszDoplateKarta} etykieta="Zapisz dopłatę" kwota={Math.max(0, p.roznicaGr)} />)}
         {naZwrot &&
           (powodZwrotu ? (
-            <Nieaktywny etykieta="Zwrot różnicy" powod={powodZwrotu} />
+            <Nieaktywny etykieta={p.zwrotWplaty ? 'Zwrot wpłaty' : 'Zwrot różnicy'} powod={powodZwrotu} />
           ) : (
-            <FormularzWplaty klucz="zr" waluta={d.waluta} orderId={o.id} akcja={zwrotRoznicyKarta} etykieta="Zwrot różnicy" kwota={-p.roznicaGr} potwierdz="Zapisać zwrot różnicy? Przelew zrobisz w banku: Kompletor zapisuje zwrot i dokłada go do eksportu przelewów." />
+            <FormularzWplaty
+              klucz="zr"
+              waluta={d.waluta}
+              orderId={o.id}
+              akcja={zwrotRoznicyKarta}
+              etykieta={p.zwrotWplaty ? 'Zwrot wpłaty' : 'Zwrot różnicy'}
+              kwota={p.zwrotMaxGr}
+              potwierdz={`Zapisać ${p.zwrotWplaty ? 'zwrot wpłaty klienta' : 'zwrot różnicy'}? Przelew zrobisz w banku: Kompletor zapisuje zwrot i dokłada go do eksportu przelewów.`}
+            />
           ))}
         {powodZmiany ? <Nieaktywny etykieta={etykietaZmiany} powod={powodZmiany} /> : <ZmianaPlatnosci orderId={o.id} kierunek={p.zmiana.kierunek} />}
       </div>

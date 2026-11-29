@@ -211,7 +211,7 @@ describe('działy ustawień', () => {
       magazyn: ['/ustawienia/strefy', '/ustawienia/rezerwacje'],
       wysylka: ['/ustawienia/przewoznicy', '/ustawienia/druk'],
       dokumenty: ['/ustawienia/firma', '/ustawienia/dokumenty'],
-      komunikacja: ['/ustawienia/poczta', '/ustawienia/poczta/szablony', '/ustawienia/powiadomienia'],
+      komunikacja: ['/ustawienia/poczta', '/ustawienia/poczta/szablony', '/ustawienia/poczta/wiadomosci', '/ustawienia/powiadomienia'],
       zespol: ['/ustawienia/uzytkownicy', '/ustawienia/dane-klientow', '/ustawienia/haslo'],
       integracje: ['/ustawienia/integracje', '/ustawienia/klucze-api', '/ustawienia/agenci-ai'],
       bl: ['/ustawienia/przeprowadzka'],

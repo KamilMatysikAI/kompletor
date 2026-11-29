@@ -14,6 +14,7 @@ import { zlecZPanelu } from '@/lib/druk/panel'
 import { BladDruku } from '@/lib/druk/zlecenia'
 import { uprawnieniaOsoby } from '@/lib/klienci/odczyt'
 import { powodZmiany, zmienStatus } from '@/lib/praca/status-dowolny'
+import { BEZ_POTWIERDZENIA, PREFIKS_SCIEZKI } from '@/lib/praca/status-sciezka'
 import { enqueue } from '@/lib/worker/kolejka'
 import { gabarytyDla, type Gabaryt } from '@/lib/stanowisko/gabaryty'
 import { utworzPrzesylke } from '@/lib/wysylka/nadanie'
@@ -21,7 +22,7 @@ import { MAKS_ZAMOWIEN, RODZAJE, type RodzajAkcji } from './masowo-progi'
 
 type Db = PrismaClient
 
-export { MAKS_AKCJI, MAKS_ZAMOWIEN, NAZWA_AKCJI, PROG_TLA, RODZAJE, type RodzajAkcji } from './masowo-progi'
+export { MAKS_AKCJI, MAKS_SCIEZKI, MAKS_ZAMOWIEN, maksAkcji, NAZWA_AKCJI, PROG_TLA, PROG_TLA_SCIEZKI, progTla, RODZAJE, type RodzajAkcji } from './masowo-progi'
 export const ZADANIE_MASOWE = 'zamowienia-masowo'
 export const ZADANIE_SPRZATANIA = 'zamowienia-masowo-sprzatanie'
 /** Akcja w toku albo czekająca bez ruchu dłużej niż to = przerwana (worker padł, zadanie wyczerpało próby). */
@@ -43,6 +44,8 @@ export interface ParametryAkcji {
   stanowisko?: string | null
   /** nazwa osoby do zlecenia druku (User nie jest czytelny dla roli aplikacji) */
   nazwa?: string
+  /** status „z całą ścieżką” (`S:…`) potwierdzony w oknie akcji („Rozumiem” przy liście kroków) */
+  potwierdzonaSciezka?: boolean
 }
 
 export interface WynikPozycji {
@@ -74,6 +77,7 @@ export function bladParametrow(rodzaj: RodzajAkcji, p: ParametryAkcji): string |
   if (rodzaj === 'STATUS') {
     if (!p.status) return 'Wybierz nowy status.'
     if (!powodZmiany(p.powod)) return 'Podaj powód zmiany statusu (od 3 do 300 znaków): zostanie w historii każdego zamówienia.'
+    if (p.status.startsWith(PREFIKS_SCIEZKI) && p.potwierdzonaSciezka !== true) return BEZ_POTWIERDZENIA
   }
   if (rodzaj === 'PRZESYLKI' && p.gabaryt && !ROZMIAR_RE.test(p.gabaryt)) return 'Nieznany gabaryt.'
   if (rodzaj === 'ETYKIETY' && (!p.stanowisko || !ID_RE.test(p.stanowisko))) return 'Wybierz stanowisko druku.'
@@ -100,8 +104,9 @@ export async function wykonajPozycje(db: Db, rodzaj: RodzajAkcji, p: ParametryAk
     if (!osoba.uprawnienia.has(UPRAWNIENIE[rodzaj])) return wynik(false, 'Brak uprawnienia do tej akcji.')
     switch (rodzaj) {
       case 'STATUS': {
-        const r = await zmienStatus(db, { orderId: id, status: String(p.status ?? ''), powod: p.powod, userId: osoba.id, uprawnienia: osoba.uprawnienia })
+        const r = await zmienStatus(db, { orderId: id, status: String(p.status ?? ''), powod: p.powod, userId: osoba.id, uprawnienia: osoba.uprawnienia, potwierdzonaSciezka: p.potwierdzonaSciezka === true })
         if (r.blad) return wynik(false, r.blad)
+        if (r.info) return wynik(true, r.info)
         return wynik(true, r.zmiana ? 'Status zmieniony.' : 'Już był w tym statusie.')
       }
       case 'PRZESYLKI': {

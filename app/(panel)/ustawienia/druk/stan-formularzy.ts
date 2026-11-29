@@ -14,3 +14,6 @@ export interface StanAkcji {
 
 export const STAN_TOKENU: StanTokenu = { error: null, utworzony: null }
 export const STAN_AKCJI: StanAkcji = { error: null, ok: null }
+
+/** Token stanowiska pobiera pliki etykiet z adresem klienta, więc zakłada go tylko osoba z uprawnieniem pakowania. */
+export const BRAK_UPRAWNIENIA_TOKENU = 'Token stanowiska zakłada osoba z uprawnieniem „Stanowisko pakowania”: program druku pobiera etykiety z adresem klienta.'

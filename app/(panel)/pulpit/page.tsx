@@ -15,6 +15,8 @@ import { ToastZAdresu } from '../ustawienia/kanaly/toast-z-adresu'
 import { wlaczTrybPracy } from './akcje'
 import { ListaStartuKarta, ListaStartuSchowana } from './lista-startu'
 import { WlasnaFirma } from './wlasna-firma'
+import { KafleSprzedazyPulpitu } from './kafle-sprzedazy'
+import { kafleDlaPulpitu } from '@/lib/panel/kafle-sprzedazy'
 import './pulpit.css'
 
 export const metadata = { title: 'Pulpit' }
@@ -28,6 +30,8 @@ export default async function Pulpit({ searchParams }: Props) {
   const ctx = await requireSession()
   const sp = await searchParams
   const now = new Date()
+  // kafle sprzedaży liczą się równolegle z resztą danych Pulpitu, z pamięci procesu na firmę
+  const kafleP = kafleDlaPulpitu(ctx, now)
   // hasBl: porównanie z BL tylko dla firm z BL (także sam klucz); zBl: bramka trybu pracy liczy ślad
   // przejścia z BL, nie sam klucz zapisany w panelu
   const [d, hasBl, zBl, maWfirme] = await Promise.all([dashboard(ctx.db, now), firmaMaBlWPanelu(ctx.db), firmaPrzechodziZBlWPanelu(ctx.db), firmaMaWfirme(ctx.db)])
@@ -38,6 +42,10 @@ export default async function Pulpit({ searchParams }: Props) {
     trybFirmy(ctx.db, zBl, process.env),
     stanWlasnejFirmy({ userId: ctx.user.id, organizationId: ctx.organization.organizationId, rola: ctx.organization.role }),
   ])
+  // kafle sprzedaży z kwotami tylko z uprawnieniem „Raporty sprzedaży i marża” (jak ekran Raporty); błąd
+  // liczenia nie zatrzymuje Pulpitu (kafle znikają, reszta pulpitu działa, błąd w logu serwera)
+  // (kafleDlaPulpitu). Liczenie ruszyło przed resztą danych (kafleP wyżej), tu tylko czekamy na wynik.
+  const kafle = await kafleP
   const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)?.slice(0, 500) ?? null
   const r = warsawRanges(now)
   const [y, m] = toWarsaw(now).day.split('-').map(Number) as [number, number]
@@ -144,6 +152,9 @@ export default async function Pulpit({ searchParams }: Props) {
           ))}
         </ul>
       </section>
+
+      {/* kafle sprzedaży tuż pod pracą na teraz, nad listą uruchomienia i wykresem miesiąca */}
+      {kafle && <KafleSprzedazyPulpitu m={kafle} ustawienia={ustawienia} />}
 
       {lista && maPrace && <ListaStartuKarta lista={lista} firmaZBl={zBl || hasBl} />}
       {lista && maPrace && <ListaStartuSchowana lista={lista} />}

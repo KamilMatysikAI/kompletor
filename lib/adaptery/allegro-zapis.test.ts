@@ -3,13 +3,13 @@
 // realizacji („już ustawione” bez zapisu, warunek płatności), numer nadania (bez dubla), strażnik ścieżek zapisu.
 // Dane fikcyjne, zero połączeń z prawdziwym Allegro.
 import { describe, expect, it } from 'vitest'
-import { API, AUTH, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeAllegroZapis, OFFERS_WRITE, ORDERS_WRITE, UA } from '@/tests/allegro-zapis-atrapa'
+import { API, AUTH, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeAllegroZapis, MESSAGING, OFFERS_WRITE, ORDERS_WRITE, UA } from '@/tests/allegro-zapis-atrapa'
 import { AllegroWriter, assertAllegroWritePath } from '../zrodla/allegro-zapis'
 import { ReadOnlyViolation } from '../zrodla/http'
 import { ALLEGRO_SECRETS as S } from './allegro'
-import { ALLEGRO_ZAPIS_KEY, AllegroZapisAdapter, FUNKCJA_STANY, FUNKCJA_ZAMOWIENIA, OFFERS_PER_COMMAND, stockCommands, ZAPIS_WYLACZONY } from './allegro-zapis'
+import { ALLEGRO_ZAPIS_KEY, AllegroZapisAdapter, FUNKCJA_STANY, FUNKCJA_WIADOMOSCI, FUNKCJA_ZAMOWIENIA, MAKS_WIADOMOSCI_ALLEGRO, OFFERS_PER_COMMAND, stockCommands, WIADOMOSCI_WYLACZONE, ZAPIS_WYLACZONY } from './allegro-zapis'
 import { defaultRegistry } from './domyslne'
-import { hasOrderStatusWriter, hasStockWriter, hasTrackingWriter } from './kontrakt'
+import { hasOrderMessageSender, hasOrderStatusWriter, hasStockWriter, hasTrackingWriter } from './kontrakt'
 import { deriveReference } from './rejestr'
 import { runAdapterContract } from './suita-kontraktowa'
 import { executeWrite } from './zapis'
@@ -338,5 +338,74 @@ describe('wyłącznik', () => {
     expect((await a.setOrderStatus(FORM, 'SENT', 'r')).kind).toBe('TRWALY')
     expect((await a.setTracking(FORM, { number: 'DPD000111', carrier: 'DPD' }, 'r')).kind).toBe('TRWALY')
     expect(fake.requests).toEqual([])
+  })
+})
+
+describe('wiadomość do kupującego (POST /messaging/messages)', () => {
+  const WL = { zapisWlaczony: true, wiadomosciWlaczone: true }
+  const przygotuj = () => {
+    const fake = fakeNow()
+    fake.scopes.add(MESSAGING)
+    fake.base.putForm({ id: FORM, updatedAt: iso(-10), paid: 10 })
+    return fake
+  }
+
+  it('deklaruje zdolność order.message i wysyła tylko przy obu wyłącznikach, bez żądania przy wyłączonych', async () => {
+    const fake = przygotuj()
+    expect(hasOrderMessageSender(make(fake, WL))).toBe(true)
+    const bezZapisu = await make(fake, { wiadomosciWlaczone: true }).sendOrderMessage({ externalId: FORM, login: 'kupujacy_testowy', text: 'Dzień dobry' })
+    expect(bezZapisu).toEqual({ kind: 'TRWALY', message: ZAPIS_WYLACZONY })
+    const bezWiadomosci = await make(fake, { zapisWlaczony: true }).sendOrderMessage({ externalId: FORM, login: 'kupujacy_testowy', text: 'Dzień dobry' })
+    expect(bezWiadomosci).toEqual({ kind: 'TRWALY', message: WIADOMOSCI_WYLACZONE })
+    expect(fake.messages).toHaveLength(0)
+    expect(fake.writes()).toEqual([])
+  })
+
+  it('wysyła z loginem i numerem formularza, zwraca id wiadomości i wątku; bez loginu od hosta odmawia bez żadnego żądania', async () => {
+    const fake = przygotuj()
+    const r = await make(fake, WL).sendOrderMessage({ externalId: FORM, login: 'kupujacy_testowy', text: '  Dzień dobry, brakuje kubka.  ' })
+    expect(r).toEqual({ kind: 'OK', messageId: 'msg-1', threadId: expect.stringMatching(/^watek-/) })
+    expect(JSON.stringify(r)).not.toContain('kupujacy_testowy')
+    expect(fake.messages[0]).toMatchObject({ login: 'kupujacy_testowy', orderId: FORM, text: 'Dzień dobry, brakuje kubka.' })
+    const przed = fake.requests.length
+    const r2 = await make(fake, WL).sendOrderMessage({ externalId: FORM, login: null, text: 'Druga' })
+    expect(r2.kind).toBe('TRWALY')
+    expect(fake.messages).toHaveLength(1)
+    // adapter nie czyta kupującego sam (dane odbiorcy tylko przez bramkę hosta)
+    expect(fake.requests.length).toBe(przed)
+  })
+
+  it('treść ponad 2000 znaków i zły numer formularza: odmowa bez żądania', async () => {
+    const fake = przygotuj()
+    expect((await make(fake, WL).sendOrderMessage({ externalId: FORM, login: 'k', text: 'x'.repeat(MAKS_WIADOMOSCI_ALLEGRO + 1) })).kind).toBe('TRWALY')
+    expect((await make(fake, WL).sendOrderMessage({ externalId: 'zły/numer', login: 'k', text: 'x' })).kind).toBe('TRWALY')
+    expect(fake.messages).toHaveLength(0)
+  })
+
+  it('403 bez zakresu = trwały z nazwą funkcji (bez klasy błędu: zdrowia konta nie rusza); 429 = przejściowy; 5xx i zerwanie po wysłaniu = niejednoznaczny', async () => {
+    const fake = fakeNow()
+    fake.base.putForm({ id: FORM, updatedAt: iso(-10), paid: 10 })
+    const r403 = await make(fake, WL).sendOrderMessage({ externalId: FORM, login: 'k', text: 'x' })
+    expect(r403).toMatchObject({ kind: 'TRWALY' })
+    expect(r403).not.toHaveProperty('errorClass')
+    expect('message' in r403 && r403.message).toContain(FUNKCJA_WIADOMOSCI)
+    fake.scopes.add(MESSAGING)
+    fake.writeFailures.push({ status: 429 })
+    expect((await make(fake, WL).sendOrderMessage({ externalId: FORM, login: 'k', text: 'x' })).kind).toBe('PRZEJSCIOWY')
+    fake.writeFailures.push({ status: 500 })
+    const r500 = await make(fake, WL).sendOrderMessage({ externalId: FORM, login: 'k', text: 'x' })
+    expect(r500).toMatchObject({ kind: 'NIEJEDNOZNACZNY', message: expect.stringContaining('mogła wyjść') })
+    fake.writeFailures.push('NIEJEDNOZNACZNY_WYKONANY')
+    const zerwane = await make(fake, WL).sendOrderMessage({ externalId: FORM, login: 'k', text: 'x' })
+    expect(zerwane.kind).toBe('NIEJEDNOZNACZNY')
+    expect(fake.messages).toHaveLength(1)
+    // komunikaty bez treści i loginu
+    expect(JSON.stringify([r403, zerwane])).not.toMatch(/kupujacy_testowy/)
+  })
+
+  it('strażnik ścieżek zapisu przepuszcza tylko POST /messaging/messages z wiadomości', () => {
+    expect(() => assertAllegroWritePath('POST', '/messaging/messages')).not.toThrow()
+    expect(() => assertAllegroWritePath('POST', '/messaging/threads/abc/messages')).toThrow(ReadOnlyViolation)
+    expect(() => assertAllegroWritePath('DELETE', '/messaging/messages/abc')).toThrow(ReadOnlyViolation)
   })
 })

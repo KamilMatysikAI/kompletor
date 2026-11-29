@@ -57,3 +57,40 @@ export async function szczegolyBledu(ciastka?: Pick<Ciastka, 'get'>): Promise<Sz
   const jar = ciastka ?? ((await cookies()) as unknown as Ciastka)
   return odkodujSzczegoly(jar.get(CIASTKO_SZCZEGOLOW)?.value)
 }
+
+/**
+ * Powód wpisany przy wyborze opcji „z całą ścieżką” wraca do pola okna potwierdzenia przez krótkotrwałe ciasteczko
+ * httpOnly (ścieżka tej karty), nie przez adres: bywa w nim nazwisko klienta, a adres trafia do historii przeglądarki
+ * i logów serwera.
+ */
+export const CIASTKO_POWODU_SCIEZKI = 'kz_powod_sciezki'
+const WAZNOSC_POWODU_S = 600
+
+export async function zapamietajPowodSciezki(id: string, powod: string, ciastka?: Ciastka): Promise<void> {
+  const jar = ciastka ?? ((await cookies()) as unknown as Ciastka)
+  jar.set(CIASTKO_POWODU_SCIEZKI, Buffer.from(powod.slice(0, 300), 'utf8').toString('base64url'), {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false',
+    path: `/zamowienia/${id}`,
+    maxAge: WAZNOSC_POWODU_S,
+  })
+}
+
+/** Po wykonaniu zmiany powód znika (ta sama ścieżka, `maxAge: 0`), żeby nie wrócił przy następnej zmianie na tej karcie. */
+export async function zapomnijPowodSciezki(id: string, ciastka?: Ciastka): Promise<void> {
+  const jar = ciastka ?? ((await cookies()) as unknown as Ciastka)
+  jar.set(CIASTKO_POWODU_SCIEZKI, '', { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false', path: `/zamowienia/${id}`, maxAge: 0 })
+}
+
+/** Powód do pola okna potwierdzenia (brak albo zła wartość = pusty). */
+export async function powodSciezki(ciastka?: Pick<Ciastka, 'get'>): Promise<string> {
+  const jar = ciastka ?? ((await cookies()) as unknown as Ciastka)
+  const v = jar.get(CIASTKO_POWODU_SCIEZKI)?.value
+  if (!v || !/^[A-Za-z0-9_-]{1,1200}$/.test(v)) return ''
+  try {
+    return Buffer.from(v, 'base64url').toString('utf8').slice(0, 300)
+  } catch {
+    return ''
+  }
+}

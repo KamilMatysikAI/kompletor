@@ -72,6 +72,8 @@ describe('strażnik schematu: każda tabela danych pod RLS', () => {
     for (const t of ['OrderNote', 'OrderPayment']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // poczta (ustawienia, szablony, wysyłki) — tabele firmowe pod tą samą polityką
     for (const t of ['MailSettings', 'MailTemplate', 'MailDelivery']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
+    // wiadomości do klienta z karty zamówienia i ich szablony
+    for (const t of ['OrderMessageTemplate', 'OrderMessage']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // strefy magazynu firmy
     expect(tables.find((x) => x.name === 'PackingZoneDef')).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // logo firmy w bazie
@@ -80,6 +82,8 @@ describe('strażnik schematu: każda tabela danych pod RLS', () => {
     for (const t of ['ArchivedOrder', 'ArchivedOrderLine']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // drzewo kategorii produktów firmy
     expect(tables.find((x) => x.name === 'ProductCategory')).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
+    // cenniki, reguły cen kont i ceny ręczne ofert
+    for (const t of ['PriceList', 'PriceListEntry', 'ChannelPriceRule', 'ChannelOfferPrice']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
   })
 
   it(`rola ${APP_ROLE} nie omija RLS; klient firmy łączy się z izolacją`, async () => {

@@ -215,11 +215,16 @@ th[aria-sort] .ui-sort-znak { color: var(--kolor-akcent-tekst); }
 .ui-filtry[data-zwijane='tak'] .ui-filtry-przelacz { display: inline-flex; }
 .ui-filtry[data-zwijane='tak'] .ui-filtry-pola { flex-basis: 100%; }
 .ui-filtry[data-zwijane='tak'] .ui-filtry-pola[data-otwarte='nie'] { display: none; }
+/* `naWierzchu` — pola zawsze widoczne pod wyszukiwarką, bez przycisku */
+.ui-filtry[data-na-wierzchu='tak'] .ui-filtry-pola { flex-basis: 100%; }
+.ui-filtry[data-na-wierzchu='tak'] .ui-filtry-pola .field { margin-bottom: 0; }
 @media (max-width: 900px) {
   .ui-filtry-szukaj { flex-basis: 100%; max-width: none; }
   .ui-filtry-przelacz { display: inline-flex; }
   .ui-filtry-pola[data-otwarte='nie'] { display: none; }
   .ui-filtry-pola { flex-basis: 100%; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .ui-filtry[data-na-wierzchu='tak'] .ui-filtry-pola { grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr)); }
+  .ui-filtry[data-na-wierzchu='tak'] .ui-filtry-pola .field { min-width: 0; }
 }
 
 /* ---------- rama panelu: jasne menu z grupami, górny pasek, menu konta ----------

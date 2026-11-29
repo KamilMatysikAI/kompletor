@@ -53,7 +53,10 @@ zgadywać.
 1. Wejdź w **Ustawienia → Integracje i agenci AI → Agenci AI**.
 2. Na górze jest **adres serwera MCP** tej instalacji, np. `https://kompletor.example.invalid/api/mcp`.
 3. W części **Nowy klucz agenta** wpisz nazwę, po której rozpoznasz klucz (np. „Claude Code, Anna”), i kliknij
-   **Utwórz klucz agenta**. Klucz ma zakres „tylko odczyt”.
+   **Utwórz klucz agenta**. Klucz ma zakres „tylko odczyt”. Agent czyta też raport sprzedaży z marżą i reguły
+   automatów, więc klucz agenta założy osoba z uprawnieniami „Ustawienia firmy” i „Raporty sprzedaży i marża”; bez
+   nich formularz jest zablokowany z wyjaśnieniem. Lista kluczy agentów ma kolumnę „Utworzył” (z oznaczeniem „osoba
+   bez dostępu”, gdy twórca nie ma już dostępu do firmy; klucz działa dalej, odwołujesz go ręcznie).
 4. **Pełny klucz widać tylko raz.** Od razu pod nim są gotowe fragmenty konfiguracji z wpisanym kluczem: skopiuj ten
    dla swojego programu. Po odświeżeniu strony zostaje sam początek klucza.
 5. Wklej fragment w programie (niżej, jak dla którego) i zapytaj asystenta, np. „ile zostało TEST-PRZYPRAWA?”.
@@ -167,6 +170,8 @@ OAuth do Kompletora.
 - „Jak idzie dzisiaj? Ile mamy do spakowania?”
 - „Ile sprzedaliśmy w październiku w porównaniu z wrześniem i który kanał urósł?”
 - „Które produkty mają najwyższą marżę w tym miesiącu, a którym brakuje ceny zakupu?”
+- „Co sprzedaje się gorzej niż rok temu i czego zabraknie na Black Friday?” (podpowiedzi sprzedażowe: agent dostaje
+  liczby z porównania rok do roku i sam proponuje, co z tym zrobić; decyzja jest Twoja)
 - „Co znaczy status »Do wyjaśnienia«?”
 
 ## Czego agent nie zrobi i dlaczego

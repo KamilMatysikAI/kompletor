@@ -21,7 +21,6 @@
 .zl-szukaj { display: flex; flex-wrap: wrap; align-items: center; gap: var(--odstep-2); }
 .zl-szukaj .input { flex: 1 1 260px; min-width: 0; }
 .zl-szukaj .btn { flex: none; }
-.zl-szukaj-klienci { display: inline-flex; align-items: center; gap: 6px; min-height: var(--wys-celu); font-size: var(--tekst-sm); color: var(--kolor-tekst-2); cursor: pointer; }
 .zl-wynik { margin: calc(var(--odstep-2) * -1) 0 0; }
 
 /* ── jeden rząd filtrów (R6): data od–do, wysyłka, płatność, kanał, „Więcej filtrów” ── */
@@ -160,3 +159,8 @@
 .zl-eksport-menu legend { padding: 0 6px 4px; font-size: var(--tekst-sm); color: var(--kolor-tekst-2); }
 .zl-eksport-menu .ui-pomoc { margin: 0; padding: 0 6px; }
 .zl-eksport-pliki { display: flex; flex-wrap: wrap; gap: var(--odstep-2); padding: var(--odstep-2) 6px 0; border-top: 1px solid var(--kolor-linia); }
+
+/* zmiana statusu z całą ścieżką w akcji masowej */
+.zl-sciezka ol { margin: 6px 0; padding-left: 1.4em; display: grid; gap: 4px; }
+.zl-sciezka-zgoda { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 0 0; cursor: pointer; }
+.zl-sciezka-zgoda input[type='checkbox'] { width: 20px; height: 20px; margin: 2px 0 0; flex: none; }

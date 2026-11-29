@@ -8,6 +8,7 @@ import { addDays, fromWarsaw, toWarsaw } from '@/lib/rdzen/kalendarz'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { kwotyZwrotuBrakow } from '@/lib/zwroty/kwota-braku'
 import { accountDisplayName, SALES_COUNT_CANCELLED } from './format'
+import { warunekNieoplaconychDoDecyzji } from './nieoplacone-wymaga'
 import { czytajKursy } from '@/lib/kursy/nbp'
 import { naGrosze, sumaWalut, type KursyWalut, type ObcaKwota } from './sumy-walut'
 import { sortZ, type SortTabeli } from './tabela'
@@ -91,7 +92,8 @@ export const BRAK_DO_DECYZJI_OTWARTY: Prisma.ShortageWhereInput = { state: { in:
 export const ZGLOSZONY_W_CIENIU: Prisma.PackDrillFixWhereInput = { state: { not: 'WITHDRAWN' }, OR: [{ closedBy: null }, { closedBy: { not: 'system:praca' } }] }
 const NOT_DONE: Prisma.OrderWhereInput = { status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } }
 
-export function viewWhere(view: OrderView): Prisma.OrderWhereInput {
+/** `now`: tylko „Wymaga działania” (nieopłacone po terminie płatności). */
+export function viewWhere(view: OrderView, now: Date = new Date()): Prisma.OrderWhereInput {
   switch (view) {
     case 'do_spakowania':
       return { status: { in: ['DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE'] } }
@@ -106,7 +108,8 @@ export function viewWhere(view: OrderView): Prisma.OrderWhereInput {
         OR: [
           { status: 'DO_WYJASNIENIA' },
           { shortages: { some: OPEN_SHORTAGE }, status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } },
-          { status: 'NOWE', paymentState: { in: ['UNPAID', 'PARTIAL'] } },
+          // nieopłacone w terminie płatności prowadzi automat (przypomnienie, anulowanie); tu tylko te z ruchem człowieka
+          warunekNieoplaconychDoDecyzji(now),
           { invoices: { some: { state: 'FAILED' } }, status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } },
         ],
       }
@@ -235,7 +238,7 @@ export async function orderDetail(db: Db, id: string) {
       lines: { orderBy: { createdAt: 'asc' } },
       reservations: { where: { state: { in: ['ACTIVE', 'CONSUMING', 'CONSUMED'] } } },
       shortages: { orderBy: { createdAt: 'asc' } },
-      invoices: { orderBy: [{ packageNo: 'asc' }, { attemptNo: 'asc' }], select: { id: true, packageNo: true, attemptNo: true, state: true, wfirmaDocId: true, number: true, lastError: true, createdAt: true } },
+      invoices: { orderBy: [{ packageNo: 'asc' }, { attemptNo: 'asc' }], select: { id: true, packageNo: true, attemptNo: true, state: true, wfirmaDocId: true, number: true, lastError: true, createdAt: true, documentOnly: true } },
       events: { orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, kind: true, actorId: true, createdAt: true } },
     },
   })

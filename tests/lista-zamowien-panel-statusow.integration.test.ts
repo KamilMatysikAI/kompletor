@@ -11,7 +11,7 @@ import type { MemberRole } from '@prisma/client'
 import { createUserWithHash, grantMembership } from '@/lib/auth/sesje'
 import { krajeKlientow } from '@/lib/klienci/kraje'
 import { rekordZOdbiorcy } from '@/lib/klienci/rekord'
-import { zamowieniaKlientaFragmentem } from '@/lib/klienci/szukaj-fragment'
+import { zamowieniaKlienta } from '@/lib/klienci/szukaj-klienta'
 import { zapiszRekordKlienta } from '@/lib/klienci/zapis'
 import { filtryZ, idPasujacych, licznikiPanelu, SORT_DOMYSLNY, stronaListy } from '@/lib/panel/zamowienia-lista'
 import { STATUS_RECZNIE } from '@/lib/praca/status-dowolny'
@@ -253,10 +253,10 @@ describe('klient na liście', () => {
 
     const szef = await osoba('szef-a126@example.invalid', 'WLASCICIEL')
     const mag = await osoba('magazyn-a126@example.invalid', 'MAGAZYN')
-    const r = await zamowieniaKlientaFragmentem(a, 'kowalska', { actorId: szef, env: ENV })
+    const r = await zamowieniaKlienta(a, 'kowalska', { actorId: szef, env: ENV })
     expect(r.stan === 'OK' && r.orderIds.sort()).toEqual([z1, z2].sort())
-    expect(await zamowieniaKlientaFragmentem(a, 'kowalska', { actorId: mag, env: ENV })).toEqual({ stan: 'BEZ_UPRAWNIEN' })
-    expect(await zamowieniaKlientaFragmentem(a, 'ko', { actorId: szef, env: ENV })).toEqual({ stan: 'ZA_KROTKA' })
+    expect(await zamowieniaKlienta(a, 'kowalska', { actorId: mag, env: ENV })).toEqual({ stan: 'BEZ_UPRAWNIEN' })
+    expect(await zamowieniaKlienta(a, 'ko', { actorId: szef, env: ENV })).toEqual({ stan: 'INNA_FRAZA' })
     const slad = await sys.auditLog.findFirst({ where: { actorId: szef }, orderBy: { createdAt: 'desc' } })
     expect(JSON.stringify(slad?.after)).not.toMatch(/kowalsk/i)
   })

@@ -13,10 +13,10 @@ import { organizationIdOf } from '../db'
 import { addDays, fromWarsaw, toWarsaw } from '../rdzen/kalendarz'
 import { STATUSY_KSEF_WYSYLKA } from '../rdzen/dokument-sprzedazy'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
-import { blokadaFakturyWaluta } from '../rdzen/waluta'
+import { blokadaFakturyWaluta, obcaWaluta, powodFakturyRecznej, WALUTA_DOMYSLNA, walutyZamowien } from '../rdzen/waluta'
 import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
 import { opisBledu, pozycjeZamowienia } from '../wfirma/podglad'
-import { kosztWysylkiZamowienia, kwotaPaczkiDodatkowej, type PozycjaZamowienia, rabatLiczonyNaDokumencie, type WejsciePozycji } from '../dokumenty/pozycje'
+import { kosztWysylkiZamowienia, kwotaPaczkiDodatkowej, type PozycjaZamowienia, rabatLiczonyNaDokumencie, type WejsciePozycji, WYBOR_BRAKOW_POZA_DOKUMENTEM } from '../dokumenty/pozycje'
 import { rabatMaksProcent } from '../dokumenty/ustawienia'
 import { zbudujFa3 } from './fa3/builder'
 import type { ProblemFa3 } from './fa3/typy'
@@ -130,12 +130,16 @@ async function wejscieDokumentu(db: Db, settings: Prisma.JsonValue, o: OrderRow,
   return { totalGross: kwotaPaczkiDodatkowej(pozycje), ...wspolne, ...(rabatMatki ? { rabatMatkiNaDokumencie: true } : {}) }
 }
 
-async function przygotuj(db: Db, settings: Prisma.JsonValue, o: OrderRow, sl: Awaited<ReturnType<typeof slowniki>>, opts: OpcjeKsef): Promise<WynikKsef> {
+/** `waluta` = waluta zamówienia odczytana już dla całego dnia (`prepareKsefDay`, jedno zapytanie); brak = odczyt tutaj. */
+async function przygotuj(db: Db, settings: Prisma.JsonValue, o: OrderRow, sl: Awaited<ReturnType<typeof slowniki>>, opts: OpcjeKsef, waluta?: string): Promise<WynikKsef> {
   const organizationId = organizationIdOf(db)
   const now = opts.now ?? new Date()
   const gdzie = { orderId: o.id, packageNo: o.packageNo, returnId: '' }
   // zamówienie w obcej walucie (kwoty nie są w złotych) — bez szkicu, faktura ręcznie (lib/rdzen/waluta.ts)
-  const powod = powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.filter((l) => !l.removed).length }) ?? (await blokadaFakturyWaluta(db, o))?.powod ?? null
+  const powod =
+    powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.filter((l) => !l.removed).length }) ??
+    (waluta === undefined ? (await blokadaFakturyWaluta(db, o))?.powod : obcaWaluta(waluta) ? powodFakturyRecznej(waluta) : null) ??
+    null
   if (powod) {
     // stary szkic by kłamał (zamówienie mogło zostać anulowane); szkic z numerem zostaje
     await db.ksefInvoiceDraft.deleteMany({ where: { ...gdzie, numer: null } })
@@ -143,7 +147,9 @@ async function przygotuj(db: Db, settings: Prisma.JsonValue, o: OrderRow, sl: Aw
   }
 
   const cfgK = parseKonfiguracjaKsef(settings)
-  const pozycje = pozycjeZamowienia(o, sl.products, sl.offers)
+  // braki po spakowaniu (zwrot, mniejsze pobranie) zdejmują towar z dokumentu, jak w fakturze wFirmy
+  const braki = await db.shortage.findMany({ where: { orderId: o.id, ...WYBOR_BRAKOW_POZA_DOKUMENTEM.where }, select: WYBOR_BRAKOW_POZA_DOKUMENTEM.select })
+  const pozycje = pozycjeZamowienia(o, sl.products, sl.offers, braki)
   const linie = linieKsef({ pozycje, wysylka: parseKonfiguracjaFaktur(settings).wysylka, kosztWysylki: kosztWysylkiZamowienia(o), ...(await wejscieDokumentu(db, settings, o, pozycje)) })
   const id = idSzkicu(organizationId, o.id, o.packageNo)
   const sklad = (nabywca: NabywcaFa3) =>
@@ -255,9 +261,11 @@ export async function prepareKsefDay(db: Db, opts: { dzien: string } & OpcjeKsef
   r.zamowienia = orders.length
   if (!orders.length) return r
   const sl = await slowniki(db, orders)
+  // waluty całego dnia jednym zapytaniem (zamiast odczytu przy każdym zamówieniu)
+  const waluty = await walutyZamowien(db, orders)
   for (const o of orders) {
     try {
-      const w = await przygotuj(db, org!.settings, o, sl, opts)
+      const w = await przygotuj(db, org!.settings, o, sl, opts, waluty.get(o.id) ?? WALUTA_DOMYSLNA)
       if (w.wynik === 'nie_dotyczy') r.nieDotyczy++
       else if (w.wynik === 'zablokowana') r.zablokowane++
       else {
@@ -301,13 +309,16 @@ export async function podgladKsef(db: Db, orderId: string): Promise<PodgladKsef 
   organizationIdOf(db)
   const org = await db.organization.findFirst({ select: { settings: true } })
   if (programFaktur(org?.settings) !== 'ksef') return null
-  const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, status: true, carrier: true, packageNo: true, lines: { where: { removed: false }, select: { id: true } } } })
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, status: true, carrier: true, packageNo: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true, lines: { where: { removed: false }, select: { id: true } } } })
   if (!o) return null
+  // ten sam powód co `przygotuj`, więc zamówienie w obcej walucie nie pokazuje „Przygotuj”
   const r = await db.ksefInvoiceDraft.findFirst({ where: { orderId, packageNo: o.packageNo, returnId: '' } })
+  // faktura z numerem (wystawiona przed bezpiecznikiem) zostaje widoczna; powód waluty tylko bez numeru
+  const nieDotyczy = powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.length }) ?? (r?.numer ? null : (await blokadaFakturyWaluta(db, o))?.powod ?? null)
   const problemy = r && Array.isArray(r.problems) ? (r.problems as unknown as ProblemFa3[]).filter((p) => p && typeof p.tekst === 'string') : []
   const wal = r?.walidacja && typeof r.walidacja === 'object' && !Array.isArray(r.walidacja) ? (r.walidacja as Record<string, unknown>) : {}
   return {
-    nieDotyczy: powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.length }),
+    nieDotyczy,
     zapisany: r
       ? {
           status: (STATUSY_KSEF as readonly string[]).includes(r.status) ? (r.status as StatusKsef) : 'BLAD_WALIDACJI',
@@ -340,14 +351,14 @@ export type FakturaDoWysylki = { ok: true; xml: string; bruttoGr: number; nettoG
 export async function zlozFaktureDoWysylki(db: Db, orderId: string, packageNo: number, n: { numer: string; dataWystawienia: string; now: Date }): Promise<FakturaDoWysylki> {
   const org = await db.organization.findFirst({ select: { settings: true } })
   const settings = org?.settings ?? null
-  const o = await db.order.findUnique({ where: { id: orderId }, include: { lines: true } })
+  const o = await db.order.findUnique({ where: { id: orderId }, include: { lines: true, shortages: WYBOR_BRAKOW_POZA_DOKUMENTEM } })
   if (!o) return { ok: false, problemy: [{ kod: 'brak-zamowienia', tekst: 'Nie ma takiego zamówienia.' }] }
   // szkic sprzed bezpiecznika waluty nie wychodzi do KSeF jako faktura w złotych
   const waluta = await blokadaFakturyWaluta(db, o)
   if (waluta) return { ok: false, problemy: [{ kod: 'obca-waluta', tekst: waluta.powod }] }
   const sl = await slowniki(db, [o])
   const cfgK = parseKonfiguracjaKsef(settings)
-  const pozycje = pozycjeZamowienia({ ...o, packageNo }, sl.products, sl.offers)
+  const pozycje = pozycjeZamowienia({ ...o, packageNo }, sl.products, sl.offers, o.shortages)
   const linie = linieKsef({ pozycje, wysylka: parseKonfiguracjaFaktur(settings).wysylka, kosztWysylki: kosztWysylkiZamowienia(o), ...(await wejscieDokumentu(db, settings, o, pozycje)) })
   const nabywca = await nabywcaKsef(db, o.id)
   const problemy: ProblemFa3[] = [...cfgK.problemy.filter((p) => p.kod !== 'brak-serii'), ...linie.problemy]

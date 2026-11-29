@@ -203,3 +203,29 @@ describe('docs/akcje-bl.md: każda akcja BL ma przypisanie', () => {
     for (const k of KLUCZE_REGUL) for (const bl of REGULY[k].bl) expect(rows.get(String(bl)), `${bl}`).toMatch(new RegExp(`(ta reguła|plan wbudowany): \`${k.replace('.', '\\.')}\``))
   })
 })
+
+describe('kwota w przypomnieniu o płatności w walucie zamówienia', () => {
+  const termin = '2026-11-03T15:00:00.000Z'
+  const z = (waluta: string | null): ZrodloPodgladu => ({ kontekst: KONTEKST_PRZYKLADOWY, uwaga: 'test', waluta })
+
+  it('zamówienie w CZK: „957,00 CZK”, nigdy „zł”', () => {
+    expect(daneMaila('brak-platnosci', { kwotaGr: 95700, terminAnulowania: termin }, z('CZK')).waluta).toBe('CZK')
+    const p = podgladAkcji('mail.brak-platnosci', { numerZamowienia: 'SD 1010', kwotaGr: 95700, terminAnulowania: termin, dniDoAnulowania: 5 }, z('CZK'))
+    expect(p.tekst).toContain('957,00\u00a0CZK')
+    expect(p.tekst).not.toMatch(/957,00\s*zł/)
+  })
+
+  it('wariant po nieudanej płatności online też w walucie zamówienia', () => {
+    const p = podgladAkcji('mail.brak-platnosci', { numerZamowienia: 'SD 1011', kwotaGr: 95700, terminAnulowania: termin, wariant: 'nieudana-platnosc' }, z('CZK'))
+    expect(daneMaila('nieudana-platnosc', { kwotaGr: 95700, terminAnulowania: termin }, z('CZK')).waluta).toBe('CZK')
+    expect(p.tekst).toContain('957,00\u00a0CZK')
+  })
+
+  it('PLN i brak waluty: bez zmian („zł”)', () => {
+    for (const w of ['PLN', null]) {
+      const p = podgladAkcji('mail.brak-platnosci', { numerZamowienia: 'SD 1012', kwotaGr: 1999, terminAnulowania: termin }, z(w))
+      expect(p.tekst).toContain('19,99\u00a0zł')
+    }
+    expect('waluta' in daneMaila('brak-platnosci', { kwotaGr: 1999, terminAnulowania: termin }, z(null))).toBe(false)
+  })
+})

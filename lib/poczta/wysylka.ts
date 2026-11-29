@@ -24,6 +24,7 @@ import { BladSzablonu, renderujMail, type DaneMaili, type GotowyMail, type Konte
 import { maskujAdres, maskujAdresyWTekscie, transportSmtp, type KonfiguracjaSmtp, type TransportPoczty, type WynikSmtp } from '../maile/transport'
 import { ukladHtml, ukladTekst } from '../maile/uklad'
 import { alert, loadCatalog, partsOf } from '../rdzen/stan'
+import { walutaZamowienia } from '../rdzen/waluta'
 import type { Env } from '../sekrety'
 import { domyslneZrodloPdf, type ZrodloPdf } from './dokument-pdf'
 import { kontekstFirmy, kontekstKontaKanalu } from './marka'
@@ -142,7 +143,7 @@ const ZAKONCZONE = new Set(['ANULOWANE', 'WYSLANE', 'ODEBRANE', 'DO_ODBIORU'])
 export async function zamowienieDoMaila(db: PrismaClient, id: string) {
   const o = await db.order.findUnique({
     where: { id },
-    select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, status: true, paymentState: true, reservationDeadline: true, totalGross: true, flags: true, stockReleasedAt: true, lines: { where: { removed: false }, select: { qty: true, qtyChannel: true, channelName: true, productId: true } } },
+    select: { id: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true, channelNumber: true, status: true, paymentState: true, reservationDeadline: true, totalGross: true, flags: true, stockReleasedAt: true, lines: { where: { removed: false }, select: { qty: true, qtyChannel: true, channelName: true, productId: true } } },
   })
   if (!o) return null
   const ids = [...new Set(o.lines.map((l) => l.productId).filter((x): x is string => !!x))]
@@ -153,7 +154,9 @@ export async function zamowienieDoMaila(db: PrismaClient, id: string) {
     // nie 6 × „6-pak”); nazwa księgowa produktu opisuje jednostkę bazową, więc przy niej ilość bazowa
     .map((l) => (l.channelName?.trim() ? { nazwa: l.channelName.trim(), ilosc: l.qtyChannel ?? l.qty } : { nazwa: ((l.productId ? nazwy.get(l.productId) : null) ?? '').trim(), ilosc: l.qty }))
     .filter((p) => p.nazwa && p.ilosc > 0)
-  return { ...o, pozycje }
+  // kwota w mailu w walucie zamówienia (kopia kanału; paczka dodatkowa po zamówieniu głównym), nigdy „zł” przy koronach
+  const waluta = await walutaZamowienia(db, o)
+  return { ...o, pozycje, waluta }
 }
 
 type Zamowienie = NonNullable<Awaited<ReturnType<typeof zamowienieDoMaila>>>
@@ -326,6 +329,7 @@ async function przygotuj(s: Srodowisko, plan: Plan, rule: KluczReguly): Promise<
           imie,
           numerZamowienia: numer,
           kwotaGr: gr(o.totalGross),
+          waluta: o.waluta,
           rachunek: przelew.rachunek,
           odbiorcaPrzelewu: przelew.odbiorca,
           numerWSklepie: o.channelNumber ?? o.externalId,
@@ -338,6 +342,7 @@ async function przygotuj(s: Srodowisko, plan: Plan, rule: KluczReguly): Promise<
         imie,
         numerZamowienia: numer,
         kwotaGr: gr(o.totalGross),
+        waluta: o.waluta,
         terminAnulowania: termin,
         dniDoAnulowania: num(vars.dniDoAnulowania) ?? 5,
         pozycje: o.pozycje,

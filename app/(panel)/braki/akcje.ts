@@ -3,12 +3,14 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { requirePermission } from '@/lib/panel/kontekst'
-import { markRefunded } from '@/lib/rdzen/brakuje'
+import { markRefunded, markRefundedOrder } from '@/lib/rdzen/brakuje'
 import { PackError, potwierdzPoprawioneWWfirmie, skutekPoprawionego, type SkutekPoprawionego } from '@/lib/rdzen/rozchod'
 import { BladStanowiska } from '@/lib/stanowisko/cwiczenie'
 import { ETYKIETA_DECYZJI, zdecydujOBraku } from '@/lib/stanowisko/decyzje'
 import { DECYZJE_MASOWE, LIMIT_MASOWY, linieProduktow, zdecydujMasowo } from '@/lib/panel/braki'
 import type { ShortageAction } from '@prisma/client'
+import { zlecTowarDlaProduktu } from '@/lib/karta/towar-uzupelniony'
+import { krotkoProduktu } from '@/lib/rdzen/towar-uzupelniony'
 
 /** Decyzja o pozycji z brakiem z karty zamówienia; odmowa wraca jako komunikat na tej samej karcie. */
 export async function zdecyduj(form: FormData): Promise<void> {
@@ -37,6 +39,15 @@ export async function zwrocone(form: FormData): Promise<void> {
   const ctx = await requirePermission('zwroty.pieniadze')
   const id = String(form.get('brak') ?? '')
   if (/^[a-z0-9]{1,40}$/i.test(id)) await markRefunded(ctx.db, id, { actorId: `user:${ctx.user.id}` })
+  revalidatePath('/braki')
+  redirect('/braki?lista=zwroty')
+}
+
+/** „Zwrócone” w nagłówku zamówienia na liście „Do zwrotu”: obsługa zwróciła klientowi całą kwotę zamówienia naraz. */
+export async function zwroconeZamowienie(form: FormData): Promise<void> {
+  const ctx = await requirePermission('zwroty.pieniadze')
+  const id = String(form.get('zamowienie') ?? '')
+  if (/^[a-z0-9]{1,40}$/i.test(id)) await markRefundedOrder(ctx.db, id, { actorId: `user:${ctx.user.id}` })
   revalidatePath('/braki')
   redirect('/braki?lista=zwroty')
 }
@@ -109,4 +120,27 @@ export async function poprawioneWWfirmie(movementId: string): Promise<{ blad: st
   }
   revalidatePath('/braki')
   return { blad: null, juzZamkniete: wynik === 'JUZ_ZAMKNIETE' }
+}
+
+/**
+ * „Towar uzupełniony” przy produkcie na liście „Brakuje” (widok po produkcie): stan produktu odświeżony ze źródła stanów
+ * firmy i zwykły przydział wszystkim czekającym zamówieniom w kolejności kolejki (lib/karta/towar-uzupelniony.ts).
+ * Stanu nie tworzy. Uprawnienie jak decyzje o brakach.
+ */
+export async function towarUzupelnionyProdukt(form: FormData): Promise<void> {
+  const ctx = await requirePermission('braki.decyzje')
+  const powrot = String(form.get('powrot') ?? '/braki')
+  const bezpieczny = powrot.startsWith('/braki') ? powrot : '/braki'
+  const r = await zlecTowarDlaProduktu(ctx.db, { productId: String(form.get('produkt') ?? ''), userId: ctx.user.id })
+  const nazwa = String(form.get('nazwa') ?? '').slice(0, 120) || 'Produkt'
+  // baner: jedno zdanie (produkt + wynik), szczegóły w wierszu produktu; zielony tylko, gdy ktoś dostał towar
+  const k =
+    r.typ === 'wynik'
+      ? krotkoProduktu(r.wynik)
+      : r.typ === 'blad'
+        ? null
+        : { tekst: r.typ === 'zlecone' ? 'sprawdzam stan w wFirmie, wynik pojawi się przy produkcie za chwilę (lista odświeża się sama).' : 'sprawdzenie tego produktu już trwa, wynik pojawi się przy produkcie za chwilę.', ton: 'info' as const }
+  const q = r.typ === 'blad' ? `blad=${encodeURIComponent(r.komunikat)}` : k!.ton === 'blad' ? `blad=${encodeURIComponent(`${nazwa}: ${k!.tekst}`)}` : `wynik=${encodeURIComponent(`${nazwa}: ${k!.tekst}`)}${k!.ton === 'sukces' ? '' : `&ton=${k!.ton}`}`
+  revalidatePath('/braki')
+  redirect(`${bezpieczny}${bezpieczny.includes('?') ? '&' : '?'}${q}`)
 }

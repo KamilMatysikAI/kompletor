@@ -108,6 +108,8 @@ export const NAWIGACJA: { sekcja: KluczSekcji; tytul?: string; wezly: WezelNawig
           { href: '/produkty/csv', etykieta: 'Import i eksport CSV', uprawnienie: 'produkty.dodawanie', bezMenu: true },
           // przycisk „Kategorie” na liście produktów, bez pozycji w menu; podgląd jak lista (panel.podglad), zmiany produkty.dodawanie
           { href: '/produkty/kategorie', etykieta: 'Kategorie', bezMenu: true },
+          // przycisk „Ceny w kanałach” na liście produktów: podgląd panel.podglad, ustawienia produkty.dodawanie
+          { href: '/produkty/ceny', etykieta: 'Ceny w kanałach', bezMenu: true },
           // przycisk na liście produktów, bez pozycji w menu
           { href: '/produkty/zdjecia-z-feedu', etykieta: 'Zdjęcia z feedu', uprawnienie: 'produkty.dodawanie', bezMenu: true },
           // raporty „Przygotuj oferty”, przycisk na liście produktów, bez pozycji w menu
@@ -185,7 +187,11 @@ export const NAWIGACJA: { sekcja: KluczSekcji; tytul?: string; wezly: WezelNawig
             etykieta: 'Poczta',
             uprawnienie: 'ustawienia',
             dzial: 'komunikacja',
-            dzieci: [{ href: '/ustawienia/poczta/szablony', etykieta: 'Szablony maili', uprawnienie: 'ustawienia', dzial: 'komunikacja' }],
+            dzieci: [
+              { href: '/ustawienia/poczta/szablony', etykieta: 'Szablony maili', uprawnienie: 'ustawienia', dzial: 'komunikacja' },
+              // szablony wiadomości do klienta z karty zamówienia (lib/wiadomosci/szablony.ts)
+              { href: '/ustawienia/poczta/wiadomosci', etykieta: 'Wiadomości do klienta', uprawnienie: 'ustawienia', dzial: 'komunikacja' },
+            ],
           },
           { href: '/ustawienia/powiadomienia', etykieta: 'Powiadomienia', uprawnienie: 'ustawienia', dzial: 'komunikacja' },
           { href: '/ustawienia/uzytkownicy', etykieta: 'Użytkownicy i uprawnienia', uprawnienie: 'uzytkownicy', dzial: 'zespol' },

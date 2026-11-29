@@ -14,6 +14,9 @@ import { AUDIT_PODZIAL, AUDIT_POZYCJA } from '@/lib/rdzen/edycja'
 import { AUDIT_PLATNOSC } from './platnosci'
 import { OPIS_STANU_DROGI } from '@/lib/wysylka/stany-przesylki'
 import { jestRodzajDodatkowej, NAZWA_RODZAJU } from '@/lib/wysylka/dodatkowa'
+import { opisZatrzymaniaSciezki } from '@/lib/rdzen/sciezka'
+import { opisTowaruUzupelnionego, TOWAR_UZUPELNIONY } from '@/lib/rdzen/towar-uzupelniony'
+import { wiadomosciZamowienia } from '@/lib/wiadomosci/lista'
 
 type Db = PrismaClient
 
@@ -61,10 +64,18 @@ const POLE_DANYCH: Record<string, string> = {
 }
 
 /** Opis zdarzenia z danymi bez wartości osobowych: ilość przy zmianie, numer paczki przy podziale. */
-export function opisZdarzenia(kind: string, data: unknown): string {
+export function opisZdarzenia(kind: string, data: unknown, nazwy: ReadonlyMap<string, string> = new Map()): string {
   const d = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+  // przejęcie okna pakowania; kto przejął = autor wpisu, tu od kogo i od której godziny pakował
+  if (kind === 'PAKOWANIE_PRZEJETE') {
+    const od = typeof d['od'] === 'string' ? (nazwy.get(d['od']) ?? 'inna osoba') : 'inna osoba'
+    const t0 = typeof d['odGodz'] === 'string' ? new Date(d['odGodz']) : null
+    const godz = t0 && !Number.isNaN(t0.getTime()) ? ` (pakowanie od ${t0.toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit' })})` : ''
+    return d['porzucone'] === true ? `Pakowanie przejęte z porzuconego okna: ${od}${godz}` : `Pakowanie przejęte od: ${od}${godz}`
+  }
+  if (kind === TOWAR_UZUPELNIONY) return opisTowaruUzupelnionego(d)
   const n = (k: string) => (typeof d[k] === 'number' ? (d[k] as number) : null)
-  if (kind === 'TOWAR_ZWOLNIONY' && n('godzin') !== null) return `Towar zwolniony: płatność online nieudana${n('godzin') ? `, minęły ${n('godzin')} h` : ''}. Zamówienie czeka na płatność.`
+  if (kind === 'TOWAR_ZWOLNIONY' && n('godzin') !== null) return `Towar zwolniony: płatność online nieudana albo nieukończona${n('godzin') ? `, minęły ${n('godzin')} h` : ''}. Zamówienie czeka na płatność.`
   if (kind === 'TOWAR_ZAREZERWOWANY_PONOWNIE' && n('short') !== null) return `${eventLabel(kind)}: zarezerwowano ${n('reserved') ?? 0} szt.${n('short') ? `, brakuje ${n('short')} szt. (lista braków)` : ''}`
   if (kind === 'ZMIANA_ILOSCI' && n('z') !== null && n('na') !== null) return `${eventLabel(kind)}: ${n('z')} → ${n('na')}`
   // zmiana ceny brutto i VAT pozycji (kwoty i stawki, bez danych klienta)
@@ -115,6 +126,14 @@ export function opisZdarzenia(kind: string, data: unknown): string {
     const koszt = t('kosztZ') && t('kosztNa') ? `, wysyłka ${zl(t('kosztZ')!)} → ${zl(t('kosztNa')!)}` : ''
     return `${eventLabel(kind)}: ${zl(t('z')!)} → ${zl(t('na')!)}${koszt}`
   }
+  // wpłata klienta przy nieopłaconym (kwota wpłaty i kwota zamówienia w walucie zamówienia, bez danych klienta)
+  const wKwocie = (v: string) => `${v.replace('.', ',')} ${t('waluta') ?? 'zł'}`
+  if ((kind === 'WPLATA_CZESCIOWA' || kind === 'NIEDOPLATA_PO_TERMINIE' || kind === 'PLATNOSC_PO_ANULOWANIU') && t('zamowienie')) {
+    return `${eventLabel(kind)}: wpłata ${t('kwota') ? wKwocie(t('kwota')!) : 'bez kwoty w sklepie'} z ${wKwocie(t('zamowienie')!)}`
+  }
+  if (kind === 'ANULOWANE' && 'wplataDoZwrotu' in d) {
+    return `${eventLabel(kind)}: wpłata klienta ${t('wplataDoZwrotu') ? wKwocie(t('wplataDoZwrotu')!) : '(kwota w sklepie)'} do zwrotu`
+  }
   // ceny pozycji ze sklepu (numer pozycji w sklepie i ceny, bez danych klienta)
   if ((kind === 'CENA_Z_KANALU' || kind === 'CENA_W_KANALE_INNA') && Array.isArray(d['pozycje'])) {
     const zl = (v: unknown) => (typeof v === 'string' ? `${v.replace('.', ',')} zł` : '?')
@@ -144,6 +163,17 @@ export function opisZdarzenia(kind: string, data: unknown): string {
     const st = (k: string) => STATUS_LABEL[t(k) as OrderStatus] ?? t(k)
     return `${eventLabel(kind)}: ${st('z')} → ${st('na')}${d.odlozone ? ' (anulowanie czeka na fakturę)' : ''}${t('powod') ? `, powód: ${t('powod').slice(0, 300)}` : ''}`
   }
+  // zmiana do przodu z całą ścieżką: skąd, dokąd, wykonane kroki, zatrzymanie i powód
+  if (kind === 'STATUS_SCIEZKA') {
+    const t = (k: string) => (typeof d[k] === 'string' ? (d[k] as string) : '')
+    const st = (k: string) => STATUS_LABEL[t(k) as OrderStatus] ?? t(k)
+    const KROKI: Record<string, string> = { ZBIERANIE: 'zbieranie', ZEBRANE: 'zebrane', SPAKOWANIE: 'spakowanie', WYDANIE: 'wydanie', WYSLANE: 'wysłane', ODEBRANE: 'odebrane' }
+    const kroki = Array.isArray(d['kroki']) ? (d['kroki'] as unknown[]).map((k) => KROKI[String(k)] ?? String(k)).join(', ') : ''
+    const z = d['zatrzymanie'] && typeof d['zatrzymanie'] === 'object' ? (d['zatrzymanie'] as Record<string, unknown>) : null
+    const stop = z && typeof z['powod'] === 'string' ? `; ${z['rodzaj'] === 'CZEKA' ? 'czeka' : 'zatrzymane'}: ${z['powod'].slice(0, 200)}` : ''
+    const nazwa = t('nazwa') ? ` („${t('nazwa').slice(0, 60)}”)` : ''
+    return `${d['dokonczenie'] === true ? `${eventLabel(kind)}, status firmy po dokończeniu przez automat` : eventLabel(kind)}: ${st('z')} → ${st('na')}, cel ${st('cel')}${nazwa}${kroki ? `; kroki: ${kroki}` : ''}${stop}${t('powod') ? `; powód: ${t('powod').slice(0, 300)}` : ''}`
+  }
   // automatyczne akcje — „reguła X ustawiła Y”, „reguła X pominięta: powód” (nazwy reguł i statusów firmy)
   if (kind === 'AUTOMAT' || kind === 'AUTOMAT_POMINIETY') {
     const t = (k: string) => (typeof d[k] === 'string' ? (d[k] as string).slice(0, 120) : '')
@@ -155,6 +185,10 @@ export function opisZdarzenia(kind: string, data: unknown): string {
     if (d.krok === 'anulujZamowienie') return `${r} anulowała zamówienie`
     return `${r} wykonana`
   }
+  // ścieżka statusów (etykieta domyka pakowanie, ręczna zmiana z całą ścieżką) zatrzymana z powodem
+  if (kind === 'SCIEZKA_ZATRZYMANA' && typeof d['powod'] === 'string') return opisZatrzymaniaSciezki(d)
+  // decyzja osoby (Nie spakowano, przerwane zbieranie, cofnięcie) albo wyłączona procedura: automat tego zamówienia sam nie spakuje
+  if (kind === 'SCIEZKA_WSTRZYMANA') return `Automat wstrzymany: ${typeof d['powod'] === 'string' ? d['powod'].slice(0, 200).replace(/\.$/, '') : 'decyzja osoby'}. Dokończ ręcznie na karcie zamówienia albo na stanowisku.`
   if (kind === 'PRZESYLKA_STATUS' && typeof d['status'] === 'string') return `${eventLabel(kind)}: ${typeof d['opis'] === 'string' && d['opis'] ? d['opis'].slice(0, 120) : d['status'].slice(0, 60)}`
   // stan paczki na osi po „Wysłane” (opis po polsku liczony przy wyświetlaniu, kod przewoźnika w nawiasie)
   if (kind === 'PRZESYLKA_STAN' && typeof d['stan'] === 'string') {
@@ -173,15 +207,26 @@ export function opisZdarzenia(kind: string, data: unknown): string {
   return eventLabel(kind)
 }
 
+/** Wiadomość do klienta z karty na osi czasu: kanał, szablon albo własna treść, temat, wynik i maska adresu (bez treści). */
+export function opisWiadomosci(w: { kanal: string; szablon: string | null; temat: string | null; stan: string; adresat: string | null; usunieta: boolean }): string {
+  const kanal = w.kanal === 'EMAIL' ? 'e-mail' : w.kanal.toLowerCase()
+  const zrodlo = w.szablon ? `szablon „${w.szablon.slice(0, 80)}”` : 'własna treść'
+  const temat = w.usunieta ? 'temat usunięty razem z danymi klienta' : w.temat ? `„${w.temat.slice(0, 200)}”` : 'bez tematu'
+  const wynik = w.stan === 'SENT' ? 'wysłana' : w.stan === 'UNCERTAIN' ? 'mogła dojść (połączenie zerwane)' : w.stan === 'SENDING' ? 'w trakcie wysyłki' : 'nie wyszła'
+  return `Wiadomość do klienta (${kanal}, ${zrodlo}): ${temat}; ${wynik}${w.adresat ? ` (${w.adresat})` : ''}`
+}
+
 /** Złożenie osi czasu (czysta funkcja; testy w historia.test.ts). */
 export function zlozHistorie(
   zdarzenia: { id: string; kind: string; actorId: string; createdAt: Date; data: unknown }[],
   dziennik: { id: string; entity: string; actorId: string; createdAt: Date }[],
   nazwy: ReadonlyMap<string, string>,
   opts: { tylkoLudzie?: boolean } = {},
+  wiadomosci: readonly (Parameters<typeof opisWiadomosci>[0] & { id: string; kiedy: Date; actorId: string })[] = [],
 ): WpisHistorii[] {
   const out: WpisHistorii[] = []
-  for (const e of zdarzenia) out.push({ id: `e-${e.id}`, kiedy: e.createdAt, opis: opisZdarzenia(e.kind, e.data), ...autor(e.actorId, nazwy), zrodlo: 'ZDARZENIE' })
+  for (const w of wiadomosci) out.push({ id: `m-${w.id}`, kiedy: w.kiedy, opis: opisWiadomosci(w), ...autor(w.actorId, nazwy), zrodlo: 'ZDARZENIE' })
+  for (const e of zdarzenia) out.push({ id: `e-${e.id}`, kiedy: e.createdAt, opis: opisZdarzenia(e.kind, e.data, nazwy), ...autor(e.actorId, nazwy), zrodlo: 'ZDARZENIE' })
   for (const a of dziennik) {
     const opis = AUDYT_KARTY[a.entity]
     if (!opis) continue // tylko wpisy z listy: reszty dziennika karta nie pokazuje
@@ -198,7 +243,7 @@ const LIMIT = 200
 export async function historiaZamowienia(db: Db, orderId: string, opts: { tylkoLudzie?: boolean; sys?: () => Db } = {}): Promise<WpisHistorii[]> {
   organizationIdOf(db)
   const lines = await db.orderLine.findMany({ where: { orderId }, select: { id: true } })
-  const [zdarzenia, dziennik] = await Promise.all([
+  const [zdarzenia, dziennik, wiadomosci] = await Promise.all([
     db.orderEvent.findMany({ where: { orderId }, orderBy: { createdAt: 'desc' }, take: LIMIT, select: { id: true, kind: true, actorId: true, createdAt: true, data: true } }),
     db.auditLog.findMany({
       where: { entityId: { in: [orderId, ...lines.map((l) => l.id)] }, entity: { in: Object.keys(AUDYT_KARTY) } },
@@ -206,10 +251,13 @@ export async function historiaZamowienia(db: Db, orderId: string, opts: { tylkoL
       take: LIMIT,
       select: { id: true, entity: true, actorId: true, createdAt: true },
     }),
+    wiadomosciZamowienia(db, orderId),
   ])
   // zmiana pozycji z karty ma też zdarzenie (z ilością): w dzienniku zostaje tylko to, czego zdarzenia nie mają
   const zDziennika = dziennik.filter((a) => a.entity !== AUDIT_POZYCJA && a.entity !== AUDIT_PODZIAL)
-  const ids = [...new Set([...zdarzenia, ...zDziennika].map((x) => x.actorId).filter((a) => a.startsWith('user:')).map((a) => a.slice(5)))]
+  const ids = [...new Set([...zdarzenia, ...zDziennika, ...wiadomosci].map((x) => x.actorId).filter((a) => a.startsWith('user:')).map((a) => a.slice(5)))]
+  // od kogo przejęto pakowanie (User.id w danych zdarzenia); nazwa tylko dla osób tej firmy
+  for (const e of zdarzenia) if (e.kind === 'PAKOWANIE_PRZEJETE' && e.data && typeof e.data === 'object' && !Array.isArray(e.data) && typeof (e.data as Record<string, unknown>)['od'] === 'string') ids.push((e.data as Record<string, string>)['od']!)
   const nazwy = await nazwyOsobFirmy(db, ids, opts.sys ? { sys: opts.sys } : {})
-  return zlozHistorie(zdarzenia, zDziennika, nazwy, opts).slice(0, LIMIT)
+  return zlozHistorie(zdarzenia, zDziennika, nazwy, opts, wiadomosci).slice(0, LIMIT)
 }

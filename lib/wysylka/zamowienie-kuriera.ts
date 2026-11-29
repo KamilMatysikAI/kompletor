@@ -24,7 +24,7 @@
 import type { Carrier, CourierPickupOrder, PrismaClient } from '@prisma/client'
 import { appModeOf } from '@/lib/organizacje'
 import { defaultRegistry } from '../adaptery/domyslne'
-import { AdapterError, hasPickupAvailability, hasPickupGrouping, hasPickupOrderer, type ChannelAdapter, type DostepnoscOdbioru, type GrupaOdbioru, type OdbiorPrzyjety, type PaczkaOdbioru, type PrzedzialDostepnosci, type WynikOdbioru } from '../adaptery/kontrakt'
+import { AdapterError, hasPickupAvailability, hasPickupGrouping, hasPickupOrderer, type ChannelAdapter, type DostepnoscOdbioru, type GrupaOdbioru, type OdbiorPrzyjety, type PaczkaOdbioru, type PrzedzialDostepnosci, type PrzesylkaBezOdbioru, type WynikOdbioru } from '../adaptery/kontrakt'
 import { AdapterConfigError, deriveReference, type AdapterRegistry } from '../adaptery/rejestr'
 import { organizationIdOf } from '../db'
 import { firmaPrzechodziZBlWPanelu } from '../kanaly/firma'
@@ -34,13 +34,14 @@ import { advisoryLock, alert, runTx, type Tx } from '../rdzen/stan'
 import type { Env, SecretSource } from '../sekrety'
 import type { FetchLike } from '../zrodla/http'
 import { adapterPrzewoznika, kluczReguly, kontoReguly, nadawcaFirmy, type RegulaNadania } from './adapter-przewoznika'
-import { KOD_OSOBNE_ODBIORY } from '../adaptery/allegro-wysylam-zapis'
+import { KOD_OSOBNE_ODBIORY, obejmujePrzewoznika, opisPrzewoznikowOdbioru, PRZEWOZNIK_ODBIORU_DOMYSLNY, type PrzewoznicyOdbioru, przewoznicyOdbioruZKonfiguracji } from '../adaptery/allegro-wysylam-zapis'
 import { createWysylamAdapter, WYSYLAM_KEY_RE } from './allegro-konto'
 import { STATUSY_NADANIA } from './nadanie'
-import { podjazdFirmy, propozycjaPodjazduFirmy } from './podjazd'
+import { podjazdFirmy, propozycjaPodjazduFirmy, wybierzPodjazd, zamkniecieDnia } from './podjazd'
+import { GDZIE_CZEKA_NA_KURIERA } from './stany-przesylki'
 import { konfiguracjaZKontem } from './ustawienia-konta'
 import { dzienPoLudzku, hm, nazwaGrupyOdbioru, powodPoLudzku, przesylekSlowo, ROZSTRZYGNIETE_RECZNIE, UWAGA_BEZ_LISTY, type DostepnoscOkna, type PrzedzialOdbioru, type ZlecenieKuriera } from './kurier-widok'
-import { AUTOMAT_ID, AUTOMAT_NAZWA, czyOdmowaGodzin, ocenAutomatu, paczkiCzekajace, regulaPrzedzialu, type DecyzjaAutomatu, type OdbiorWczesniejszy, type PaczkaAutomatu, type PaczkiCzekajace, type ProbaDnia, type RegulaPrzedzialu } from './kurier-regula'
+import { AUTOMAT_ID, AUTOMAT_NAZWA, czyOdmowaGodzin, limitZamowien, ocenAutomatu, ocenAutomatuPoPrzesylkach, ocenPrzesylkePoOdmowach, paczkiCzekajace, przewoznicyBezOdbioruNaDzien, wydzielPojedyncze, regulaPrzedzialu, STAN_AUTOMATU_PUSTY, START_DNIA_MIN, statusAutomatu, type DecyzjaAutomatu, type DecyzjaPoPrzesylkach, type OdbiorWczesniejszy, type PaczkaAutomatu, type PaczkiCzekajace, type ProbaDnia, type RegulaPrzedzialu, type StanAutomatuDnia, type WierszOdbioru } from './kurier-regula'
 
 export { opisZlecenia, type ZlecenieKuriera } from './kurier-widok'
 
@@ -104,6 +105,16 @@ export interface StanKuriera {
   /** „Zamawiaj kuriera automatycznie”: null = wyłączone; `opis` = co automat zrobi albo dlaczego nie (bez sieci). */
   automat: { opis: string | null } | null
   /**
+   * Automat wyłączony, moduł po przesyłkach: zdanie o przesyłkach, które powstały po przyjętym odbiorze dnia i czekają
+   * na ręczne „Zamów drugi raz”; null = nic takiego.
+   */
+  informacja: string | null
+  /**
+   * Moduł po przesyłkach (automat włączony albo nie): zdanie o przesyłkach innego przewoźnika u pośrednika niż
+   * „Przewoźnik odbioru” konta, których pasek nie liczy (np. paczki do automatu); null = nic takiego.
+   */
+  inniPrzewoznicy: string | null
+  /**
    * Moduł zamawia odbiór konkretnych przesyłek (manifest `pickupPerShipment`, Wysyłam z Allegro): okno bez liczby i wagi,
    * `paczki.liczba` = przesyłki z numerem nadania, które nie są jeszcze w zamówionym odbiorze.
    */
@@ -129,6 +140,7 @@ const naEkran = (z: CourierPickupOrder): ZlecenieKuriera => ({
   recznie: z.failureKind === RECZNIE,
   automat: z.requestedBy === AUTOMAT_ID,
   ...(z.accountKey.includes(ZNAK_GRUPY) ? { grupa: z.accountKey.slice(z.accountKey.indexOf(ZNAK_GRUPY) + ZNAK_GRUPY.length), klik: z.createdAt.getTime() } : {}),
+  ...(z.state === 'BLAD' && z.failureKind === 'PRZEJSCIOWY' ? { przejsciowa: true } : {}),
 })
 
 interface RegulaKuriera {
@@ -137,6 +149,11 @@ interface RegulaKuriera {
   modul: string
   /** Manifest `pickupPerShipment`: odbiór konkretnych przesyłek na koncie sprzedaży zamówień (Wysyłam z Allegro). */
   poPrzesylkach: boolean
+  /**
+   * Bieżący „Przewoźnik odbioru” konta (Wysyłam z Allegro: lista albo wszyscy): przesyłka z zapisanym przewoźnikiem
+   * u pośrednika spoza ustawienia nie czeka na kuriera z Kompletora. null = moduł bez tego ustawienia (bez filtra).
+   */
+  przewoznikOdbioru: PrzewoznicyOdbioru | null
 }
 
 /**
@@ -161,7 +178,8 @@ async function regulyKuriera(db: Db, registry: AdapterRegistry, carrier?: Carrie
     if (wczesniejsza && def.manifest.pickupPerShipment === true) continue
     if (def.manifest.pickupCarriers && !def.manifest.pickupCarriers.includes(r.carrier)) continue
     const regula = { id: r.id, carrier: r.carrier, shippingModule: r.shippingModule, adapterKey: key, config }
-    out.set(r.carrier, { regula, konto: kontoReguly(regula) ?? '', modul: def.manifest.displayName, poPrzesylkach: def.manifest.pickupPerShipment === true })
+    const poPrzesylkach = def.manifest.pickupPerShipment === true
+    out.set(r.carrier, { regula, konto: kontoReguly(regula) ?? '', modul: def.manifest.displayName, poPrzesylkach, przewoznikOdbioru: poPrzesylkach && WYSYLAM_KEY_RE.test(key) ? przewoznicyOdbioruZKonfiguracji(config) : null })
   }
   return out
 }
@@ -204,10 +222,13 @@ async function bramkaPracy(db: Db, deps: DepsKuriera): Promise<string | null> {
   return null
 }
 
-/** Paczki z numerem nadania (przesyłka utworzona tym modułem i kontem), których zamówienie jeszcze nie wyjechało. */
+/**
+ * Paczki z numerem nadania (przesyłka utworzona tym modułem i kontem), których zamówienie jeszcze nie wyjechało, bez
+ * paczek, które wg śledzenia przewoźnik już ma albo które się skończyły (`GDZIE_CZEKA_NA_KURIERA`, też niżej).
+ */
 async function paczkiDoOdbioru(db: Db, r: RegulaKuriera): Promise<PaczkaOdbioru[]> {
   const s = await db.shipment.findMany({
-    where: { state: 'UTWORZONA', carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, accountSuffix: r.konto || null, order: { status: { in: [...STATUSY_NADANIA] } } },
+    where: { state: 'UTWORZONA', ...GDZIE_CZEKA_NA_KURIERA, carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, accountSuffix: r.konto || null, order: { status: { in: [...STATUSY_NADANIA] } } },
     select: { weightKg: true },
     take: 2000,
   })
@@ -228,64 +249,137 @@ interface PrzesylkiOdbioru {
   wagi: Map<string, number>
   /** Chwila utworzenia przesyłki po numerze (ms, zegar bazy). */
   utworzone: Map<string, number>
+  /** Ostatni UDANY odczyt śledzenia przesyłki po numerze (ms; null = jeszcze nie odczytana z sukcesem). */
+  sprawdzone: Map<string, number | null>
+  /** Chwila ostatniej zmiany stanu drogi przesyłki (trackStateSince, ms) po numerze. */
+  stanOd: Map<string, number | null>
+  /** Numer zamówienia z kanału po numerze przesyłki (do alertów, bez danych klienta). */
+  zamowienia: Map<string, string>
+  /**
+   * Przesyłki pominięte, bo zapisany przewoźnik przesyłki u pośrednika (`pickupCarrierKey`) jest inny niż bieżący
+   * „Przewoźnik odbioru” reguły: przewoźnik → liczba (do zdania pod paskiem). Bez danych osób.
+   */
+  innychPrzewoznikow: Map<string, number>
+  /** Zapisany przewoźnik przesyłki u pośrednika (wielkie litery) po numerze, gdy znany (do alertów automatu). */
+  przewoznicy: Map<string, string>
 }
 
 /**
- * Moduły z `pickupPerShipment`: przesyłki z numerem nadania czekające na kuriera. Które są już w odbiorze zamówionym od
- * dziś: dokładnie przewoźnik (`wOdbiorze`, przesyłki odbioru czyta adapter); zlecenie ZAMOWIONY bez identyfikatoru
+ * Moduły z `pickupPerShipment`: przesyłki z numerem nadania czekające na kuriera, bez przesyłek, których zapisany
+ * przewoźnik u pośrednika jest inny niż bieżący „Przewoźnik odbioru” (`innychPrzewoznikow`). Które są już w odbiorze
+ * zamówionym od dziś: zlecenie z listą przesyłek (`shipmentRefs`) = dokładnie ta lista; bez listy (sprzed niej) dokładnie
+ * przewoźnik (`wOdbiorze`, przesyłki odbioru czyta adapter); zlecenie ZAMOWIONY bez identyfikatoru
  * odbioru (rozstrzygnięte ręcznie) obejmuje przesyłki utworzone przed nim (granica czasu, jak przed podziałem). Na ekran
  * (`naEkran`, bez sieci) granica czasu także z kliknięcia, w którym wszystkie odbiory przyjęto (zlecenia jednego
  * kliknięcia mają ten sam createdAt = chwila odczytu listy); kliknięcie z odmową części grup nie zmniejsza liczby.
+ * `zWczoraj` (tylko automat): przesyłki wczorajszych przyjętych zleceń też wypadają, wyłącznie z naszego zapisu (lista
+ * przesyłek zlecenia, bez niej granica czasu); identyfikatory wczorajszych odbiorów nie idą do adaptera. Ręczne
+ * zamawianie i licznik paska biorą tylko zlecenia od dziś.
  * Jedno zamówienie = jedno konto sprzedaży.
  */
-async function przesylkiDoOdbioru(db: Db, r: RegulaKuriera, dzis: string, odczyt?: Date, naEkranie = false): Promise<PrzesylkiOdbioru> {
+async function przesylkiDoOdbioru(db: Db, r: RegulaKuriera, dzis: string, odczyt?: Date, naEkranie = false, zWczoraj = false): Promise<PrzesylkiOdbioru> {
   const [s, zamowione] = await Promise.all([
     db.shipment.findMany({
       // `odczyt`: chwila listy zapisywana jako createdAt zlecenia (granica „już w odbiorze” także po ponownym użyciu wiersza)
-      where: { state: 'UTWORZONA', carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, accountSuffix: r.konto || null, externalRef: { not: null }, order: { status: { in: [...STATUSY_NADANIA] } }, ...(odczyt ? { createdAt: { lte: odczyt } } : {}) },
-      select: { externalRef: true, weightKg: true, createdAt: true, order: { select: { channelAccountId: true } } },
+      where: { state: 'UTWORZONA', ...GDZIE_CZEKA_NA_KURIERA, carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, accountSuffix: r.konto || null, externalRef: { not: null }, order: { status: { in: [...STATUSY_NADANIA] } }, ...(odczyt ? { createdAt: { lte: odczyt } } : {}) },
+      select: { externalRef: true, weightKg: true, createdAt: true, trackOkAt: true, trackStateSince: true, pickupCarrierKey: true, order: { select: { channelAccountId: true, externalId: true } } },
       orderBy: { createdAt: 'asc' },
       take: 2000,
     }),
-    db.courierPickupOrder.findMany({ where: { carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, pickupDay: { gte: dzis } }, select: { accountKey: true, createdAt: true, checkSum: true, state: true, parcels: true } }),
+    // automat od wczoraj: przesyłki z wczorajszego przyjętego odbioru, których kurier jeszcze nie zeskanował, nie wchodzą znowu
+    db.courierPickupOrder.findMany({ where: { carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, pickupDay: { gte: zWczoraj ? addDays(dzis, -1) : dzis } }, select: { accountKey: true, createdAt: true, checkSum: true, state: true, parcels: true, shipmentRefs: true, pickupDay: true } }),
   ])
+  // przyjęte zlecenie z listą przesyłek: w odbiorze są dokładnie jego przesyłki (bez granicy czasu, która gubi
+  // etykietę ponowioną po błędzie albo utworzoną w chwili zamówienia); zlecenie bez listy (sprzed niej) = granica czasu
   const granica = new Map<string, number>()
+  const wPrzyjetych = new Map<string, Set<string>>()
   const wOdbiorze = new Map<string, Map<string, number>>()
   for (const z of zamowione) {
     if (z.state !== 'ZAMOWIONY') continue
     const k = kontoZKlucza(z.accountKey)
+    if (z.pickupDay < dzis) {
+      // wczorajsze (tylko automat): z naszego zapisu, bez odczytu odbioru u przewoźnika
+      if (z.shipmentRefs.length) {
+        const set = wPrzyjetych.get(k) ?? new Set<string>()
+        for (const id of z.shipmentRefs) set.add(id)
+        wPrzyjetych.set(k, set)
+      } else granica.set(k, Math.max(granica.get(k) ?? 0, z.createdAt.getTime()))
+      continue
+    }
     if (z.checkSum) {
       const m = wOdbiorze.get(k) ?? new Map<string, number>()
       wOdbiorze.set(k, m.set(z.checkSum, Math.max(m.get(z.checkSum) ?? 0, z.parcels)))
+    }
+    if (z.shipmentRefs.length) {
+      const set = wPrzyjetych.get(k) ?? new Set<string>()
+      for (const id of z.shipmentRefs) set.add(id)
+      wPrzyjetych.set(k, set)
+      continue
     }
     const calyKlik = !zamowione.some((x) => x.state !== 'ZAMOWIONY' && kontoZKlucza(x.accountKey) === k && x.createdAt.getTime() === z.createdAt.getTime())
     if (!z.checkSum || (naEkranie && calyKlik)) granica.set(k, Math.max(granica.get(k) ?? 0, z.createdAt.getTime()))
   }
   const wagi = new Map<string, number>()
   const utworzone = new Map<string, number>()
+  const sprawdzone = new Map<string, number | null>()
+  const stanOd = new Map<string, number | null>()
+  const zamowienia = new Map<string, string>()
+  const innychPrzewoznikow = new Map<string, number>()
+  const przewoznicy = new Map<string, string>()
   const poKoncie = new Map<string, { przesylki: string[]; wagaKg: number }>()
   const wszystkieKonta = new Set<string>()
   for (const x of s) {
+    // przewoźnik przesyłki u pośrednika znany i spoza bieżącego „Przewoźnik odbioru”: odbioru tej przesyłki moduł nie
+    // zamawia (liczone przy każdym wyborze, więc zmiana ustawienia od razu przywraca albo ukrywa przesyłkę); nieznany = jak dotąd
+    const przewoznik = x.pickupCarrierKey?.trim().toUpperCase()
+    if (r.przewoznikOdbioru && przewoznik && !obejmujePrzewoznika(r.przewoznikOdbioru, przewoznik)) {
+      innychPrzewoznikow.set(przewoznik, (innychPrzewoznikow.get(przewoznik) ?? 0) + 1)
+      continue
+    }
     const konto = x.order.channelAccountId
     wszystkieKonta.add(konto)
-    if (!x.externalRef || x.createdAt.getTime() <= (granica.get(konto) ?? 0)) continue
+    if (!x.externalRef || x.createdAt.getTime() <= (granica.get(konto) ?? 0) || wPrzyjetych.get(konto)?.has(x.externalRef)) continue
     const g = poKoncie.get(konto) ?? { przesylki: [], wagaKg: 0 }
     if (g.przesylki.includes(x.externalRef)) continue
     g.przesylki.push(x.externalRef)
     g.wagaKg += x.weightKg ? Number(x.weightKg) : 0
     wagi.set(x.externalRef, x.weightKg ? Number(x.weightKg) : 0)
     utworzone.set(x.externalRef, x.createdAt.getTime())
+    sprawdzone.set(x.externalRef, x.trackOkAt ? x.trackOkAt.getTime() : null)
+    stanOd.set(x.externalRef, x.trackStateSince ? x.trackStateSince.getTime() : null)
+    zamowienia.set(x.externalRef, x.order.externalId)
+    if (przewoznik) przewoznicy.set(x.externalRef, przewoznik)
     poKoncie.set(konto, g)
   }
+  const mapy = { wagi, utworzone, sprawdzone, stanOd, zamowienia, innychPrzewoznikow, przewoznicy }
   const odbioryKonta = (k: string | null): OdbiorPrzyjety[] => (k ? [...(wOdbiorze.get(k) ?? new Map<string, number>())].map(([id, przesylek]) => ({ id, przesylek })) : [])
-  if (poKoncie.size > 1) return { przesylki: [], wagaKg: 0, konto: null, kilkaKont: [...poKoncie.entries()].map(([k, g]) => `${k}: ${g.przesylki.length}`).join(', '), wOdbiorze: [], wagi, utworzone }
+  if (poKoncie.size > 1) return { przesylki: [], wagaKg: 0, konto: null, kilkaKont: [...poKoncie.entries()].map(([k, g]) => `${k}: ${g.przesylki.length}`).join(', '), wOdbiorze: [], ...mapy }
   const [wpis] = [...poKoncie.entries()]
   // wszystko już w odbiorze: konto zostaje (kliknięcie po zamówieniu dostaje istniejące zlecenie tego konta)
   if (!wpis) {
     const konto = wszystkieKonta.size === 1 ? [...wszystkieKonta][0]! : null
-    return { przesylki: [], wagaKg: 0, konto, kilkaKont: null, wOdbiorze: odbioryKonta(konto), wagi, utworzone }
+    return { przesylki: [], wagaKg: 0, konto, kilkaKont: null, wOdbiorze: odbioryKonta(konto), ...mapy }
   }
-  return { przesylki: wpis[1].przesylki, wagaKg: Math.round(wpis[1].wagaKg * 1000) / 1000, konto: wpis[0], kilkaKont: null, wOdbiorze: odbioryKonta(wpis[0]), wagi, utworzone }
+  return { przesylki: wpis[1].przesylki, wagaKg: Math.round(wpis[1].wagaKg * 1000) / 1000, konto: wpis[0], kilkaKont: null, wOdbiorze: odbioryKonta(wpis[0]), ...mapy }
+}
+
+/**
+ * Przewoźnik u pośrednika przy przesyłkach, które moduł odsiał (np. paczka Wysyłam z Allegro nadawana w automacie):
+ * sam fakt (`pickupCarrierKey`), nie werdykt. Wybór przesyłek do odbioru porównuje go z bieżącym „Przewoźnik odbioru”,
+ * więc przesyłka wypada z paska, okna, zamówienia i automatu tylko dopóki ustawienie konta jest inne. Poza transakcją
+ * wyniku zlecenia: błąd zapisu tylko w logu (przesyłki zostają bez wiedzy, jak dotąd). true = zapisano.
+ */
+async function zapiszPrzewoznikow(db: Db, adapterKey: string, lista: readonly PrzesylkaBezOdbioru[] | undefined): Promise<boolean> {
+  if (!lista?.length) return false
+  try {
+    const poGrupie = new Map<string, string[]>()
+    for (const x of lista) poGrupie.set(x.grupa, [...(poGrupie.get(x.grupa) ?? []), x.przesylka])
+    for (const [grupa, ids] of poGrupie) await db.shipment.updateMany({ where: { adapterKey, externalRef: { in: ids } }, data: { pickupCarrierKey: grupa.slice(0, 40) } })
+    return true
+  } catch (e) {
+    console.error(`[kurier-odbiory] przewoźnik przesyłek u pośrednika: ${e instanceof Error ? krotko(e.message).slice(0, 200) : 'błąd'}`)
+    return false
+  }
 }
 
 export const POWOD_BEZ_PRZESYLEK = 'Brak przesyłek z numerem nadania czekających na kuriera (albo wszystkie są już w zamówionym odbiorze).'
@@ -299,8 +393,8 @@ async function adapterOdbioru(db: Db, r: RegulaKuriera, konto: string | null, re
   const org = await db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } })
   const c = r.regula.config
   const config: Record<string, unknown> = { zapisWlaczony: c['zapisWlaczony'] === true, zamawianieKuriera: c['zamawianieKuriera'] === true }
-  const przewoznik = c['przewoznikOdbioru']
-  if (typeof przewoznik === 'string' && przewoznik.trim()) config['przewoznikOdbioru'] = przewoznik.trim()
+  // ten sam przewoźnik, którym wybór przesyłek (`przesylkiDoOdbioru`) odsiewa przesyłki innych przewoźników
+  if (r.przewoznikOdbioru) config['przewoznikOdbioru'] = r.przewoznikOdbioru.wartosc
   const nadawca = nadawcaFirmy(org?.settings)
   if (nadawca) config['nadawca'] = JSON.stringify(nadawca)
   return createWysylamAdapter(db, registry, konto, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, adapterKey: r.regula.adapterKey, config, ...(deps.http ? { http: deps.http } : {}) })
@@ -331,8 +425,19 @@ export async function stanZamawianiaKuriera(db: Db, deps: DepsKuriera = {}): Pro
     const paczki: PaczkaOdbioru[] = wp ? wp.przesylki.map(() => ({ wagaKg: 0 })) : paczkiZRegul
     const powod = r.regula.config['zapisWlaczony'] !== true ? `Nadawanie przez „${r.modul}” jest wyłączone w ustawieniach przewoźnika: bez niego Kompletor nie zamawia kuriera.` : (praca ?? (wp?.kilkaKont ? powodKilkuKont(wp.kilkaKont) : null))
     let automat: StanKuriera['automat'] = null
-    // automat tylko dla modułów zamawiających podjazd na dzień; po przesyłkach (pickupPerShipment) zawsze przycisk
-    if (!r.poPrzesylkach && r.regula.config[POLE_AUTOMATU] === true) {
+    let informacja: string | null = null
+    const wlaczony = r.regula.config[POLE_AUTOMATU] === true
+    if (r.poPrzesylkach && wp) {
+      // po przesyłkach: zdanie automatu (włączony) albo informacja o przesyłkach po przyjętym odbiorze (wyłączony)
+      try {
+        // włączony: ocena na liście automatu (z wczorajszymi przyjętymi), licznik paska bez nich
+        const o = await ocenPoPrzesylkach(db, carrier, r, now, wlaczony ? undefined : wp)
+        if (wlaczony) automat = { opis: powod ? `Automat nie zamawia: ${powod.charAt(0).toLowerCase()}${powod.slice(1)}` : opisPoPrzesylkach(o) }
+        else informacja = informacjaBezAutomatu(o)
+      } catch {
+        if (wlaczony) automat = { opis: null }
+      }
+    } else if (wlaczony) {
       try {
         automat = { opis: powod ? `Automat nie zamawia: ${powod.charAt(0).toLowerCase()}${powod.slice(1)}` : opisDecyzji(await ocenRegule(db, carrier, r, now, null)) }
       } catch {
@@ -342,6 +447,8 @@ export async function stanZamawianiaKuriera(db: Db, deps: DepsKuriera = {}): Pro
     out.set(carrier, {
       regula: regulaPrzedzialu(r.regula.adapterKey),
       automat,
+      informacja,
+      inniPrzewoznicy: wp && r.przewoznikOdbioru ? zdanieInnychPrzewoznikow(wp.innychPrzewoznikow, opisPrzewoznikowOdbioru(r.przewoznikOdbioru)) : null,
       carrier,
       modul: r.modul,
       powod,
@@ -376,7 +483,13 @@ export type WynikKuriera =
   | { wynik: 'BLAD'; zlecenie: ZlecenieKuriera; powod: string }
   /** tego dnia jest zlecenie rozstrzygnięte ręcznie jako „nie przyjął”: bez `drugi` nic nie wysyłamy. */
   | { wynik: 'POTWIERDZ_DRUGI'; zlecenie: ZlecenieKuriera; powod: string }
-  | { wynik: 'ODMOWA'; powod: string }
+  /**
+   * `przejsciowy` = nic nie wysłano z powodu chwilowego błędu (sieć, limit, długa odpowiedź): wolno ponowić.
+   * `bezOdbioru` = nic nie wysłano, bo przesyłki z listy nie mają odbioru u tego modułu (inny przewoźnik u pośrednika);
+   * mają zapisanego przewoźnika i nie wrócą na listę, dopóki „Przewoźnik odbioru” konta jest inny, więc to nie jest odmowa
+   * przewoźnika (automat jej nie liczy).
+   */
+  | { wynik: 'ODMOWA'; powod: string; przejsciowy?: boolean; bezOdbioru?: boolean }
   /** Moduł po przesyłkach, przewoźnik wymaga osobnych odbiorów: wynik każdego odbioru osobno (najmniej dwa). */
   | { wynik: 'ODBIORY'; odbiory: OdbiorKlikniecia[] }
 
@@ -513,7 +626,7 @@ async function rezerwujWiersz(
   const ak = kluczKontaOdbioru(o.konto, g.klucz)
   const swoje = o.dnia.filter((w) => w.accountKey === ak).sort((a, b) => b.attempt - a.attempt)
   const wagaKg = Math.round(g.przesylki.reduce((s, id) => s + (o.wp.wagi.get(id) ?? 0), 0) * 1000) / 1000
-  const dane = { state: 'TWORZENIE', fromMinute: z.odMin, toMinute: z.doMin, parcels: g.przesylki.length, weightKg: wagaKg, requestedBy: z.userId, requestedName: z.userName, lastError: null, failureKind: null, externalRef: null, checkSum: null, createdAt: o.chwila }
+  const dane = { state: 'TWORZENIE', fromMinute: z.odMin, toMinute: z.doMin, parcels: g.przesylki.length, weightKg: wagaKg, requestedBy: z.userId, requestedName: z.userName, lastError: null, failureKind: null, externalRef: null, checkSum: null, createdAt: o.chwila, shipmentRefs: [...g.przesylki] }
   const ostatni = swoje[0]
   if (ostatni && ponawialna(ostatni) && !o.zajete.has(ostatni.id)) {
     o.wolne.delete(ostatni.id)
@@ -548,11 +661,18 @@ async function rezerwujWiersz(
  *     dostała pewną odmowę: ponowienie bez potwierdzenia), nowsze czekają na świadome „Zamów drugi raz”;
  *   - pewna odmowa (BLAD) tej samej grupy na ten dzień = ten sam wiersz i referencja (kolejny commandId u przewoźnika).
  */
-async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera, registry: AdapterRegistry, deps: DepsKuriera, organizationId: string, now: Date): Promise<WynikKuriera> {
+/** Automat: przesyłki wyłączone (nie wchodzą) i przesyłki wysyłane osobno (po jednej odmowie grupy bez wskazania). */
+interface OpcjeAutomatu {
+  wylaczone: ReadonlySet<string>
+  pojedynczo: ReadonlySet<string>
+}
+
+async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera, registry: AdapterRegistry, deps: DepsKuriera, organizationId: string, now: Date, opcje?: OpcjeAutomatu): Promise<WynikKuriera> {
   // zegar bazy (createdAt przesyłek), nie zegar z zależności: granica listy przesyłek tego zamówienia
   const odczyt = new Date()
   const dzis = toWarsaw(now).day
-  const wp = await przesylkiDoOdbioru(db, r, dzis, odczyt)
+  const wp0 = await przesylkiDoOdbioru(db, r, dzis, odczyt, false, !!opcje)
+  const wp = opcje?.wylaczone.size ? { ...wp0, przesylki: wp0.przesylki.filter((id) => !opcje.wylaczone.has(id)) } : wp0
   if (wp.kilkaKont) return { wynik: 'ODMOWA', powod: powodKilkuKont(wp.kilkaKont) }
   const konto = wp.konto ?? ''
   const gdzie = { carrier: z.carrier, adapterKey: r.regula.adapterKey }
@@ -571,13 +691,21 @@ async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera
     const adapter = await adapterOdbioru(db, r, konto, registry, deps)
     if (hasPickupGrouping(adapter)) {
       const g = await zLimitem(adapter.grupyOdbioru({ przesylki: wp.przesylki, wOdbiorze: wp.wOdbiorze, timeoutMs: LIMIT_DOSTEPNOSCI_MS }), LIMIT_PODZIALU_MS)
-      if (g.powod) return nicDoZamowienia(`${r.modul}: ${g.powod}; nic nie zamówiono.`)
+      // przesyłki innych przewoźników u pośrednika: przewoźnik w bazie, więc nie wracają na listę (dopóki ustawienie konta to samo)
+      const oznaczone = await zapiszPrzewoznikow(db, r.regula.adapterKey, g.bezOdbioru)
+      if (g.powod) {
+        const w = await nicDoZamowienia(`${r.modul}: ${g.powod}; nic nie zamówiono.`)
+        return oznaczone && w.wynik === 'ODMOWA' ? { ...w, bezOdbioru: true } : w
+      }
       grupy = g.grupy
     } else grupy = [{ klucz: '', opis: 'odbiór', przesylki: wp.przesylki, dni: [] }]
   } catch (e) {
     const m = e instanceof AdapterError || e instanceof AdapterConfigError ? e.message : 'nie udało się sprawdzić przesyłek u przewoźnika (albo przewoźnik długo odpowiada)'
-    return { wynik: 'ODMOWA', powod: `${r.modul}: ${m}${m.includes('nic nie zamówiono') ? '.' : '; nic nie zamówiono.'}` }
+    // pewny tylko błąd konfiguracji i trwała odmowa modułu; sieć, limit, 5xx i limit czasu mijają same
+    const pewny = e instanceof AdapterConfigError || (e instanceof AdapterError && e.kind === 'TRWALY')
+    return { wynik: 'ODMOWA', powod: `${r.modul}: ${m}${m.includes('nic nie zamówiono') ? '.' : '; nic nie zamówiono.'}`, ...(pewny ? {} : { przejsciowy: true }) }
   }
+  if (opcje?.pojedynczo.size) grupy = wydzielPojedyncze(grupy, opcje.pojedynczo)
   if (!grupy.length) return nicDoZamowienia()
 
   const rez = await runTx(db, async (tx): Promise<{ istnial: CourierPickupOrder } | { potwierdz: CourierPickupOrder } | { brak: true } | { stare: true } | { decyzje: DecyzjaGrupy[] }> => {
@@ -593,12 +721,25 @@ async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera
     if (otwarte) return { istnial: otwarte }
     const dnia = wiersze.filter((w) => w.pickupDay === z.data)
     const reczny = dnia.find((w) => w.state === 'BLAD' && w.failureKind === RECZNIE)
-    if (reczny && !z.drugi) return { potwierdz: reczny }
+    // automat nie przechodzi ręcznego „nie przyjął” nawet z `drugi` (kolejne zamówienie tego dnia tylko ręcznie)
+    if (reczny && (!z.drugi || z.userId === AUTOMAT_ID)) return { potwierdz: reczny }
     const przyjete = dnia.filter((w) => w.state === 'ZAMOWIONY')
-    let doZamowienia = grupy
     const granica = przyjete.length ? Math.max(...przyjete.map((w) => w.createdAt.getTime())) : 0
-    const tylko = (warunek: (t: number) => boolean) => grupy.map((g) => ({ ...g, przesylki: g.przesylki.filter((id) => warunek(wp.utworzone.get(id) ?? Infinity)) })).filter((g) => g.przesylki.length)
-    if (przyjete.length && !z.drugi) {
+    // przesyłki przyjętych zleceń z listą (świeży odczyt pod blokadą) nigdy nie wchodzą drugi raz
+    const wPrzyjetych = new Set(wiersze.filter((w) => w.state === 'ZAMOWIONY').flatMap((w) => w.shipmentRefs))
+    const bezPrzyjetych = grupy.map((g) => ({ ...g, przesylki: g.przesylki.filter((id) => !wPrzyjetych.has(id)) })).filter((g) => g.przesylki.length)
+    let doZamowienia = bezPrzyjetych
+    const tylko = (warunek: (t: number) => boolean) => bezPrzyjetych.map((g) => ({ ...g, przesylki: g.przesylki.filter((id) => warunek(wp.utworzone.get(id) ?? Infinity)) })).filter((g) => g.przesylki.length)
+    const zListami = przyjete.length > 0 && przyjete.every((w) => w.shipmentRefs.length > 0)
+    if (zListami) {
+      // granica po przesyłkach, nie po czasie: bez „drugi” tylko przesyłki z odrzuconych zleceń tego dnia (ich grupa dostała
+      // odmowę, więc to ponowienie, nie drugi odbiór); z „drugi” każda przesyłka spoza przyjętych odbiorów
+      if (!z.drugi) {
+        const odrzucone = new Set(dnia.filter((w) => w.state === 'BLAD' && w.failureKind !== RECZNIE).flatMap((w) => w.shipmentRefs))
+        doZamowienia = bezPrzyjetych.map((g) => ({ ...g, przesylki: g.przesylki.filter((id) => odrzucone.has(id)) })).filter((g) => g.przesylki.length)
+        if (!doZamowienia.length) return { istnial: [...przyjete].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0]! }
+      }
+    } else if (przyjete.length && !z.drugi) {
       // bez „drugi”: tylko przesyłki z listy ostatniego kliknięcia z przyjętym odbiorem (ich grupa dostała odmowę)
       doZamowienia = tylko((t) => t <= granica)
       if (!doZamowienia.length) return { istnial: [...przyjete].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0]! }
@@ -608,7 +749,7 @@ async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera
       doZamowienia = tylko((t) => t > granica)
     }
     if (!doZamowienia.length) return { brak: true as const }
-    if (przyjete.length) {
+    if (przyjete.length && !zListami) {
       // przesyłki z listy przyjętego kliknięcia wolno zamówić tylko w liczbie, która dostała od tamtej pory pewną odmowę:
       // nadwyżka znaczy, że odczyt odbioru u przewoźnika nie zdjął z listy przyjętych przesyłek (inne identyfikatory)
       const stare = doZamowienia.reduce((s, g) => s + g.przesylki.filter((id) => (wp.utworzone.get(id) ?? Infinity) <= granica).length, 0)
@@ -618,7 +759,7 @@ async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera
     // ponowienie (bez „drugi”, przy przyjętym odbiorze dnia) obejmuje listę kliknięcia z granicy, więc jego
     // wiersze dostają chwilę tamtego kliknięcia: udane ponowienie nie przesuwa granicy dnia, a przesyłki nadane między
     // odmową a ponowieniem dalej czekają na „Zamów drugi raz” (licznik na pasku i host liczą je jako nowe)
-    const chwila = przyjete.length && !z.drugi ? new Date(granica) : odczyt
+    const chwila = przyjete.length && !z.drugi && !zListami ? new Date(granica) : odczyt
     const klucze = new Set(doZamowienia.map((g) => kluczKontaOdbioru(konto, g.klucz)))
     const wolne = odmowyDoPrzejecia(dnia, klucze, przyjete.length ? granica : 0)
     const decyzje: DecyzjaGrupy[] = []
@@ -868,6 +1009,7 @@ export async function przedzialyKuriera(db: Db, carrier: Carrier, deps: DepsKuri
       const adapter = await adapterOdbioru(db, r, wp.konto, registry, deps)
       if (hasPickupGrouping(adapter)) {
         const g = await zLimitem(adapter.grupyOdbioru({ przesylki: wp.przesylki, wOdbiorze: wp.wOdbiorze, timeoutMs: LIMIT_DOSTEPNOSCI_MS }), 2 * LIMIT_DOSTEPNOSCI_MS)
+        await zapiszPrzewoznikow(db, r.regula.adapterKey, g.bezOdbioru)
         if (g.powod) return { tryb: 'POLA', uwaga: `${r.modul}: ${g.powod}.` }
         if (g.grupy.length <= 1) return { tryb: 'LISTA', ...dostepnoscNaDaty({ stan: 'OK', dni: g.grupy[0]?.dni ?? [] }, dzis) }
         return { tryb: 'POLA', uwaga: opisOdbiorow(g.grupy, wp.przesylki.length) }
@@ -910,10 +1052,16 @@ function wynikIstniejacego(w: CourierPickupOrder): WynikOdbioruGrupy {
 }
 
 async function zapiszWynik(db: Db, w: CourierPickupOrder, out: WynikOdbioru): Promise<WynikOdbioruGrupy> {
+  // przesyłki odsiane przez moduł (inny przewoźnik u pośrednika): przewoźnik po zapisie wyniku, poza jego transakcją
+  // (błąd tego zapisu nie cofa wyniku zlecenia)
+  const zPrzewoznikami = async (zapis: (tx: Pick<Db, 'courierPickupOrder'>) => Promise<unknown>): Promise<void> => {
+    await zapis(db)
+    await zapiszPrzewoznikow(db, w.adapterKey, out.bezOdbioru)
+  }
   if (out.kind === 'OK') {
     // przewoźnik po przesyłkach: faktyczne okno odbioru i liczba przesyłek, które objęło zamówienie
     const faktyczne = { ...(out.okno ? { fromMinute: out.okno.odMin, toMinute: out.okno.doMin } : {}), ...(out.przesylek ? { parcels: out.przesylek } : {}) }
-    await db.courierPickupOrder.updateMany({ where: { id: w.id, state: 'TWORZENIE' }, data: { state: 'ZAMOWIONY', externalRef: out.externalRef ?? null, checkSum: out.sumaKontrolna ?? null, lastError: null, failureKind: null, ...faktyczne } })
+    await zPrzewoznikami((tx) => tx.courierPickupOrder.updateMany({ where: { id: w.id, state: 'TWORZENIE' }, data: { state: 'ZAMOWIONY', externalRef: out.externalRef ?? null, checkSum: out.sumaKontrolna ?? null, lastError: null, failureKind: null, ...faktyczne } }))
     const z = await db.courierPickupOrder.findUniqueOrThrow({ where: { id: w.id } })
     return z.state === 'ZAMOWIONY' ? { wynik: 'ZAMOWIONY', zlecenie: naEkran(z), istnialo: false } : wynikIstniejacego(z)
   }
@@ -930,12 +1078,13 @@ async function zapiszWynik(db: Db, w: CourierPickupOrder, out: WynikOdbioru): Pr
           `kurier:${w.id}`,
         )
     })
+    await zapiszPrzewoznikow(db, w.adapterKey, out.bezOdbioru)
     const z = await db.courierPickupOrder.findUniqueOrThrow({ where: { id: w.id } })
     return z.state === 'NIEJEDNOZNACZNY' ? { wynik: 'NIEJEDNOZNACZNY', zlecenie: naEkran(z), istnialo: false } : wynikIstniejacego(z)
   }
   // odmowa terminu przewoźnika: zapis terminu, który faktycznie poszedł (inaczej ekran pokazuje okno z formularza)
   const wyslane = out.okno ? { fromMinute: out.okno.odMin, toMinute: out.okno.doMin } : {}
-  await db.courierPickupOrder.updateMany({ where: { id: w.id, state: 'TWORZENIE' }, data: { state: 'BLAD', lastError: powod, failureKind: out.kind, ...wyslane } })
+  await zPrzewoznikami((tx) => tx.courierPickupOrder.updateMany({ where: { id: w.id, state: 'TWORZENIE' }, data: { state: 'BLAD', lastError: powod, failureKind: out.kind, ...wyslane } }))
   const z = await db.courierPickupOrder.findUniqueOrThrow({ where: { id: w.id } })
   return z.state === 'BLAD' ? { wynik: 'BLAD', zlecenie: naEkran(z), powod } : wynikIstniejacego(z)
 }
@@ -983,7 +1132,7 @@ export function dostepnoscNaDaty(w: DostepnoscOdbioru, dzis: string): { przedzia
 export { KURIER_AUTOMAT_JOB } from './kurier-regula'
 export const ALERT_KURIERA_AUTOMAT = 'KURIER_AUTOMAT'
 
-export type WynikAutomatuKuriera = { carrier: Carrier; decyzja: DecyzjaAutomatu['decyzja'] | 'POMINIETY'; powod: string | null; wynik?: WynikKuriera['wynik'] }
+export type WynikAutomatuKuriera = { carrier: Carrier; decyzja: DecyzjaAutomatu['decyzja'] | DecyzjaPoPrzesylkach['decyzja'] | 'POMINIETY'; powod: string | null; wynik?: WynikKuriera['wynik'] }
 
 /**
  * Paczki czekające na kuriera dnia `dzien` (`paczkiCzekajace`): przesyłki z numerem nadania (bez anulowanych) ze
@@ -995,8 +1144,10 @@ async function paczkiAutomatu(db: DbLubTx, carrier: Carrier, r: RegulaKuriera, n
     const od = new Date(now.getTime() - 7 * 86_400_000)
     const [s, przyjazdy, zlecenia] = await Promise.all([
       db.shipment.findMany({
-        where: { state: 'UTWORZONA', carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, accountSuffix: r.konto || null, order: { status: { in: [...STATUSY_NADANIA] } } },
-        select: { weightKg: true, createdAt: true, carrierStatus: true, trackedAt: true },
+        where: { state: 'UTWORZONA', ...GDZIE_CZEKA_NA_KURIERA, carrier: r.regula.carrier, adapterKey: r.regula.adapterKey, accountSuffix: r.konto || null, order: { status: { in: [...STATUSY_NADANIA] } } },
+        // stan drogi z bazy, nie surowy kod przewoźnika (u DPD liczbowy): wszystkie zwrócone paczki czekają wg
+        // `GDZIE_CZEKA_NA_KURIERA`, więc dla reguły to „czeka” (sprawdzona) albo „bez śledzenia”
+        select: { weightKg: true, createdAt: true, trackState: true, trackedAt: true },
         take: 2000,
       }),
       db.carrierPickupEvent.findMany({ where: { carrier, arrivedAt: { gte: od } }, select: { pickupDay: true, arrivedAt: true } }),
@@ -1013,7 +1164,7 @@ async function paczkiAutomatu(db: DbLubTx, carrier: Carrier, r: RegulaKuriera, n
       odbiory.set(z.pickupDay, { dzien: z.pickupDay, koniecMs: Math.max(b?.koniecMs ?? koniec, koniec), przyjazdMs: przyjazd.get(z.pickupDay) ?? null })
     }
     for (const [d, m] of przyjazd) if (!odbiory.has(d)) odbiory.set(d, { dzien: d, koniecMs: null, przyjazdMs: m })
-    const paczki: PaczkaAutomatu[] = s.map((x) => ({ wagaKg: x.weightKg ? Number(x.weightKg) : 0, utworzonaMs: x.createdAt.getTime(), status: x.carrierStatus, sprawdzonaMs: x.trackedAt ? x.trackedAt.getTime() : null }))
+    const paczki: PaczkaAutomatu[] = s.map((x) => ({ wagaKg: x.weightKg ? Number(x.weightKg) : 0, utworzonaMs: x.createdAt.getTime(), status: statusAutomatu(x), sprawdzonaMs: x.trackedAt ? x.trackedAt.getTime() : null }))
     // bez śladu odbioru paczki sprzed dzisiejszej północy (czas polski) są niepewne: ktoś mógł je już odebrać
     return paczkiCzekajace(paczki, [...odbiory.values()], now.getTime(), fromWarsaw(toWarsaw(now).day, 0).getTime())
   } catch (e) {
@@ -1072,10 +1223,10 @@ export async function zamowKurieraAutomatycznie(db: Db, deps: DepsKuriera = {}):
   const reguly = await regulyKuriera(db, registry)
   const out: WynikAutomatuKuriera[] = []
   for (const [carrier, r] of reguly) {
-    // automat zamawia podjazd na dzień: moduły po przesyłkach (`pickupPerShipment`) tylko przyciskiem
-    if (r.poPrzesylkach || r.regula.config[POLE_AUTOMATU] !== true) continue
+    if (r.regula.config[POLE_AUTOMATU] !== true) continue
     try {
-      out.push(await automatDlaReguly(db, organizationId, carrier, r, registry, deps))
+      // moduły po przesyłkach (`pickupPerShipment`) mają własną regułę: okno zbierania i zamówienia po przyjętym odbiorze
+      out.push(r.poPrzesylkach ? await automatPoPrzesylkach(db, organizationId, carrier, r, registry, deps) : await automatDlaReguly(db, organizationId, carrier, r, registry, deps))
     } catch (e) {
       console.error(`[kurier-automat] ${carrier}: ${e instanceof Error ? krotko(e.message).slice(0, 300) : 'błąd'}`)
       out.push({ carrier, decyzja: 'POMINIETY', powod: 'błąd przebiegu automatu' })
@@ -1150,4 +1301,222 @@ async function zakonczBezZamowienia(db: Db, carrier: Carrier, r: RegulaKuriera, 
   if (d.decyzja === 'STOP' && d.alert && o.dzien)
     await alert(db, ALERT_KURIERA_AUTOMAT, `${carrier}:${o.dzien}`, `Automat nie zamówi kuriera ${carrier} na ${dzienKrotko(o.dzien)}: ${d.powod}.`, `kurier-auto:${carrier}:${r.regula.adapterKey}:${r.konto}:${o.dzien}:stop`)
   return { carrier, decyzja: d.decyzja, powod: d.decyzja === 'ZAMOW' ? null : d.powod }
+}
+
+// ─── Automat modułów po przesyłkach (Wysyłam z Allegro) ───────────────────────
+//
+// Ten sam przebieg workera co podjazd na dzień, inna reguła (`ocenAutomatuPoPrzesylkach` w kurier-regula.ts): okno
+// zbierania, zamówienia dla przesyłek po przyjętym odbiorze, godzina graniczna z harmonogramu. Zamówienie idzie tą
+// samą drogą co przycisk (`zamowPoPrzesylkach`: blokada konta, lista nieaktualna = zwrot istniejącego, odbiory
+// przyjęte zdjęte z listy przez przewoźnika, grupy po przewoźniku transportu, podział po odmowie „osobne odbiory”),
+// z `requestedBy` = automat: wiersz automatu po odmowie zostaje (licznik odmów nie maleje), ręczne „nie przyjął” na
+// ten dzień zatrzymuje automat także z `drugi`. Odmowa jednej grupy nie wstrzymuje pozostałych (każda ma osobne
+// żądanie) ani kolejnego dnia (licznik jest na dzień odbioru).
+
+interface OcenaPoPrzesylkach {
+  decyzja: DecyzjaPoPrzesylkach
+  podjazd: { data: string; odMin: number; doMin: number } | null
+  wp: PrzesylkiOdbioru
+  /** Przesyłki wyłączone z automatu po odmowach (numer przesyłki i odmowa, która to rozstrzygnęła). */
+  wylaczone: { ref: string; odmowa: WierszOdbioru | null }[]
+  /** Przesyłki przewoźników z `przewoznicyBezOdbioru` (automat ich dziś nie zamawia, bez alertu na przesyłkę). */
+  zablokowane: ReadonlySet<string>
+  /** Przewoźnicy, dla których Allegro powtarzalnie odmawia odbioru na ten dzień, z liczbą czekających przesyłek. */
+  przewoznicyBezOdbioru: { przewoznik: string; przesylek: number }[]
+  /** Przesyłki do wysłania osobno w kolejnym zamówieniu (jedna odmowa grupy bez wskazania). */
+  pojedynczo: Set<string>
+  /** Przyjęty odbiór na dzień odbioru (przesyłki z listy powstały po nim). */
+  drugi: boolean
+}
+
+/** Pole konta: limit przyjętych zamówień automatu na dzień. */
+export const POLE_LIMITU_AUTOMATU = 'zamawianieKurieraAutomatLimit'
+/** Rodzaj wiersza Alert ze stanem automatu konta na dzień (zamknięty od razu: nie jest powiadomieniem). */
+export const STAN_AUTOMATU_KIND = 'KURIER_AUTOMAT_STAN'
+const kluczStanu = (carrier: Carrier, r: RegulaKuriera, konto: string, dzien: string) => `kurier-auto-stan:${carrier}:${r.regula.adapterKey}:${konto}:${dzien}`
+
+async function czytajStan(db: Db, klucz: string): Promise<StanAutomatuDnia> {
+  const a = await db.alert.findFirst({ where: { kind: STAN_AUTOMATU_KIND, dedupeKey: klucz }, select: { data: true } })
+  const d = a?.data && typeof a.data === 'object' && !Array.isArray(a.data) ? (a.data as Record<string, unknown>) : {}
+  return {
+    przejsciowe: typeof d['przejsciowe'] === 'number' ? d['przejsciowe'] : 0,
+    ostatniaMs: typeof d['ostatniaMs'] === 'number' ? d['ostatniaMs'] : null,
+    bezWyslania: typeof d['bezWyslania'] === 'number' ? d['bezWyslania'] : 0,
+    lista: typeof d['lista'] === 'string' ? d['lista'] : null,
+    powod: typeof d['powod'] === 'string' ? d['powod'] : null,
+  }
+}
+
+/** Zapis stanu automatu (wiersz Alert zamknięty od razu, jeden na konto i dzień: ten sam klucz nadpisuje dane). */
+async function zapiszStan(db: Db, klucz: string, s: StanAutomatuDnia): Promise<void> {
+  const data = JSON.stringify(s)
+  await db.$executeRaw`INSERT INTO "Alert" (id, kind, ref, message, "dedupeKey", data, "createdAt", "closedAt")
+    VALUES (${'al_' + globalThis.crypto.randomUUID().replace(/-/g, '')}, ${STAN_AUTOMATU_KIND}, ${klucz}, ${'stan automatu kuriera (wewnętrzny)'}, ${klucz}, ${data}::jsonb, now(), now())
+    ON CONFLICT ("organizationId", "dedupeKey") DO UPDATE SET data = EXCLUDED.data`
+}
+
+/** Decyzja automatu po przesyłkach na danych z bazy (bez sieci); `wp` = przesyłki z licznika paska. */
+async function ocenPoPrzesylkach(db: Db, carrier: Carrier, r: RegulaKuriera, now: Date, wp?: PrzesylkiOdbioru): Promise<OcenaPoPrzesylkach> {
+  const w = toWarsaw(now)
+  const [harmonogram, prop, lista] = await Promise.all([
+    db.carrierPickup.findFirst({ where: { carrier }, select: { promiseUntilMinute: true, active: true } }),
+    propozycjaPodjazduFirmy(db, carrier, now),
+    wp ? Promise.resolve(wp) : przesylkiDoOdbioru(db, r, w.day, undefined, true, true),
+  ])
+  // ten sam wybór dnia co harmonogram (po „wyślemy dziś do”, końcu okna minus zapas i „Przyjechał” = kolejny dzień)
+  const { podjazd } = wybierzPodjazd(prop, null, null, now)
+  // zlecenia z 7 dni: wyłączenia przesyłek po odmowach przeżywają dzień; decyzja dnia bierze zlecenia od dziś
+  const surowe = lista.konto
+    ? await db.courierPickupOrder.findMany({
+        where: { carrier, adapterKey: r.regula.adapterKey, OR: wierszeKonta(lista.konto), pickupDay: { gte: addDays(w.day, -7) } },
+        select: { id: true, state: true, pickupDay: true, failureKind: true, requestedBy: true, createdAt: true, updatedAt: true, shipmentRefs: true, lastError: true },
+      })
+    : []
+  const wiersze: (WierszOdbioru & { id: string })[] = surowe.map((z) => ({ id: z.id, stan: z.state, dzien: z.pickupDay, refs: z.shipmentRefs, rodzaj: z.failureKind, automat: z.requestedBy === AUTOMAT_ID, klikMs: z.createdAt.getTime(), wynikMs: z.updatedAt.getTime(), powod: z.lastError }))
+  const ocena = new Map(lista.przesylki.map((id) => [id, ocenPrzesylkePoOdmowach(id, wiersze, lista.stanOd.get(id) ?? null)]))
+  const dzien = podjazd?.data ?? null
+  // kilku przewoźników w „Przewoźnik odbioru”: przewoźnik, dla którego Allegro powtarzalnie odmawia odbioru, wypada
+  // z automatu na ten dzień (jeden alert na przewoźnika), a jego odmowy nie zatrzymują paczek pozostałych przewoźników
+  const ustawienie = r.przewoznikOdbioru
+  const wielu = !!ustawienie && (ustawienie.wszyscy || ustawienie.lista.length > 1)
+  const bezOdbioru = wielu ? przewoznicyBezOdbioruNaDzien(wiersze, dzien, lista.przewoznicy) : new Set<string>()
+  const zablokowane = new Set(lista.przesylki.filter((id) => bezOdbioru.has(lista.przewoznicy.get(id) ?? '')))
+  const przewoznicyBezOdbioru = [...bezOdbioru].sort().map((przewoznik) => ({ przewoznik, przesylek: lista.przesylki.filter((id) => lista.przewoznicy.get(id) === przewoznik).length })).filter((x) => x.przesylek > 0)
+  const wylaczone = [...ocena].filter(([ref, o]) => o.wylaczona && !zablokowane.has(ref)).map(([ref, o]) => ({ ref, odmowa: o.odmowa }))
+  const pojedynczo = new Set([...ocena].filter(([ref, o]) => o.pojedynczo && !zablokowane.has(ref)).map(([ref]) => ref))
+  const stan = dzien && lista.konto ? await czytajStan(db, kluczStanu(carrier, r, lista.konto, dzien)) : STAN_AUTOMATU_PUSTY
+  const odDzis = wiersze.filter((z) => z.dzien >= w.day)
+  const decyzja: DecyzjaPoPrzesylkach = lista.kilkaKont
+    ? { decyzja: 'STOP', powod: powodKilkuKont(lista.kilkaKont).replace(/\.$/, ''), alert: true, nowe: 0, zatrzymany: true }
+    : ocenAutomatuPoPrzesylkach({
+        dzien,
+        dzis: w.day,
+        terazMs: now.getTime(),
+        terazMin: Math.floor(w.msOfDay / 60_000),
+        dzienRoboczy: dzien ? isBusinessDay(dzien) : false,
+        granicaMin: harmonogram?.active && prop && dzien === w.day ? zamkniecieDnia(harmonogram.promiseUntilMinute, prop) : null,
+        startMin: START_DNIA_MIN,
+        polnocDzisMs: fromWarsaw(w.day, 0).getTime(),
+        przesylki: lista.przesylki.map((id) => ({ ref: id, utworzonaMs: lista.utworzone.get(id) ?? now.getTime(), sprawdzonaMs: lista.sprawdzone.get(id) ?? null, wylaczona: ocena.get(id)?.wylaczona === true || zablokowane.has(id) })),
+        zamowienia: odDzis,
+        limit: limitZamowien(r.regula.config[POLE_LIMITU_AUTOMATU]),
+        stan,
+      })
+  return { decyzja, podjazd, wp: lista, wylaczone, zablokowane, przewoznicyBezOdbioru, pojedynczo, drugi: !!dzien && odDzis.some((z) => z.dzien === dzien && z.stan === 'ZAMOWIONY') }
+}
+
+/** Zdanie o przewoźniku, dla którego Allegro nie zamawia kuriera (pasek i alert automatu). */
+const zdanieBezOdbioru = (x: { przewoznik: string; przesylek: number }) =>
+  `Allegro nie zamawia kuriera dla paczek ${x.przewoznik} (${x.przesylek} ${przesylekSlowo(x.przesylek)}), nadaj je w punkcie albo automacie przewoźnika; paczki pozostałych przewoźników automat zamawia dalej.`
+
+const ileWymaga = (n: number) => `${n} ${przesylekSlowo(n)} ${n === 1 ? 'wymaga' : przesylekSlowo(n) === 'przesyłki' ? 'wymagają' : 'wymaga'} ręcznej decyzji (przewoźnik odrzucał ${n === 1 ? 'ją' : 'je'} w zamówieniach odbioru): zamów ${n === 1 ? 'ją' : 'je'} w Allegro albo przyciskiem „Zamów kuriera”, jeśli dalej czekają.`
+
+/** Zdanie automatu pod paskiem (włączony): to samo, co automat zrobi przy następnym przebiegu. */
+function opisPoPrzesylkach(o: OcenaPoPrzesylkach): string | null {
+  const d = o.decyzja
+  const wyl = `${o.wylaczone.length ? ` ${ileWymaga(o.wylaczone.length)}` : ''}${o.przewoznicyBezOdbioru.map((x) => ` ${zdanieBezOdbioru(x)}`).join('')}`
+  if (d.decyzja === 'ZAMOW') return `Automat zamówi odbiór ${d.nowe === 1 ? 'jednej przesyłki' : `${d.nowe} przesyłek`} w ciągu kilku minut.${wyl}`
+  if (d.decyzja === 'STOP' && d.zatrzymany) return `Automat zatrzymany dziś: ${d.powod}.${wyl}`
+  if (d.decyzja === 'STOP' && d.powod === 'zamówienie odbioru jest w toku') return wyl.trim() || null
+  return `Automat: ${d.powod}.${wyl}`
+}
+
+/** Automat wyłączony: tylko przesyłki po przyjętym odbiorze dnia (wszystko inne pokazuje już pasek). */
+function informacjaBezAutomatu(o: OcenaPoPrzesylkach): string | null {
+  const n = o.wp.przesylki.length
+  if (!o.drugi || !n) return null
+  const mnoga = przesylekSlowo(n) === 'przesyłki'
+  return `${n} ${przesylekSlowo(n)} ${n === 1 ? 'powstała' : mnoga ? 'powstały' : 'powstało'} po zamówieniu odbioru i nie ${n === 1 ? 'jest' : mnoga ? 'są' : 'jest'} w żadnym odbiorze: zamów ręcznie („Zamów drugi raz”) albo włącz „Zamawiaj kuriera automatycznie” w koncie przewoźnika.`
+}
+
+/**
+ * Zdanie pod paskiem: przesyłki, których pasek nie liczy, bo ich przewoźnik u pośrednika jest inny niż „Przewoźnik
+ * odbioru” konta (zniknięcie z licznika nie jest ciche). null = brak takich przesyłek.
+ */
+export function zdanieInnychPrzewoznikow(inni: ReadonlyMap<string, number>, przewoznikOdbioru: string): string | null {
+  const n = [...inni.values()].reduce((s, x) => s + x, 0)
+  if (!n) return null
+  const lista = [...inni.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, x]) => `${k} ×${x}`).join(', ')
+  return `${n} ${przesylekSlowo(n)} innego przewoźnika (${lista}, np. do automatu paczkowego albo punktu): odbioru kuriera się dla ${n === 1 ? 'niej' : 'nich'} nie zamawia, bo „Przewoźnik odbioru” w karcie Wysyłam z Allegro to ${przewoznikOdbioru}. Wpisz tam „*”, żeby kurier zabierał paczki wszystkich przewoźników.`
+}
+
+/** Tyle błędów przejściowych z rzędu daje jeden alert dnia (automat dalej ponawia). */
+const PRZEJSCIOWE_ALERT = 3
+
+async function automatPoPrzesylkach(db: Db, organizationId: string, carrier: Carrier, r: RegulaKuriera, registry: AdapterRegistry, deps: DepsKuriera): Promise<WynikAutomatuKuriera> {
+  const now = teraz(deps)
+  await oznaczPrzerwane(db, now, carrier)
+  if (r.regula.config['zapisWlaczony'] !== true) return { carrier, decyzja: 'POMINIETY', powod: 'nadawanie wyłączone' }
+  const praca = await bramkaPracy(db, deps)
+  if (praca) return { carrier, decyzja: 'POMINIETY', powod: praca }
+  const o = await ocenPoPrzesylkach(db, carrier, r, now)
+  const d = o.decyzja
+  const konto = o.wp.konto ?? ''
+  const dzien = o.podjazd?.data ?? null
+  // przesyłka wyłączona z automatu: jeden alert na przesyłkę i odmowę (numer zamówienia, bez danych klienta)
+  for (const x of o.wylaczone) {
+    const zam = o.wp.zamowienia.get(x.ref)
+    const powod = x.odmowa?.powod ? (powodPoLudzku(x.odmowa.powod)?.tekst ?? x.odmowa.powod).slice(0, 300) : 'przewoźnik odrzucił zamówienie odbioru'
+    // paczka przewoźnika innego niż Allegro One (np. do automatu): najczęstsza przyczyna to brak odbioru kurierem u niego
+    const przew = o.wp.przewoznicy.get(x.ref)
+    const punkt = przew && przew !== PRZEWOZNIK_ODBIORU_DOMYSLNY ? ` Jeśli Allegro nie zamawia kuriera dla paczek ${przew}, nadaj je w punkcie albo automacie przewoźnika.` : ''
+    await alert(
+      db,
+      ALERT_KURIERA_AUTOMAT,
+      x.ref,
+      `Automat nie zamawia już odbioru przesyłki ${x.ref}${zam ? ` (zamówienie ${zam})` : ''}${przew ? `, przewoźnik w Allegro ${przew}` : ''}: ${powod}${punkt} Sprawdź przesyłkę w Allegro (czy nie jest już u przewoźnika albo anulowana) i w razie potrzeby zamów odbiór ręcznie; pozostałe przesyłki automat zamawia dalej.`,
+      `kurier-auto:wylaczona:${x.ref}:${x.odmowa ? x.odmowa.id ?? x.odmowa.wynikMs : 'brak'}`,
+    )
+  }
+  // przewoźnik, dla którego Allegro powtarzalnie nie zamawia kuriera: jeden alert na przewoźnika, konto i dzień
+  for (const x of o.przewoznicyBezOdbioru)
+    if (dzien) await alert(db, ALERT_KURIERA_AUTOMAT, `${carrier}:${dzien}:${x.przewoznik}`, `Automat na ${dzienKrotko(dzien)} (${r.modul}): ${zdanieBezOdbioru(x)}`, `kurier-auto:${carrier}:${r.regula.adapterKey}:${konto}:${dzien}:bez-odbioru:${x.przewoznik}`)
+  if (d.decyzja !== 'ZAMOW' || !o.podjazd) {
+    if (d.decyzja === 'STOP' && d.alert && dzien)
+      await alert(db, ALERT_KURIERA_AUTOMAT, `${carrier}:${dzien}`, `Automat zatrzymany na ${dzienKrotko(dzien)} (${r.modul}): ${d.powod}.`, `kurier-auto:${carrier}:${r.regula.adapterKey}:${konto}:${dzien}:stop`)
+    return { carrier, decyzja: d.decyzja, powod: d.decyzja === 'ZAMOW' ? null : d.powod }
+  }
+  const p = o.podjazd
+  const wylaczone = new Set([...o.wylaczone.map((x) => x.ref), ...o.zablokowane])
+  const wynik = await zamowPoPrzesylkach(db, { carrier, data: p.data, odMin: p.odMin, doMin: p.doMin, liczba: 0, wagaKg: 0, drugi: d.drugi, userId: AUTOMAT_ID, userName: AUTOMAT_NAZWA }, r, registry, deps, organizationId, now, { wylaczone, pojedynczo: o.pojedynczo })
+  const odbiory: { opis: string; wynik: WynikOdbioruGrupy }[] = wynik.wynik === 'ODBIORY' ? wynik.odbiory : [{ opis: 'odbiór', wynik }]
+  const kluczDnia = kluczStanu(carrier, r, konto, p.data)
+  const stan = konto ? await czytajStan(db, kluczDnia) : STAN_AUTOMATU_PUSTY
+  let przejsciowy = false
+  let przyjety = false
+  let pewnaBezWyslania: string | null = null
+  for (const x of odbiory) {
+    const w = x.wynik
+    if (w.wynik === 'ZAMOWIONY') przyjety = true
+    if (w.wynik === 'ODMOWA') {
+      if (w.przejsciowy) przejsciowy = true
+      // same przesyłki bez odbioru u tego modułu (zapisany inny przewoźnik): nie odmowa przewoźnika, bez licznika i alertu
+      else if (!w.bezOdbioru) pewnaBezWyslania = w.powod.replace(/[.;]\s*$/, '')
+    }
+    if (w.wynik !== 'BLAD' || !w.zlecenie.automat) continue
+    if (w.zlecenie.przejsciowa) {
+      przejsciowy = true
+      continue
+    }
+    // pewna odmowa grupy: alert z powodem po ludzku, raz na wiersz (niewiadoma ma własny alert przy zapisie wyniku)
+    const powod = powodPoLudzku(w.powod)?.tekst ?? w.powod
+    const grupa = odbiory.length > 1 ? ` (${x.opis})` : ''
+    await alert(db, ALERT_KURIERA_AUTOMAT, w.zlecenie.id, `Automat nie zamówił odbioru ${r.modul}${grupa} na ${dzienKrotko(p.data)}: ${powod.slice(0, 400)} Pozostałe odbiory idą dalej. Automat spróbuje jeszcze raz (przy odmowie kilku przesyłek wyśle je osobno); przesyłkę odrzuconą drugi raz albo wskazaną w powodzie wyłączy z automatu i zgłosi osobno.`, `kurier-auto:${w.zlecenie.id}:${w.zlecenie.proba}`)
+  }
+  if (konto) {
+    const nowy: StanAutomatuDnia = {
+      przejsciowe: przyjety && !przejsciowy ? 0 : przejsciowy ? stan.przejsciowe + 1 : stan.przejsciowe,
+      ostatniaMs: przejsciowy ? now.getTime() : stan.ostatniaMs,
+      // pewna odmowa bez wysłania: licznik odmów dnia i lista, która nie wraca do przewoźnika bez nowej przesyłki
+      bezWyslania: stan.bezWyslania + (pewnaBezWyslania ? 1 : 0),
+      lista: pewnaBezWyslania ? d.lista : stan.lista,
+      powod: pewnaBezWyslania ?? stan.powod,
+    }
+    if (JSON.stringify(nowy) !== JSON.stringify(stan)) await zapiszStan(db, kluczDnia, nowy)
+    if (pewnaBezWyslania)
+      await alert(db, ALERT_KURIERA_AUTOMAT, `${carrier}:${p.data}`, `Automat nie zamówił odbioru ${r.modul} na ${dzienKrotko(p.data)}: ${pewnaBezWyslania}. Automat spróbuje znowu dopiero z nową przesyłką; zamów odbiór ręcznie, jeśli te przesyłki mają pojechać dziś.`, `kurier-auto:${carrier}:${r.regula.adapterKey}:${konto}:${p.data}:bez-zamowienia:${d.lista}`)
+    if (przejsciowy && nowy.przejsciowe === PRZEJSCIOWE_ALERT)
+      await alert(db, ALERT_KURIERA_AUTOMAT, `${carrier}:${p.data}`, `Automat nie może zamówić odbioru ${r.modul} na ${dzienKrotko(p.data)}: przewoźnik ${PRZEJSCIOWE_ALERT} razy z rzędu nie odpowiedział (chwilowy błąd). Automat ponawia co kilkanaście minut; jeśli odbiór jest pilny, zamów go ręcznie.`, `kurier-auto:${carrier}:${r.regula.adapterKey}:${konto}:${p.data}:przejsciowe`)
+  }
+  return { carrier, decyzja: 'ZAMOW', powod: null, wynik: wynik.wynik }
 }

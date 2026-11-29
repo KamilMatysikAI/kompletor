@@ -2,7 +2,7 @@
 // API, wtyczki BLPaczka i odczytu konta). Przesyłki są płatne: zero połączeń z API Base Courier i sandboxem. Dane fikcyjne.
 import { describe, expect, it } from 'vitest'
 import { BC_ETYKIETA, BC_KEY, BC_LOGIN, BC_SANDBOX, bcAtrapa, bcJson } from '@/tests/basecourier-atrapa'
-import { assertBaseCourierZapis, BASE_COURIER_LISTA_STRONY, BASE_COURIER_LISTA_TIMEOUT_MS, BaseCourierZapis, bezDanych, ODMOWA_BEZ_ZAMOWIENIA_PEWNA, polaWalidacji, sladZamowienia } from '../zrodla/basecourier-zapis'
+import { assertBaseCourierZapis, BASE_COURIER_LISTA_STRONY, BASE_COURIER_LISTA_TIMEOUT_MS, BaseCourierZapis, bezDanych, ODMOWA_BEZ_ZAMOWIENIA_PEWNA, polaWalidacji, sladZamowienia, wskazowkaPol } from '../zrodla/basecourier-zapis'
 import { parseUbezpieczenie, zawartoscMaReferencje, zawartoscPrzesylki } from '../wysylka/zlecenie'
 import { ReadOnlyViolation } from '../zrodla/http'
 import { BASE_COURIER_URL_RE } from '../zrodla/basecourier'
@@ -196,6 +196,31 @@ describe('utworzenie przesyłki', () => {
     const w2 = await wlaczony(b).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: ODBIORCA }, 'r2')
     expect(w2).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('(pola: taker_postal)') })
     expect((w2 as { message: string }).message).toMatch(/^Base Courier odrzucił przesyłkę: Błąd walidacji dla … tel\. …/)
+    bezPii(w2)
+  })
+
+  it('telefon sam „+48”, pusty albo niepełny: TRWALY bez wywołania API, z nazwą pola, bez wartości', async () => {
+    const a = bcAtrapa()
+    for (const telefon of ['+48', ' +48 ', '0048', '511 22 3'])
+      expect(await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: { ...ODBIORCA, telefon } }, `t-${telefon}`)).toMatchObject({ kind: 'TRWALY', message: 'brak danych odbiorcy: telefon (pusty albo niepełny)' })
+    expect(await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: { ...ODBIORCA, telefon: '' } }, 't-pusty')).toMatchObject({ kind: 'TRWALY', message: 'brak danych odbiorcy: telefon' })
+    expect(a.ile('createOrderV2.json')).toBe(0)
+    // 9 cyfr ze spacjami i myślnikami przechodzi
+    expect((await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: { ...ODBIORCA, telefon: '600-100 200' } }, 't-ok')).kind).toBe('OK')
+    expect(a.ile('createOrderV2.json')).toBe(1)
+  })
+
+  it('walidacja bez listy pól w znanym kształcie: nazwy z innych kształtów, a bez nazw wskazówka, co sprawdzić', async () => {
+    const a = bcAtrapa()
+    a.awarie['createOrderV2.json'] = [bcJson({ success: false, message: 'Wystąpiły błędy walidacji', data: { validationErrors: { Order: { taker_phone: { notBlank: `zły ${PII_SENTINELS[2]}` } } } } })]
+    const w = await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: ODBIORCA }, 'v1')
+    expect(w).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('(pola: taker_phone).') })
+    expect((w as { message: string }).message).toContain('telefon odbiorcy')
+    bezPii(w)
+    const b = bcAtrapa()
+    b.awarie['createOrderV2.json'] = [bcJson({ success: false, message: 'Wystąpiły błędy walidacji', data: { validationErrors: [`Pole ${PII_SENTINELS[0]} niepoprawne`] } })]
+    const w2 = await wlaczony(b).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: ODBIORCA }, 'v2')
+    expect(w2).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('API nie podało nazw pól') })
     bezPii(w2)
   })
 
@@ -480,6 +505,24 @@ describe('pomocnicze', () => {
   it('polaWalidacji: tylko nazwy pól, najwyżej 10', () => {
     expect(polaWalidacji({ validationErrors: { Cart: [{ Order: { taker_postal: ['x'], taker_phone: ['y'], 'Zła Nazwa': ['z'] } }] } })).toEqual(['taker_postal', 'taker_phone'])
     expect(polaWalidacji(null)).toEqual([])
+  })
+
+  it('polaWalidacji: inne kształty odpowiedzi, bez wartości', () => {
+    // Order bez Cart, mapa reguła → komunikat (CakePHP)
+    expect(polaWalidacji({ validationErrors: { Order: { taker_phone: { notBlank: 'x' }, taker_email: ['y'] } } })).toEqual(['taker_phone', 'taker_email'])
+    // Cart jako obiekt z kluczem „0”, pole bezpośrednio jako tekst
+    expect(polaWalidacji({ validationErrors: { Cart: { '0': { Order: { taker_point: 'x' } } } } })).toEqual(['taker_point'])
+    // klucz-ścieżka z kropkami
+    expect(polaWalidacji({ validationErrors: { 'Cart.0.Order.taker_phone': ['x'], 'CourierSearch.weight': 'y' } })).toEqual(['taker_phone', 'weight'])
+    // tablica obiektów { field, message }
+    expect(polaWalidacji({ validationErrors: [{ field: 'Cart.0.Order.taker_phone', message: 'x 600100200' }, { property: 'taker_postal' }] })).toEqual(['taker_phone', 'taker_postal'])
+    // teksty: tylko nazwy wysłanych pól, nigdy inne słowa (mogą być danymi klienta)
+    expect(polaWalidacji({ validationErrors: ['Pole taker_phone jest wymagane', 'jan_kowalski zły'] }, ['taker_phone', 'taker_email'])).toEqual(['taker_phone'])
+    // błędy w korzeniu treści zamiast w `data`
+    expect(polaWalidacji({}, [], { validationErrors: { taker_phone: ['x'] } })).toEqual(['taker_phone'])
+    expect(polaWalidacji({ validationErrors: { Cart: [{ Order: { 'Zła Nazwa': ['z'] } }] } })).toEqual([])
+    expect(wskazowkaPol(['taker_phone', 'origin'])).toBe(' Popraw na karcie zamówienia („Popraw adres albo punkt odbioru przed nadaniem”): telefon odbiorcy.')
+    expect(wskazowkaPol(['origin'])).toBe('')
   })
 })
 

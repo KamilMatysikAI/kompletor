@@ -118,19 +118,76 @@ export function zakresPorownania(v: { od: IsoDay; do: IsoDay; tryb: TrybPorownan
   }
 }
 
+type Podzial = 'dzien' | 'tydzien' | 'miesiac'
+
+function poczatekP(d: IsoDay, g: Podzial): IsoDay {
+  return g === 'dzien' ? d : g === 'miesiac' ? `${d.slice(0, 8)}01` : poniedzialek(d)
+}
+
+function koniecP(k: IsoDay, g: Podzial): IsoDay {
+  if (g === 'dzien') return k
+  if (g === 'tydzien') return addDays(k, 6)
+  return `${k.slice(0, 8)}${String(dniWMiesiacu(Number(k.slice(0, 4)), Number(k.slice(5, 7)))).padStart(2, '0')}`
+}
+
 /**
- * Klucz okresu porównania przy każdym wierszu okresów raportu. Rok wcześniej po dniach i miesiącach: ta sama data
- * (29.02 bez pary); pozostałe: kolejno (pierwszy z pierwszym), wiersze ponad długość porównania bez pary.
+ * dzień zakresu raportu, z którym porównuje się dzień `d` okresu porównania. Rok i miesiąc
+ * wcześniej: ta sama data rok albo miesiąc później (dzień przycięty do długości miesiąca: 29.02.2024 → 28.02.2025,
+ * 31.10 → 30.11); pozostałe tryby: przesunięcie o różnicę początków zakresów (ten sam numer dnia od początku). Dzień
+ * poza zakresem raportu (dłuższy własny zakres, 28.02 wobec zakresu od 29.02) przypina się do jego skraju, więc żaden
+ * dzień porównania nie wypada.
  */
-export function kluczePorownania(teraz: readonly IsoDay[], porownanie: readonly IsoDay[], tryb: TrybPorownania, grupuj: 'dzien' | 'tydzien' | 'miesiac'): (IsoDay | null)[] {
-  if (tryb === 'rok' && grupuj !== 'tydzien') {
-    const jest = new Set(porownanie)
-    return teraz.map((k) => {
-      const p = przesunMiesiace(k, -12)
-      return p.slice(8) === k.slice(8) && jest.has(p) ? p : null
-    })
+function dzienZakresu(d: IsoDay, v: { od: IsoDay; do: IsoDay; porownanie: { od: IsoDay }; tryb: TrybPorownania }): IsoDay {
+  const t = v.tryb === 'rok' ? przesunMiesiace(d, 12) : v.tryb === 'miesiac' ? przesunMiesiace(d, 1) : addDays(d, dniMiedzy(v.porownanie.od, v.od) - 1)
+  return t < v.od ? v.od : t > v.do ? v.do : t
+}
+
+/**
+ * Pary okresów raportu i okresu porównania. Każdy dzień
+ * okresu porównania trafia do okresu raportu (dzień, tydzień, miesiąc, klucz = początek okresu), w którym leży jego
+ * dzień odpowiadający (`dzienZakresu`), więc okres raportu porównuje się z tymi samymi dniami przesuniętymi o różnicę
+ * zakresów (tydzień 2–8.11.2026 rok do roku = 2–8.11.2025, ucięty 1.11 = 1.11 rok wcześniej). Nic z okresu porównania
+ * nie wypada, więc suma par = suma porównania w kaflach. `mapa` (dzień porównania → klucz okresu raportu) idzie do
+ * zapytań porównania (lib/api/raporty-sprzedaz.ts), `pary` = zakres dni porównania przy kluczu okresu raportu (brak
+ * klucza = okres bez pary, np. 29.02 rok do roku albo krótszy własny zakres).
+ */
+export function paryOkresow(v: { od: IsoDay; do: IsoDay; porownanie: { od: IsoDay; do: IsoDay }; tryb: TrybPorownania; grupuj: Podzial }): { mapa: Record<IsoDay, IsoDay>; pary: Map<IsoDay, { od: IsoDay; do: IsoDay }> } {
+  const mapa: Record<IsoDay, IsoDay> = {}
+  const pary = new Map<IsoDay, { od: IsoDay; do: IsoDay }>()
+  for (let d = v.porownanie.od; d <= v.porownanie.do; d = addDays(d, 1)) {
+    const k = poczatekP(dzienZakresu(d, v), v.grupuj)
+    mapa[d] = k
+    const p = pary.get(k)
+    // dni porównania idą rosnąco, a odwzorowanie jest niemalejące, więc para to ciągły zakres dni
+    if (p) p.do = d
+    else pary.set(k, { od: d, do: d })
   }
-  return teraz.map((_, i) => porownanie[i] ?? null)
+  return { mapa, pary }
+}
+
+/**
+ * liczba dni okresu raportu (część w zakresie) i jego pary oraz czy da się je porównać procentem: ta sama
+ * liczba dni albo dwa pełne okresy kalendarzowe (luty 28 wobec 29, miesiąc 30 wobec 31). Inaczej (29.02 doliczony do
+ * 28.02, dłuższy własny zakres) ekran pokazuje liczbę z dopiskiem dni, bez procentu.
+ */
+export function dniPary(o: { okres: IsoDay; okresDo: IsoDay }, zakres: { od: IsoDay; do: IsoDay }, para: { od: IsoDay; do: IsoDay }, grupuj: Podzial): { teraz: number; wczesniej: number; porownywalna: boolean } {
+  const a = o.okres < zakres.od ? zakres.od : o.okres
+  const b = o.okresDo > zakres.do ? zakres.do : o.okresDo
+  const teraz = dniMiedzy(a, b)
+  const wczesniej = dniMiedzy(para.od, para.do)
+  const pelne = a === o.okres && b === o.okresDo && para.od === poczatekP(para.od, grupuj) && para.do === koniecP(para.od, grupuj)
+  return { teraz, wczesniej, porownywalna: teraz === wczesniej || pelne }
+}
+
+/** Zmiana w procentach z jednym miejscem po przecinku; null przy zerowej bazie. */
+export function zmianaProcent(teraz: number, wczesniej: number): number | null {
+  if (!wczesniej) return null
+  return Math.round(((teraz - wczesniej) / Math.abs(wczesniej)) * 1000) / 10
+}
+
+/** „1 dzień”, „2 dni”, „31 dni” (dopisek przy parze o różnej liczbie dni). */
+export function dniSlownie(n: number): string {
+  return n === 1 ? '1 dzień' : `${n} dni`
 }
 
 /** Krótki opis zakresu: „1–13.10”, „28.09–4.10”, z rokiem, gdy inny niż `rokRaportu` albo zakres przechodzi przez Nowy Rok. */

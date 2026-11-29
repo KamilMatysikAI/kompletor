@@ -3,10 +3,14 @@
 //   - jedna linia na dzień odbioru (dziś, potem przyszłe; minione dni zostają tylko w bazie), stan najnowszej próby, starsze
 //     próby tego dnia zwinięte; udane zamówienie tego dnia wygrywa z późniejszą odmową (odmowa drugiego podjazdu nie
 //     odwołuje pierwszego);
-//   - odmowa przewoźnika po ludzku: znane kody DPD → zdanie dla magazynu, techniczny powód w „szczegóły”;
+//   - odmowa przewoźnika po ludzku: znane kody DPD → zdanie dla magazynu, techniczny powód w „szczegóły”; nieznany
+//     powód z kodem technicznym na końcu, terminy podane przez przewoźnika jako zdanie z dniem tygodnia;
 //   - podpowiedzi przedziałów z dostępności przewoźnika (pola godzin zostają zawsze) i domyślny termin okna.
 
 import { wybierzPrzedzial, type RegulaPrzedzialu } from './kurier-regula'
+import { bezZdaniaTerminow, terminyZOdmowy, type TerminPrzewoznika } from '../adaptery/terminy-odbioru'
+
+export type { TerminPrzewoznika }
 
 /** Zlecenie odbioru w kształcie dla ekranu (bez danych klientów). */
 export interface ZlecenieKuriera {
@@ -29,6 +33,8 @@ export interface ZlecenieKuriera {
   grupa?: string
   /** Chwila listy przesyłek kliknięcia, które złożyło zlecenie (ms); wspólna dla grup jednego kliknięcia. */
   klik?: number
+  /** Odmowa z błędu przejściowego (sieć, limit zapytań, 5xx): nic nie zamówiono, wolno ponowić. */
+  przejsciowa?: boolean
 }
 
 export const przesylekSlowo = (n: number) => (n === 1 ? 'przesyłka' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'przesyłki' : 'przesyłek')
@@ -129,26 +135,85 @@ const ZNANE: readonly { re: RegExp; tekst: string; podjazd?: string }[] = [
   { re: /no available time slots|RANGE_NOT_FOUND/i, tekst: 'DPD nie ma już wolnych przedziałów podjazdu na ten dzień dla Twojego adresu. Wybierz inny dzień albo zadzwoń do DPD.' },
   { re: /INCORRECT_PICKUP_TIME|time frame not allowed/i, tekst: 'DPD nie przyjmuje podjazdu w tych godzinach. Wybierz przedział z listy DPD albo inny dzień.' },
   { re: /DISALLOWED_FID/, tekst: 'DPD nie pozwala zamawiać kuriera na ten numer klienta (FID). Sprawdź numer płatnika w koncie DPD (Ustawienia → Wysyłka i druk → Przewoźnicy) albo zapytaj opiekuna w DPD.' },
-  // Wysyłam z Allegro: kody z odpowiedzi Allegro na zamówienie odbioru; przyczyna OPENNET_ERROR nieznana
+  // Wysyłam z Allegro: kody z odpowiedzi Allegro na zamówienie odbioru. Osobne odbiory przed polem shipmentIds (ich
+  // odmowa też może wskazywać przesyłki), a odmowa wskazująca przesyłki przed samym OPENNET_ERROR: Allegro nie
+  // przyjmuje do odbioru przesyłki, która jest już u przewoźnika (przekazana, w drodze) albo została anulowana
+  { re: /REQUIRES_SEPARATE_PICKUPS/, tekst: 'Allegro chce osobnych odbiorów dla tych przesyłek, a Kompletor nie umiał ich podzielić. Zamów odbiór w Allegro (Wysyłam z Allegro → Zamów kuriera) i zgłoś to administratorowi.' },
+  {
+    re: /\bshipmentIds\b/,
+    tekst: 'Allegro nie przyjęło przesyłki do odbioru, najczęściej dlatego, że jest już u przewoźnika, w innym zamówionym odbiorze albo została anulowana. Sprawdź stan paczki na karcie zamówienia.',
+  },
+  // OPENNET_ERROR bez wskazania przesyłki: przyczyna nieznana
   {
     re: /OPENNET_ERROR/,
     tekst: 'Przewoźnik odrzucił ten odbiór bez podania powodu. Zamów odbiór tej paczki w Allegro (Wysyłam z Allegro → Zamów kuriera).',
     podjazd: 'Możesz też zapytać kuriera przy zamówionym dziś podjeździe, czy ją zabierze.',
   },
-  { re: /REQUIRES_SEPARATE_PICKUPS/, tekst: 'Allegro chce osobnych odbiorów dla tych przesyłek, a Kompletor nie umiał ich podzielić. Zamów odbiór w Allegro (Wysyłam z Allegro → Zamów kuriera) i zgłoś to administratorowi.' },
+  // Wysyłam z Allegro: przewoźnik nie odbiera w wybranym dniu i godzinach (terminy, które podał, dopisuje powodPoLudzku)
+  { re: /PICKUP_NOT_AVAILABLE_FOR_SELECTED_DATE/, tekst: 'Przewoźnik nie odbiera paczek w wybranym dniu i godzinach.' },
   { re: /DISABLED_API/, tekst: 'DPD ma wyłączone zamawianie kuriera przez Kompletor dla tego konta. Zamów kuriera w panelu DPD albo telefonicznie i poproś opiekuna w DPD o włączenie.' },
 ]
 
+const DNI_TYGODNIA = ['niedz.', 'pon.', 'wt.', 'śr.', 'czw.', 'pt.', 'sob.'] as const
+
+/** Dzień terminu z dniem tygodnia, np. „pon. 30.11” (z `dzis`: „dziś 27.11”, „jutro 28.11”). */
+export function dzienTerminu(dzien: string, dzis?: string): string {
+  const krotko = dzienPoLudzku(dzien, dzis)
+  if (krotko.startsWith('dziś') || krotko.startsWith('jutro') || !/^\d{4}-\d{2}-\d{2}$/.test(dzien)) return krotko
+  return `${DNI_TYGODNIA[new Date(`${dzien}T12:00:00Z`).getUTCDay()]} ${krotko}`
+}
+
+export const opisTerminu = (t: TerminPrzewoznika, dzis?: string) => `${dzienTerminu(t.dzien, dzis)} ${hm(t.odMin)}–${hm(t.doMin)}`
+
+/** Zdanie dla magazynu z terminami, które podał przewoźnik (przyciski z nimi są w oknie „Zamów kuriera”). */
+export const zdanieTerminowPoLudzku = (t: readonly TerminPrzewoznika[]) => `Przewoźnik podał wolne terminy: ${t.map((x) => opisTerminu(x)).join(', ')}. Wybierz jeden w oknie „Zamów kuriera”.`
+
+// kody techniczne przewoźnika w nawiasie: „(PICKUP_NOT_AVAILABLE_FOR_SELECTED_DATE)”, „(A, B)” albo „(HTTP 422 (KOD))”
+const KODY = String.raw`[A-Z][A-Z0-9_]{3,}(?:,\s*[A-Z][A-Z0-9_]{3,})*`
+const KOD_RE = new RegExp(String.raw`\s*\((?:HTTP (\d{3})(?:\s*\((${KODY})\))?|(${KODY}))\)`, 'g')
+
+/** Kody techniczne z powodu przewoźnika (bez powtórzeń), np. „PICKUP_NOT_AVAILABLE_FOR_SELECTED_DATE”; null = brak. */
+export function kodyPrzewoznika(powod: string | null | undefined): string | null {
+  const kody: string[] = []
+  for (const m of (powod ?? '').matchAll(KOD_RE)) {
+    if (m[1]) kody.push(`HTTP ${m[1]}`)
+    for (const k of (m[2] ?? m[3] ?? '').split(/,\s*/)) if (k) kody.push(k)
+  }
+  const u = [...new Set(kody)]
+  return u.length ? u.join(', ') : null
+}
+
 /**
- * Powód odmowy po ludzku; nieznany kod = dotychczasowy tekst techniczny. `podjazd`: tego dnia jest przyjęty odbiór
- * (zdanie o pytaniu kuriera przy podjeździe ma sens).
+ * Nieznany powód czytelnie: treść najpierw, kody techniczne w nawiasie przeniesione na koniec, zdanie z terminami
+ * przewoźnika zamienione na dni tygodnia. W oknie (`wOknie`) bez terminów i kodu: okno pokazuje je osobno.
  */
-export function powodPoLudzku(powod: string | null | undefined, o: { podjazd?: boolean } = {}): PowodPoLudzku | null {
+function nieznanyPowod(p: string, terminy: readonly TerminPrzewoznika[], wOknie: boolean, zeZdaniem: boolean): string {
+  const kody = kodyPrzewoznika(p)
+  // bez kodów i terminów tekst przewoźnika zostaje bez zmian
+  if (!kody && !zeZdaniem) return p
+  const tresc = (zeZdaniem ? bezZdaniaTerminow(p) : p).replace(KOD_RE, '').replace(/\s+\./g, '.').trim()
+  const zdanie = (tresc.charAt(0).toUpperCase() + tresc.slice(1)).replace(/[.\s]*$/, '.')
+  return [zdanie, terminy.length && !wOknie ? zdanieTerminowPoLudzku(terminy) : '', kody && !wOknie ? `(kod: ${kody})` : ''].filter(Boolean).join(' ')
+}
+
+/**
+ * Powód odmowy po ludzku; nieznany kod = tekst przewoźnika z kodem na końcu. `podjazd`: tego dnia jest przyjęty odbiór
+ * (zdanie o pytaniu kuriera przy podjeździe ma sens). `wOknie`: terminy przewoźnika (przyciski) i kod pokazuje okno
+ * osobno, więc tekst ich nie powtarza. `dzis` (RRRR-MM-DD, czas polski): terminy sprzed dziś nie trafiają do zdania.
+ */
+export function powodPoLudzku(powod: string | null | undefined, o: { podjazd?: boolean; wOknie?: boolean; dzis?: string } = {}): PowodPoLudzku | null {
   const p = (powod ?? '').trim()
   if (!p) return null
   if (NIE_WYSLANO_RE.test(p)) return { tekst: `Kompletor nie wysłał tego zamówienia do przewoźnika ${NIE_WYSLANO_DALEJ}`, szczegoly: null, znany: true, niewyslane: true }
+  const wszystkie = terminyZOdmowy(p)
+  const terminy = o.dzis ? wszystkie.filter((t) => t.dzien >= o.dzis!) : wszystkie
   const z = ZNANE.find((x) => x.re.test(p))
-  return z ? { tekst: z.podjazd && o.podjazd ? `${z.tekst} ${z.podjazd}` : z.tekst, szczegoly: p, znany: true, niewyslane: false } : { tekst: p, szczegoly: null, znany: false, niewyslane: false }
+  if (!z) {
+    const tekst = nieznanyPowod(p, terminy, !!o.wOknie, wszystkie.length > 0)
+    return { tekst, szczegoly: tekst === p ? null : p, znany: false, niewyslane: false }
+  }
+  const zTerminami = terminy.length && !o.wOknie ? ` ${zdanieTerminowPoLudzku(terminy)}` : ''
+  return { tekst: `${z.podjazd && o.podjazd ? `${z.tekst} ${z.podjazd}` : z.tekst}${zTerminami}`, szczegoly: p, znany: true, niewyslane: false }
 }
 
 /** Ręczne rozstrzygnięcie zapisane w powodzie (stała część tekstu z lib/wysylka/zamowienie-kuriera.ts). */
@@ -228,7 +293,7 @@ export function nieudaneOdbioryDnia(linie: readonly LiniaKuriera[], dzien: strin
 }
 
 /** Opis zlecenia do paska kuriera, np. „DPD zamówiony na dziś 23.11 13:00–15:00, zlecenie nr 123”. */
-export function opisZlecenia(z: ZlecenieKuriera, etykieta: string, dzis?: string, o: { podjazd?: boolean } = {}): string {
+export function opisZlecenia(z: ZlecenieKuriera, etykieta: string, dzis?: string, o: { podjazd?: boolean; wOknie?: boolean } = {}): string {
   const okno = `${dzienPoLudzku(z.dzien, dzis)} ${hm(z.odMin)}–${hm(z.doMin)}`
   // osobne odbiory: ile przesyłek obejmuje ten odbiór (inne grupy dnia mają własne linie)
   const ile = z.grupa !== undefined && z.paczki > 0 ? `, ${z.paczki} ${przesylekSlowo(z.paczki)}` : ''
@@ -241,7 +306,7 @@ export function opisZlecenia(z: ZlecenieKuriera, etykieta: string, dzis?: string
     return `${etykieta}: nie wiadomo, czy zamówienie na ${okno} dotarło do przewoźnika. Sprawdź w panelu ${etykieta} albo telefonicznie i zaznacz wynik, nie zamawiaj drugi raz w ciemno.${podpowiedz}`
   }
   if (z.recznie) return `${etykieta}: przewoźnik nie przyjął zamówienia na ${okno} (rozstrzygnięte ręcznie)`
-  const p = powodPoLudzku(z.powod, o)
+  const p = powodPoLudzku(z.powod, { ...o, dzis })
   if (p?.niewyslane) return `${etykieta}: zamówienie na ${okno} nie zostało wysłane do przewoźnika ${NIE_WYSLANO_DALEJ}`
   return `${etykieta}: przewoźnik nie przyjął zamówienia na ${okno}${p ? `. ${p.tekst}` : ''}`
 }
@@ -295,6 +360,48 @@ export function podpowiedziNaDzien(d: DostepnoscOkna | null, dzien: string, dzis
 }
 
 export const kluczPrzedzialu = (p: PrzedzialOdbioru) => `${hm(p.odMin)}-${hm(p.doMin)}`
+
+/**
+ * Najbliższy dzień, na który przewoźnik podał wolne przedziały, gdy na wybrany dzień ich nie ma: pierwszy późniejszy,
+ * a bez późniejszego najwcześniejszy od dziś. null = wybrany dzień ma przedziały albo przewoźnik nie podał dni.
+ */
+export function najblizszyDzienZPrzedzialami(d: DostepnoscOkna | null, dzien: string, dzis: string): string | null {
+  if (!d || d.tryb !== 'LISTA') return null
+  if (podpowiedziNaDzien(d, dzien, dzis, 0).podpowiedzi.length) return null
+  const dni = Object.keys(d.dni)
+    .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && k >= dzis && k !== dzien && (d.dni[k]?.length ?? 0) > 0)
+    .sort()
+  return dni.find((k) => k > dzien) ?? dni[0] ?? null
+}
+
+/** Uwaga pod polami godzin, gdy przewoźnik zna inny dzień z wolnymi przedziałami (zamiast „wpisz godziny”). */
+export const uwagaNajblizszegoDnia = (dzien: string, najblizszy: string, dzis: string) =>
+  `Przewoźnik nie podał wolnych przedziałów na ${dzienTerminu(dzien, dzis)}. Najbliższy dzień z wolnymi przedziałami: ${dzienTerminu(najblizszy, dzis)}.`
+
+/** Błąd w oknie „Zamów kuriera”: treść dla magazynu, kod przewoźnika osobno (na końcu) i terminy, które podał przewoźnik. */
+export interface BladOknaKuriera {
+  tekst: string
+  kod: string | null
+  terminy: TerminPrzewoznika[]
+}
+
+/** Najwięcej terminów jako przyciski w oknie (przewoźnik podaje zwykle kilka najbliższych dni). */
+const TERMINY_W_OKNIE = 6
+
+/**
+ * Błąd okna z odpowiedzi na zamówienie: `tekst` już po ludzku (bez kodów i zdania z terminami, `wOknie`), kody i terminy
+ * z technicznych powodów przewoźnika. Terminy sprzed dziś odpadają; ta sama para dzień i godziny tylko raz.
+ */
+export function bladOknaKuriera(tekst: string, powody: readonly (string | null | undefined)[], dzis: string): BladOknaKuriera {
+  const terminy: TerminPrzewoznika[] = []
+  const kody: string[] = []
+  for (const p of powody) {
+    for (const t of terminyZOdmowy(p)) if (t.dzien >= dzis && !terminy.some((x) => x.dzien === t.dzien && x.odMin === t.odMin && x.doMin === t.doMin)) terminy.push(t)
+    for (const k of (kodyPrzewoznika(p) ?? '').split(', ')) if (k && !kody.includes(k)) kody.push(k)
+  }
+  terminy.sort((a, b) => (a.dzien === b.dzien ? a.odMin - b.odMin : a.dzien < b.dzien ? -1 : 1))
+  return { tekst, kod: kody.length ? kody.join(', ') : null, terminy: terminy.slice(0, TERMINY_W_OKNIE) }
+}
 
 /** Najpóźniejszy początek popołudniowego okna na dziś i jego koniec (podjazd trwa co najmniej 3 godziny). */
 const DZIS_OD_MAX_MIN = 14 * 60

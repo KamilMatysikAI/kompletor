@@ -3,19 +3,16 @@
 // ale każdy ekran sprawdza ją jeszcze raz sam (layout nie blokuje renderu stron — zasada DAL z dokumentacji
 // Next). Menu i okruszki z lib/panel/nawigacja.ts, gęstość z `User.gestosc`. Jasne menu
 // z grupami, statusy zamówień z licznikami w menu (te same liczniki co dawny panel listy: `licznikiPanelu`).
+// Menu buduje `lib/panel/menu-panelu.ts`, a otwarta karta odświeża liczniki sama (`_komponenty/menu-na-biezaco.ts`).
 import type { ReactNode } from 'react'
 import { cookies } from 'next/headers'
 import { ROLE_LABEL } from '@/lib/auth/uprawnienia'
-import { safeError } from '@/lib/auth/zmiana-hasla'
-import { firmaMaBlWPanelu } from '@/lib/kanaly/firma'
-import { accounts, navCounts } from '@/lib/panel/dane'
+import { accounts } from '@/lib/panel/dane'
 import { gestoscZ } from '@/lib/panel/gestosc'
 import { MOTYW_CIASTECZKO, motywZ } from '@/lib/panel/motyw'
 import { requireLayoutSession, requireLogin } from '@/lib/panel/kontekst'
-import { pozycjeStatusow } from '@/lib/panel/menu-statusy'
-import { zbudujMenu } from '@/lib/panel/nawigacja'
+import { menuPanelu } from '@/lib/panel/menu-panelu'
 import { SLOWNIK } from '@/lib/panel/slownik'
-import { licznikiPanelu } from '@/lib/panel/zamowienia-lista'
 import { ToastProvider } from '@/app/ui'
 import { asystentWlaczony } from '@/lib/asystent/wlacznik'
 import { wyloguj } from '../akcje'
@@ -23,11 +20,6 @@ import { Asystent } from './_komponenty/asystent'
 import { Menu } from './_komponenty/menu'
 
 export const dynamic = 'force-dynamic'
-
-function bladLicznika(co: string, e: unknown): null {
-  console.error(`[panel] liczniki menu (${co}): ${safeError(e)}`)
-  return null
-}
 
 export default async function PanelLayout({ children }: { children: ReactNode }) {
   // osoba bez podglądu panelu (rola bez `panel.podglad`) dostaje tylko informację i „Wyloguj” — inaczej
@@ -81,23 +73,14 @@ export default async function PanelLayout({ children }: { children: ReactNode })
     )
   }
   const ctx = await requireLayoutSession()
-  // liczniki menu to dodatek; ich awaria (np. przekroczony czas zapytania) daje menu
-  // bez liczników i statusów oraz wpis w logu serwera, a nie błąd całego panelu na każdym ekranie.
-  const [counts, statusy, accs, maBl, asystent] = await Promise.all([
-    navCounts(ctx.db).catch((e: unknown) => bladLicznika('braki', e)),
-    licznikiPanelu(ctx.db).catch((e: unknown) => bladLicznika('statusy', e)),
+  // menu z licznikami (awaria liczników = menu bez nich) buduje `menuPanelu`, to samo co
+  // odświeżanie w otwartej karcie (GET /api/panel/menu, `_komponenty/menu-na-biezaco.ts`)
+  const [menu, accs, asystent] = await Promise.all([
+    menuPanelu(ctx),
     accounts(ctx.db),
-    firmaMaBlWPanelu(ctx.db),
     // dymek „Zapytaj” tylko przy włączonym asystencie firmy; błąd odczytu = brak dymka, panel bez zmian
     asystentWlaczony(ctx.db),
   ])
-  const menu = zbudujMenu({
-    uprawnienia: ctx.permissions,
-    maBl,
-    liczniki: { zamowienia: statusy?.grupy.wymaga ?? 0, braki: counts?.shortages ?? 0 },
-    // statusy firmy (grupy, kolory, liczniki) z tych samych liczników; „Ustaw statusy” dla osoby z ustawieniami
-    statusyZamowien: statusy ? pozycjeStatusow(statusy, { ustawienia: ctx.permissions.has('ustawienia') }) : [],
-  })
   const gestosc = gestoscZ(ctx.gestosc)
   const active = accs.filter((a) => a.active && a.channel !== 'RECZNE')
   const podglad = active.filter((a) => a.stockMode === 'CIEN' && a.statusMode === 'CIEN')

@@ -96,8 +96,15 @@ export async function zapiszUstawieniaKlientow(db: PrismaClient, z: ZmianaUstawi
   })
 }
 
-/** Liczniki do ekranu (bez danych): zamówienia z danymi klienta i z danymi usuniętymi. */
-export async function licznikiKlientow(db: PrismaClient): Promise<{ zDanymi: number; usuniete: number }> {
-  const [zDanymi, usuniete] = await Promise.all([db.orderCustomer.count({ where: { purgedAt: null } }), db.orderCustomer.count({ where: { purgedAt: { not: null } } })])
-  return { zDanymi, usuniete }
+/**
+ * Liczniki do ekranu (bez danych): zamówienia z danymi klienta, z danymi usuniętymi i z danymi bez policzonego pola
+ * szukania po nazwisku i firmie (rekordy sprzed zmiany, do `npm run klienci -- nazwy`).
+ */
+export async function licznikiKlientow(db: PrismaClient): Promise<{ zDanymi: number; usuniete: number; bezNazwy: number }> {
+  const [zDanymi, usuniete, bezNazwy] = await Promise.all([
+    db.orderCustomer.count({ where: { purgedAt: null } }),
+    db.orderCustomer.count({ where: { purgedAt: { not: null } } }),
+    db.orderCustomer.count({ where: { purgedAt: null, searchName: null } }),
+  ])
+  return { zDanymi, usuniete, bezNazwy }
 }

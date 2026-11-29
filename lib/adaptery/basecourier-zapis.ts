@@ -13,6 +13,7 @@
 // Dane odbiorcy są tylko w argumencie `createShipment`, w pamięci; wynik i błędy ich nie mają.
 import { BaseCourierZapis, BASE_COURIER_ID_RE, NUMER_LISTU_RE, type PrinterType, type PrzesylkaBaseCourier, type StatusBaseCourier } from '../zrodla/basecourier-zapis'
 import { parseNadawca } from '../wysylka/zlecenie-dpd'
+import { ocenaTelefonu, WYMOG_TELEFONU } from '../wysylka/telefon'
 import { buildCreateOrderPayload, kontoPobranPoprawne, parseUbezpieczenie, rozdzielAdres, zRozdzielonymAdresem, zawartoscMaReferencje, zawartoscPrzesylki, type NadawcaBaseCourier, type OdbiorcaPrzesylki, type PlatnoscBaseCourier } from '../wysylka/zlecenie'
 import { parseOknoPodjazdu, parseTerminyPodjazdu, wybierzPodjazd, type Podjazd } from '../wysylka/podjazd'
 import type { Carrier } from '@prisma/client'
@@ -139,6 +140,8 @@ function odbiorca(r0: Readonly<RecipientAddress>, punkt: boolean): OdbiorcaPrzes
   if (kraj && kraj.toUpperCase() !== 'PL') return { brak: ['kraj'] }
   const brak = (punkt ? POLA_ODBIORCY_PUNKT : POLA_ODBIORCY).filter((k) => !tekst(r[k]))
   if (brak.length) return { brak: [...brak] }
+  // „+48” albo numer niepełny przechodził jako niepusty tekst i wracał z API jako „błędy walidacji” bez nazwy pola
+  if (ocenaTelefonu(r.telefon, kraj, WYMOG_TELEFONU['basecourier']!) !== 'OK') return { brak: ['telefon (pusty albo niepełny)'] }
   return { imieNazwisko: tekst(r.imieNazwisko)!, firma: tekst(r.firma), ulica: tekst(r.ulica), numerDomu: tekst(r.numerDomu), numerLokalu: tekst(r.numerLokalu), kodPocztowy: tekst(r.kodPocztowy)!, miasto: tekst(r.miasto)!, telefon: tekst(r.telefon)!, email: tekst(r.email)! }
 }
 

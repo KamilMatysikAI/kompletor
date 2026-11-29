@@ -205,7 +205,7 @@ export function allegroReturnsFromApi(rows: unknown[]): { items: ChannelReturn[]
 }
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-function paymentOf(raw: Record<string, unknown>, total: number, id: string): { state: PaymentState; method: string } {
+function paymentOf(raw: Record<string, unknown>, total: number, id: string): { state: PaymentState; method: string; paid?: number } {
   const p = obj(raw['payment'])
   const type = str(p['type'])
   const provider = str(p['provider'])
@@ -218,7 +218,8 @@ function paymentOf(raw: Record<string, unknown>, total: number, id: string): { s
   const recRaw = obj(p['reconciliation'])['amount']
   const paid = paidOnly + (recRaw === undefined || recRaw === null ? 0 : readNumber(recRaw, `kwota wyrównania zamówienia ${id}`))
   if (paid <= 0) return { state: 'UNPAID', method }
-  return { state: paid + 0.005 >= total ? 'PAID' : 'PARTIAL', method }
+  // kwota częściowej wpłaty idzie do rdzenia (powód „niedopłata”, rozliczenie karty)
+  return paid + 0.005 >= total ? { state: 'PAID', method } : { state: 'PARTIAL', method, paid: round2(paid) }
 }
 
 function lineOf(l: Record<string, unknown>, i: number, orderId: string, warnings: string[]): ChannelOrderLine {
@@ -271,6 +272,7 @@ export function allegroOrderFromApi(raw: Record<string, unknown>): ChannelOrder 
     lifecycle,
     paymentState: pay.state,
     paymentMethod: pay.method,
+    ...(pay.paid !== undefined ? { paidAmount: pay.paid } : {}),
     totalGross,
     currency: str(toPay['currency']) ?? 'PLN',
     deliveryMethod: str(obj(obj(raw['delivery'])['method'])['name']),
@@ -755,6 +757,7 @@ export class AllegroAdapter implements ChannelAdapter, OrderFeed, RecipientReade
           active: str(obj(o['publication'])['status']) === 'ACTIVE',
           // cena sprzedaży Allegro jest brutto (PLN); stawki VAT lista ofert nie podaje
           priceGross: allegroPrice(obj(obj(o['sellingMode'])['price'])),
+          currency: str(obj(obj(o['sellingMode'])['price'])['currency']) ?? 'PLN',
           vatRate: null,
           imageUrls: [str(obj(o['primaryImage'])['url'])].filter((u): u is string => !!u && u.startsWith('https://')),
         })

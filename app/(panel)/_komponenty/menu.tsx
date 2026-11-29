@@ -9,6 +9,7 @@ import { usePathname, useSearchParams } from 'next/navigation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { aktywnaPozycja, type PozycjaMenu, type SekcjaMenu } from '@/lib/panel/nawigacja'
 import { Ikona } from './ikony-menu'
+import { useMenuNaBiezaco } from './menu-na-biezaco'
 import { PasekGorny, type DaneKonta } from './pasek-gorny'
 
 /**
@@ -161,13 +162,15 @@ function zapiszGrupy(firma: string, otwarte: ReadonlySet<string>) {
   }
 }
 
-export function Menu({ menu, konto, children }: { menu: SekcjaMenu[]; konto: DaneKonta; children: ReactNode }) {
+export function Menu({ menu: menuSerwera, konto, children }: { menu: SekcjaMenu[]; konto: DaneKonta; children: ReactNode }) {
   const path = usePathname()
   const zapytanie = useSearchParams()
   const [open, setOpen] = useState(false)
   const przycisk = useRef<HTMLButtonElement>(null)
   const oddajFokus = useRef(false)
   const firma = konto.firma.id
+  // liczniki odświeżane w otwartej karcie (bez przeładowania listy), start z menu z layoutu
+  const menu = useMenuNaBiezaco(menuSerwera, firma)
   // przeglądu rebase 09.11: grupy statusów firmy startują zwinięte; rozwinięte przyciskiem trzymamy w stanie (cała
   // sesja w przeglądarce) i w `localStorage` (bez grup „zwiniętych” w ustawieniach). Pierwszy render bez `localStorage`
   // (serwer = przeglądarka), odczyt po zamontowaniu i po zmianie firmy.

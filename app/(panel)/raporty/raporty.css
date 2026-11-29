@@ -44,3 +44,60 @@
 }
 /* opis okresu porównania pod kwotą w tabeli łamie się w wierszu zamiast poszerzać kolumnę (390 px). */
 .tbl td.right .rap-por { white-space: normal; min-width: 9em; }
+/* okres porównania na wykresie: kreska w kolorze tekstu (inny kształt i jasność niż żółty słupek, więc nie
+   tylko kolor), z obwódką w kolorze tła; grubość niezależna od skalowania SVG (2,5 px także na 390 px). */
+.mchart .rap-znacznik-tlo { stroke: var(--kolor-powierzchnia); stroke-width: 5; vector-effect: non-scaling-stroke; stroke-linecap: butt; }
+.mchart .rap-znacznik-kreska { stroke: var(--kolor-tekst); stroke-width: 2.5; vector-effect: non-scaling-stroke; stroke-linecap: butt; }
+.rap-legenda { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; margin: 2px 0 6px; color: var(--ink); }
+.rap-leg { display: inline-flex; align-items: center; gap: 6px; }
+.rap-leg-slupek { display: inline-block; width: 10px; height: 12px; background: var(--kolor-akcent); border-radius: 3px 3px 0 0; }
+.rap-leg-znacznik { display: inline-block; width: 14px; height: 0; border-top: 2.5px solid var(--kolor-tekst); }
+@media (forced-colors: active) { .mchart .rap-znacznik-kreska { stroke: CanvasText; } .rap-leg-znacznik { border-top-color: CanvasText; } }
+/* sekcja „Podpowiedzi rok do roku” (podpowiedzi.tsx), pod wykresem i kanałami. Zwarta: pozycja w jednej
+   linii (rodzaj, zdanie ucięte, „Raport”, przycisk „Szczegóły”), szczegóły po rozwinięciu na całą szerokość; na 390 px
+   zdanie w dwóch liniach, liczby w dwóch kolumnach. */
+.rap-podpowiedzi { margin-top: var(--s4); }
+.rap-pp-okno { margin: 0 0 var(--s2); max-width: 110ch; }
+.rap-pp-lista { list-style: none; margin: 0; padding: 0; }
+.rap-pp { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); min-width: 0; }
+.rap-pp-wiersz { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.rap-pp-wiersz > :first-child { flex: none; }
+.rap-pp-etyk { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; min-width: 0; }
+.rap-pp-liczba { font-weight: 700; white-space: nowrap; }
+.rap-pp-niska { color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+.rap-pp-skrot { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rap-pp-link { flex: none; }
+.rap-pp-szczegoly { min-width: 0; }
+.rap-pp-szczegoly[open] { grid-column: 1 / -1; }
+.rap-pp:has(> .rap-pp-szczegoly[open]) .rap-pp-skrot { white-space: normal; overflow: visible; display: block; overflow-wrap: anywhere; }
+.rap-pp-zwin, details[open] > summary .rap-pp-pokaz { display: none; }
+details[open] > summary .rap-pp-zwin { display: inline; }
+.rap-pp-zdanie { margin: 0; max-width: 80ch; overflow-wrap: anywhere; }
+.rap-pp-liczby { display: grid; grid-template-columns: repeat(4, minmax(0, max-content)); gap: 4px 28px; margin: 10px 0 0; }
+.rap-pp-liczby div { min-width: 0; }
+.rap-pp-liczby dt { font-size: 13px; color: var(--ink-2); }
+.rap-pp-liczby dd { margin: 0; font: 700 17px var(--font-naglowek); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.rap-pp-liczby dd.rap-pp-down { color: var(--red-ink); }
+.rap-pp-pewnosc { margin: 6px 0 0; max-width: 80ch; }
+.rap-pp-akcje { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; margin-top: 8px; }
+.rap-pp-akcje form { margin: 0; }
+.rap-pp-pusto { margin: 0; padding: var(--s3) 0 0; border-top: 1px solid var(--line); max-width: 80ch; }
+.rap-pp-dol { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
+.rap-pp-wiecej[open] { flex-basis: 100%; }
+.rap-pp-uwagi { margin: 0; padding-left: 1.2em; max-width: 80ch; display: grid; gap: 4px; }
+.rap-pp-ukryte { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.rap-pp-ukryte li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; }
+.rap-pp-ukryte form { margin: 0; }
+@media (max-width: 640px) {
+  /* 390 px: rodzaj, „Raport” i „Szczegóły” w pierwszej linii, zdanie w dwóch liniach pod nimi */
+  .rap-pp { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .rap-pp-wiersz { display: contents; }
+  .rap-pp-wiersz > :first-child { grid-column: 1; grid-row: 1; justify-self: start; }
+  .rap-pp-link { grid-column: 2; grid-row: 1; justify-self: end; }
+  .rap-pp-szczegoly { grid-column: 3; grid-row: 1; }
+  .rap-pp-skrot { grid-column: 1 / -1; grid-row: 2; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .rap-pp-szczegoly[open] { grid-row: 3; }
+  .rap-pp-liczby { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+  .rap-pp-liczby dd { font-size: 15px; }
+}
+

@@ -2,7 +2,8 @@
 // BaseLinker), nie anulowane. Przez prawdziwą mapę adaptera (`wooOrderFromApi`) i odczyt kanału (`handleChannelOrder`):
 // rezerwacja do terminu (nieudana płatność online: sam towar wraca po krótkim terminie, zamówienie czeka), przypomnienie
 // i mail „Brak płatności” w planie (bez wysyłki), po terminie „anulowane, nieopłacone”, wpłata po czasie otwiera realizację, anulowanie w sklepie zwalnia towar. Do tego jednorazowe
-// przeliczenie zamówień zapisanych dawniej jako anulowane. Dane fikcyjne.
+// przeliczenie zamówień zapisanych dawniej jako anulowane. `pending` przed `failed` bez metody płatności: odtwarza historię
+// sprzed krótkiego terminu dla nieukończonej płatności (pending z bramką ma go od przyjęcia). Dane fikcyjne.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { planujAkcje } from '@/lib/akcje/silnik'
 import type { ChannelOrder } from '@/lib/adaptery/kontrakt'
@@ -78,7 +79,7 @@ describe('Woo failed: otwarte, nieopłacone (jak pending)', () => {
   })
 
   it('pending → failed → processing (wpłata po czasie): rezerwacja bez przerwy, potem Do realizacji, opłacone', async () => {
-    await handleChannelOrder(db, acc, woo('902', 'pending', min(1)), min(2))
+    await handleChannelOrder(db, acc, woo('902', 'pending', min(1), null, 2, ''), min(2))
     await handleChannelOrder(db, acc, woo('902', 'failed', min(45)), min(46))
     expect(await zamowienie('902')).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID' })
     expect((await stockOf(db, a)).reserved).toBe(2)
@@ -154,7 +155,7 @@ describe('przeliczenie zamówień zapisanych jako anulowane z powodu failed', ()
     const b = await product(db, 'B', 5)
     await offer(db, 'WOO_SD', '88', b)
     // 905: w terminie (pending → failed); 906: failed od pierwszego odczytu, termin minie
-    await handleChannelOrder(db, acc, woo('905', 'pending', min(1)), min(2))
+    await handleChannelOrder(db, acc, woo('905', 'pending', min(1), null, 2, ''), min(2))
     await handleChannelOrder(db, acc, dawniej(woo('905', 'failed', min(45))), min(46))
     const stary = woo('906', 'failed', min(40))
     await handleChannelOrder(db, acc, dawniej({ ...stary, lines: stary.lines.map((l) => ({ ...l, offerExternalId: '88' })) }), min(41))
@@ -210,7 +211,7 @@ describe('przeliczenie zamówień zapisanych jako anulowane z powodu failed', ()
   })
 
   it('pomija anulowane przez obsługę i zamówienia spoza failed', async () => {
-    await handleChannelOrder(db, acc, woo('908', 'pending', min(1)), min(2))
+    await handleChannelOrder(db, acc, woo('908', 'pending', min(1), null, 2, ''), min(2))
     await cancelOrder(db, (await zamowienie('908')).id, { actorId: 'panel:obsluga', now: min(3) })
     await handleChannelOrder(db, acc, dawniej(woo('908', 'failed', min(45))), min(46))
     await handleChannelOrder(db, acc, woo('909', 'cancelled', min(40)), min(41))
@@ -224,7 +225,7 @@ describe('przeliczenie zamówień zapisanych jako anulowane z powodu failed', ()
   })
 
   it('konto w trybie pracy odkładane na osobną listę bez zmian; z jawną flagą przeliczane', async () => {
-    await handleChannelOrder(db, acc, woo('914', 'pending', min(1)), min(2))
+    await handleChannelOrder(db, acc, woo('914', 'pending', min(1), null, 2, ''), min(2))
     await handleChannelOrder(db, acc, dawniej(woo('914', 'failed', min(45))), min(46))
     await db.channelConfig.updateMany({ where: { channel: 'WOO', channelAccountId: 'sd' }, data: { statusMode: 'PRACA' } })
     const teraz = min(24 * 60)
@@ -251,7 +252,7 @@ describe('przeliczenie zamówień zapisanych jako anulowane z powodu failed', ()
 
   it('brak towaru przy przywróceniu: Do wyjaśnienia, rezerwacja tylko z dostępnego, stan nie schodzi poniżej zera', async () => {
     await handleChannelOrder(db, acc, dawniej(woo('920', 'failed', min(40), null, 2)), min(41))
-    await handleChannelOrder(db, acc, woo('921', 'pending', min(50), null, 4), min(51)) // zajmuje 4 z 5 sztuk
+    await handleChannelOrder(db, acc, woo('921', 'pending', min(50), null, 4, ''), min(51)) // zajmuje 4 z 5 sztuk
     expect((await stockOf(db, a)).reserved).toBe(4)
     const r = await przelicz(db, { now: min(24 * 60), naSucho: false })
     expect(r).toMatchObject({ kandydaci: 1, otwarte: ['920'], bledy: [] })
@@ -295,7 +296,7 @@ describe('przeliczenie zamówień zapisanych jako anulowane z powodu failed', ()
 
   it('wołane wprost na zamówieniu anulowanym w sklepie (cancelled, refunded) zostaje Anulowane', async () => {
     await handleChannelOrder(db, acc, woo('911', 'cancelled', min(40)), min(41))
-    await handleChannelOrder(db, acc, woo('912', 'pending', min(1)), min(2))
+    await handleChannelOrder(db, acc, woo('912', 'pending', min(1), null, 2, ''), min(2))
     await handleChannelOrder(db, acc, woo('912', 'refunded', min(45)), min(46))
     for (const nr of ['911', '912']) {
       expect(await przywrocNieudanaPlatnosc(db, (await zamowienie(nr)).id, { now: min(60), statusKanalu: 'failed' })).toBe('pominiete')
@@ -307,7 +308,7 @@ describe('przeliczenie zamówień zapisanych jako anulowane z powodu failed', ()
 
   it('(wyścig): sklep zmienia failed → cancelled po wyborze kandydatów, przed blokadą: zamówienie zostaje Anulowane', async () => {
     const dawniej = (o: ChannelOrder): ChannelOrder => ({ ...o, lifecycle: 'CANCELLED', statusRank: null })
-    await handleChannelOrder(db, acc, woo('913', 'pending', min(1)), min(2))
+    await handleChannelOrder(db, acc, woo('913', 'pending', min(1), null, 2, ''), min(2))
     await handleChannelOrder(db, acc, dawniej(woo('913', 'failed', min(45))), min(46))
     const id = (await zamowienie('913')).id // kandydat wybrany przy statusie failed
     await handleChannelOrder(db, acc, woo('913', 'cancelled', min(300)), min(301)) // odczyt w międzyczasie

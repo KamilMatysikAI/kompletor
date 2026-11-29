@@ -76,6 +76,11 @@ function renderujWezly(wezly: Wezel[], zm: Zmienne, gdzie: string): string {
   return wynik
 }
 
+/** Nazwy zmiennych użytych w tekście (także w sekcjach); zła składnia znaczników = BladSzablonu. */
+export function zmienneTekstu(zrodlo: string, gdzie = 'szablon'): Set<string> {
+  return zmienneWWezlach(parsuj(zrodlo, gdzie)).wszystkie
+}
+
 /** Renderuje jeden tekst szablonu (bez ucieczki; ucieczkę robi układ HTML). */
 export function renderujTekst(zrodlo: string, zm: Zmienne, gdzie = 'szablon'): string {
   return renderujWezly(parsuj(zrodlo, gdzie), zm, gdzie)

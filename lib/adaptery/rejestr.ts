@@ -67,6 +67,7 @@ export function manifestProblems(m: AdapterManifest): string[] {
     else if (!m.capabilities.includes(c as Capability)) p.push(`limit tempa dla zdolności spoza manifestu ${c}`)
     if (!l || !(Number.isFinite(l.requestsPerMinute) && l.requestsPerMinute > 0)) p.push(`zły limit tempa zdolności ${c}`)
     if (l?.maxConcurrent !== undefined && !(Number.isInteger(l.maxConcurrent) && l.maxConcurrent >= 1)) p.push(`zła współbieżność zdolności ${c}`)
+    if (l?.pojemnosc !== undefined && !(Number.isFinite(l.pojemnosc) && l.pojemnosc >= 1 && l.pojemnosc <= l.requestsPerMinute)) p.push(`zła pojemność limitu zdolności ${c}`)
   }
   const keys = new Set<string>()
   for (const f of m.config) {
@@ -102,6 +103,7 @@ export function validateAccountConfig(m: AdapterManifest, raw: Record<string, un
       else problems.push(`ustawienie ${f.key} nie jest tak/nie`)
     } else {
       if (typeof v !== 'string') problems.push(`ustawienie ${f.key} nie jest tekstem`)
+      else if (f.maxLength !== undefined && v.length > f.maxLength) problems.push(`ustawienie ${f.key} jest dłuższe niż ${f.maxLength} znaków`)
       else if (f.pattern && !f.pattern.test(v)) problems.push(`ustawienie ${f.key} ma zły format`)
       else if (f.options && !f.options.some((o) => o.value === v)) problems.push(`ustawienie ${f.key} spoza listy`)
       else out[f.key] = v

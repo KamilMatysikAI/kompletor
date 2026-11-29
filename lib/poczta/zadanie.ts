@@ -54,7 +54,7 @@ export function zadanieResetuHasla(deps: DepsWysylki & { sys?: () => PrismaClien
     const sys = deps.sys ? deps.sys() : systemPrisma()
     if (!bramka(env, 'poczta-reset')) {
       log('[poczta-reset] wysyłka maili na instancji wyłączona (POCZTA_WYSYLKA) — link nie wyszedł')
-      await wyczyscToken(sys, id)
+      await wyczyscToken(sys, id, ctx.organizationId)
       return
     }
     const now = (deps.now ?? (() => new Date()))()
@@ -64,7 +64,7 @@ export function zadanieResetuHasla(deps: DepsWysylki & { sys?: () => PrismaClien
     // bramka resetu: poczta instalacji ustawiona i PANEL_URL; poczta firmy i jej włączniki nie mają tu znaczenia
     if (!dane || !panel || !inst.ok) {
       if (dane) log(`[poczta-reset] ${ctx.organizationId}: ${!panel ? 'brak PANEL_URL' : !inst.ok ? inst.brak : ''} — link nie wyszedł`)
-      await wyczyscToken(sys, id)
+      await wyczyscToken(sys, id, ctx.organizationId)
       return
     }
     const dedupeKey = `reset:${id}`
@@ -79,7 +79,7 @@ export function zadanieResetuHasla(deps: DepsWysylki & { sys?: () => PrismaClien
       mail = (deps.renderuj ?? renderujMail)('reset-hasla', kontekst, { email: dane.email, link: `${panel}/nowe-haslo?t=${encodeURIComponent(dane.token)}`, waznyDo: dane.expiresAt })
       koperta = { od: nadawca, do: dane.email, odpowiedzDo: mail.odpowiedzDo, id: dedupeKey }
     } catch (e) {
-      await wyczyscToken(sys, id)
+      await wyczyscToken(sys, id, ctx.organizationId)
       const opis = bezpiecznyBlad(e instanceof Error ? e.message : String(e), null, [dane.email])
       log(`[poczta-reset] ${ctx.organizationId}: mail nie powstał (${opis}) — link nie wyszedł`)
       throw new NonRetryableError(`poczta-reset: ${e instanceof BladSzablonu ? 'szablon albo dane firmy: ' : ''}${opis}`)
@@ -90,7 +90,7 @@ export function zadanieResetuHasla(deps: DepsWysylki & { sys?: () => PrismaClien
       // wcześniejsza próba: ponawiamy tylko po RETRY (FAILED z terminem), nigdy po SENT/UNCERTAIN
       const r = await db.mailDelivery.updateMany({ where: { id: cur.id, state: 'FAILED', nextAttemptAt: { not: null } }, data: { state: 'SENDING', attempts: { increment: 1 }, lastAttemptAt: new Date(), nextAttemptAt: null } })
       if (!r.count) {
-        await wyczyscToken(sys, id)
+        await wyczyscToken(sys, id, ctx.organizationId)
         return
       }
       deliveryId = cur.id
@@ -105,7 +105,7 @@ export function zadanieResetuHasla(deps: DepsWysylki & { sys?: () => PrismaClien
     const res: WynikSmtp = await (deps.transport ?? ((c) => transportSmtp(c, { tylkoPubliczne: hosting(env) })))(inst.poczta.smtp).wyslij(mail, koperta)
     if (res.kind === 'SENT') {
       await db.mailDelivery.update({ where: { id: deliveryId }, data: { state: 'SENT', sentAt: now, messageId: res.messageId, lastError: null } })
-      await wyczyscToken(sys, id)
+      await wyczyscToken(sys, id, ctx.organizationId)
       return
     }
     const ponow = res.kind === 'RETRY'
@@ -113,7 +113,7 @@ export function zadanieResetuHasla(deps: DepsWysylki & { sys?: () => PrismaClien
     // serwer instalacji odrzucił login albo konfigurację: sprawa operatora (RESET_SMTP_*), poczta firmy bez zmian
     if (res.kind === 'AUTH' || res.kind === 'KONFIGURACJA') log(`[poczta-reset] ${ctx.organizationId}: poczta instalacji (RESET_SMTP_*) odrzuciła wysyłkę (${res.kind}: ${bezpiecznyBlad(res.error, null)}) — link nie wyszedł`)
     if (!ponow) {
-      await wyczyscToken(sys, id)
+      await wyczyscToken(sys, id, ctx.organizationId)
       return
     }
     throw new Error(`poczta-reset: ${res.error}`.slice(0, 500)) // kolejka ponowi (maxAttempts 4)

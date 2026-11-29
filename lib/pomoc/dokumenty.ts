@@ -36,6 +36,7 @@ export const DOZWOLONE = [
   'rezerwacje',
   'tryb-praca',
   'synchronizacja-stanow', // kiedy stan nie idzie do sklepu drugi raz i jak wymusić
+  'ceny', // ceny w kanałach: cenniki (detaliczny, hurtowy), źródło ceny konta, raport różnic, promocje poza Kompletorem
   'lista-zamowien', // statusy (w menu „Zamówienia”), filtry, akcje masowe, eksport CSV i XLSX; jedno pole szukania, termin wysyłki i „Po terminie”, kolumna „Stan”, alerty
   'raporty', // raporty sprzedaży (okres, kanał, produkt, marża), eksport XLSX
   'statusy', // statusy własne firmy (nazwa, kolor, grupa, etap, status w sklepie)

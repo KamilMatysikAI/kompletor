@@ -15,6 +15,18 @@ describe('kubełek żetonów (czysta część)', () => {
     expect(zabierzZeton(odmowa.stan, 120, 500).granted).toBe(true)
   })
 
+  it('pojemność mniejsza niż limit na minutę: jeden żeton na szczyt, kolejny po 1 s przy 60/min', () => {
+    const r1 = zabierzZeton(null, 60, 0, 0, 1)
+    expect(r1.granted).toBe(true)
+    const r2 = zabierzZeton(r1.stan, 60, 10, 0, 1)
+    expect(r2).toMatchObject({ granted: false, retryAfterMs: 990 })
+    expect(zabierzZeton(r2.stan, 60, 1_000, 0, 1).granted).toBe(true)
+    // długa przerwa nie nabija zapasu ponad pojemność
+    const poPrzerwie = zabierzZeton(zabierzZeton(null, 60, 0, 0, 1).stan, 60, 3_600_000, 0, 1)
+    expect(poPrzerwie.granted).toBe(true)
+    expect(zabierzZeton(poPrzerwie.stan, 60, 3_600_000, 0, 1).granted).toBe(false)
+  })
+
   it('zegar, który stoi, nie uzupełnia kubełka (dlatego osłona odkłada od razu)', () => {
     let s = null as ReturnType<typeof zabierzZeton>['stan'] | null
     for (let i = 0; i < 30; i++) s = zabierzZeton(s, 30, 1_000).stan

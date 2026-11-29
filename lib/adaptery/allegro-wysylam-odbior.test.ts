@@ -21,6 +21,8 @@ import {
 } from './allegro-wysylam-zapis'
 import { defaultRegistry } from './domyslne'
 import { hasPickupAvailability, hasPickupGrouping, hasPickupOrderer, type PickupOrderRequest } from './kontrakt'
+import { terminyZOdmowy } from './terminy-odbioru'
+import { bladOknaKuriera, powodPoLudzku } from '../wysylka/kurier-widok'
 
 const NOW = new Date('2026-11-23T08:00:00.000Z') // poniedziałek 23.11, 09:00 w Warszawie
 const REF = 'b3c1d9a2-1111-5222-8333-444455556677'
@@ -122,6 +124,56 @@ describe('zamówienie odbioru', () => {
     expect(f.pickups[0]).toMatchObject({ shipmentIds: [P3] })
   })
 
+  it('„*” i lista: mieszani przewoźnicy w jednym zamówieniu; anulowana i nieznana dalej poza; odbiorPrzesylki tą samą funkcją', async () => {
+    const f = fakeNow()
+    const P4 = '00000000-0000-4000-9000-000000000104'
+    const P5 = '00000000-0000-4000-9000-000000000105'
+    const P6 = '00000000-0000-4000-9000-000000000106'
+    f.wys.shipments.set(P5, { id: P5, carrier: 'DPD', canceledDate: '2026-11-23T07:00:00Z', packages: [] })
+    f.wys.shipments.set(P6, { id: P6, carrier: 'orlen', canceledDate: null, packages: [{ waybill: 'A00106' }] })
+    const wszyscy = { ...WLACZONE, przewoznikOdbioru: '*' }
+    const ok = await make(f, wszyscy).zamowOdbior({ ...ZLEC, przesylki: [P1, P3, P4, P5, P6] }, REF)
+    expect(ok).toMatchObject({ kind: 'OK', przesylek: 3 })
+    expect(ok.bezOdbioru).toBeUndefined()
+    expect(f.pickups[0]).toMatchObject({ shipmentIds: [P1, P3, P6] })
+    expect(await make(f, { zapisWlaczony: true, przewoznikOdbioru: '*' }).odbiorPrzesylki(P3)).toEqual({ dotyczy: true, grupa: 'INPOST' })
+    // lista: ALLEGRO i INPOST w zamówieniu, ORLEN poza
+    const l = await make(f, { ...WLACZONE, przewoznikOdbioru: 'allegro, inpost' }).zamowOdbior({ ...ZLEC, przesylki: [P1, P3, P6] }, 'c3c1d9a2-1111-5222-8333-444455556677')
+    expect(l).toMatchObject({ kind: 'OK', przesylek: 2, bezOdbioru: [{ przesylka: P6, grupa: 'orlen' }] })
+    expect(f.pickups[1]).toMatchObject({ shipmentIds: [P1, P3] })
+    // nic do zamówienia: zdanie z ustawieniem
+    expect(await make(f, { ...WLACZONE, przewoznikOdbioru: 'DPD,UPS' }).zamowOdbior({ ...ZLEC, przesylki: [P1] }, 'd3c1d9a2-1111-5222-8333-444455556677')).toMatchObject({ kind: 'TRWALY', message: expect.stringMatching(/żadnego z przewoźników DPD, UPS.*ALLEGRO ×1/) })
+    expect(await make(f, wszyscy).zamowOdbior({ ...ZLEC, przesylki: [P4, P5] }, 'e3c1d9a2-1111-5222-8333-444455556677')).toMatchObject({ kind: 'TRWALY', message: expect.stringMatching(/nie ma w Allegro aktywnej przesyłki z przewoźnikiem.*anulowana ×1/) })
+    expect(f.pickups).toHaveLength(2)
+  })
+
+  it('przesyłki innego przewoźnika wracają w wyniku jako „bez odbioru” (z przewoźnikiem), przy zamówieniu i przy odmowie; nieznana i anulowana nie', async () => {
+    const f = fakeNow()
+    const P4 = '00000000-0000-4000-9000-000000000104'
+    const P5 = '00000000-0000-4000-9000-000000000105'
+    f.wys.shipments.set(P5, { id: P5, carrier: 'DPD', canceledDate: '2026-11-23T07:00:00Z', packages: [] })
+    const ok = await make(f).zamowOdbior({ ...ZLEC, przesylki: [P1, P3, P4, P5] }, REF)
+    expect(ok).toMatchObject({ kind: 'OK', przesylek: 1, bezOdbioru: [{ przesylka: P3, grupa: 'INPOST' }] })
+    const odmowa = await make(f).zamowOdbior({ ...ZLEC, przesylki: [P3] }, 'c3c1d9a2-1111-5222-8333-444455556677')
+    expect(odmowa).toMatchObject({ kind: 'TRWALY', bezOdbioru: [{ przesylka: P3, grupa: 'INPOST' }] })
+    expect((await make(f).zamowOdbior({ ...ZLEC, przesylki: [P1] }, 'd3c1d9a2-1111-5222-8333-444455556677')).bezOdbioru).toBeUndefined()
+  })
+
+  it('odbiorPrzesylki: czy odbiór zamawia ten moduł, z przewoźnikiem; po numerze nadania bez drugiego odczytu', async () => {
+    const f = fakeNow()
+    const a = make(f, { zapisWlaczony: true })
+    expect(await a.getTrackingNumber(P3)).toBe('A00103')
+    const przed = f.requests.length
+    expect(await a.odbiorPrzesylki(P3)).toEqual({ dotyczy: false, grupa: 'INPOST' })
+    expect(f.requests.length).toBe(przed)
+    expect(await a.odbiorPrzesylki(P1)).toEqual({ dotyczy: true, grupa: 'ALLEGRO' })
+    expect(await make(f, { zapisWlaczony: true, przewoznikOdbioru: 'INPOST' }).odbiorPrzesylki(P3)).toEqual({ dotyczy: true, grupa: 'INPOST' })
+    // identyfikator przewoźnika z Allegro bez rozróżniania wielkości liter
+    f.wys.shipments.set(P3, { ...f.wys.shipments.get(P3)!, carrier: 'inpost' })
+    expect(await make(f, { zapisWlaczony: true, przewoznikOdbioru: 'INPOST' }).odbiorPrzesylki(P3)).toEqual({ dotyczy: true, grupa: 'inpost' })
+    expect(await a.odbiorPrzesylki('00000000-0000-4000-9000-000000000199')).toBeNull()
+  })
+
   it('powtórka tej samej referencji: bez drugiej komendy, ten sam odbiór', async () => {
     const f = fakeNow()
     const a = make(f)
@@ -149,6 +201,28 @@ describe('zamówienie odbioru', () => {
     const out = await make(f).zamowOdbior({ ...ZLEC, data: '2026-11-25' }, REF)
     expect(out).toMatchObject({ kind: 'TRWALY', message: expect.stringMatching(/odrzuciło zamówienie odbioru \(PICKUP_TIME_NOT_AVAILABLE\).*proponowane przez Allegro/) })
     expect(odbiory(f)).toHaveLength(1)
+    // ekran (okno „Zamów kuriera”, pasek) czyta z tej odmowy dokładnie terminy, które podało Allegro
+    expect(terminyZOdmowy('message' in out ? out.message : '')).toEqual([{ dzien: '2026-11-26', odMin: 10 * 60, doMin: 14 * 60 }])
+    // ta sama odmowa czytana następnego dnia: termin sprzed dziś nie wraca ani w oknie, ani w zdaniu pod paskiem
+    const msg = 'message' in out ? out.message : ''
+    expect(bladOknaKuriera('x', [msg], '2026-11-27').terminy).toEqual([])
+    expect(powodPoLudzku(msg, { dzis: '2026-11-27' })!.tekst).not.toContain('2026-11-26')
+    expect(powodPoLudzku(msg, { dzis: '2026-11-27' })!.tekst).not.toContain('26.11')
+    // w dniu terminu termin zostaje (okno i zdanie po ludzku)
+    expect(bladOknaKuriera('x', [msg], '2026-11-26').terminy).toEqual([{ dzien: '2026-11-26', odMin: 10 * 60, doMin: 14 * 60 }])
+    expect(powodPoLudzku(msg, { dzis: '2026-11-26' })!.tekst).toContain('10:00–14:00')
+  })
+
+  it('odmowa Allegro z nieznanym kodem: treść przewoźnika w oknie zostaje, kod osobno', async () => {
+    const f = fakeNow()
+    f.domyslneTerminy = [{ date: '2026-11-26', minTime: '10:00', maxTime: '14:00' }]
+    f.nextPickupOutcome.push('ERROR')
+    const out = await make(f).zamowOdbior({ ...ZLEC, data: '2026-11-25' }, REF)
+    const msg = 'message' in out ? out.message : ''
+    const okno = powodPoLudzku(msg, { wOknie: true, dzis: '2026-11-25' })!
+    expect(okno.tekst).toMatch(/odrzuciło zamówienie odbioru\.$/)
+    expect(okno.tekst).not.toContain('PICKUP_TIME_NOT_AVAILABLE')
+    expect(bladOknaKuriera(okno.tekst, [msg], '2026-11-25').kod).toBe('PICKUP_TIME_NOT_AVAILABLE')
   })
 
   it('zgubiona odpowiedź komendy: wynik komendy rozstrzyga, jeden odbiór', async () => {
@@ -200,6 +274,36 @@ describe('zamówienie odbioru', () => {
     g.scopes.delete(SHIPMENTS_WRITE)
     expect(await make(g).zamowOdbior(ZLEC, REF)).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('połącz konto') })
     expect([...f.pickups, ...g.pickups]).toEqual([])
+  })
+
+  /** Odmowa synchroniczna komendy odbioru z błędem pola (treść błędu powtarza dane, jak Allegro). */
+  const odmowaKomendy = (f: FakeAllegroZapis, code: string, path: string) => {
+    const orig = f.fetch
+    f.fetch = async (url, init) =>
+      String(url).endsWith('/pickups/create-commands') && init?.method === 'POST'
+        ? new Response(JSON.stringify({ errors: [{ code, path, message: NADAWCA.address, userMessage: NADAWCA.name }] }), { status: 400, headers: { 'content-type': 'application/json' } })
+        : orig(url, init)
+  }
+
+  it('błąd adresu odbioru (address.*) wskazuje Dane firmy, z HTTP; bez wartości', async () => {
+    const f = fakeNow()
+    odmowaKomendy(f, 'FIELD_TOO_LONG', 'input.address.street')
+    const r = await make(f).zamowOdbior(ZLEC, REF)
+    expect(r).toMatchObject({ kind: 'TRWALY' })
+    const m = (r as { message: string }).message
+    expect(m).toContain('Allegro nie przyjęło zamówienia odbioru: pole Nadawca (street) jest za długie: adres odbioru paczek zmienisz w Ustawienia → Dokumenty i faktury → Dane firmy')
+    expect(m).toContain('(FIELD_TOO_LONG address.street) (HTTP 400)')
+    for (const s of [NADAWCA.address, NADAWCA.name]) expect(m).not.toContain(s)
+    expect(f.pickups).toEqual([])
+  })
+
+  it('REQUIRES_SEPARATE_PICKUPS ze ścieżką: komunikat z kodem, bez opisu pola', async () => {
+    const f = fakeNow()
+    odmowaKomendy(f, KOD_OSOBNE_ODBIORY, 'input.shipmentIds')
+    const m = ((await make(f).zamowOdbior(ZLEC, REF)) as { message: string }).message
+    expect(m).toContain(`Allegro odrzuciło zamówienie odbioru (HTTP 400 (${KOD_OSOBNE_ODBIORY}))`)
+    expect(m).not.toContain('pole shipmentIds')
+    expect(m).not.toContain('nie przyjęło')
   })
 })
 
@@ -307,7 +411,39 @@ describe('osobne odbiory (REQUIRES_SEPARATE_PICKUPS)', () => {
     ])
     expect(g.grupy[1]!.dni).toEqual([{ dzienOd: 0, przedzialy: [{ odMin: 16 * 60, doMin: 18 * 60 }] }])
     expect(g.grupy[0]!.opis).toContain('odbiór 1 z 2')
+    // przesyłka innego przewoźnika (P3, InPost) wraca jako „bez odbioru” do znacznika w bazie hosta
+    expect(g.bezOdbioru).toEqual([{ przesylka: P3, grupa: 'INPOST' }])
+    expect(await a.grupyOdbioru({ przesylki: [P3], wOdbiorze: [] })).toMatchObject({ grupy: [], powod: expect.stringContaining('żadna'), bezOdbioru: [{ przesylka: P3, grupa: 'INPOST' }] })
     expect(odbiory(f)).toEqual([])
+  })
+
+  it('grupyOdbioru przy „*”: paczki każdego przewoźnika w Allegro, osobny odbiór na przewoźnika, podział po propozycjach w obrębie przewoźnika', async () => {
+    const f = fakeGrupy()
+    f.pickupGroup.set(P3, 'PACZKOMAT')
+    const a = make(f, { ...WLACZONE, przewoznikOdbioru: '*' })
+    const g = await a.grupyOdbioru({ przesylki: [P1, P2, P3, P4], wOdbiorze: [] })
+    expect(g.powod).toBeNull()
+    expect(g.bezOdbioru).toBeUndefined()
+    expect(g.grupy.map((x) => [x.klucz, x.przesylki])).toEqual([
+      ['x_ALLEGRO.p1', [P1, P2]],
+      ['x_ALLEGRO.p3', [P4]],
+      ['x_INPOST.p2', [P3]],
+    ])
+    expect(g.grupy[2]!.opis).toBe('odbiór 3 z 3 (przewoźnik INPOST)')
+    // znany transport wygrywa z przewoźnikiem w Allegro (klucz bez zmian)
+    expect(grupujPrzesylkiOdbioru([{ id: P1, transport: 'ORLEN', przewoznik: 'ALLEGRO' }, { id: P3, transport: null, przewoznik: 'INPOST' }], null).map((x) => x.klucz)).toEqual(['ORLEN', 'x_INPOST'])
+    // ta sama lista przy liście przewoźników: tylko przesyłki z listy
+    const l = await make(f, { ...WLACZONE, przewoznikOdbioru: 'INPOST, DPD' }).grupyOdbioru({ przesylki: [P1, P3], wOdbiorze: [] })
+    expect(l.grupy.map((x) => [x.klucz, x.przesylki])).toEqual([['x_INPOST', [P3]]])
+    expect(l.bezOdbioru).toEqual([{ przesylka: P1, grupa: 'ALLEGRO' }])
+    expect(odbiory(f)).toEqual([])
+  })
+
+  it('grupyOdbioru przy pustym polu: klucze jak dotąd (bez przewoźnika w kluczu), InPost poza odbiorem', async () => {
+    const f = fakeGrupy()
+    const g = await make(f).grupyOdbioru({ przesylki: [P1, P2, P3, P4], wOdbiorze: [] })
+    expect(g.grupy.map((x) => x.klucz)).toEqual(['x.p1', 'x.p2'])
+    expect(g.bezOdbioru).toEqual([{ przesylka: P3, grupa: 'INPOST' }])
   })
 
   it('grupyOdbioru: przesyłki odbioru już zamówionego wypadają z listy; błąd odczytu odbioru = wyjątek, nic nie zamówiono', async () => {
@@ -344,11 +480,11 @@ describe('osobne odbiory (REQUIRES_SEPARATE_PICKUPS)', () => {
       { proposals: [{ shipmentId: P3 }] },
     ]
     const transport = new Map<string, string | null>([[P1, 'ALLEGRO_COURIER'], [P2, 'ALLEGRO_COURIER'], [P3, null], [P4, 'Jan Kowalski']])
-    const s = skladOdbioru({ propozycje, stanPropozycji: 200, transport, przewoznik: 'ALLEGRO', przesylek: 4, inni: new Map([['INPOST', 2], ['ul. Polna 5', 1], ['anulowana', 1]]) })
+    const s = skladOdbioru({ propozycje, stanPropozycji: 200, transport, objete: new Map([['ALLEGRO', 4]]), inni: new Map([['INPOST', 2], ['ul. Polna 5', 1], ['anulowana', 1]]) })
     expect(s).toBe('propozycje: 2 grupy (przesyłek 2, 1; z terminami 1, 0); transport: ALLEGRO_COURIER×2, brak×1, inny×1; przewoźnik: ALLEGRO×4, INPOST×2, anulowana×1, inny×1')
     for (const zakazane of [P1, P2, P3, 'Magazynowa', 'Kowalski', 'Polna']) expect(s).not.toContain(zakazane)
-    expect(skladOdbioru({ propozycje: [], stanPropozycji: 200, transport: new Map(), przewoznik: 'ALLEGRO', przesylek: 0, inni: new Map() })).toBe('propozycje: 0 grup')
-    expect(skladOdbioru({ propozycje: null, stanPropozycji: null, transport: new Map([[P1, 'DPD']]), przewoznik: 'ALLEGRO', przesylek: 1, inni: new Map() })).toBe('propozycje: brak odpowiedzi; transport: DPD×1; przewoźnik: ALLEGRO×1')
-    expect(skladOdbioru({ propozycje: { proposals: [] }, stanPropozycji: 422, transport: new Map(), przewoznik: 'ALLEGRO', przesylek: 0, inni: new Map() })).toBe('propozycje: HTTP 422')
+    expect(skladOdbioru({ propozycje: [], stanPropozycji: 200, transport: new Map(), objete: new Map(), inni: new Map() })).toBe('propozycje: 0 grup')
+    expect(skladOdbioru({ propozycje: null, stanPropozycji: null, transport: new Map([[P1, 'DPD']]), objete: new Map([['ALLEGRO', 1]]), inni: new Map() })).toBe('propozycje: brak odpowiedzi; transport: DPD×1; przewoźnik: ALLEGRO×1')
+    expect(skladOdbioru({ propozycje: { proposals: [] }, stanPropozycji: 422, transport: new Map(), objete: new Map(), inni: new Map() })).toBe('propozycje: HTTP 422')
   })
 })

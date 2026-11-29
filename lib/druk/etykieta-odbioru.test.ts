@@ -57,6 +57,16 @@ describe('płatność na etykiecie', () => {
     expect(platnoscNaEtykiecie(o('COD'), [], true)).toEqual({ stan: 'DO_ZAPLATY_BEZ_KWOTY' })
     expect(platnoscNaEtykiecie(o('PAID'), [], true)).toEqual({ stan: 'OPLACONE' })
   })
+  it('zamówienie w CZK = kwota z kodem waluty, nigdy „zł”; PLN i brak waluty bez zmian', () => {
+    expect(platnoscNaEtykiecie(o('COD', 957), [], false, 'czk')).toEqual({ stan: 'DO_ZAPLATY', kwotaGr: 95700, waluta: 'CZK' })
+    expect(platnoscTekst(platnoscNaEtykiecie(o('COD', 957), [], false, 'CZK')).replace(/\s/g, ' ')).toBe('DO ZAPŁATY: 957,00 CZK')
+    expect(platnoscNaEtykiecie(o('COD'), [], false, 'PLN')).toEqual({ stan: 'DO_ZAPLATY', kwotaGr: 12345 })
+    expect(platnoscNaEtykiecie(o('COD'), [], false, null)).toEqual({ stan: 'DO_ZAPLATY', kwotaGr: 12345 })
+    expect(platnoscNaEtykiecie(o('COD', 957), [], true, 'CZK')).toEqual({ stan: 'DO_ZAPLATY_BEZ_KWOTY' })
+    const zpl = etykietaOdbioruZpl({ ...DANE, platnosc: { stan: 'DO_ZAPLATY', kwotaGr: 95700, waluta: 'CZK' } }).toString('utf8')
+    expect(zpl).toContain('CZK')
+    expect(zpl).not.toMatch(/957,00\s*z/)
+  })
   it('tekst dla ludzi', () => {
     expect(platnoscTekst({ stan: 'OPLACONE' })).toBe('OPŁACONE')
     expect(platnoscTekst({ stan: 'DO_ZAPLATY', kwotaGr: 1234567 }).replace(/\s/g, ' ')).toBe('DO ZAPŁATY: 12 345,67 zł')

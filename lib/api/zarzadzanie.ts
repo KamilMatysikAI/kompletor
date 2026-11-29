@@ -8,8 +8,9 @@ import { Channel, type PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
 import { tokenHash } from '@/lib/auth/sesje'
 import { uprawnieniaOsoby } from '@/lib/klienci/odczyt'
+import { nazwyOsobFirmy } from '@/lib/panel/ustawienia-rezerwacji'
 import { kontaKluczaDoBazy, kontaKluczaZBazy, kontoZPola, MAX_KONT_KLUCZA, type KontaKlucza } from './konta-klucza'
-import { API_KEY_NAME_MAX, API_KEY_PREFIX, API_KEY_SHOWN, isApiScope, KOLEJNOSC_ZAKRESOW, OBSLUGA_SCOPE, type ApiScope } from './zakresy'
+import { API_KEY_NAME_MAX, API_KEY_PREFIX, API_KEY_SHOWN, brakujaceDoZakresu, isApiScope, nazwaUprawnienia, KOLEJNOSC_ZAKRESOW, OBSLUGA_SCOPE, type ApiScope } from './zakresy'
 
 export class ApiKeyError extends Error {}
 
@@ -23,6 +24,7 @@ export interface ApiKeyRow {
   revokedAt: Date | null
   /** konta klucza obsługi klienta; null = klucz ogólny */
   konta: KontaKlucza | null
+  tworca: TworcaKlucza
 }
 
 export interface ApiKeyInput {
@@ -77,11 +79,22 @@ export async function kontaZFormularza(db: PrismaClient, scopes: ApiScope[], inp
   return { wszystkie: false, konta: istniejace.map((r) => ({ kanal: r.channel, konto: r.channelAccountId })) }
 }
 
-/** Klucz obsługi klienta sprawdza zamówienia po e-mailu i telefonie, więc zakłada go tylko osoba z „Dane klienta”. */
+/**
+ * Klucz nie daje więcej, niż jego twórca widzi w panelu: każdy zakres wymaga uprawnień z UPRAWNIENIA_ZAKRESU
+ * (lib/api/zakresy.ts), liczonych z członkostwa osoby w tej firmie (rola, dołożone, odebrane). Samo `ustawienia` nie
+ * wystarcza. Klucz obsługi klienta sprawdza zamówienia po e-mailu i telefonie, więc wymaga „Dane klienta”.
+ */
 async function assertMozeZalozyc(db: PrismaClient, scopes: ApiScope[], actorId: string): Promise<void> {
-  if (!scopes.includes(OBSLUGA_SCOPE)) return
   const p = await uprawnieniaOsoby(db, actorId)
-  if (!p.has('klienci.dane')) throw new ApiKeyError('Klucz obsługi klienta może założyć tylko osoba z uprawnieniem „Dane klienta” (Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).')
+  if (scopes.includes(OBSLUGA_SCOPE) && brakujaceDoZakresu(OBSLUGA_SCOPE, p).length)
+    throw new ApiKeyError('Klucz obsługi klienta może założyć tylko osoba z uprawnieniem „Dane klienta” (Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).')
+  for (const s of scopes) {
+    const brak = brakujaceDoZakresu(s, p)
+    if (brak.length)
+      throw new ApiKeyError(
+        `Klucza z zakresem ${s} nie możesz założyć: klucz nie może dawać więcej niż Twoje uprawnienia, a brakuje Ci: ${brak.map((x) => `„${nazwaUprawnienia(x)}”`).join(', ')}. Klucz założy osoba, która je ma (Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).`,
+      )
+  }
 }
 
 /** Nowy klucz. Zwraca pełny klucz — jedyny raz, kiedy istnieje poza nagłówkiem żądania klienta. */
@@ -99,13 +112,53 @@ export async function createApiKey(db: PrismaClient, input: ApiKeyInput, actorId
   })
 }
 
-export async function listApiKeys(db: PrismaClient): Promise<ApiKeyRow[]> {
+/**
+ * Klucze firmy z twórcą: imię i nazwisko osoby tej firmy (obce albo nieznane id = brak nazwy) i `wylaczony`, gdy osoba
+ * nie ma już aktywnego dostępu do firmy. Klucze takiej osoby działają dalej (integracja nie pada, bo ktoś odszedł);
+ * ekran je oznacza, a decyzję o odwołaniu podejmuje osoba z ustawieniami.
+ */
+export async function listApiKeys(db: PrismaClient, opts: { sys?: () => PrismaClient } = {}): Promise<ApiKeyRow[]> {
   organizationIdOf(db) // klient firmy (RLS); klient systemowy = błąd
   const rows = await db.apiKey.findMany({
-    select: { id: true, name: true, prefix: true, scopes: true, accounts: true, createdAt: true, lastUsedAt: true, revokedAt: true },
+    select: { id: true, name: true, prefix: true, scopes: true, accounts: true, createdAt: true, lastUsedAt: true, revokedAt: true, createdBy: true },
     orderBy: [{ revokedAt: { sort: 'desc', nulls: 'first' } }, { createdAt: 'desc' }],
   })
-  return rows.map(({ accounts, ...r }) => ({ ...r, scopes: r.scopes.filter(isApiScope), konta: r.scopes.includes(OBSLUGA_SCOPE) ? kontaKluczaZBazy(accounts) : null }))
+  const tworcy = await tworcyKluczy(db, rows.map((r) => r.createdBy), opts)
+  return rows.map(({ accounts, createdBy, ...r }) => ({
+    ...r,
+    scopes: r.scopes.filter(isApiScope),
+    konta: r.scopes.includes(OBSLUGA_SCOPE) ? kontaKluczaZBazy(accounts) : null,
+    tworca: tworcy.get(createdBy) ?? { id: createdBy, nazwa: null, wylaczony: true },
+  }))
+}
+
+/** Twórca klucza: nazwa osoby tej firmy i czy ma jeszcze aktywny dostęp (wspólne dla kluczy API i stanowisk druku). */
+export interface TworcaKlucza {
+  id: string
+  /** null = osoba spoza listy firmy (konto usunięte z firmy albo klucz z narzędzia instalacji) */
+  nazwa: string | null
+  /** brak aktywnego dostępu do firmy: wyłączona w Użytkownikach albo spoza firmy */
+  wylaczony: boolean
+}
+
+export async function tworcyKluczy(db: PrismaClient, ids: readonly string[], opts: { sys?: () => PrismaClient } = {}): Promise<Map<string, TworcaKlucza>> {
+  const unikalne = [...new Set(ids.filter(Boolean))]
+  const out = new Map<string, TworcaKlucza>()
+  if (!unikalne.length) return out
+  const [czlonkowie, nazwy] = await Promise.all([
+    db.membership.findMany({ where: { userId: { in: unikalne } }, select: { userId: true, active: true } }),
+    nazwyOsobFirmy(db, unikalne, opts),
+  ])
+  const aktywni = new Set(czlonkowie.filter((m) => m.active).map((m) => m.userId))
+  for (const id of unikalne) out.set(id, { id, nazwa: nazwy.get(id) ?? null, wylaczony: !aktywni.has(id) })
+  return out
+}
+
+/** Liczba aktywnych (nieodwołanych) kluczy API, które założyła każda z osób (ekran Użytkownicy, przy wyłączaniu). */
+export async function aktywneKluczeOsob(db: PrismaClient): Promise<Map<string, number>> {
+  organizationIdOf(db) // klient firmy (RLS); klient systemowy = błąd
+  const g = await db.apiKey.groupBy({ by: ['createdBy'], where: { revokedAt: null }, _count: { _all: true } })
+  return new Map(g.map((r) => [r.createdBy, r._count._all]))
 }
 
 /** Odwołanie: od tej chwili 401. Powtórne odwołanie niczego nie zmienia. Klucz innej firmy = „nie znaleziono” (RLS). */

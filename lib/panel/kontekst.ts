@@ -29,6 +29,15 @@ export const currentSession = cache(async (): Promise<SessionContext | null> => 
   return resolveSession(systemPrisma(), token)
 })
 
+/**
+ * Sesja bez przedłużania: dla tras, które karta odpytuje sama, bez udziału osoby (liczniki menu).
+ * Te same kontrole co `currentSession`, ale ani `lastSeenAt` sesji, ani aktywność w firmie nie są dotykane.
+ */
+export const currentSessionBezDotyku = cache(async (): Promise<SessionContext | null> => {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value
+  return resolveSession(systemPrisma(), token, { touch: false })
+})
+
 /** Zalogowana osoba bez wymogu podglądu — tylko dla szkieletu panelu (layout: samo „Wyloguj”). */
 export const requireLogin = cache(async (): Promise<SessionContext> => {
   const s = await currentSession()

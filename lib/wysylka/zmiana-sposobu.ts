@@ -8,8 +8,9 @@
 // Zasady:
 // - tylko konto w trybie pracy (`bramkaKarty`), przed utworzeniem przesyłki (aktywna przesyłka = odmowa, najpierw jej
 //   anulowanie), w statusach przed wysłaniem;
-// - usługa z punktem wymaga punktu, kurier pod adres pełnego adresu; punkt poprzedniego przewoźnika nie przechodzi na
-//   nowego (paczkomat jako punkt DPD Pickup poszedłby w złe miejsce), kurier pod adres nie dostaje punktu wcale;
+// - usługa z punktem wymaga punktu, kurier pod adres pełnego adresu; punkt poprzedniego przewoźnika przechodzi na
+//   nowego tylko w tej samej sieci punktów (paczkomat z „Allegro Paczkomaty InPost” na Paczkomaty tak, paczkomat jako
+//   punkt DPD Pickup nie, bo poszedłby w złe miejsce; siec-punktow.ts), kurier pod adres nie dostaje punktu wcale;
 // - pobranie tylko na usługę, która je obsługuje (inaczej odmowa z komunikatem);
 // - Wysyłam z Allegro: usługę Allegro wybrał kupujący i zmienia się ją w Allegro; z karty da się przejść na przewoźnika
 //   z umowy firmy (i z powrotem na Wysyłam z Allegro), z jawnym zdaniem o koszcie;
@@ -27,7 +28,7 @@ import { flagsOf } from '../rdzen/rezerwacja'
 import { runTx } from '../rdzen/stan'
 import type { Env } from '../sekrety'
 import { moznaPoprawicAdres, przesylkaPodBlokada, STATUSY_NADANIA } from './nadanie'
-import { KOD_PUNKTU_ORLEN_RE } from './orlenpaczka'
+import { KOD_PACZKOMATU_RE, KOD_PUNKTU_ORLEN_RE, paczkopunktZMetodyPaczkomatowej, punktTejSamejSieci, siecPrzewoznika } from './siec-punktow'
 import { jestPobranie } from './przesylka'
 
 export type RodzajDostawy = 'PUNKT' | 'ADRES' | 'ADRES_LUB_PUNKT' | 'ODBIOR' | 'Z_KANALU'
@@ -54,6 +55,14 @@ export function rodzajDostawy(c: Carrier): RodzajDostawy | null {
   }
 }
 
+/**
+ * Rodzaj dostawy usługi z reguły: moduł Wysyłam z Allegro bierze odbiorcę i punkt z propozycji dostawy Allegro także
+ * przy przewoźniku innym niż ALLEGRO (np. Paczkomaty z tym modułem), więc formularz odbiorcy nie dotyczy.
+ */
+export function rodzajOpcji(c: Carrier, m: ShippingModule | null | undefined): RodzajDostawy | null {
+  return m === 'WYSYLAM_Z_ALLEGRO' && rodzajDostawy(c) !== null ? 'Z_KANALU' : rodzajDostawy(c)
+}
+
 /** Pobranie: Orlen Paczka wycofała je z API, moduł Poczty Polskiej go jeszcze nie obsługuje (lib/wysylka/*). */
 export function obslugujePobranie(c: Carrier, m: ShippingModule): boolean {
   return c !== 'ORLEN_PACZKA' && m !== 'ORLEN_PACZKA' && m !== 'POCZTA_POLSKA'
@@ -76,7 +85,7 @@ export function opcjeZRegul(reguly: readonly { priority: number; channel: Channe
   const out: OpcjaWysylki[] = []
   for (const r of [...reguly].sort((a, b) => a.priority - b.priority)) {
     if (r.channel && r.channel !== channel) continue
-    const rodzaj = rodzajDostawy(r.carrier)
+    const rodzaj = rodzajOpcji(r.carrier, r.shippingModule)
     if (!rodzaj) continue
     if (r.carrier === 'ALLEGRO' && channel !== 'ALLEGRO') continue
     const klucz = kluczOpcji(r.carrier, r.shippingModule)
@@ -87,10 +96,9 @@ export function opcjeZRegul(reguly: readonly { priority: number; channel: Channe
   return out
 }
 
-const KOMUNIKAT_PUNKT_POPRZEDNI = 'Punkt odbioru jest od poprzedniego przewoźnika: wpisz albo wyszukaj punkt nowego przewoźnika (albo zostaw pole puste przy kurierze pod adres).'
-
-/** Kod paczkomatu InPost (np. POZ08M, WAW93A: 3 litery, cyfry, do 4 liter), ten sam wzorzec co wyszukiwarka punktów (punkt-inpost.ts). */
-const KOD_PACZKOMATU_RE = /^[A-Z]{3}\d{1,5}[A-Z]{0,4}$/i
+const KOMUNIKAT_PUNKT_POPRZEDNI = 'Punktu odbioru poprzedniego przewoźnika nie możemy przenieść na nowego: wpisz albo wyszukaj punkt nowego przewoźnika (albo zostaw pole puste przy kurierze pod adres).'
+const komunikatPaczkopunkt = (punkt: string) =>
+  `Punkt „${punkt}” to punkt obsługi InPost, a nie paczkomat: nadania do takiego punktu przewoźnikiem z umowy firmy Kompletor jeszcze nie obsługuje. Nadaj paczkę przez Wysyłam z Allegro albo ustal z kupującym inny punkt albo adres dostawy.`
 
 /**
  * punkt, który po samym kodzie należy do innej sieci (paczkomat InPost dla DPD, GLS, Orlenu; punkt Orlen
@@ -104,28 +112,33 @@ function punktInnejSieci(na: Carrier, punkt: string): string | null {
 
 /**
  * Dane odbiorcy dla nowej usługi: `dane` = co zapisać (null = danych odbiorcy nie zmieniamy), `blad` = odmowa.
- * `stary` = przewoźnik i kod punktu sprzed zmiany (punkt innego przewoźnika nie przechodzi).
+ * `stary` = przewoźnik, metoda dostawy z kanału i kod punktu sprzed zmiany: punkt innego przewoźnika przechodzi tylko
+ * w tej samej sieci punktów (np. paczkomat z „Allegro Paczkomaty InPost” na Paczkomaty), inaczej odmowa.
  */
-export function sprawdzDaneDlaSposobu(na: Carrier, p: PoprawkaDostawy | null, stary: { carrier: Carrier | null; punkt: string | null }): { dane: PoprawkaDostawy | null } | { blad: string } {
+export function sprawdzDaneDlaSposobu(na: Carrier, p: PoprawkaDostawy | null, stary: { carrier: Carrier | null; metodaDostawy?: string | null; punkt: string | null }): { dane: PoprawkaDostawy | null } | { blad: string } {
   const rodzaj = rodzajDostawy(na)
   if (rodzaj === 'ODBIOR' || rodzaj === 'Z_KANALU') return { dane: null }
   if (!rodzaj) return { blad: 'Tego sposobu wysyłki nie da się wybrać.' }
   const pelnyAdres = !!(p?.ulica && p.kodPocztowy && p.miasto)
   if (!p) return { blad: rodzaj === 'PUNKT' ? 'Podaj punkt odbioru nowego przewoźnika.' : 'Podaj adres dostawy: ulica, kod pocztowy i miasto.' }
-  const punkt = p.punkt?.trim() || null
-  // kody punktów porównujemy bez względu na wielkość liter
-  const punktPoprzedni = !!punkt && na !== stary.carrier && punkt.toUpperCase() === stary.punkt?.trim().toUpperCase()
+  const wpisany = p.punkt?.trim() || null
+  // kody punktów porównujemy bez względu na wielkość liter; ten sam punkt tej samej sieci idzie w postaci zapisanej
+  // w zamówieniu, żeby poprawka nie uznała go za nowy punkt (nazwa i adres punktu zostają)
+  const tenSam = !!wpisany && !!stary.punkt && punktTejSamejSieci(na, wpisany, stary)
+  const punkt = tenSam ? stary.punkt : wpisany
+  const punktPoprzedni = !!punkt && na !== stary.carrier && punkt.toUpperCase() === stary.punkt?.trim().toUpperCase() && !tenSam
+  const blad = punkt && punktPoprzedni ? (siecPrzewoznika(na) === 'INPOST' && paczkopunktZMetodyPaczkomatowej(stary) ? komunikatPaczkopunkt(punkt) : KOMUNIKAT_PUNKT_POPRZEDNI) : null
   const innaSiec = punkt ? punktInnejSieci(na, punkt) : null
   if (rodzaj === 'PUNKT') {
     if (!punkt) return { blad: 'Podaj punkt odbioru nowego przewoźnika.' }
-    if (punktPoprzedni) return { blad: KOMUNIKAT_PUNKT_POPRZEDNI }
+    if (blad) return { blad }
     if (innaSiec) return { blad: innaSiec }
     return { dane: { ...p, punkt } }
   }
   // DPD i GLS zawsze z pełnym adresem (GLS ADE wymaga adresu także przy punkcie, lib/wysylka/gls.ts), punkt opcjonalny
   if (!pelnyAdres) return { blad: 'Podaj adres dostawy: ulica, kod pocztowy i miasto (kurier jedzie pod adres).' }
   if (rodzaj === 'ADRES') return { dane: { ...p, punkt: null } }
-  if (punktPoprzedni) return { blad: KOMUNIKAT_PUNKT_POPRZEDNI }
+  if (blad) return { blad }
   if (innaSiec) return { blad: innaSiec }
   return { dane: { ...p, punkt } }
 }
@@ -179,6 +192,8 @@ export interface StanZmianySposobu {
   /** Zdania do pokazania przy formularzu (koszt zapłacony przez klienta, ograniczenie Allegro, pobranie). */
   uwagi: string[]
   pobranie: boolean
+  /** Metoda dostawy z kanału (np. „Allegro Paczkomaty InPost”): formularz po niej zostawia punkt tej samej sieci. */
+  metodaDostawy: string | null
   /** Blok nie ma sensu (zamówienie wysłane, anulowane, bez wysyłki albo czeka na wyjaśnienie): karta go nie pokazuje. */
   ukryj: boolean
 }
@@ -199,7 +214,7 @@ export async function stanZmianySposobu(db: PrismaClient, orderId: string, env: 
   const status = powodStatusu(o)
   const b = await bramkaKarty(db, orderId, async () => o, env)
   const powod = !b.ok ? b.blad : (status ?? ((await moznaPoprawicAdres(db, orderId)) ? null : PRZESYLKA_UTWORZONA))
-  return { powod, obecna: o.carrier && o.shippingModule ? kluczOpcji(o.carrier, o.shippingModule) : null, opcje, uwagi, pobranie, ukryj: status !== null }
+  return { powod, obecna: o.carrier && o.shippingModule ? kluczOpcji(o.carrier, o.shippingModule) : null, opcje, uwagi, pobranie, metodaDostawy: o.deliveryMethod, ukryj: status !== null }
 }
 
 /** Znacznik wyboru na karcie atomowo (jsonb ||), bez nadpisywania innych flag; wołany pod blokadą zamówienia. */
@@ -256,7 +271,8 @@ export async function zmienSposobWysylki(
     if (d.stan === 'BRAK_KLUCZA' || d.stan === 'BLAD_SZYFRU') return { wynik: 'ODMOWA', powod: 'Dane klienta niedostępne: brak klucza szyfrowania' }
     staryPunkt = d.stan === 'PELNY' ? (d.rekord.punktOdbioru?.kod ?? null) : null
   }
-  const spr = sprawdzDaneDlaSposobu(opcja.carrier, z.dostawa, { carrier: zam.carrier, punkt: staryPunkt })
+  // usługa Wysyłam z Allegro (każdy przewoźnik): dane odbiorcy zostają, punkt z formularza nie wchodzi do rekordu
+  const spr = opcja.rodzaj === 'Z_KANALU' ? { dane: null } : sprawdzDaneDlaSposobu(opcja.carrier, z.dostawa, { carrier: zam.carrier, metodaDostawy: zam.deliveryMethod, punkt: staryPunkt })
   if ('blad' in spr) return { wynik: 'ODMOWA', powod: spr.blad }
 
   const actorId = o.actorId.startsWith('user:') ? o.actorId : `user:${o.actorId}`
@@ -289,7 +305,7 @@ export async function zmienSposobWysylki(
   try {
     let zapisane = false
     if (spr.dane) {
-      const w = await poprawDostawe(db, orderId, spr.dane, { actorId: o.actorId, env, now: o.now, zrodloPunktu: z.zrodloPunktu, wTransakcji: zapiszZamowienie })
+      const w = await poprawDostawe(db, orderId, spr.dane, { actorId: o.actorId, env, now: o.now, zrodloPunktu: z.zrodloPunktu, wTransakcji: zapiszZamowienie, punktNowegoSposobu: true })
       if (w.wynik === 'ODMOWA') return w
       zapisane = w.wynik === 'ZAPISANO'
     }

@@ -1,8 +1,8 @@
 // rozbicie raportu sprzedaży na waluty (tabela „Waluty” w Raportach i arkusz „Waluty” w XLSX). Dane fikcyjne.
 import { describe, expect, it } from 'vitest'
 import { arkuszeRaportuSprzedazy } from '@/lib/arkusz/raport-sprzedazy'
-import { obceDoApi, sumaWalut, type KursyWalut } from '@/lib/panel/sumy-walut'
-import { type Miary, type RaportSprzedazy, rozbicieWalut } from './raporty-sprzedaz'
+import { kwotaZObcymi, obceDoApi, obceZApi, sumaWalut, type KursyWalut } from '@/lib/panel/sumy-walut'
+import { type Miary, miaraAnulowanych, type RaportSprzedazy, rozbicieWalut } from './raporty-sprzedaz'
 
 const KURSY: KursyWalut = { data: '2026-11-21', tabela: '226/A/NBP/2026', kursy: { CZK: 0.1712, EUR: 4.2311 } }
 
@@ -25,6 +25,7 @@ function miara(wiersze: { waluta: string; grosze: number; zamowien: number }[], 
     nieznanaStawkaPozycji: 0,
     anulowanych: 0,
     anulowaneBrutto: 0,
+    anulowaneInneWaluty: [],
   }
 }
 
@@ -98,5 +99,29 @@ describe('rozbicieWalut', () => {
     ])
     const pods = ark.find((a) => a.nazwa === 'Podsumowanie')!
     expect(pods.wiersze.some((x) => x[0] === 'Objaśnienie' && String(x[1]).includes('po kursie średnim NBP z 21.11 (CZK 0,1712)'))).toBe(true)
+  })
+})
+
+describe('miaraAnulowanych', () => {
+  const w = (waluta: string, anulowanych: number, anulowane_brutto: string | null) => ({ waluta, anulowanych: BigInt(anulowanych), anulowane_brutto })
+
+  it('same PLN: liczba i kwota jak przed zmianą, bez rozbicia', () => {
+    expect(miaraAnulowanych([w('PLN', 2, '44.99')], KURSY)).toEqual({ anulowanych: 2, anulowaneBrutto: 44.99, anulowaneInneWaluty: [] })
+    expect(miaraAnulowanych([w('PLN', 0, null), w('CZK', 0, null)], KURSY)).toEqual({ anulowanych: 0, anulowaneBrutto: 0, anulowaneInneWaluty: [] })
+  })
+
+  it('CZK z kursem: kwota przeliczona i wliczona, rozbicie z kursem; zdanie z „≈”', () => {
+    const m = miaraAnulowanych([w('PLN', 1, '10.00'), w('CZK', 1, '957.00')], KURSY)
+    // 957 × 0,1712 = 163,84 zł
+    expect(m).toEqual({ anulowanych: 2, anulowaneBrutto: 173.84, anulowaneInneWaluty: [{ waluta: 'CZK', zamowien: 1, brutto: 957, kurs: 0.1712, dataKursu: '2026-11-21', bruttoPln: 163.84 }] })
+    expect(kwotaZObcymi(m.anulowaneBrutto, obceZApi(m.anulowaneInneWaluty))).toBe('≈ 173,84 zł')
+  })
+
+  it('waluta bez kursu: liczba tak, kwota osobno (poza złotymi), nigdy 1:1', () => {
+    const m = miaraAnulowanych([w('PLN', 1, '10.00'), w('CZK', 1, '957.00')], null)
+    expect(m.anulowanych).toBe(2)
+    expect(m.anulowaneBrutto).toBe(10)
+    expect(m.anulowaneInneWaluty).toEqual([{ waluta: 'CZK', zamowien: 1, brutto: 957, kurs: null, dataKursu: null, bruttoPln: null }])
+    expect(kwotaZObcymi(m.anulowaneBrutto, obceZApi(m.anulowaneInneWaluty))).toBe('10,00 zł + 957,00 CZK')
   })
 })

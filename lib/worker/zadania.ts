@@ -1,6 +1,7 @@
 // Rejestr zadań workera. Nowe rodzaje (polling zamówień, propagacja stanów — F2) dopisuje się tutaj.
 // handler dostaje klienta firmy zadania (RLS) i źródło jej sekretów; nie widzi innych firm.
 import { sprzatajAkcje, wykonajWTle, ZADANIE_MASOWE, ZADANIE_SPRZATANIA } from '../zamowienia/masowo'
+import { dokonczStatusyFirmySciezki } from '../praca/status-sciezka'
 import { wykonajPrzesylkiWTle, ZADANIE_PRZESYLEK } from '../wysylka/masowo'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -62,6 +63,8 @@ import { zadaniePlanuAkcji } from '../akcje/silnik'
 import { przetworzCzas, przetworzZdarzenia, ZADANIE_AUTOMATOW, ZADANIE_AUTOMATOW_CZAS } from '../automaty/silnik'
 import { sprzatajDruk } from '../druk/zlecenia'
 import { WFIRMA_GOOD_JOB, zadanieOdczytuTowaru } from '../produkty/wfirma-towar'
+import { zadanieTowarUzupelniony } from '../karta/towar-uzupelniony'
+import { TOWAR_UZUPELNIONY_JOB } from '../rdzen/towar-uzupelniony'
 import { ZDJECIA_Z_OFERTY_JOB, zadanieZdjecZOferty } from '../produkty/zdjecia'
 import { PACKSHOT_JOB, zadaniePackshotu } from '../produkty/packshot'
 import { OFERTY_MASOWO_JOB, przebiegPrzygotowania } from '../oferty/masowo'
@@ -84,6 +87,7 @@ import { ZADANIE_ODBIC, zadanieOdbicPoczty } from '../poczta/czytnik-odbic'
 import { przebiegZapisuKanalow, wyslijStanyKonta, ZAPIS_KANALOW_JOB } from '../kanaly/zapis-host'
 import { ZADANIE_SLEDZENIA, ZADANIE_WYSLANE_PO_PRZYJEZDZIE, zadanieSledzenia, zadanieWyslanePoPrzyjezdzie } from '../pakowanie/wyslane-po-przyjezdzie'
 import { KURIER_AUTOMAT_JOB, zamowKurieraAutomatycznie } from '../wysylka/zamowienie-kuriera'
+import { KONTYNUACJA_SCIEZEK_JOB, kontynuujSciezki } from '../wysylka/po-etykiecie'
 import { KURSY_WALUT_JOB, odswiezKursy } from '../kursy/nbp'
 
 /**
@@ -291,6 +295,8 @@ export const handlers: Record<string, Handler> = {
     await sprzatajDruk(db)
   },
   [WFIRMA_GOOD_JOB]: zadanieOdczytuTowaru, // „Dodaj produkt” — jeden towar wFirmy po kodzie, tylko find
+  // „Towar uzupełniony” na zamówieniu z brakami: odczyt stanu brakujących produktów z wFirmy i przydział (zlecane z karty)
+  [TOWAR_UZUPELNIONY_JOB]: (db, payload, ctx) => zadanieTowarUzupelniony(db, payload, { secrets: ctx.secrets, ...(ctx.job ? { job: ctx.job } : {}) }),
   // zdjęcia z oferty sklepu dla produktu założonego z oferty (https, limit rozmiaru, osłona uploadu)
   [ZDJECIA_Z_OFERTY_JOB]: async (db, payload) => {
     await zadanieZdjecZOferty(db, payload)
@@ -462,6 +468,14 @@ export const handlers: Record<string, Handler> = {
   // przewoźnika i przebieg, ochrona przed drugim zleceniem na dzień w lib/wysylka/zamowienie-kuriera.ts
   [KURIER_AUTOMAT_JOB]: async (db, _payload, ctx) => {
     await zamowKurieraAutomatycznie(db, { registry, secrets: ctx.secrets, env: ctx.secrets.env })
+  },
+  // dokończenie ścieżek zamówień; każde zamówienie osobno, błąd jednego = alert i odroczenie, nie przerwa
+  [KONTYNUACJA_SCIEZEK_JOB]: async (db, _payload, ctx) => {
+    const w = await kontynuujSciezki(db, { env: ctx.secrets.env })
+    if (w.przeprowadzone + w.odmowy + w.bledy) console.log(`[${KONTYNUACJA_SCIEZEK_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(w)}`)
+    // status własny firmy wybrany przy ręcznej zmianie z całą ścieżką: przypisany po dojściu do celu (rdzeń go nie zna)
+    const f = await dokonczStatusyFirmySciezki(db)
+    if (f.przypisane + f.bledy) console.log(`[${KONTYNUACJA_SCIEZEK_JOB}] firma ${ctx.organizationId}: status firmy po ścieżce ${JSON.stringify(f)}`)
   },
   'rdzen-audyt': async (db) => {
     await auditInvariants(db)

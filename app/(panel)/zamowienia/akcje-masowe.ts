@@ -8,7 +8,7 @@ import { revalidatePath } from 'next/cache'
 import { requireSession } from '@/lib/panel/kontekst'
 import { filtryZSzukaniem } from '@/lib/panel/szukaj-lista'
 import { idPasujacych } from '@/lib/panel/zamowienia-lista'
-import { bladParametrow, idZFormularza, MAKS_AKCJI, NAZWA_AKCJI, PROG_TLA, RODZAJE, stanAkcji, UPRAWNIENIE, wykonajOdRazu, zlecWTle, type ParametryAkcji, type RodzajAkcji, type StanAkcji, type WynikPozycji } from '@/lib/zamowienia/masowo'
+import { bladParametrow, idZFormularza, maksAkcji, NAZWA_AKCJI, progTla, RODZAJE, stanAkcji, UPRAWNIENIE, wykonajOdRazu, zlecWTle, type ParametryAkcji, type RodzajAkcji, type StanAkcji, type WynikPozycji } from '@/lib/zamowienia/masowo'
 
 export interface StanAkcjiMasowej {
   ok?: boolean
@@ -33,31 +33,35 @@ export async function akcjaMasowa(poprzedni: StanAkcjiMasowej, form: FormData): 
   const rodzaj = String(form.get('rodzaj') ?? '') as RodzajAkcji
   if (!RODZAJE.includes(rodzaj)) return { ok: false, komunikat: 'Nieznana akcja.', n }
   if (!ctx.permissions.has(UPRAWNIENIE[rodzaj])) return { ok: false, komunikat: 'Nie masz uprawnienia do tej akcji (Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).', n }
+  // zmiana statusu z całą ścieżką ma własne progi (masowo-progi.ts): limit sprawdzony przed zleceniem, także w tle
+  const maks = maksAkcji(rodzaj, form.get('status'))
   let ids: string[]
   if (form.get('wszystkie') === 'tak') {
     // „na wszystkich stronach”: identyfikatory z tych samych filtrów co lista, liczone na serwerze
     const sp = Object.fromEntries([...new URLSearchParams(String(form.get('filtry') ?? '')).entries()])
     // z wyszukiwaniem z listy (`qz`, stare `kh`/`kf`), ten sam zbiór co ekran
     const { f } = await filtryZSzukaniem(sp, { db: ctx.db, actorId: ctx.user.id, organizationId: ctx.organization.organizationId, canKlient: ctx.permissions.has('klienci.dane') })
-    const r = await idPasujacych(ctx.db, f, MAKS_AKCJI[rodzaj] + 1)
-    if (r.razem > MAKS_AKCJI[rodzaj]) return { ok: false, komunikat: `${NAZWA_AKCJI[rodzaj]}: najwyżej ${MAKS_AKCJI[rodzaj]} zamówień w jednej akcji, zawęź filtry (pasuje ${r.razem}).`, n }
+    const r = await idPasujacych(ctx.db, f, maks + 1)
+    if (r.razem > maks) return { ok: false, komunikat: `${NAZWA_AKCJI[rodzaj]}: najwyżej ${maks} zamówień w jednej akcji, zawęź filtry (pasuje ${r.razem}).`, n }
     ids = r.ids
   } else {
     const z = idZFormularza(form.getAll('zaznaczone'))
     ids = z.ids
-    if (z.zaDuzo || ids.length > MAKS_AKCJI[rodzaj]) return { ok: false, komunikat: `${NAZWA_AKCJI[rodzaj]}: najwyżej ${MAKS_AKCJI[rodzaj]} zamówień w jednej akcji.`, n }
+    if (z.zaDuzo || ids.length > maks) return { ok: false, komunikat: `${NAZWA_AKCJI[rodzaj]}: najwyżej ${maks} zamówień w jednej akcji.`, n }
   }
   if (!ids.length) return { ok: false, komunikat: 'Nie zaznaczono żadnego zamówienia.', n }
   const p: ParametryAkcji = {
     status: String(form.get('status') ?? '') || undefined,
     powod: String(form.get('powod') ?? '') || undefined,
+    // opcja „z całą ścieżką” wymaga zaznaczonego „Rozumiem” w oknie (lista kroków)
+    potwierdzonaSciezka: form.get('rozumiem') === 'tak',
     gabaryt: String(form.get('gabaryt') ?? '') || null,
     stanowisko: String(form.get('stanowisko') ?? '') || null,
     nazwa: ctx.user.name,
   }
   const blad = bladParametrow(rodzaj, p)
   if (blad) return { ok: false, komunikat: blad, n }
-  if (ids.length >= PROG_TLA[rodzaj]) {
+  if (ids.length >= progTla(rodzaj, p.status)) {
     const id = await zlecWTle(ctx.db, rodzaj, p, ids, ctx.user.id)
     revalidatePath('/zamowienia')
     return { ok: true, komunikat: `${NAZWA_AKCJI[rodzaj]} dla ${ids.length} zamówień idzie w tle. Postęp i raport nad listą.`, wTle: id, n }

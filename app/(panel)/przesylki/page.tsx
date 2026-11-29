@@ -26,6 +26,7 @@ import {
   type WierszPrzesylki,
 } from '@/lib/wysylka/lista'
 import { ostatnieAkcjePrzesylek, powodKontaWylaczonego } from '@/lib/wysylka/masowo'
+import { powodEtykietyPrzesylki } from '@/lib/wysylka/masowo-progi'
 import { przewoznikAnuluje } from '@/lib/wysylka/nadanie'
 import { TON_DROGI } from '@/lib/wysylka/droga-paczki'
 import { NumerNadania } from '../_komponenty/numer-nadania'
@@ -84,7 +85,7 @@ export default async function Przesylki({ searchParams }: Props) {
       anulowalna: s.stan === 'UTWORZONA' && przewoznikAnuluje(adapterKey!),
       konto: s.konto.klucz,
     }
-    const powodEtykiety = !mozeMagazyn ? 'Etykiety drukuje osoba z dostępem do stanowiska pakowania.' : wylaczone ?? (s.stan !== 'UTWORZONA' ? 'Przesyłka nie jest utworzona u przewoźnika.' : !s.etykieta ? 'Etykieta nie została pobrana: „Pobierz etykietę” na karcie zamówienia.' : null)
+    const powodEtykiety = powodEtykietyPrzesylki({ mozeMagazyn, wylaczone, stan: s.stan, etykieta: s.etykieta, dodatkowa: !!s.dodatkowa })
     return {
       id: s.id,
       etykieta: `Przesyłka ${s.numer ?? s.zamowienie}`,

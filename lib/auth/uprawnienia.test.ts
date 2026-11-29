@@ -23,6 +23,30 @@ describe('role i uprawnienia', () => {
     expect(can({ role: 'MAGAZYN', permissions: [], deniedPermissions: [] }, 'pakowanie.do_poprawy')).toBe(false)
   })
 
+  it('„Przejmij zamówienie” domyślnie każdy ze stanowiskiem (magazyn, właściciel); da się odebrać i dołożyć', () => {
+    expect(can({ role: 'MAGAZYN', permissions: [], deniedPermissions: [] }, 'pakowanie.przejecie')).toBe(true)
+    expect(can({ role: 'WLASCICIEL', permissions: [], deniedPermissions: [] }, 'pakowanie.przejecie')).toBe(true)
+    expect(can({ role: 'BIURO', permissions: [], deniedPermissions: [] }, 'pakowanie.przejecie')).toBe(false)
+    expect(can({ role: 'MAGAZYN', permissions: [], deniedPermissions: ['pakowanie.przejecie'] }, 'pakowanie.przejecie')).toBe(false)
+    expect(can({ role: 'BIURO', permissions: ['pakowanie.stanowisko', 'pakowanie.przejecie'], deniedPermissions: [] }, 'pakowanie.przejecie')).toBe(true)
+  })
+
+  it('wiadomość do klienta z karty: domyślnie Właściciel, Biuro i Magazyn; Magazynowi da się odebrać', () => {
+    for (const role of ['WLASCICIEL', 'BIURO', 'MAGAZYN'] as const) expect(can({ role, permissions: [], deniedPermissions: [] }, 'zamowienia.wiadomosci'), role).toBe(true)
+    // osoba z rolą Magazyn zapisana przed zmianą (bez odebranych) dostaje je z zestawu roli
+    expect(can({ role: 'MAGAZYN', permissions: ['pakowanie.do_poprawy'], deniedPermissions: null }, 'zamowienia.wiadomosci')).toBe(true)
+    expect(can({ role: 'MAGAZYN', permissions: [], deniedPermissions: ['zamowienia.wiadomosci'] }, 'zamowienia.wiadomosci')).toBe(false)
+  })
+
+  it('„Przejmij zamówienie” tylko razem ze stanowiskiem: Magazyn bez stanowiska go nie ma, dołożone samo nic nie daje', () => {
+    expect(can({ role: 'MAGAZYN', permissions: [], deniedPermissions: ['pakowanie.stanowisko'] }, 'pakowanie.przejecie')).toBe(false)
+    expect(can({ role: 'MAGAZYN', permissions: [], deniedPermissions: [] }, 'pakowanie.przejecie')).toBe(true)
+    expect(can({ role: 'BIURO', permissions: ['pakowanie.przejecie'], deniedPermissions: [] }, 'pakowanie.przejecie')).toBe(false)
+    expect(permissionsOf({ role: 'MAGAZYN', permissions: [], deniedPermissions: ['pakowanie.stanowisko'] }).has('pakowanie.stanowisko')).toBe(false)
+    // właściciel ma zawsze komplet (odebrane nic nie odbierają), więc i przejęcie
+    expect(can({ role: 'WLASCICIEL', permissions: [], deniedPermissions: ['pakowanie.stanowisko'] }, 'pakowanie.przejecie')).toBe(true)
+  })
+
   it('dane klienta — właściciel i biuro pełny podgląd i skrót, magazyn tylko skrót', () => {
     for (const p of ['klienci.dane', 'klienci.skrot'] as const) {
       expect(can({ role: 'WLASCICIEL', permissions: [], deniedPermissions: [] }, p)).toBe(true)
@@ -74,7 +98,7 @@ describe('role i uprawnienia', () => {
     const pracownik = { role: 'BIURO' as const, permissions: ['zamowienia.anuluj_po_fakturze', 'admin', 'ustawienia ', '__proto__'], deniedPermissions: [] }
     expect(can(pracownik, 'zamowienia.anuluj_po_fakturze')).toBe(true)
     expect(can(pracownik, 'ustawienia')).toBe(false)
-    expect(permissionsOf(pracownik).size).toBe(17) // zwroty (przyjęcie i korekty); raporty sprzedaży; faktura na karcie, dodawanie zamówień ręcznych, podgląd, rozjazdy, „Przyjechał”, „Do poprawy”, decyzje o brakach, dane klienta i skrót, przejścia w PRACY, trzy akcje karty (nadanie i faktura dojdą z etapem 4–5) + anulowanie
+    expect(permissionsOf(pracownik).size).toBe(18) // wiadomość do klienta z karty; zwroty (przyjęcie i korekty); raporty sprzedaży; faktura na karcie, dodawanie zamówień ręcznych, podgląd, rozjazdy, „Przyjechał”, „Do poprawy”, decyzje o brakach, dane klienta i skrót, przejścia w PRACY, trzy akcje karty (nadanie i faktura dojdą z etapem 4–5) + anulowanie
   })
 })
 

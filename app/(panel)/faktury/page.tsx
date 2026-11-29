@@ -1,15 +1,20 @@
-// Lista faktur i korekt (jak „Faktury i paragony” w BaseLinkerze). Zakładki Faktury i Korekty, filtry
-// w adresie (seria, numer, miesiąc, rok, nabywca po e-mailu albo telefonie, „błąd wystawienia”), w wierszu numer
-// z programu (pod nim nasz identyfikator), zamówienie, nabywca, brutto, data, stan i akcje: PDF, „Ponów”, „Korekta”.
+// Lista faktur i korekt (jak „Faktury i paragony” w BaseLinkerze). Zakładki Faktury i Korekty, filtry widoczne od
+// razu i zapisane w adresie (seria, numer, miesiąc, rok, „błąd wystawienia”; nabywca po imieniu, nazwisku, firmie,
+// NIP-ie, e-mailu albo telefonie tylko jako token `nz`, nigdy jawnie, lib/dokumenty/lista-nabywca.ts), strony liczone
+// w bazie (`strona`, `ile` w adresie, jak lista zamówień), w wierszu numer z programu (pod nim nasz identyfikator), zamówienie, nabywca, brutto, data, stan i akcje: PDF, „Ponów”, „Korekta”.
 // PDF wielu naraz: jeden plik z dokumentami z bieżącej strony (najwyżej 50). Widzi osoba z uprawnieniem
 // „Faktura na karcie zamówienia”; PDF dodatkowo wymaga dostępu do danych klientów (faktura niesie dane nabywcy).
 import Link from 'next/link'
+import { redirect } from 'next/navigation'
 import { Baner, NaglowekStrony, Odznaka, PasekFiltrow, PrzyciskLink, PustyStan, Tabela, Zakladki, type KolumnaTabeli, type WierszTabeli } from '@/app/ui'
 import { ustawieniaDokumentowFirmy } from '@/lib/dokumenty/firma'
-import { biezacyOkres, listaFaktur, skrotKomunikatu, type FiltryFaktur, type ZakladkaFaktur } from '@/lib/dokumenty/lista'
-import { KOMUNIKAT_INNA_FRAZA, szukajPoKliencie } from '@/lib/klienci/odczyt'
+import { biezacyOkres, listaFaktur, NA_STRONE_DOMYSLNIE, skrotKomunikatu, type FiltryFaktur, type ZakladkaFaktur } from '@/lib/dokumenty/lista'
+import { frazaNabywcy, NABYWCA_BEZ_UPRAWNIEN, NABYWCA_WYGASLO, zamowieniaNabywcy as szukajNabywcy } from '@/lib/dokumenty/lista-nabywca'
+import { zapieczetujFraze } from '@/lib/klienci/fraza-token'
 import { money, when } from '@/lib/panel/format'
 import { requirePermission } from '@/lib/panel/kontekst'
+import { stronaZ } from '@/lib/panel/tabela'
+import { zapieczetujNabywce } from './akcje-nabywca'
 import { PonowDokument } from './przyciski'
 import '../zamowienia/_lista/lista.css'
 
@@ -37,21 +42,39 @@ export default async function Faktury({ searchParams }: Props) {
   const rokTxt = one(sp.rok)
   const rok = rokTxt === 'wszystkie' ? undefined : Number(rokTxt) || teraz.rok
   const miesiac = one(sp.mies) ? Number(one(sp.mies)) || undefined : rokTxt ? undefined : teraz.miesiac
-  const nabywca = (one(sp.nabywca) ?? '').trim()
-  let zamowieniaNabywcy: string[] | null = null
-  let komunikatNabywcy: string | null = null
-  if (nabywca) {
-    const w = await szukajPoKliencie(ctx.db, nabywca, { actorId: ctx.user.id, limit: 200 })
-    if (w.stan === 'OK') zamowieniaNabywcy = w.orderIds
-    else {
-      zamowieniaNabywcy = []
-      komunikatNabywcy = w.stan === 'INNA_FRAZA' ? KOMUNIKAT_INNA_FRAZA : w.stan === 'BEZ_UPRAWNIEN' ? 'Filtr po nabywcy wymaga dostępu do danych klientów.' : 'Dane klientów są niedostępne (brak klucza szyfrowania na serwerze).'
+  const mozeKlient = ctx.permissions.has('klienci.dane')
+  const org = ctx.organization.organizationId
+  // stary link albo formularz bez JavaScriptu: jawna fraza → ten sam adres z tokenem (fraza znika z adresu); bez
+  // uprawnienia do danych klienta fraza też znika z adresu, tylko bez tokenu
+  const jawny = (one(sp.nabywca) ?? '').trim()
+  if (jawny) {
+    let token: string | null = null
+    if (mozeKlient) {
+      try {
+        token = zapieczetujFraze(process.env, org, ctx.user.id, jawny.slice(0, 120))
+      } catch {
+        token = null
+      }
     }
+    const p = new URLSearchParams()
+    for (const [k, v] of Object.entries(sp)) if (k !== 'nabywca' && k !== 'nz' && k !== 'strona' && one(v)) p.set(k, one(v)!)
+    if (token) p.set('nz', token)
+    redirect(p.size ? `/faktury?${p}` : '/faktury')
   }
-  const f: FiltryFaktur = { zakladka, seria: one(sp.seria), numer: one(sp.numer), rok, miesiac, zamowieniaNabywcy, tylkoBledy: one(sp.blad) === 'tak' }
+  const nz = one(sp.nz) ?? ''
+  const nabywca = nz && mozeKlient ? (frazaNabywcy(process.env, org, ctx.user.id, nz) ?? '') : ''
+  let zamowieniaNabywcy: string[] | null = null
+  let komunikatNabywcy: string | null = jawny ? NABYWCA_BEZ_UPRAWNIEN : nz && !nabywca ? (mozeKlient ? NABYWCA_WYGASLO : NABYWCA_BEZ_UPRAWNIEN) : null
+  if (nabywca) {
+    const w = await szukajNabywcy(ctx.db, nabywca, { actorId: ctx.user.id })
+    zamowieniaNabywcy = w.zamowienia
+    komunikatNabywcy = w.komunikat
+  }
+  const { strona, ile, pomin } = stronaZ(sp, NA_STRONE_DOMYSLNIE)
+  const f: FiltryFaktur = { zakladka, seria: one(sp.seria), numer: one(sp.numer), rok, miesiac, zamowieniaNabywcy, tylkoBledy: one(sp.blad) === 'tak', ile, pomin }
   const [dane, u] = await Promise.all([listaFaktur(ctx.db, f), ustawieniaDokumentowFirmy(ctx.db)])
   const now = new Date()
-  const mozePdf = ctx.permissions.has('klienci.dane')
+  const mozePdf = mozeKlient
   const mozeKorekty = ctx.permissions.has('zwroty.korekty')
   const wylaczone = u.fakturyWlaczone ? null : 'Wystawianie faktur z Kompletora jest wyłączone (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży)'
   const qs = (zmiany: Record<string, string | undefined>) => {
@@ -165,8 +188,8 @@ export default async function Faktury({ searchParams }: Props) {
       <Zakladki
         etykieta="Rodzaj dokumentu"
         zakladki={[
-          { href: `/faktury${qs({ z: undefined })}`, etykieta: 'Faktury', aktywna: zakladka === 'faktury' },
-          { href: `/faktury${qs({ z: 'korekty' })}`, etykieta: 'Korekty', aktywna: zakladka === 'korekty' },
+          { href: `/faktury${qs({ z: undefined, strona: undefined })}`, etykieta: 'Faktury', aktywna: zakladka === 'faktury' },
+          { href: `/faktury${qs({ z: 'korekty', strona: undefined })}`, etykieta: 'Korekty', aktywna: zakladka === 'korekty' },
         ]}
       />
       {wylaczone && u.program !== 'brak' && (
@@ -179,13 +202,14 @@ export default async function Faktury({ searchParams }: Props) {
         akcja="/faktury"
         szukaj={{ nazwa: 'numer', wartosc: f.numer, etykieta: 'Szukaj po numerze', podpowiedz: 'numer faktury, zamówienia albo KSeF' }}
         aktywne={aktywne}
-        zwijane
+        naWierzchu
+        tajne={{ pole: 'nabywca', parametr: 'nz', zapieczetuj: zapieczetujNabywce }}
         wyczysc={`/faktury${zakladka === 'korekty' ? '?z=korekty' : ''}`}
         zachowaj={{ z: zakladka === 'korekty' ? 'korekty' : undefined }}
       >
         <div className="field">
           <label htmlFor="f-seria">Seria (początek numeru)</label>
-          <input className="input" id="f-seria" name="seria" defaultValue={f.seria ?? ''} placeholder="np. FV" autoComplete="off" />
+          <input className="input" type="search" id="f-seria" name="seria" defaultValue={f.seria ?? ''} placeholder="np. FV" autoComplete="off" />
         </div>
         <div className="field">
           <label htmlFor="f-mies">Miesiąc</label>
@@ -201,10 +225,16 @@ export default async function Faktury({ searchParams }: Props) {
             {opcja('wszystkie', 'Wszystkie')}
           </select>
         </div>
-        <div className="field">
-          <label htmlFor="f-nab">Nabywca (e-mail albo telefon)</label>
-          <input className="input" id="f-nab" name="nabywca" defaultValue={nabywca} autoComplete="off" />
-        </div>
+        {mozeKlient && (
+          // fraza nie idzie w adres jawnie: pasek wysyła ją do akcji serwera i wstawia token `nz`
+          <div className="field">
+            <label htmlFor="f-nab">Nabywca</label>
+            <input className="input" type="search" id="f-nab" name="nabywca" defaultValue={nabywca} placeholder="imię i nazwisko, firma, NIP, e-mail albo telefon" autoComplete="off" aria-describedby="f-nab-opis" />
+            <span id="f-nab-opis" className="sr">
+              Fragment imienia, nazwiska albo nazwy firmy, albo pełny NIP, e-mail lub telefon nabywcy; zatwierdź klawiszem Enter.
+            </span>
+          </div>
+        )}
         <div className="field">
           <label htmlFor="f-blad">Stan</label>
           <select className="input" id="f-blad" name="blad" defaultValue={f.tylkoBledy ? 'tak' : ''}>
@@ -218,13 +248,14 @@ export default async function Faktury({ searchParams }: Props) {
         etykieta={zakladka === 'korekty' ? 'Korekty' : 'Faktury'}
         kolumny={KOLUMNY}
         wiersze={wiersze}
+        adres={{ sciezka: '/faktury', parametry: sp }}
+        paginacja={{ strona, ile, razem: dane.razem }}
         pustyStan={
           <PustyStan tytul={zakladka === 'korekty' ? 'Brak korekt w tym okresie' : 'Brak faktur w tym okresie'} akcja={aktywne ? <PrzyciskLink href="/faktury?rok=wszystkie">Pokaż wszystkie</PrzyciskLink> : undefined}>
             {zakladka === 'korekty' ? 'Korekta powstaje ze zwrotu albo reklamacji (Zwroty → karta zwrotu).' : 'Faktura pojawi się tutaj, gdy Kompletor ją wystawi albo przygotuje do wysyłki do KSeF.'}
           </PustyStan>
         }
       />
-      {dane.wiecej && <p className="small muted">Pokazano najnowsze 100 dokumentów: zawęź filtry (miesiąc, seria, numer), żeby zobaczyć starsze.</p>}
     </>
   )
 }

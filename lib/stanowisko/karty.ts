@@ -5,6 +5,9 @@
 // nieaktualna”. W cieniu wydruk niczego nie zmienia w zamówieniu.
 // z listy zamówień (`informacyjne`) każde zaznaczone zamówienie dostaje stronę; bez karty do zbierania
 // (wysłane, anulowane, bez towaru, bez numeru do kodu) — wydruk informacyjny: bez rejestru, kodu i zmian w zamówieniu.
+// Każdy wydruk ma wszystkie pozycje zamówienia: brakująca część stoi w tej samej tabeli z oznaczeniem „BRAK”, żeby
+// magazyn mógł ją jeszcze poszukać na półce. Zamówienie z samymi brakami nie dostaje karty do zbierania (nie ma czego
+// zebrać i nie zaczyna zbierania), tylko wydruk informacyjny z całą zawartością, także z kolejki pakowania.
 import type { OrderStatus, PrismaClient } from '@prisma/client'
 import { miniaturyDoWydruku } from '../produkty/zdjecia'
 import { plikLogo } from '../firma/logo'
@@ -12,10 +15,10 @@ import { organizationIdOf } from '@/lib/db'
 import { lockOrder, startPickingOnPrint } from '@/lib/rdzen/przejscia'
 import { flagsOf, mergeFlags } from '@/lib/rdzen/rezerwacja'
 import { advisoryLock, runTx, type Tx } from '@/lib/rdzen/stan'
-import { kartyZamowien, type KartaInformacyjnaDane, type KartaZamowieniaDane, type PozycjaInformacyjna, type StronaKart } from '@/lib/wydruki'
+import { kartyZamowien, sortujPoLokalizacji, type KartaInformacyjnaDane, type KartaZamowieniaDane, type PozycjaInformacyjna, type StronaKart } from '@/lib/wydruki'
 import { STATUS_LABEL } from '@/lib/panel/format'
 import { daneKlientaDoWydruku, type KlientNaWydruku } from '@/lib/klienci/wydruk'
-import { MAX_ZAMOWIEN, migawkaPozycji, takaSamaMigawka, wczytajZamowienia, type ZamowienieStanowiska } from './zamowienia'
+import { MAX_ZAMOWIEN, migawkaPozycji, takaSamaMigawka, wczytajZamowienia, zKomentarzemKlienta, type ZamowienieStanowiska } from './zamowienia'
 
 type Db = PrismaClient
 
@@ -56,12 +59,61 @@ export interface OpcjeDrukuKart {
   /**
    * true (lista zamówień, karta zamówienia) = każde zaznaczone zamówienie dostaje stronę: karta do zbierania
    * albo wydruk informacyjny (wysłane, anulowane, bez towaru do zebrania, bez numeru do kodu karty). false (kolejka
-   * pakowania, domyślnie) = jak dotąd: takie zamówienia pominięte, a same takie = 422.
+   * pakowania, domyślnie) = wysłane, anulowane, same produkty bez stanu i puste pominięte (same takie = 422), a
+   * zamówienie z samymi brakami dostaje wydruk informacyjny „brakuje całego towaru”.
    */
   informacyjne?: boolean
 }
 
 const lista = (z: readonly { numer: string }[]) => z.map((x) => x.numer).join(', ')
+const POWOD_SAME_BRAKI = 'brakuje całego towaru'
+
+/** Wiersz wydruku: pozycja do zebrania albo jej brakująca część (`brak`), z półką, na której trzeba szukać. */
+export interface PozycjaWydruku {
+  klucz: string
+  productId: string | null
+  nazwa: string
+  dopisek: string | null
+  sku: string | null
+  lokalizacja: string | null
+  ilosc: number
+  jednostka: 'szt' | 'g'
+  brak: boolean
+}
+
+type ZrodloWiersza = Pick<PozycjaWydruku, 'klucz' | 'nazwa' | 'dopisek' | 'sku' | 'ilosc' | 'jednostka'> & { productId?: string | null; lokalizacja?: string | null }
+
+const wierszWydruku = (p: ZrodloWiersza, brak: boolean): PozycjaWydruku => ({
+  klucz: p.klucz,
+  productId: p.productId ?? null,
+  nazwa: p.nazwa,
+  dopisek: p.dopisek,
+  sku: p.sku,
+  lokalizacja: p.lokalizacja ?? null,
+  ilosc: p.ilosc,
+  jednostka: p.jednostka,
+  brak,
+})
+
+/**
+ * Wszystkie pozycje zamówienia do wydruku: do zebrania i brakujące w jednej liście, po lokalizacji jak reszta karty.
+ * Brakująca część pozycji stoi tuż pod zbieraną częścią tej samej pozycji (ta sama półka, sortowanie stabilne).
+ */
+export function pozycjeWydruku(z: Pick<ZamowienieStanowiska, 'pozycje' | 'brakujace'>): PozycjaWydruku[] {
+  const braki = z.brakujace.map((b) => wierszWydruku(b, true))
+  const uzyte = new Set<PozycjaWydruku>()
+  const out: PozycjaWydruku[] = []
+  for (const p of z.pozycje) {
+    out.push(wierszWydruku(p, false))
+    for (const b of braki) {
+      if (b.klucz !== p.klucz || uzyte.has(b)) continue
+      uzyte.add(b)
+      out.push({ ...b, lokalizacja: b.lokalizacja ?? p.lokalizacja })
+    }
+  }
+  for (const b of braki) if (!uzyte.has(b)) out.push(b)
+  return sortujPoLokalizacji(out)
+}
 
 /** Powód wydruku informacyjnego po ludzku; null = zamówienie dostaje kartę do zbierania. */
 export function powodInformacyjny(z: ZamowienieStanowiska): string | null {
@@ -69,7 +121,7 @@ export function powodInformacyjny(z: ZamowienieStanowiska): string | null {
   if (z.status === 'ODEBRANE') return 'zamówienie odebrane'
   if (z.status === 'ANULOWANE') return 'zamówienie anulowane'
   if (z.tylkoBezStanu) return 'same produkty bez wysyłki (np. e-book)'
-  if (z.pozycje.length === 0) return z.brakujace.length ? 'brakuje całego towaru' : 'zamówienie bez pozycji do zebrania'
+  if (z.pozycje.length === 0) return z.brakujace.length ? POWOD_SAME_BRAKI : 'zamówienie bez pozycji do zebrania'
   if (!z.numerKarty || !z.kodZamowienia) return 'zamówienie nie ma jeszcze numeru do kodu karty'
   return null
 }
@@ -107,13 +159,18 @@ export async function drukujKarty(
       else zam.push(z)
     }
   } else {
-    // bez pozycji do zebrania (e-book albo brakuje wszystkiego): karta byłaby pusta
-    const pomin = (z: ZamowienieStanowiska) => z.tylkoBezStanu || z.pozycje.length === 0 || BEZ_KARTY.has(z.status)
-    pominiete = wszystkie.filter(pomin).map((z) => ({ orderId: z.id, numer: z.numer }))
-    zam = wszystkie.filter((z) => !pomin(z))
-    if (!zam.length) {
+    // bez pozycji do zebrania (e-book, puste): karta byłaby pusta. Same braki: wydruk informacyjny z całą zawartością,
+    // żeby magazyn mógł sprawdzić półkę (bez karty, bo zbierania nie ma od czego zacząć).
+    const pomin = (z: ZamowienieStanowiska) => z.tylkoBezStanu || BEZ_KARTY.has(z.status) || (z.pozycje.length === 0 && z.brakujace.length === 0)
+    zam = []
+    for (const z of wszystkie) {
+      if (pomin(z)) pominiete.push({ orderId: z.id, numer: z.numer })
+      else if (z.pozycje.length === 0) informacyjne.push({ orderId: z.id, numer: z.numer, powod: POWOD_SAME_BRAKI })
+      else zam.push(z)
+    }
+    if (!zam.length && !informacyjne.length) {
       throw new BladKart(
-        `Żadne z zaznaczonych zamówień nie ma towaru do zebrania (są wysłane, odebrane, anulowane, mają same produkty bez wysyłki albo brakuje w nich całego towaru), więc nie ma czego drukować jako karty: ${lista(pominiete)}. Takie zamówienia wydrukujesz z listy zamówień: dostaną wydruk informacyjny.`,
+        `Żadne z zaznaczonych zamówień nie ma towaru do zebrania (są wysłane, odebrane, anulowane albo mają same produkty bez wysyłki), więc nie ma czego drukować jako karty: ${lista(pominiete)}. Takie zamówienia wydrukujesz z listy zamówień: dostaną wydruk informacyjny.`,
         422,
       )
     }
@@ -162,12 +219,13 @@ export async function drukujKarty(
   const nr = new Map(wydruki.map((w) => [w.orderId, w]))
   const powody = new Map(informacyjne.map((i) => [i.orderId, i.powod]))
   // kolejność stron = kolejność zaznaczenia (karty do zbierania i wydruki informacyjne przemieszane)
-  const drukowane = wszystkie.filter((z) => nr.has(z.id) || powody.has(z.id))
+  // komentarz klienta (sam tekst uwag) na kartę wg uprawnień drukującego; ślad PAKOWANIE z miejscem KARTA
+  const drukowane = await zKomentarzemKlienta(db, wszystkie.filter((z) => nr.has(z.id) || powody.has(z.id)), { actorId: kto.userId, miejsce: 'KARTA' })
   // odbiorca wg uprawnień osoby zlecającej wydruk (pełny adres z `klienci.dane`, inaczej skrót); ślad WYDRUK
   const klienci = await daneKlientaDoWydruku(db, drukowane.map((z) => z.id), kto.userId)
   // miniatury zdjęć produktów (JPEG 96 px, przygotowane przy wgraniu); brak pliku = ramka „brak”
   const miniatury = zam.length
-    ? await miniaturyDoWydruku(db, [...new Set(zam.flatMap((z) => z.pozycje.map((x) => x.productId).filter((x): x is string => !!x)))]).catch(() => new Map<string, Buffer>())
+    ? await miniaturyDoWydruku(db, [...new Set(zam.flatMap((z) => pozycjeWydruku(z).map((x) => x.productId).filter((x): x is string => !!x)))]).catch(() => new Map<string, Buffer>())
     : new Map<string, Buffer>()
   // logo firmy (wersja do wydruku); brak albo błąd odczytu = karta bez logo
   const logo = (await plikLogo(db, 'druk').catch(() => null))?.bytes ?? null
@@ -183,11 +241,18 @@ export async function drukujKarty(
   return { pdf, wydruki, pominiete, informacyjne }
 }
 
-/** wydruk informacyjny — wszystkie pozycje zamówienia; czego nie ma do zebrania, ma oznaczenie. */
+/** wydruk informacyjny — wszystkie pozycje zamówienia; czego nie ma do zebrania, ma oznaczenie (brak z półką). */
 export function daneInformacyjne(z: ZamowienieStanowiska, powod: string, drukujacy: string, now: Date, klient: KlientNaWydruku | null): KartaInformacyjnaDane {
   const pozycje: PozycjaInformacyjna[] = [
-    ...z.pozycje.map((p) => ({ nazwa: p.nazwa, wariant: p.dopisek, sku: p.sku, ilosc: p.ilosc, jednostka: p.jednostka, oznaczenie: null })),
-    ...z.brakujace.map((p) => ({ nazwa: p.nazwa, wariant: p.dopisek, sku: p.sku, ilosc: p.ilosc, jednostka: p.jednostka, oznaczenie: 'brak' as const })),
+    ...pozycjeWydruku(z).map((p) => ({
+      nazwa: p.nazwa,
+      wariant: p.dopisek,
+      sku: p.sku,
+      lokalizacja: p.lokalizacja,
+      ilosc: p.ilosc,
+      jednostka: p.jednostka,
+      oznaczenie: p.brak ? ('brak' as const) : null,
+    })),
     ...z.pozycjeBezStanu.map((p) => ({ nazwa: p.nazwa, wariant: p.dopisek, sku: p.sku, ilosc: p.ilosc, jednostka: p.jednostka, oznaczenie: 'bez stanu' as const })),
   ]
   return {
@@ -209,7 +274,7 @@ export function daneInformacyjne(z: ZamowienieStanowiska, powod: string, drukuja
   }
 }
 
-/** Karta pokazuje faktyczną zawartość paczki: pozycje to towar do zebrania, a braki idą do uwag magazynu. */
+/** Uwagi magazynu na karcie: lista braków „NIE PAKOWAĆ” (te same pozycje stoją też w tabeli z oznaczeniem BRAK). */
 export function uwagiKarty(z: ZamowienieStanowiska): string | null {
   const braki = z.brakujace.map((b) => `${b.nazwa}${b.dopisek ? ` (${b.dopisek})` : ''}: ${b.ilosc}${b.jednostka === 'g' ? ' g' : ' szt.'}`)
   const tekst = braki.length ? `BRAK, NIE PAKOWAĆ: ${braki.join('; ')}` : null
@@ -244,7 +309,8 @@ function daneKarty(z: ZamowienieStanowiska, w: WydrukKarty, drukujacy: string, n
     adresOdbiorcy: klient?.adres ?? null,
     uwagiMagazynu: uwagiKarty(z),
     uwagiKlienta: z.komentarzKlienta,
-    pozycje: z.pozycje.map((p) => ({
+    // wszystkie pozycje: do zebrania i brakujące (z oznaczeniem), po lokalizacji
+    pozycje: pozycjeWydruku(z).map((p) => ({
       lokalizacja: p.lokalizacja,
       nazwa: p.nazwa,
       wariant: p.dopisek,
@@ -252,6 +318,7 @@ function daneKarty(z: ZamowienieStanowiska, w: WydrukKarty, drukujacy: string, n
       ilosc: p.ilosc,
       jednostka: p.jednostka,
       miniatura: p.productId ? (miniatury.get(p.productId) ?? null) : null,
+      ...(p.brak ? { brak: true } : {}),
     })),
   }
 }

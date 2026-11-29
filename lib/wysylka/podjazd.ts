@@ -79,6 +79,15 @@ export function parseTerminyPodjazdu(json: unknown): TerminyPrzewoznika | null {
   return { daty, odGodz: godzina(d['start_default_hour']), doGodz: godzina(d['end_default_hour']) }
 }
 
+/**
+ * Minuta (dziś), od której harmonogram nie proponuje już dzisiejszego odbioru: „wyślemy dziś do” (`propozycjaPodjazdu`)
+ * albo koniec okna minus `MIN_OKNO_DZIS_MIN` (`wybierzPodjazd`), co wcześniej. „Przyjechał” zamyka dzień od razu
+ * (propozycja pomija ten dzień). Automat kuriera bierze z tego godzinę graniczną, więc mówi to samo co harmonogram.
+ */
+export function zamkniecieDnia(promiseUntilMinute: number, okno: { doMin: number }): number {
+  return Math.min(promiseUntilMinute, okno.doMin - MIN_OKNO_DZIS_MIN)
+}
+
 export interface Podjazd {
   data: string
   odMin: number

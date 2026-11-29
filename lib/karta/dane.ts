@@ -7,6 +7,7 @@ import { accountName, accounts, orderDetail } from '@/lib/panel/dane'
 import { stanCoDalej, stanCoDalejPodglad, type StanCoDalej } from '@/lib/praca/dane'
 import { grosze, KOMUNIKAT_PRZESYLKA_POZYCJE, KOMUNIKAT_PRZESYLKA_POZYCJE_BEZ_ANULOWANIA, OSTRZEZENIE_PRZESYLKA_POZYCJE, powodBlokadyEdycji, powodDokumentuLubPrzesylki, PRZESYLKA_AKTYWNA } from '@/lib/rdzen/edycja'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
+import { przesylkaWRodzinie } from '@/lib/rdzen/brakuje'
 import { przelicznikiPozycji, wartoscCzesciGr } from '@/lib/rdzen/zamiana'
 import { availableOf } from '@/lib/rdzen/stan'
 import { walutaZamowienia } from '@/lib/rdzen/waluta'
@@ -56,6 +57,8 @@ export interface DaneKarty {
     /** opłacone z góry z aktywną przesyłką (zmiana dozwolona): sprawdź paczkę i gabaryt etykiety. */
     ostrzezenie: string | null
   }
+  /** Pobranie z aktywną etykietą w rodzinie zamówienia: „Wyszedł komplet” przy pomniejszonym pobraniu odmawia. */
+  etykietaPobrania: boolean
   edytowaneLokalnie: boolean
   usunieteLokalnie: Set<string>
   paczki: Paczka[]
@@ -156,6 +159,7 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
     coDalej: powody ? null : coDalej,
     podglad: powody ? { powody, coDalej } : null,
     edycja: { mozna: praca && !powod && osoba.uprawnienia.has('zamowienia.edycja_pozycji'), powod, powodStatusu, podzialPoEtykiecie: powod === KOMUNIKAT_PRZESYLKA_POZYCJE || powod === KOMUNIKAT_PRZESYLKA_POZYCJE_BEZ_ANULOWANIA, ceny: mozeCeny, ostrzezenie },
+    etykietaPobrania: o.paymentState === 'COD' && (await przesylkaWRodzinie(db, o)).length > 0,
     edytowaneLokalnie: !!f.edytowaneLokalnie,
     usunieteLokalnie: new Set(f.usunieteLokalnie ?? []),
     paczki: paczkiRows.length > 1 ? paczkiRows.map((p) => ({ ...p, biezaca: p.id === o.id })) : [],

@@ -194,9 +194,10 @@ describe('logowanie i sesje', () => {
     const ok = await attemptLogin(sys, { ...base, password: PASS, ip: '198.51.100.1' }, { limiter, login: spy, now: T })
     expect(ok.ok).toBe(true)
     expect(await attemptLogin(sys, { email: 'bez-firmy@x.test', password: PASS, ip: '198.51.100.2' }, { limiter, now: T })).toEqual({ ok: false, message: MSG_NO_ORG })
-    // blokada konta: ten sam komunikat co złe hasło (nie zdradza, że konto istnieje)
+    // blokada konta: ten sam komunikat co złe hasło (nie zdradza, że konto istnieje); adres nieznany nie ma
+    // przepustki w czasie blokady (adres z nagłówków proxy bez złej próby ją ma: tests/blokada-konta.integration.test.ts)
     await sys.user.update({ where: { email: 'magazyn@firma-a.test' }, data: { lockedUntil: new Date(T.getTime() + 60_000) } })
-    expect(await attemptLogin(sys, { ...base, password: PASS, ip: '198.51.100.3' }, { limiter, now: T })).toEqual({ ok: false, message: MSG_INVALID })
+    expect(await attemptLogin(sys, { ...base, password: PASS, ip: 'nieznany' }, { limiter, now: T })).toEqual({ ok: false, message: MSG_INVALID })
     expect(await attemptLogin(sys, { ...base, email: 'nie-ma@firma-a.test', ip: '198.51.100.4' }, { limiter, now: T })).toEqual({ ok: false, message: MSG_INVALID })
     // awaria bazy: komunikat o awarii i wpis w logu bez hasła
     const logs: string[] = []
@@ -474,6 +475,7 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
       'app/api/v1/produkty/route.ts',
       'app/api/v1/raporty/braki/route.ts',
       'app/api/v1/raporty/dzien/route.ts',
+      'app/api/v1/raporty/podpowiedzi/route.ts', // podpowiedzi sprzedażowe rok do roku
       'app/api/v1/raporty/rezerwacje/route.ts',
       'app/api/v1/raporty/sprzedaz/route.ts',
       'app/api/v1/stany/route.ts',
@@ -628,7 +630,7 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
       if (wyjatekCsrf(u)) bad.push(`${u}: ekran na liście wyjątków`)
       if (proxyReq(u, 'POST', { ...akcja, origin: 'https://zly.test' }).status !== 403) bad.push(`${u}: obcy Origin`)
       if (proxyReq(u, 'POST', { ...akcja, 'sec-fetch-site': 'cross-site' }).status !== 403) bad.push(`${u}: cross-site`)
-      if (proxyReq(u, 'POST', { ...akcja, 'sec-fetch-site': 'same-origin', origin: 'http://localhost:55437' }).headers.get('x-middleware-next') !== '1') bad.push(`${u}: z panelu`)
+      if (proxyReq(u, 'POST', { ...akcja, 'sec-fetch-site': 'same-origin', origin: 'http://localhost:55437', 'content-length': '200' }).headers.get('x-middleware-next') !== '1') bad.push(`${u}: z panelu`)
     }
     expect(bad).toEqual([])
   })

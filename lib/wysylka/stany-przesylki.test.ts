@@ -9,10 +9,13 @@ import { stanDrogiPoczty } from '../adaptery/pocztapolska'
 import { odstepPoBledzie, SLEDZENIE_BLEDY_STOP, stanDoZapisu } from '../pakowanie/wyslane-po-przyjezdzie'
 import {
   czasPrzewoznika,
+  czekaNaKuriera,
+  GDZIE_CZEKA_NA_KURIERA,
   jestKoncowy,
   odstepSledzenia,
   OPIS_STANU_DROGI,
-  poPrzekazaniu,
+  potwierdzaPrzekazanie,
+  STANY_CZEKA_NA_KURIERA,
   STANY_DROGI,
   stanDrogiZeStanu,
   SLEDZENIE_DO_KONCA_DNI,
@@ -62,8 +65,8 @@ describe('słownik stanów drogi paczki', () => {
     expect(STANY_DROGI.filter(jestKoncowy).sort()).toEqual(['ANULOWANA', 'DORECZONA', 'ZWROT'])
   })
 
-  it('po przekazaniu: od odbioru przez kuriera do zwrotu; utworzona, anulowana i nieznany nie', () => {
-    expect(STANY_DROGI.filter(poPrzekazaniu).sort()).toEqual(['DORECZONA', 'NIEUDANE_DORECZENIE', 'PROBLEM', 'PRZEKAZANA', 'W_DORECZENIU', 'W_DRODZE', 'W_PUNKCIE', 'ZWROT'])
+  it('dowód przekazania: od odbioru przez kuriera do zwrotu; problem, nieudane doręczenie, utworzona, anulowana i nieznany nie', () => {
+    expect(STANY_DROGI.filter(potwierdzaPrzekazanie).sort()).toEqual(['DORECZONA', 'PRZEKAZANA', 'W_DORECZENIU', 'W_DRODZE', 'W_PUNKCIE', 'ZWROT'])
   })
 
   it('odstęp zależny od stanu: przed odbiorem i w doręczeniu częściej, w drodze i w punkcie rzadziej; końcowe bez odstępu', () => {
@@ -274,5 +277,30 @@ describe('Poczta Polska → oś (tylko kody potwierdzone)', () => {
   })
   it('brak zdarzeń = utworzona', () => {
     expect(stanDrogiPoczty(null)).toBe('UTWORZONA')
+  })
+})
+
+describe('czekaNaKuriera: paczka do zamówienia odbioru i licznika przy pasku', () => {
+  it('bez śledzenia (brak stanu i przekazania) czeka, jak przed śledzeniem', () => {
+    expect(czekaNaKuriera({ handedOverAt: null, trackState: null })).toBe(true)
+  })
+  it('utworzona, nieznany, problem i nieudane doręczenie bez daty przekazania czekają; chwila przekazania wyklucza w każdym stanie', () => {
+    for (const s of ['UTWORZONA', 'NIEZNANY', 'PROBLEM', 'NIEUDANE_DORECZENIE'] as const) {
+      expect(czekaNaKuriera({ handedOverAt: null, trackState: s })).toBe(true)
+      expect(czekaNaKuriera({ handedOverAt: new Date('2026-11-24T14:01:00Z'), trackState: s })).toBe(false)
+    }
+    expect(czekaNaKuriera({ handedOverAt: new Date('2026-11-24T14:01:00Z'), trackState: null })).toBe(false)
+  })
+  it('stan dowodzący przekazania i anulowana u przewoźnika nie czekają, także bez daty przekazania', () => {
+    const nie = ['PRZEKAZANA', 'W_DRODZE', 'W_DORECZENIU', 'W_PUNKCIE', 'DORECZONA', 'ZWROT', 'ANULOWANA'] as const
+    for (const s of nie) expect(czekaNaKuriera({ handedOverAt: null, trackState: s })).toBe(false)
+    // każdy stan osi jest w jednej z dwóch grup (nowy stan wymaga decyzji, do której należy)
+    expect([...STANY_CZEKA_NA_KURIERA, ...nie].sort()).toEqual([...STANY_DROGI].sort())
+  })
+  it('warunek zapytania odpowiada funkcji dla każdego stanu', () => {
+    const lista = GDZIE_CZEKA_NA_KURIERA.AND[0]!.OR[1]!.trackState!.in
+    expect(GDZIE_CZEKA_NA_KURIERA.handedOverAt).toBeNull()
+    expect(GDZIE_CZEKA_NA_KURIERA.AND[0]!.OR[0]).toEqual({ trackState: null })
+    for (const s of STANY_DROGI) expect(lista.includes(s)).toBe(czekaNaKuriera({ handedOverAt: null, trackState: s }))
   })
 })

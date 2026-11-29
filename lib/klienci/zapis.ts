@@ -23,6 +23,7 @@ import { rekordZOdbiorcy, type RekordKlienta } from './rekord'
 import { terminDlaZamowienia } from './retencja'
 import { BrakKluczaSkrotow, kluczSkrotowZEnv, skrotyRekordu, krajDostawy } from './skroty'
 import { kluczeKlientowZEnv, zaszyfrujKlienta } from './szyfr'
+import { nazwaDoSzukania } from './nazwa-szukania'
 
 export const ZAPIS_AUDIT = 'KLIENT_ZAPIS'
 export const SYSTEM_ZAPISU = 'system:klienci'
@@ -62,7 +63,7 @@ export async function zapiszRekordKlienta(db: PrismaClient, orderId: string, rek
     if (cur?.purgedAt) return 'BEZ_ZMIAN_USUNIETE'
     if (cur && cur.source === 'RECZNE' && !(o.source === 'RECZNE' && o.nadpiszReczne)) return 'BEZ_ZMIAN_RECZNE'
     if (cur && cur.fetchedAt > o.fetchedAt && o.source === 'KANAL') return 'BEZ_ZMIAN_STARSZY'
-    const data = { ...sealed, ...skroty, country: krajDostawy(rekord), source: o.source, fetchedAt: o.fetchedAt, retainUntil }
+    const data = { ...sealed, ...skroty, country: krajDostawy(rekord), searchName: nazwaDoSzukania(rekord), source: o.source, fetchedAt: o.fetchedAt, retainUntil }
     if (cur) await tx.orderCustomer.update({ where: { id: cur.id }, data: { ...data, revision: { increment: 1 } } })
     else await tx.orderCustomer.create({ data: { orderId, ...data } })
     return 'ZAPISANO'

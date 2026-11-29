@@ -167,6 +167,7 @@ model Product {
   blProducts       BlProduct[]
   packDrillFixes   PackDrillFix[]
   images           ProductImage[]
+  priceEntries     PriceListEntry[]
 
   @@unique([organizationId, sku])
   @@unique([organizationId, wfirmaGoodId])
@@ -319,7 +320,8 @@ model ChannelOffer {
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 
-  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  product     Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  manualPrice ChannelOfferPrice?
 
   @@unique([organizationId, channel, channelAccountId, externalId])
   @@index([productId])
@@ -660,6 +662,7 @@ model Order {
   returns           Return[]
   customer          OrderCustomer?
   notes             OrderNote[]
+  messages          OrderMessage[]
   payments          OrderPayment[]
   channelWrites     ChannelWrite[]
   packBasket        PackBasket?
@@ -1033,21 +1036,21 @@ model IntegrationHealth {
 
 // Jeden wiersz na firmę (sezon i okresy rezerwacji ustawiane w panelu).
 model ReservationPolicy {
-  organizationId                String       @id @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization                  Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  seasonMode                    Boolean      @default(false)
-  normalReminderBusinessDays    Int          @default(2)
-  normalReleaseBusinessDays     Int          @default(5)
-  seasonReminderBusinessDays    Int          @default(1)
-  seasonReleaseBusinessDays     Int          @default(3)
-  allOutOfStockWaitBusinessDays Int          @default(3)
+  organizationId                  String       @id @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization                    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  seasonMode                      Boolean      @default(false)
+  normalReminderBusinessDays      Int          @default(2)
+  normalReleaseBusinessDays       Int          @default(5)
+  seasonReminderBusinessDays      Int          @default(1)
+  seasonReleaseBusinessDays       Int          @default(3)
+  allOutOfStockWaitBusinessDays   Int          @default(3)
   // Nieudana płatność online (bramka odrzuciła płatność): rezerwacja tylko przez tyle godzin zegarowych od złożenia
   // zamówienia; 0 = zwolnienie przy najbliższym przebiegu wygasania. Przelew tradycyjny: zwykłe terminy wyżej.
-  failedOnlinePaymentHoldHours  Int          @default(2)
+  failedOnlinePaymentHoldHours    Int          @default(2)
   // Ta sama nieudana płatność: po ilu dniach kalendarzowych od złożenia (rano, 9:00 czasu polskiego) przypomnienie
   // z pytaniem o problem z płatnością i danymi do przelewu; zwykłe przypomnienie (dni robocze wyżej) jej nie dotyczy.
-  failedOnlinePaymentReminderDays Int        @default(1)
-  updatedAt                     DateTime     @updatedAt
+  failedOnlinePaymentReminderDays Int          @default(1)
+  updatedAt                       DateTime     @updatedAt
 }
 
 model AuditLog {
@@ -1096,106 +1099,112 @@ model Organization {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  products             Product[]
-  bundleComponents     BundleComponent[]
-  productImages        ProductImage[]
-  productImageData     ProductImageData[]
-  warehouses           Warehouse[]
-  stocks               Stock[]
-  stockMovements       StockMovement[]
-  channelOffers        ChannelOffer[]
-  channelConfigs       ChannelConfig[]
-  blProducts           BlProduct[]
-  wfirmaGoods          WfirmaGood[]
-  channelOfferImports  ChannelOfferImport[]
-  importRuns           ImportRun[]
-  importIssues         ImportIssue[]
-  jobs                 Job[]
-  bulkActions          OrderBulkAction[]
-  orders               Order[]
-  orderLines           OrderLine[]
-  reservations         Reservation[]
-  shortages            Shortage[]
-  pendingMovements     PendingMovement[]
-  invoiceAttempts      InvoiceAttempt[]
-  orderEvents          OrderEvent[]
-  inboundEvents        InboundEvent[]
-  outboxEvents         OutboxEvent[]
-  stockSyncJobs        StockSyncJob[]
-  channelPushLogs      ChannelPushLog[]
-  channelStockImports  ChannelStockImport[]
-  channelOrderPolls    ChannelOrderPoll[]
-  channelHealths       ChannelHealth[]
-  channelSyncStates    ChannelSyncState[]
-  reservationPolicy    ReservationPolicy?
-  auditLogs            AuditLog[]
-  alerts               Alert[]
-  carrierRules         CarrierRule[]
-  integrationSecrets   IntegrationSecret[]
-  aiUsages             AiUsage[]
-  memberships          Membership[]
-  sessions             Session[]
-  channelCursors       ChannelCursor[]
-  channelOrderSnaps    ChannelOrderSnapshot[]
-  blOrderSnaps         BlOrderSnapshot[]
-  carrierPickups       CarrierPickup[]
-  carrierPickupEvents  CarrierPickupEvent[]
-  carrierPickupShips   CarrierPickupShipping[]
-  courierPickupOrders  CourierPickupOrder[]
-  productZoneRules     ProductZoneRule[]
-  packingZoneDefs      PackingZoneDef[]
-  productCategories    ProductCategory[]
-  orderStatusDefs      OrderStatusDef[]
-  orderStatusGroups    OrderStatusGroup[]
-  automationGroups     AutomationGroup[]
-  automationRules      AutomationRule[]
-  automationRuns       AutomationRun[]
-  automationCursor     AutomationCursor?
-  plannedActions       PlannedAction[]
-  orderCardPrints      OrderCardPrint[]
-  packDrills           PackDrill[]
-  packDrillFixes       PackDrillFix[]
-  shortageDecisions    ShortageDecision[]
-  preparedShipments    PreparedShipment[]
-  shipmentsCreated     Shipment[]
-  shipmentTrackEvents  ShipmentTrackEvent[]
-  returns              Return[]
-  returnLines          ReturnLine[]
-  returnPhotos         ReturnPhoto[]
-  wfirmaQueueState     WfirmaQueueState?
-  logo                 OrganizationLogo?
-  blInvoiceSnaps       BlInvoiceSnapshot[]
-  wfirmaWzSnaps        WfirmaWzSnapshot[]
-  shadowJobStates      ShadowJobState[]
-  wzAttempts           WzAttempt[]
-  invoiceDryRuns       InvoiceDryRun[]
-  shadowDailyChecks    ShadowDailyCheck[]
-  blJournalCursor      BlJournalCursor?
-  apiKeys              ApiKey[]
-  mcpCalls             McpCall[]
-  invitations          Invitation[]
-  printStations        PrintStation[]
-  printJobs            PrintJob[]
-  printJobFiles        PrintJobFile[]
-  notifySettings       NotificationSettings?
-  alertDeliveries      AlertDelivery[]
-  channelAccStatuses   ChannelAccountStatus[]
-  channelOfferReads    ChannelOfferRead[]
-  ksefInvoiceDrafts    KsefInvoiceDraft[]
-  invoiceNumberSeries  InvoiceNumberSeries[]
-  orderCustomers       OrderCustomer[]
-  archivedOrders       ArchivedOrder[]
-  archivedOrderLines   ArchivedOrderLine[]
-  customerDataSettings CustomerDataSettings?
-  orderNotes           OrderNote[]
-  orderPayments        OrderPayment[]
-  mailSettings         MailSettings?
-  mailTemplates        MailTemplate[]
-  mailDeliveries       MailDelivery[]
-  channelWrites        ChannelWrite[]
-  packBaskets          PackBasket[]
+  products               Product[]
+  bundleComponents       BundleComponent[]
+  productImages          ProductImage[]
+  productImageData       ProductImageData[]
+  warehouses             Warehouse[]
+  stocks                 Stock[]
+  stockMovements         StockMovement[]
+  channelOffers          ChannelOffer[]
+  channelConfigs         ChannelConfig[]
+  blProducts             BlProduct[]
+  wfirmaGoods            WfirmaGood[]
+  channelOfferImports    ChannelOfferImport[]
+  importRuns             ImportRun[]
+  importIssues           ImportIssue[]
+  jobs                   Job[]
+  bulkActions            OrderBulkAction[]
+  orders                 Order[]
+  orderLines             OrderLine[]
+  reservations           Reservation[]
+  shortages              Shortage[]
+  pendingMovements       PendingMovement[]
+  invoiceAttempts        InvoiceAttempt[]
+  orderEvents            OrderEvent[]
+  inboundEvents          InboundEvent[]
+  outboxEvents           OutboxEvent[]
+  stockSyncJobs          StockSyncJob[]
+  channelPushLogs        ChannelPushLog[]
+  channelStockImports    ChannelStockImport[]
+  channelOrderPolls      ChannelOrderPoll[]
+  channelHealths         ChannelHealth[]
+  channelSyncStates      ChannelSyncState[]
+  reservationPolicy      ReservationPolicy?
+  auditLogs              AuditLog[]
+  alerts                 Alert[]
+  carrierRules           CarrierRule[]
+  integrationSecrets     IntegrationSecret[]
+  aiUsages               AiUsage[]
+  memberships            Membership[]
+  sessions               Session[]
+  channelCursors         ChannelCursor[]
+  channelOrderSnaps      ChannelOrderSnapshot[]
+  blOrderSnaps           BlOrderSnapshot[]
+  carrierPickups         CarrierPickup[]
+  carrierPickupEvents    CarrierPickupEvent[]
+  carrierPickupShips     CarrierPickupShipping[]
+  courierPickupOrders    CourierPickupOrder[]
+  productZoneRules       ProductZoneRule[]
+  packingZoneDefs        PackingZoneDef[]
+  productCategories      ProductCategory[]
+  orderStatusDefs        OrderStatusDef[]
+  orderStatusGroups      OrderStatusGroup[]
+  automationGroups       AutomationGroup[]
+  automationRules        AutomationRule[]
+  automationRuns         AutomationRun[]
+  automationCursor       AutomationCursor?
+  plannedActions         PlannedAction[]
+  orderCardPrints        OrderCardPrint[]
+  packDrills             PackDrill[]
+  packDrillFixes         PackDrillFix[]
+  shortageDecisions      ShortageDecision[]
+  preparedShipments      PreparedShipment[]
+  shipmentsCreated       Shipment[]
+  shipmentTrackEvents    ShipmentTrackEvent[]
+  returns                Return[]
+  returnLines            ReturnLine[]
+  returnPhotos           ReturnPhoto[]
+  wfirmaQueueState       WfirmaQueueState?
+  logo                   OrganizationLogo?
+  blInvoiceSnaps         BlInvoiceSnapshot[]
+  wfirmaWzSnaps          WfirmaWzSnapshot[]
+  shadowJobStates        ShadowJobState[]
+  wzAttempts             WzAttempt[]
+  invoiceDryRuns         InvoiceDryRun[]
+  shadowDailyChecks      ShadowDailyCheck[]
+  blJournalCursor        BlJournalCursor?
+  apiKeys                ApiKey[]
+  mcpCalls               McpCall[]
+  invitations            Invitation[]
+  printStations          PrintStation[]
+  printJobs              PrintJob[]
+  printJobFiles          PrintJobFile[]
+  notifySettings         NotificationSettings?
+  alertDeliveries        AlertDelivery[]
+  channelAccStatuses     ChannelAccountStatus[]
+  channelOfferReads      ChannelOfferRead[]
+  ksefInvoiceDrafts      KsefInvoiceDraft[]
+  invoiceNumberSeries    InvoiceNumberSeries[]
+  orderCustomers         OrderCustomer[]
+  archivedOrders         ArchivedOrder[]
+  archivedOrderLines     ArchivedOrderLine[]
+  customerDataSettings   CustomerDataSettings?
+  orderNotes             OrderNote[]
+  orderPayments          OrderPayment[]
+  mailSettings           MailSettings?
+  mailTemplates          MailTemplate[]
+  orderMessageTemplates  OrderMessageTemplate[]
+  orderMessages          OrderMessage[]
+  mailDeliveries         MailDelivery[]
+  channelWrites          ChannelWrite[]
+  packBaskets            PackBasket[]
   integrationRateBuckets IntegrationRateBucket[]
   integrationHealths     IntegrationHealth[]
+  priceLists             PriceList[]
+  priceListEntries       PriceListEntry[]
+  channelPriceRules      ChannelPriceRule[]
+  channelOfferPrices     ChannelOfferPrice[]
 }
 
 // Reguły „metoda dostawy z kanału → przewoźnik i moduł wysyłki” (spec 7.2), pierwsza pasująca wygrywa.
@@ -1293,18 +1302,18 @@ model User {
 
 // Przynależność osoby do firmy z rolą i dodatkowymi uprawnieniami (lib/auth/uprawnienia.ts). Pod RLS jak dane.
 model Membership {
-  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  userId         String
-  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role           MemberRole
-  permissions    String[]     @default([])
+  organizationId    String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  userId            String
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role              MemberRole
+  permissions       String[]     @default([])
   /// uprawnienia odebrane osobie z zestawu roli (lib/auth/uprawnienia.ts: rola ∪ permissions − deniedPermissions)
-  deniedPermissions String[]  @default([])
-  active         Boolean      @default(true)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-  lastSeenAt     DateTime? // ostatnia aktywność w TEJ firmie (dotykana z sesją, lib/auth/sesje.ts)
+  deniedPermissions String[]     @default([])
+  active            Boolean      @default(true)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  lastSeenAt        DateTime? // ostatnia aktywność w TEJ firmie (dotykana z sesją, lib/auth/sesje.ts)
 
   @@id([organizationId, userId])
   @@index([userId])
@@ -1654,6 +1663,9 @@ model CourierPickupOrder {
   failureKind    String?
   requestedBy    String
   requestedName  String
+  // moduły po przesyłkach: numery przesyłek (Shipment.externalRef) wysłane w komendzie tego zlecenia; pusta lista =
+  // zlecenie sprzed tej kolumny albo moduł podjazdu na dzień (granica „już w odbiorze” wtedy z createdAt)
+  shipmentRefs   String[]     @default([])
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
@@ -1708,17 +1720,17 @@ model ProductZoneRule {
 // Nazwa unikalna wśród rodzeństwa (korzenie: indeks częściowy w migracji, bo NULL w unique się nie porównuje).
 // Usunięcie kategorii z produktami blokuje FK (Restrict); kod przenosi produkty i usuwa w jednej transakcji.
 model ProductCategory {
-  organizationId String            @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  id             String            @id @default(cuid())
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String       @id @default(cuid())
   parentId       String?
   name           String
   slug           String
   path           String
   depth          Int
-  sortOrder      Int               @default(0)
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  sortOrder      Int          @default(0)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 
   parent   ProductCategory?  @relation("DrzewoKategorii", fields: [organizationId, parentId], references: [organizationId, id], onDelete: Restrict)
   children ProductCategory[] @relation("DrzewoKategorii")
@@ -1839,6 +1851,8 @@ model WfirmaQueueState {
   runLockId             String? // dzierżawa przebiegu kolejki
   runLockUntil          DateTime?
   lastNightSyncAt       DateTime? // nocna pełna synchronizacja kanałów firmy
+  fullReadPriceErrorAt  DateTime? // bieżący pełny odczyt miał błąd zapisu cen: cenniki nie dostaną daty odczytu
+  wfirmaPriceGroups     String[]     @default([]) // nazwy grup cen widziane w odczycie wFirmy (podpowiedź przy cenniku)
   updatedAt             DateTime     @updatedAt
 }
 
@@ -2004,24 +2018,24 @@ model PlannedAction {
 // „nikt”, obsługa tylko klientem systemowym, zawsze z firmą w zapytaniu. Jedno otwarte (nieprzyjęte, niecofnięte)
 // zaproszenie na firmę i adres: indeks częściowy w migracji 20261103140000_zaproszenia_a069.
 model Invitation {
-  id             String       @id @default(cuid())
-  organizationId String
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  email          String // małymi literami
-  role           MemberRole
-  permissions    String[]     @default([])
+  id                String       @id @default(cuid())
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  email             String // małymi literami
+  role              MemberRole
+  permissions       String[]     @default([])
   /// odebrane z zestawu roli; osoba dostaje je przy przyjęciu zaproszenia razem z `permissions`
-  deniedPermissions String[]  @default([])
-  invitedById    String
-  invitedBy      User         @relation(fields: [invitedById], references: [id], onDelete: Cascade)
-  tokenHash      String       @unique
-  expiresAt      DateTime
-  acceptedAt     DateTime?
-  acceptedById   String?
-  revokedAt      DateTime?
+  deniedPermissions String[]     @default([])
+  invitedById       String
+  invitedBy         User         @relation(fields: [invitedById], references: [id], onDelete: Cascade)
+  tokenHash         String       @unique
+  expiresAt         DateTime
+  acceptedAt        DateTime?
+  acceptedById      String?
+  revokedAt         DateTime?
   /// link wysłany przez dostawcę do zaproszonej osoby; false = dostał go zapraszający (konto z linku → mustChangePassword)
-  delivered      Boolean      @default(false)
-  createdAt      DateTime     @default(now())
+  delivered         Boolean      @default(false)
+  createdAt         DateTime     @default(now())
 
   @@index([organizationId, email])
   @@index([expiresAt])
@@ -2095,37 +2109,43 @@ enum ShipmentState {
 // adres odbiorcy, więc jej bajty są zaszyfrowane pierścieniem danych klientów (CUSTOMER_DATA_KEYS, lib/klienci/etykieta.ts)
 // i znikają razem z danymi klienta (retencja, RODO). Komunikaty (`lastError`) bez danych klientów.
 model Shipment {
-  organizationId  String        @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  id              String        @id @default(cuid())
-  orderId         String
-  packageNo       Int
+  organizationId       String              @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization         Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id                   String              @id @default(cuid())
+  orderId              String
+  packageNo            Int
   // Klucz idempotencji u przewoźnika (deriveReference z firmy, zamówienia, paczki i numeru próby).
-  reference       String
-  attempt         Int           @default(1)
-  state           ShipmentState @default(TWORZENIE)
-  adapterKey      String
-  carrier         Carrier
-  parcelSize      String?
-  weightKg        Decimal?      @db.Decimal(8, 3)
-  codAmount       Decimal?      @db.Decimal(12, 2)
+  reference            String
+  attempt              Int                 @default(1)
+  state                ShipmentState       @default(TWORZENIE)
+  adapterKey           String
+  carrier              Carrier
+  parcelSize           String?
+  weightKg             Decimal?            @db.Decimal(8, 3)
+  codAmount            Decimal?            @db.Decimal(12, 2)
   // Id przesyłki u przewoźnika (ShipX: id; DPD: numer listu).
-  externalRef     String?
+  externalRef          String?
   // Numer nadania (do śledzenia, kanału i maila); ShipX nadaje go po chwili. Nie jest daną osobową.
-  trackingNumber  String?
-  labelFormat     String? // PDF | ZPL
-  labelCiphertext Bytes?
-  labelIv         Bytes?
-  labelAuthTag    Bytes?
-  labelKeyVersion Int?
-  labelFetchedAt  DateTime?
-  labelError      String?
-  lastError       String?
-  failureKind     String? // PRZEJSCIOWY | TRWALY | NIEJEDNOZNACZNY z ostatniej próby
-  requestedBy     String?
+  trackingNumber       String?
+  labelFormat          String? // PDF | ZPL
+  labelCiphertext      Bytes?
+  labelIv              Bytes?
+  labelAuthTag         Bytes?
+  labelKeyVersion      Int?
+  labelFetchedAt       DateTime?
+  labelError           String?
+  lastError            String?
+  failureKind          String? // PRZEJSCIOWY | TRWALY | NIEJEDNOZNACZNY z ostatniej próby
+  requestedBy          String?
   // śledzenie przesyłki (zdolność shipment.track): ostatni status u przewoźnika i chwila odczytu
-  carrierStatus   String?
-  trackedAt       DateTime?
+  carrierStatus        String?
+  trackedAt            DateTime?
+  // chwila ostatniego UDANEGO odczytu śledzenia (trackedAt bywa podbijany także po błędzie i przy przerwanym koncie)
+  trackOkAt            DateTime?
+  // Zamawianie odbioru po przesyłkach (Wysyłam z Allegro): pickupCarrierKey = przewoźnik przesyłki u pośrednika, jeśli
+  // znany (fakt, np. ALLEGRO, INPOST). Przesyłka z przewoźnikiem innym niż bieżący „Przewoźnik odbioru” konta nie czeka
+  // na kuriera z Kompletora (np. paczka nadawana w automacie); zmiana ustawienia od razu ją przywraca. null = jak dotąd.
+  pickupCarrierKey     String?
   // Śledzenie zakończone (anulowana u przewoźnika, nieznany stan przez kilka dni, przesyłka nie istnieje): przesyłka
   // wypada z próbkowania; zostaje ręczne „Przyjechał kurier”. trackingUnknownSince = pierwszy z nieprzerwanej serii
   // odczytów bez znanego stanu (null = ostatni odczyt dał znany stan).
@@ -2137,33 +2157,33 @@ model Shipment {
   // trackFailures = nieudane odczyty z rzędu (zerowane udanym odczytem): odstęp po błędzie rośnie, po 20 koniec.
   // Indeks terminu odczytu jest częściowy (WHERE trackingStoppedAt IS NULL), tylko w migracji
   // 20261114289000_sledzenie_os_statusow, jak Shipment_aktywna_paczka.
-  trackState      ShipmentTrackState?
-  trackStateSince DateTime?
-  handedOverAt    DateTime?
-  deliveredAt     DateTime?
-  nextTrackAt     DateTime?
-  trackFailures   Int                 @default(0)
+  trackState           ShipmentTrackState?
+  trackStateSince      DateTime?
+  handedOverAt         DateTime?
+  deliveredAt          DateTime?
+  nextTrackAt          DateTime?
+  trackFailures        Int                 @default(0)
   // Reguły firmy na osi (lib/wysylka/reguly-drogi.ts): trackRulesPending = jest wiersz historii, dla którego reguły
   // jeszcze nie zadziałały (ustawiane razem z wierszem, zdejmowane razem ze skutkami reguł w jednej transakcji);
   // trackRulesAt = `observedAt` ostatniego obsłużonego wiersza. Indeks oczekujących częściowy, tylko w migracji
   // 20261114289100_reguly_osi_przesylek. trackRulesFailures = nieudane próby reguł z rzędu (zerowane udaną próbą
   // i nowym wierszem); po REGULY_DROGI_PROB próbach znacznik schodzi do następnej zmiany stanu paczki.
-  trackRulesPending  Boolean   @default(false)
-  trackRulesAt       DateTime?
-  trackRulesFailures Int       @default(0)
+  trackRulesPending    Boolean             @default(false)
+  trackRulesAt         DateTime?
+  trackRulesFailures   Int                 @default(0)
   // Dodatkowa przesyłka do tego samego zamówienia (lib/wysylka/dodatkowa.ts): extraNo 0 = główna, 1..n = dodatkowe
   // (dosyłka, paczka zastępcza, druga paczka) z rodzajem, powodem, regułą przewoźnika i kosztem netto wpisanym ręcznie.
   // Indeksy częściowe (główna: jedna aktywna na paczkę; dodatkowa: jeden wiersz na numer) i warunek pól tylko
   // w migracji 20261114289200_przesylka_dodatkowa.
-  extraNo      Int      @default(0)
-  extraKind    String?
-  extraReason  String?
-  extraRuleId  String?
-  extraCostNet Decimal? @db.Decimal(12, 2)
+  extraNo              Int                 @default(0)
+  extraKind            String?
+  extraReason          String?
+  extraRuleId          String?
+  extraCostNet         Decimal?            @db.Decimal(12, 2)
   // konto przewoźnika (`config.sekretyKonta` reguły, np. EMPIK); null = konto główne modułu
-  accountSuffix   String?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  accountSuffix        String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
 
   order       Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
   trackEvents ShipmentTrackEvent[]
@@ -2397,38 +2417,38 @@ model PrintJobFile {
 // Statusy tekstem z listą w kodzie: ZLOZONA | BLAD_WALIDACJI | POZA_KSEF | ODLOZONA; też WYSYLANA,
 // WYSLANA (KSeF przetwarza), PRZYJETA (numer KSeF i UPO), ODRZUCONA (KSeF odrzucił), BLAD_WYSYLKI (nie doszła).
 model KsefInvoiceDraft {
-  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  id             String       @id
-  orderId        String
-  packageNo      Int
-  status         String
-  numer          String?
-  seriaKod       String?
-  wersjaSchemy   String
-  xml            String?
-  xmlSha256      String?
-  bruttoGr       Int
-  nettoGr        Int
-  problems       Json         @default("[]") // ProblemFa3[]: kody, ścieżki pól i stałe teksty, bez danych klientów
-  walidacja      Json         @default("{}") // WynikWalidacji: POPRAWNY | BLEDY | XSD_NIEDOSTEPNY
+  organizationId    String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id                String       @id
+  orderId           String
+  packageNo         Int
+  status            String
+  numer             String?
+  seriaKod          String?
+  wersjaSchemy      String
+  xml               String?
+  xmlSha256         String?
+  bruttoGr          Int
+  nettoGr           Int
+  problems          Json         @default("[]") // ProblemFa3[]: kody, ścieżki pól i stałe teksty, bez danych klientów
+  walidacja         Json         @default("{}") // WynikWalidacji: POPRAWNY | BLEDY | XSD_NIEDOSTEPNY
   // wysyłka do KSeF i korekty. `rodzaj` VAT (faktura) albo KOR (korekta przy zwrocie: `returnId`, faktura
   // korygowana `korygowanaId`). Faktura ma `returnId` = "" (klucz unikalny bez NULL). Numer z serii przydziela się raz,
   // przy pierwszej wysyłce, razem z `dataWystawienia`; ponowienie wysyła ten sam numer (KSeF odrzuca dubel kodem 440).
   // XML z nabywcą nie jest zapisywany: składa się od nowa z bazy przy każdej próbie (dane klienta tylko zaszyfrowane).
-  rodzaj         String       @default("VAT")
-  returnId       String       @default("")
-  korygowanaId   String?
-  dataWystawienia String?
-  srodowisko     String? // TEST | DEMO | PROD: gdzie poszła ostatnia próba
-  sesjaRef       String? // numer referencyjny sesji interaktywnej KSeF
-  fakturaRef     String? // numer referencyjny faktury w sesji (status i UPO)
-  ksefNumer      String? // numer KSeF nadany przez MF
-  upo            String? // UPO (XML) z KSeF
-  proby          Int          @default(0)
-  wysylkaOd      DateTime? // początek bieżącej próby (sprzątacz porzuconych)
-  przyjetaAt     DateTime?
-  lastError      String? // komunikat KSeF albo powód odmowy, bez danych nabywcy
+  rodzaj            String       @default("VAT")
+  returnId          String       @default("")
+  korygowanaId      String?
+  dataWystawienia   String?
+  srodowisko        String? // TEST | DEMO | PROD: gdzie poszła ostatnia próba
+  sesjaRef          String? // numer referencyjny sesji interaktywnej KSeF
+  fakturaRef        String? // numer referencyjny faktury w sesji (status i UPO)
+  ksefNumer         String? // numer KSeF nadany przez MF
+  upo               String? // UPO (XML) z KSeF
+  proby             Int          @default(0)
+  wysylkaOd         DateTime? // początek bieżącej próby (sprzątacz porzuconych)
+  przyjetaAt        DateTime?
+  lastError         String? // komunikat KSeF albo powód odmowy, bez danych nabywcy
   // (utwardzenie przed pierwszą produkcyjną fakturą). `wytworzonaAt` = DataWytworzeniaFa zamrożona razem
   // z numerem, więc XML przy ponowieniu jest bajt w bajt ten sam (ten sam hash), dopóki dane się nie zmienią.
   // `hasheWyslane` = SHA-256 (base64) XML-i, które mogą być w KSeF (dopisywane PRZED wysłaniem, zdejmowane po pewnym
@@ -2439,14 +2459,14 @@ model KsefInvoiceDraft {
   // `probyUzupelnienia` = nieudane dociągnięcia numeru KSeF/UPO przyjętej faktury.
   wytworzonaAt      DateTime?
   invoiceHash       String?
-  hasheWyslane      String[]  @default([])
+  hasheWyslane      String[]     @default([])
   przyczyna         String?
-  probyOdczytu      Int       @default(0)
-  ponowieniaAuto    Int       @default(0)
+  probyOdczytu      Int          @default(0)
+  ponowieniaAuto    Int          @default(0)
   nastepnaProbaOd   DateTime?
-  probyUzupelnienia Int       @default(0)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  probyUzupelnienia Int          @default(0)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
   @@unique([organizationId, orderId, packageNo, returnId])
   @@unique([organizationId, numer])
@@ -2554,6 +2574,11 @@ model ChannelOfferRead {
   qty              Int?
   // cena brutto i VAT z oferty (gdy kanał je podaje) i adresy zdjęć — do produktu zakładanego z oferty
   priceGross       Decimal?     @db.Decimal(12, 2)
+  // cena promocyjna widoczna w kanale (Woo `sale_price`), tylko do oznaczenia w raporcie cen; nic jej nie zapisuje
+  promoPriceGross  Decimal?     @db.Decimal(12, 2)
+  promoUntil       DateTime?
+  // waluta ceny oferty (kod ISO), gdy kanał ją podaje; NULL = nieznana. Raport cen nie porównuje kwot w różnych walutach
+  currency         String?
   vatRate          String?
   imageUrls        String[]     @default([])
   active           Boolean      @default(true)
@@ -2600,6 +2625,11 @@ model OrderCustomer {
   // kraj dostawy (kod ISO, dwie litery) jawnie, do filtra „Kraj” na liście zamówień. Sam kod kraju nie
   // wskazuje osoby; reszta adresu zostaje w szyfrogramie. Usunięcie danych (retencja, RODO) czyści go razem ze skrótami.
   country        String?
+  // imię i nazwisko (nabywca, odbiorca) i nazwy firmy (nabywca, dostawa, faktura) jawnie, znormalizowane (małe litery,
+  // bez znaków diakrytycznych), do szukania fragmentem na listach zamówień i faktur (lib/klienci/nazwa-szukania.ts).
+  // Tylko te pola; reszta rekordu zostaje w szyfrogramie. null = jeszcze nie policzone (rekord sprzed zmiany,
+  // `npm run klienci -- nazwy`) albo dane usunięte (retencja, RODO); pusty tekst = rekord bez nazw.
+  searchName     String?
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
 
@@ -2608,6 +2638,7 @@ model OrderCustomer {
   @@index([organizationId, nipHash])
   @@index([organizationId, retainUntil])
   @@index([organizationId, country])
+  @@index([searchName(ops: raw("gin_trgm_ops"))], type: Gin) // LIKE '%fragment%' (rozszerzenie pg_trgm)
 }
 
 // Ustawienia danych klientów firmy (wzorem NotificationSettings): jeden wiersz na firmę, brak = domyślne.
@@ -2680,41 +2711,41 @@ model OrderPayment {
 // czeka (PlannedAction PLANNED), nic nie ginie. `senders` = nadawca i wygląd per konto kanału („<KANAŁ>:<konto>”,
 // lib/poczta/ustawienia.ts), bez danych klientów.
 model MailSettings {
-  organizationId  String       @id @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  enabled         Boolean      @default(false)
-  enabledAt       DateTime?
-  host            String?
-  port            Int?
-  security        String       @default("STARTTLS") // TLS | STARTTLS | BRAK (tylko serwer lokalny)
-  username        String?
-  fromEmail       String?
-  fromName        String?
-  officeEmail     String? // adresat maili do biura (błąd faktury, niski stan)
-  senders         Json         @default("{}")
-  lastError       String?
-  lastErrorAt     DateTime?
+  organizationId        String       @id @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization          Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  enabled               Boolean      @default(false)
+  enabledAt             DateTime?
+  host                  String?
+  port                  Int?
+  security              String       @default("STARTTLS") // TLS | STARTTLS | BRAK (tylko serwer lokalny)
+  username              String?
+  fromEmail             String?
+  fromName              String?
+  officeEmail           String? // adresat maili do biura (błąd faktury, niski stan)
+  senders               Json         @default("{}")
+  lastError             String?
+  lastErrorAt           DateTime?
   // serwer odrzucił login/hasło: wysyłka i linki resetu hasła stoją do zmiany danych SMTP albo ponownego włączenia
-  loginRejectedAt DateTime?
+  loginRejectedAt       DateTime?
   // czytnik odbić (raporty o niedoręczeniu) ze skrzynki nadawcy przez IMAP; hasło = sekret IMAP_PASSWORD
-  bounceEnabled   Boolean      @default(false)
-  imapHost        String?
-  imapPort        Int?
-  imapSecurity    String       @default("TLS") // TLS | STARTTLS | BRAK (tylko serwer lokalny)
-  imapUsername    String?
-  imapFolder      String       @default("INBOX")
-  bounceAddress   String? // nadawca koperty (Return-Path); puste = adres nadawcy maila
-  bounceState     Json         @default("{}") // { uidValidity, lastUid, failUid, failCount }
-  bounceCount     Int          @default(0)
-  bounceLastRunAt DateTime?
-  bounceLastError String?
-  bounceLastErrorAt DateTime?
+  bounceEnabled         Boolean      @default(false)
+  imapHost              String?
+  imapPort              Int?
+  imapSecurity          String       @default("TLS") // TLS | STARTTLS | BRAK (tylko serwer lokalny)
+  imapUsername          String?
+  imapFolder            String       @default("INBOX")
+  bounceAddress         String? // nadawca koperty (Return-Path); puste = adres nadawcy maila
+  bounceState           Json         @default("{}") // { uidValidity, lastUid, failUid, failCount }
+  bounceCount           Int          @default(0)
+  bounceLastRunAt       DateTime?
+  bounceLastError       String?
+  bounceLastErrorAt     DateTime?
   // serwer IMAP odrzucił login: czytnik stoi do zmiany danych skrzynki (wysyłka maili działa dalej)
   bounceLoginRejectedAt DateTime?
   // wersja ustawień skrzynki: rośnie przy zmianie skrzynki albo włączeniu; czytnik zapisuje wynik tylko przy tej samej wersji
-  bounceRev       Int          @default(0)
-  updatedById     String?
-  updatedAt       DateTime     @updatedAt
+  bounceRev             Int          @default(0)
+  updatedById           String?
+  updatedAt             DateTime     @updatedAt
 }
 
 // Treść szablonu maila zmieniona w panelu (Ustawienia → Poczta → Szablony). Brak wiersza = treść domyślna z kodu
@@ -2759,6 +2790,60 @@ model MailDelivery {
   @@index([organizationId, state, nextAttemptAt])
   @@index([organizationId, lastAttemptAt])
   @@index([organizationId, plannedActionId])
+}
+
+// Szablon wiadomości do klienta z karty zamówienia (Ustawienia → Poczta → Wiadomości do klienta). Treść to zwykły
+// tekst ze zmiennymi {{…}} z zamówienia (lib/wiadomosci/zmienne.ts), sprawdzany przy zapisie. Bez kasowania: szablon
+// się wyłącza. `key` = szablon startowy dokładany każdej firmie raz (null = dodany przez firmę).
+model OrderMessageTemplate {
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String       @id @default(cuid())
+  key            String?
+  name           String
+  subject        String
+  body           String
+  enabled        Boolean      @default(true)
+  sortOrder      Int          @default(0)
+  updatedById    String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([organizationId, key])
+  @@index([organizationId, sortOrder])
+}
+
+// Wiadomość do klienta wysłana z karty zamówienia. Treść zaszyfrowana kluczem danych klientów (lib/klienci/wiadomosc.ts,
+// AAD z id wiadomości) i usuwana razem z danymi klienta (retencja); temat jawny do historii, też czyszczony przy
+// usunięciu. Adresat tylko maską. `formKey` = jednorazowy klucz formularza: drugie kliknięcie nie wysyła drugi raz.
+// `channel` = kanał wiadomości (EMAIL; kolejny kanał = nowa wartość, lib/wiadomosci/kanaly.ts).
+model OrderMessage {
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String       @id @default(cuid())
+  orderId        String
+  channel        String
+  formKey        String
+  templateId     String?
+  templateName   String? // nazwa szablonu w chwili wysyłki; null = własna treść
+  subject        String?
+  bodyCiphertext Bytes?
+  bodyIv         Bytes?
+  bodyAuthTag    Bytes?
+  bodyKeyVersion Int?
+  recipient      String? // maska adresu
+  state          String // SENDING | SENT | FAILED | UNCERTAIN
+  error          String?
+  mailDeliveryId String?
+  actorId        String // user:<id>
+  createdAt      DateTime     @default(now())
+  sentAt         DateTime?
+  purgedAt       DateTime?
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, formKey])
+  @@index([orderId, createdAt])
 }
 
 // Reset hasła mailem: jednorazowy link ważny 60 min. W bazie tylko SHA-256 tokenu (`tokenHash`); sam token żyje
@@ -2961,14 +3046,14 @@ model AutomationCursor {
 // Bez danych klienta (etap 4 dołoży szyfrowane ArchivedOrderCustomer). Tylko do odczytu po imporcie, bez rezerwacji,
 // ruchów magazynowych, faktur i zapisów do kanałów. Import: `npm run archiwum -- import` (lib/archiwum/).
 model ArchivedOrder {
-  organizationId   String              @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  id               String              @id @default(cuid())
+  organizationId   String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id               String       @id @default(cuid())
   /// skąd wiersz: WOO_API | ALLEGRO_API | ALLEGRO_ZRZUT | MIRAKL_API | EASYTOOLS_API | BL_FAKTURA
   source           String
   channel          Channel
   /// kanał odtworzony, nie podany przez źródło (faktura BL bez pary w pozostałych kanałach = Allegro); raport liczy normalnie, ale pokazuje osobno
-  channelInferred  Boolean             @default(false)
+  channelInferred  Boolean      @default(false)
   channelAccountId String
   externalId       String
   channelNumber    String? // numer widoczny w kanale, gdy inny niż id (Woo: numeracja wtyczki)
@@ -2980,17 +3065,17 @@ model ArchivedOrder {
   closedAt         DateTime?
   paymentState     PaymentState
   paymentMethod    String?
-  totalGross       Decimal             @db.Decimal(12, 2)
-  shippingGross    Decimal?            @db.Decimal(12, 2)
-  refundGross      Decimal             @default(0) @db.Decimal(12, 2)
+  totalGross       Decimal      @db.Decimal(12, 2)
+  shippingGross    Decimal?     @db.Decimal(12, 2)
+  refundGross      Decimal      @default(0) @db.Decimal(12, 2)
   currency         String
   deliveryMethod   String?
   trackingNumbers  String[]
   invoiceNumbers   String[]
   sourceRevision   String?
   importRunId      String?
-  importedAt       DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  importedAt       DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
 
   lines ArchivedOrderLine[]
 
@@ -3000,9 +3085,9 @@ model ArchivedOrder {
 }
 
 model ArchivedOrderLine {
-  organizationId String        @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  id             String        @id @default(cuid())
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String       @id @default(cuid())
   orderId        String
   externalLineId String
   offerId        String?
@@ -3011,15 +3096,105 @@ model ArchivedOrderLine {
   sku            String?
   ean            String?
   /// ilość w jednostce bazowej produktu (oferta × przelicznik), bez pozycji wysyłki
-  qty            Decimal       @db.Decimal(12, 3)
+  qty            Decimal      @db.Decimal(12, 3)
   /// wartość pozycji brutto (po rabacie), cała pozycja, nie za sztukę
-  lineGross      Decimal       @db.Decimal(12, 2)
+  lineGross      Decimal      @db.Decimal(12, 2)
   vatRate        String?
-  refundQty      Decimal       @default(0) @db.Decimal(12, 3)
-  refundGross    Decimal       @default(0) @db.Decimal(12, 2)
+  refundQty      Decimal      @default(0) @db.Decimal(12, 3)
+  refundGross    Decimal      @default(0) @db.Decimal(12, 2)
 
   order ArchivedOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   @@unique([orderId, externalLineId])
   @@index([organizationId, productId])
+}
+
+// ─── Ceny w kanałach (docs/ceny.md) ─────────────────────────────────────────
+// Etap bez zapisu: Kompletor wylicza cenę oczekiwaną w każdej ofercie i pokazuje różnice z ceną odczytaną z kanału.
+// Promocji sklepu (cena promocyjna, kupony) model nie przechowuje: zostają w sklepie.
+
+enum PriceListSource {
+  WFIRMA // grupa cen towaru w wFirmie (`good_prices[].name`), odświeżana przy pełnym odczycie lustra
+  KOMPLETOR // ceny wpisane w Kompletorze
+}
+
+enum ChannelPriceMode {
+  NIE_RUSZAJ // kanał ma własne ceny, Kompletor tylko je pokazuje
+  CENNIK // cena z cennika konta (`priceListId`) według reguły
+}
+
+enum ChannelPriceRuleKind {
+  BEZ_ZMIANY
+  NARZUT // cena z cennika × (1 + markupPct/100), może być ujemny (rabat)
+}
+
+// Cennik firmy. Firma może mieć ich kilka (detaliczny, hurtowy, …); konto kanału wskazuje swój.
+model PriceList {
+  organizationId  String          @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id              String          @id @default(cuid())
+  key             String // krótki klucz w firmie, np. „detaliczny”, „hurtowy”
+  name            String
+  source          PriceListSource
+  // przy WFIRMA: nazwa grupy cen w wFirmie (porównanie bez wielkości liter)
+  wfirmaPriceName String?
+  // waluta cen cennika (kod ISO); konto kanału w innej walucie nie może wskazać tego cennika (bez przeliczania kursem)
+  currency        String          @default("PLN")
+  // początek ostatniego pełnego odczytu bez błędów zapisu cen; wpis starszy = cena nieaktualna
+  lastReadAt      DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  entries PriceListEntry[]
+  rules   ChannelPriceRule[]
+
+  @@unique([organizationId, key])
+  @@unique([organizationId, id])
+}
+
+// Cena produktu w cenniku (brutto; netto, gdy źródło je podaje).
+model PriceListEntry {
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  priceListId    String
+  priceList      PriceList    @relation(fields: [organizationId, priceListId], references: [organizationId, id], onDelete: Cascade)
+  productId      String
+  product        Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  priceGross     Decimal      @db.Decimal(12, 2)
+  priceNet       Decimal?     @db.Decimal(12, 2)
+  source         String // WFIRMA | RECZNE
+  readAt         DateTime // ostatni odczyt ze źródła (albo zapis ręczny)
+  changedAt      DateTime // ostatnia zmiana kwoty
+  changedBy      String?
+
+  @@id([organizationId, priceListId, productId])
+  @@index([organizationId, productId])
+}
+
+// Reguła ceny konta kanału. Brak wiersza = NIE_RUSZAJ.
+model ChannelPriceRule {
+  organizationId   String               @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization     Organization         @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  channel          Channel
+  channelAccountId String
+  mode             ChannelPriceMode     @default(NIE_RUSZAJ)
+  priceListId      String?
+  priceList        PriceList?           @relation(fields: [organizationId, priceListId], references: [organizationId, id], onDelete: Restrict)
+  rule             ChannelPriceRuleKind @default(BEZ_ZMIANY)
+  markupPct        Decimal?             @db.Decimal(6, 2)
+  updatedBy        String?
+  updatedAt        DateTime             @updatedAt
+
+  @@id([organizationId, channel, channelAccountId])
+}
+
+// Cena ręczna jednej oferty: nadpisuje regułę konta.
+model ChannelOfferPrice {
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  channelOfferId String       @id
+  offer          ChannelOffer @relation(fields: [channelOfferId], references: [id], onDelete: Cascade)
+  priceGross     Decimal      @db.Decimal(12, 2)
+  setBy          String?
+  setAt          DateTime     @default(now())
 }

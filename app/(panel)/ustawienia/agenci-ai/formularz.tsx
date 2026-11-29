@@ -65,8 +65,13 @@ export function Konfiguracje({ url, token, open }: { url: string; token: string 
   )
 }
 
-export function NowyKluczAgenta({ url }: { url: string }) {
+/**
+ * `brak`: nazwy uprawnień, których zalogowanej osobie brakuje do zakresu agenta (klucz nie daje więcej niż jej
+ * uprawnienia, lib/api/zakresy.ts); niepuste = formularz wyłączony z wyjaśnieniem. Serwer sprawdza to samo.
+ */
+export function NowyKluczAgenta({ url, brak = [] }: { url: string; brak?: string[] }) {
   const [state, action, pending] = useActionState(utworzKluczAgenta, INITIAL)
+  const zablokowany = brak.length > 0
   return (
     <section className="card" aria-labelledby="h-nowy">
       <div className="card-head">
@@ -99,6 +104,14 @@ export function NowyKluczAgenta({ url }: { url: string }) {
           </div>
         </div>
       )}
+      {zablokowany && (
+        <div className="banner amber" role="note" id="agent-brak">
+          <div>
+            Klucza agenta nie założysz: agent czyta też raport sprzedaży z marżą i reguły automatów, a klucz nie może dawać więcej niż Twoje uprawnienia. Brakuje Ci:{' '}
+            {brak.map((b) => `„${b}”`).join(', ')}. Klucz założy osoba, która je ma.
+          </div>
+        </div>
+      )}
       <form action={action} aria-label="Nowy klucz agenta">
         <div className="field">
           <label htmlFor="f-nazwa">Nazwa (np. Claude Code — Anna, Cursor — biuro)</label>
@@ -112,7 +125,7 @@ export function NowyKluczAgenta({ url }: { url: string }) {
             <span>
               <b>Tylko odczyt</b>{' '}
               <span className="muted small" id="z-odczyt">
-                zamówienia, stany, produkty, braki, rezerwacje, liczby dnia (zakres mcp:odczyt)
+                zamówienia, stany, produkty, braki, rezerwacje, liczby dnia, sprzedaż z marżą, automaty (zakres mcp:odczyt)
               </span>
             </span>
           </label>
@@ -120,7 +133,7 @@ export function NowyKluczAgenta({ url }: { url: string }) {
             Zapis (przygotowanie przesyłek i faktur z potwierdzeniem) dojdzie osobnym polem, gdy będą gotowe narzędzia zapisu. Dziś agent niczego nie zmienia.
           </p>
         </fieldset>
-        <button className="btn primary" type="submit" disabled={pending}>
+        <button className="btn primary" type="submit" disabled={pending || zablokowany}>
           {pending ? 'Tworzenie…' : 'Utwórz klucz agenta'}
         </button>
       </form>

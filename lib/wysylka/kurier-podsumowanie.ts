@@ -14,8 +14,11 @@ export interface PodsumowanieOdbiorow {
 
 const ile = (n: number) => `${n} ${przesylekSlowo(n)}`
 
-/** Podsumowanie wyników odbiorów jednego kliknięcia (`WynikKuriera` z `wynik: 'ODBIORY'`). */
-export function podsumowanieOdbiorow(odbiory: readonly OdbiorKlikniecia[], etykieta: string, dzis: string): PodsumowanieOdbiorow {
+/**
+ * Podsumowanie wyników odbiorów jednego kliknięcia (`WynikKuriera` z `wynik: 'ODBIORY'`). `wOknie`: tekst do okna
+ * „Zamów kuriera”, które pokazuje terminy przewoźnika i kod osobno (powodPoLudzku).
+ */
+export function podsumowanieOdbiorow(odbiory: readonly OdbiorKlikniecia[], etykieta: string, dzis: string, opcje: { wOknie?: boolean } = {}): PodsumowanieOdbiorow {
   // przyjęte: ten sam przewoźnik, termin i numer zlecenia = jeden podjazd (suma przesyłek)
   const przyjete = new Map<string, { nazwa: string; termin: string; numer: string | null; przesylek: number }>()
   const nieudane: string[] = []
@@ -35,9 +38,11 @@ export function podsumowanieOdbiorow(odbiory: readonly OdbiorKlikniecia[], etyki
     } else if (w.wynik === 'W_TOKU' || w.wynik === 'NIEJEDNOZNACZNY') {
       niewiadome.push(`${nazwa} (${ile(o.przesylek)})`)
     } else {
-      const p = powodPoLudzku('powod' in w ? w.powod : null, { podjazd: odbiory.some((x) => x.wynik.wynik === 'ZAMOWIONY') })
+      const p = powodPoLudzku('powod' in w ? w.powod : null, { podjazd: odbiory.some((x) => x.wynik.wynik === 'ZAMOWIONY'), wOknie: opcje.wOknie, dzis })
       if (!p?.znany) bezInstrukcji = true
-      nieudane.push(`${nazwa} (${ile(o.przesylek)}): ${p?.znany ? p.tekst.replace(/\.$/, '') : 'przewoźnik nie przyjął zamówienia (powód przy pasku kuriera)'}`)
+      // w oknie treść przewoźnika zostaje także dla nieznanego powodu (kod okno pokazuje osobno, na końcu)
+      const tekst = p && (p.znany || opcje.wOknie) ? p.tekst.replace(/\.$/, '') : 'przewoźnik nie przyjął zamówienia (powód przy pasku kuriera)'
+      nieudane.push(`${nazwa} (${ile(o.przesylek)}): ${tekst}`)
     }
   }
   const czesci: string[] = []

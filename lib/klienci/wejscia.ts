@@ -9,10 +9,11 @@ import type { PrismaClient } from '@prisma/client'
 import type { OrderRecipient } from '../adaptery/kontrakt'
 import type { AdapterRegistry } from '../adaptery/rejestr'
 import type { NabywcaFa3 } from '../ksef/fa3/typy'
-import { pobierzOdbiorce, przytnijDoPowodu } from '../odbiorca/pobierz'
+import { BladOdczytuOdbiorcy, BrakZamowieniaOdbiorcy, OdmowaOdczytuOdbiorcy, pobierzOdbiorce, przytnijDoPowodu } from '../odbiorca/pobierz'
 import { naKontrahenta, naOdbiorcePrzesylki, type Przejscie } from '../odbiorca/przejscia'
 import type { SecretSource } from '../sekrety'
 import type { WejscieFaktury } from '../wfirma/faktura'
+import { dlugosciOdbiorcy, type PoleLimitu } from '../wysylka/allegro-pola'
 import type { OdbiorcaPrzesylki } from '../wysylka/zlecenie'
 import type { FetchLike } from '../zrodla/http'
 import { zapisKlientaWlaczony } from './kolejka'
@@ -105,6 +106,24 @@ export async function punktOdbioruZBazy(
   return kod ? { stan: 'JEST', kod } : { stan: 'BRAK_PUNKTU' }
 }
 
+/**
+ * długości pól odbiorcy do PODGLĄDU przesyłki (ostrzeżenie o limicie długości), tylko z bazy, ten sam
+ * automat i cel co `punktOdbioruZBazy`. Z rekordu wychodzą same liczby znaków (`dlugosciOdbiorcy`), nigdy wartości;
+ * null = nie da się sprawdzić (brak danych, usunięte, błąd odczytu), wtedy podgląd nic nie ostrzega.
+ */
+export async function dlugosciOdbiorcyZBazy(db: PrismaClient, orderId: string, env?: Record<string, string | undefined>): Promise<Record<PoleLimitu, number> | null> {
+  try {
+    const d = await daneKlienta(db, orderId, { actorId: 'system:wysylka', zakres: 'PELNY', cel: 'PRZESYLKA', env: env ?? process.env })
+    if (d.stan !== 'PELNY') return null
+    const dostawa = odbiorcaZRekordu(d.rekord).dostawa
+    return dostawa ? dlugosciOdbiorcy(dostawa) : null
+  } catch (e) {
+    // bez treści błędu: mógłby nieść dane klienta
+    console.warn(`[wysylka] długości pól odbiorcy do podglądu nieodczytane: zamówienie ${orderId}, ${e instanceof Error ? e.name : 'błąd'}`)
+    return null
+  }
+}
+
 /** Kontrahent faktury wFirma (`WejscieFaktury.kontrahent`). */
 export async function kontrahentFaktury(
   db: PrismaClient,
@@ -141,6 +160,47 @@ export type KontaktDoMaila =
   | { stan: 'BRAK'; powod: string }
   /** Danych nie będzie: usunięte (retencja, RODO), brak e-maila w danych klienta albo odmowa. */
   | { stan: 'NIGDY'; powod: string }
+
+/**
+ * Login kupującego w kanale do wiadomości z karty (automat `system:wiadomosci`, cel kontaktu z klientem jak przy mailu,
+ * ślad KLIENT_PODGLAD). Tylko w pamięci wywołującego. Kolejność jak w `odbiorcaDoCelu`: zapisane dane klienta; gdy
+ * jeszcze ich nie ma, a zapis instancji jest włączony, odczyt z kanału z zapisem (`zapiszZKanalu` → `pobierzOdbiorce`,
+ * powód ZAPIS: bramka trybu PRACA, wyłącznik, ślad ODBIORCA_ODCZYT) i ponowny odczyt z bazy. Adapter kanału niczego
+ * nie doczytuje. `brak` = loginu nie ma skąd wziąć (wysyłka kanałem odmawia z tym powodem); `nigdy` = dane usunięte
+ * albo nieczytelne: do tego klienta nie piszemy.
+ */
+export async function loginDoWiadomosci(
+  db: PrismaClient,
+  orderId: string,
+  deps: { env?: Record<string, string | undefined>; registry?: AdapterRegistry; secrets?: SecretSource; fetch?: FetchLike; now?: () => Date } = {},
+): Promise<{ login: string } | { brak: string } | { nigdy: string }> {
+  const actorId = 'system:wiadomosci'
+  const env = deps.env ?? deps.secrets?.env ?? process.env
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { parentOrderId: true } })
+  const glowne = o?.parentOrderId ?? orderId
+  const zBazy = () => daneKlienta(db, glowne, { actorId, zakres: 'PELNY', cel: 'MAIL', env })
+  let d = await zBazy()
+  if (d.stan === 'BRAK' && deps.registry && deps.secrets && zapisKlientaWlaczony(env)) {
+    try {
+      const z = await zapiszZKanalu(db, glowne, { registry: deps.registry, secrets: deps.secrets, actorId, fetch: deps.fetch, now: deps.now })
+      if (z.wynik === 'BRAK_ZRODLA') return { brak: 'kanał tego zamówienia nie podaje danych kupującego' }
+    } catch (e) {
+      // komunikaty bramki i błędu odczytu są bez danych klienta; inne wyjątki tylko z klasą
+      const jawny = e instanceof OdmowaOdczytuOdbiorcy || e instanceof BladOdczytuOdbiorcy || e instanceof BrakZamowieniaOdbiorcy
+      return { brak: `nie udało się odczytać kupującego z kanału: ${jawny ? e.message : e instanceof Error ? e.name : 'błąd'}` }
+    }
+    d = await zBazy()
+  }
+  if (d.stan === 'PELNY') {
+    const login = d.rekord.login?.trim()
+    return login ? { login } : { brak: 'w danych klienta nie ma loginu kupującego (pobierzesz go przyciskiem „Odśwież z kanału” w sekcji „Wysyłka” na karcie)' }
+  }
+  if (d.stan === 'USUNIETE') return { nigdy: 'dane klienta usunięte (retencja)' }
+  if (d.stan === 'BLAD_SZYFRU') return { nigdy: 'nie udało się odszyfrować danych klienta' }
+  if (d.stan === 'BRAK') return { brak: 'dane klienta jeszcze niezapisane' }
+  if (d.stan === 'BRAK_KLUCZA') return { brak: 'brak klucza szyfrowania danych klientów na tej instancji' }
+  return { brak: 'brak dostępu do danych klienta' }
+}
 
 /**
  * Adres e-mail i imię klienta do maila (automat `system:poczta`, cel MAIL, ślad KLIENT_PODGLAD). Tylko z bazy, bez

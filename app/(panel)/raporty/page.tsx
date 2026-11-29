@@ -10,9 +10,10 @@ import { accountKey, accounts } from '@/lib/panel/dane'
 import { int, money, qty } from '@/lib/panel/format'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { dzienKursu, formatKursu, kwotaZObcymi, notkaWalut, obceZApi } from '@/lib/panel/sumy-walut'
-import { WO, wykresOkresow } from '@/lib/panel/wykres-okresow'
+import { dopisekDni, podpowiedzPorownania, punktyPorownania, WO, wykresOkresow } from '@/lib/panel/wykres-okresow'
 import { addDays, toWarsaw } from '@/lib/rdzen/kalendarz'
 import { raportDodatkowych, type RaportDodatkowych } from '@/lib/wysylka/raport-dodatkowych'
+import { PodpowiedziRaportu } from './podpowiedzi'
 import './raporty.css'
 
 export const metadata = { title: 'Raporty sprzedaży' }
@@ -63,17 +64,19 @@ function skroty(dzis: string): { t: string; od: string; do: string }[] {
 
 /**
  * Wartość okresu porównania z jego krótkim opisem („1–13.10: 38 450 zł · ▲ +12,3 %”). Bez danych za okres porównania:
- * „brak danych”; przy danych niepełnych liczba z dopiskiem, bez zmiany w procentach.
+ * „brak danych”; przy danych niepełnych liczba z dopiskiem, bez zmiany w procentach. `dopisek` (para o innej liczbie dni,
+ * „(2 dni wobec 1)”) też bez procentu.
  */
-function Zmiana({ teraz, wczesniej, kwota, opis, niepelne, bezDanych }: { teraz: number | null; wczesniej: number | null; kwota?: boolean; opis: string; niepelne?: boolean; bezDanych?: boolean }) {
+function Zmiana({ teraz, wczesniej, kwota, opis, niepelne, bezDanych, dopisek }: { teraz: number | null; wczesniej: number | null; kwota?: boolean; opis: string; niepelne?: boolean; bezDanych?: boolean; dopisek?: string }) {
   if (bezDanych) return <span className="muted">{opis}: brak danych</span>
   if (teraz === null || wczesniej === null) return <span className="muted">{opis}: —</span>
-  const z = niepelne ? null : zmianaProcent(teraz, wczesniej)
+  const z = niepelne || dopisek ? null : zmianaProcent(teraz, wczesniej)
   const dir = z === null || z === 0 ? '' : z > 0 ? 'up' : 'down'
   return (
     <span className="muted">
       {opis}: {kwota ? money(wczesniej) : int(wczesniej)}
       {niepelne && ' (dane niepełne)'}
+      {!niepelne && dopisek && ` ${dopisek}`}
       {z !== null && (
         <>
           {' · '}
@@ -128,7 +131,17 @@ function Kafle({ r }: { r: RaportSprzedazy }) {
 
 function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'kwota' | 'liczba'; adresMiary: (m: 'kwota' | 'liczba') => string }) {
   const isMoney = miara === 'kwota'
-  const g = wykresOkresow(r.okresy.map((o) => ({ podpis: podpisOkresu(o.okres, r.grupuj), wartosc: isMoney ? o.wartoscBrutto : o.zamowien })))
+  // seria porównania z tych samych par co tabela okresów (lib/api/raporty-porownanie.ts → `o.porownanie`)
+  const P = r.poprzedni
+  const punkty = punktyPorownania(r.okresy, P, miara, { od: r.od, do: r.do, grupuj: r.grupuj })
+  const g = wykresOkresow(r.okresy.map((o, i) => ({ podpis: podpisOkresu(o.okres, r.grupuj), wartosc: isMoney ? o.wartoscBrutto : o.zamowien, porownanie: punkty[i]!.wartosc })))
+  const zeZnacznikiem = punkty.some((p) => p.stan === 'jest')
+  const niepelnych = punkty.filter((p) => p.stan === 'niepelne').length
+  const roznychDni = punkty.filter((p) => p.stan === 'rozna-dlugosc').length
+  const rok = r.do.slice(0, 4)
+  const fmtMiary = (v: number) => (isMoney ? money(v) : `${int(v)} zam.`)
+  // dopisek porównania w podpowiedzi okresu (lib/panel/wykres-okresow.ts)
+  const podpowiedz = (o: RaportSprzedazy['okresy'][number], i: number): string => podpowiedzPorownania(o, punkty[i]!, { miara, poprzedni: P, rok, fmt: fmtMiary, procent })
   // krótkie podpisy osi (na 390 px wykres się zmniejsza, a „15 000 zł” nie mieści się w marginesie)
   const fmtAxis = (v: number) => (v >= 1000 ? `${(v / 1000).toLocaleString('pl-PL', { maximumFractionDigits: 1 })} tys.` : String(Math.round(v)))
   const nazwa = isMoney ? 'Wartość zamówień brutto (zł)' : 'Liczba zamówień'
@@ -150,7 +163,34 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
           </Link>
         </div>
       </div>
-      <svg viewBox={`0 0 ${WO.W} ${WO.H}`} className="mchart rap-wykres" role="img" aria-label={`${nazwa} w okresach od ${r.od} do ${r.do}`}>
+      {P && (
+        <div className="rap-legenda small" role="group" aria-label="Legenda wykresu">
+          <span className="rap-leg">
+            <span className="rap-leg-slupek" aria-hidden="true" />
+            {opisZakresu(r.od, r.do, rok)}
+          </span>
+          {zeZnacznikiem && (
+            <span className="rap-leg">
+              <span className="rap-leg-znacznik" aria-hidden="true" />
+              {opisZakresu(P.od, P.do, rok)} <span className="muted">({OPIS_TRYBU[P.tryb]})</span>
+            </span>
+          )}
+          {P.bezDanych ? (
+            <span className="muted">Brak danych za okres porównania, wykres bez porównania.</span>
+          ) : niepelnych > 0 && !zeZnacznikiem ? (
+            <span className="muted">Porównanie niepełne, wykres bez porównania.</span>
+          ) : niepelnych > 0 ? (
+            <span className="muted">Porównanie niepełne: znacznik tylko przy okresach z pełnymi danymi.</span>
+          ) : null}
+          {roznychDni > 0 && !P.bezDanych && <span className="muted">Okres o innej liczbie dni niż jego para: bez kreski i procentu, liczba z dopiskiem w tabeli.</span>}
+        </div>
+      )}
+      <svg
+        viewBox={`0 0 ${WO.W} ${WO.H}`}
+        className="mchart rap-wykres"
+        role="img"
+        aria-label={`${nazwa} w okresach od ${r.od} do ${r.do}${zeZnacznikiem && P ? `, kreska: okres porównania od ${P.od} do ${P.do}` : ''}`}
+      >
         {g.siatka.map((l) => (
           <g key={l.wartosc}>
             <line x1={WO.L} x2={WO.W - WO.R} y1={l.y} y2={l.y} className={l.baza ? 'grid base' : 'grid'} />
@@ -165,9 +205,16 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
             <g key={o.okres}>
               {/* pole trafienia na całą wysokość okresu: podpowiedź także przy niskim słupku */}
               <rect x={s.x} y={WO.T} width={s.w} height={g.bazaY - WO.T} className="rap-traf">
-                <title>{`${podpisOkresu(o.okres, r.grupuj)}${r.grupuj !== 'dzien' ? ` – ${dzienKrotko(o.okresDo)}` : ''}: ${int(o.zamowien)} zamówień, ${kwotaZObcymi(o.wartoscBrutto, obceZApi(o.inneWaluty))} brutto${o.niepelny ? ' (okres niepełny)' : ''}`}</title>
+                <title>{`${podpisOkresu(o.okres, r.grupuj)}${r.grupuj !== 'dzien' ? ` – ${dzienKrotko(o.okresDo)}` : ''}: ${int(o.zamowien)} zamówień, ${kwotaZObcymi(o.wartoscBrutto, obceZApi(o.inneWaluty))} brutto${o.niepelny ? ' (okres niepełny)' : ''}${podpowiedz(o, s.i)}`}</title>
               </rect>
               {s.path && <path className={o.niepelny ? 'bar rap-niepelny' : 'bar'} d={s.path} pointerEvents="none" />}
+              {/* znacznik okresu porównania; obwódka w kolorze tła oddziela go od słupka */}
+              {s.znacznik && (
+                <g pointerEvents="none" className="rap-znacznik">
+                  <line x1={s.znacznik.x1} x2={s.znacznik.x2} y1={s.znacznik.y} y2={s.znacznik.y} className="rap-znacznik-tlo" />
+                  <line x1={s.znacznik.x1} x2={s.znacznik.x2} y1={s.znacznik.y} y2={s.znacznik.y} className="rap-znacznik-kreska" />
+                </g>
+              )}
               {s.os && (
                 <text x={s.x + s.w / 2} y={WO.H - 8} className="ax" textAnchor="middle">
                   {s.podpis}
@@ -192,17 +239,21 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
               </tr>
             </thead>
             <tbody>
-              {r.okresy.map((o) => (
+              {r.okresy.map((o, i) => (
                 <tr key={o.okres}>
                   <td>
                     {podpisOkresu(o.okres, r.grupuj)}
                     {r.grupuj === 'tydzien' ? ` – ${dzienKrotko(o.okresDo)}` : ''}
                     {o.niepelny ? <span className="muted"> (niepełny)</span> : null}
                   </td>
-                  <td className="right num">{int(o.zamowien)}</td>
+                  <td className="right num">
+                    {int(o.zamowien)}
+                    {/* liczba z okresu porównania jak w podpowiedzi zakładki „Liczba” */}
+                    <PodWartoscia P={r.poprzedni} teraz={o.zamowien} b={o.porownanie} niepelne={o.porownanie?.daneNiepelne ?? true} rok={r.do.slice(0, 4)} od={o.porownanie?.od} doDnia={o.porownanie?.do} dopisek={punkty[i]!.dni && dopisekDni(punkty[i]!.dni!)} liczba />
+                  </td>
                   <td className="right num">
                     {kwotaZObcymi(o.wartoscBrutto, obceZApi(o.inneWaluty))}
-                    <PodWartoscia P={r.poprzedni} teraz={o.wartoscBrutto} b={o.porownanie} niepelne={o.porownanie?.daneNiepelne ?? true} rok={r.do.slice(0, 4)} od={o.porownanie?.od} doDnia={o.porownanie?.do} />
+                    <PodWartoscia P={r.poprzedni} teraz={o.wartoscBrutto} b={o.porownanie} niepelne={o.porownanie?.daneNiepelne ?? true} rok={r.do.slice(0, 4)} od={o.porownanie?.od} doDnia={o.porownanie?.do} dopisek={punkty[i]!.dni && dopisekDni(punkty[i]!.dni!)} />
                   </td>
                   <td className="right num">{money(o.produktyNetto)}</td>
                   <td className="right num">{o.marza === null ? '—' : money(o.marza)}</td>
@@ -220,13 +271,13 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
 const wielkaLitera = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1)
 
 /** wartość brutto okresu porównania pod liczbą w tabeli („rok wcześniej 1 234 zł · +12,3 %”). */
-function PodWartoscia({ P, teraz, b, niepelne, rok, od, doDnia }: { P: PorownanieRaportu | null; teraz: number; b: Miary | null; niepelne: boolean; rok: string; od?: string; doDnia?: string }) {
+function PodWartoscia({ P, teraz, b, niepelne, rok, od, doDnia, liczba, dopisek }: { P: PorownanieRaportu | null; teraz: number; b: Miary | null; niepelne: boolean; rok: string; od?: string; doDnia?: string; liczba?: boolean; dopisek?: string }) {
   if (!P) return null
   const opis = od && doDnia ? opisZakresu(od, doDnia, rok) : 'porównanie'
   if (!b || P.bezDanych) return <div className="small muted rap-por">{b || P.bezDanych ? `${opis}: brak danych` : 'brak okresu do porównania'}</div>
   return (
     <div className="small rap-por">
-      <Zmiana teraz={teraz} wczesniej={b.wartoscBrutto} kwota opis={opis} niepelne={niepelne} />
+      <Zmiana teraz={teraz} wczesniej={liczba ? b.zamowien : b.wartoscBrutto} kwota={!liczba} opis={opis} niepelne={niepelne} dopisek={dopisek} />
     </div>
   )
 }
@@ -302,7 +353,10 @@ export default async function Raporty({ searchParams }: Props) {
   const kontaOpcje = accs.filter((a) => a.active || r.konta.some((k) => k.konto === accountKey(a.channel, a.channelAccountId)))
   const maxKonto = Math.max(1, ...r.konta.map((k) => k.wartoscBrutto))
   // obce waluty zakresu (raport i zamówienia spoza Kompletora), każda raz, do jednego zdania objaśnienia
-  const obceRaportu = obceZApi([...r.razem.inneWaluty, ...r.pozaKompletorem.inneWaluty.filter((p) => !r.razem.inneWaluty.some((x) => x.waluta === p.waluta))])
+  // (także anulowane w obcej walucie: ich kwota w zdaniu o anulowanych idzie tym samym kursem)
+  const obceRaportu = obceZApi(
+    [...r.razem.inneWaluty, ...r.pozaKompletorem.inneWaluty, ...r.razem.anulowaneInneWaluty].filter((p, i, l) => l.findIndex((x) => x.waluta === p.waluta) === i),
+  )
   const waluty = rozbicieWalut(r.razem)
 
   return (
@@ -431,7 +485,7 @@ export default async function Raporty({ searchParams }: Props) {
           )}
           <Kafle r={r} />
           <p className="small muted rap-uwaga">
-            {r.razem.anulowanych > 0 && ` Anulowane: ${int(r.razem.anulowanych)} zamówień za ${money(r.razem.anulowaneBrutto)}, poza sprzedażą.`}
+            {r.razem.anulowanych > 0 && ` Anulowane: ${int(r.razem.anulowanych)} zamówień za ${kwotaZObcymi(r.razem.anulowaneBrutto, obceZApi(r.razem.anulowaneInneWaluty))}, poza sprzedażą.`}
             {r.razem.zwrotyBrutto > 0 && ` Zwroty: ${money(r.razem.zwrotyBrutto)} brutto, odjęte od sprzedaży produktów.`}
             {r.zArchiwum.zamowien > 0 && ` W tym z archiwum (zamówienia sprzed przejścia sklepu na Kompletora): ${int(r.zArchiwum.zamowien)} zamówień za ${kwotaZObcymi(r.zArchiwum.brutto, obceZApi(r.zArchiwum.inneWaluty))}; marża z dzisiejszych cen zakupu.`}
             {r.zKanalemOdtworzonym.zamowien > 0 && ` Z tego ${int(r.zKanalemOdtworzonym.zamowien)} zamówień za ${kwotaZObcymi(r.zKanalemOdtworzonym.brutto, obceZApi(r.zKanalemOdtworzonym.inneWaluty))} to faktury z poprzedniego systemu bez pary w zamówieniach innych kanałów, liczone jako Allegro (kanał odtworzony, nie podany przez źródło).`}
@@ -509,6 +563,8 @@ export default async function Raporty({ searchParams }: Props) {
               </div>
             </Karta>
           )}
+
+          <PodpowiedziRaportu />
 
           <Karta
             tytul="Produkty"

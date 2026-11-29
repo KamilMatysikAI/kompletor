@@ -90,6 +90,16 @@ const KI = {
   oznaczenie: { x: SZER - 130, w: 130 },
 }
 const OZNACZENIE: Record<'brak' | 'bez stanu', string> = { brak: 'BRAK NA STANIE', 'bez stanu': 'BEZ STANU (bez wysyłki)' }
+/** Druga linia oznaczenia braku: magazyn może jeszcze znaleźć towar albo potwierdzić brak. */
+const SPRAWDZ_NA_POLCE = 'sprawdź na półce'
+/** Oznaczenie wiersza braku na karcie do zbierania (jedna linia w kolumnie produktu). */
+const ETYKIETA_BRAKU = `${OZNACZENIE.brak}, ${SPRAWDZ_NA_POLCE}`
+const H_ETYKIETY = 15
+
+const dopisekInformacyjny = (p: PozycjaInformacyjna) =>
+  [p.lokalizacja?.trim() ? `Lokalizacja: ${p.lokalizacja.trim()}` : null, p.wariant?.trim() ? `Wariant: ${p.wariant.trim()}` : null, p.sku?.trim() ? `SKU: ${p.sku.trim()}` : null]
+    .filter(Boolean)
+    .join(' · ')
 
 /** Pas z powodem i numer zamówienia — na każdej stronie wydruku informacyjnego. Bez kodu kreskowego. */
 function naglowekInformacyjny(doc: Dokument, d: KartaInformacyjnaDane): number {
@@ -147,16 +157,17 @@ function naglowekTabeliInformacyjnej(doc: Dokument, y: number): number {
 }
 
 function wysokoscPozycjiInformacyjnej(doc: Dokument, p: PozycjaInformacyjna): { nazwa: number; dopisek: number; razem: number } {
-  const dopisek = [p.wariant?.trim() ? `Wariant: ${p.wariant.trim()}` : null, p.sku?.trim() ? `SKU: ${p.sku.trim()}` : null].filter(Boolean).join(' · ')
+  const dopisek = dopisekInformacyjny(p)
   const nazwa = Math.min(wysokoscTekstu(doc, p.nazwa, FONT_B, 11, KI.produkt.w), MAX_NAZWY_WIERSZA)
   const hd = dopisek ? Math.min(wysokoscTekstu(doc, dopisek, FONT, 8, KI.produkt.w), MAX_DOPISKU) : 0
-  return { nazwa, dopisek: hd, razem: Math.max(26, nazwa + hd + 10) }
+  // brak ma pod oznaczeniem drugą linię („sprawdź na półce”, y + 16, 8 pt): wiersz co najmniej 30 pt
+  return { nazwa, dopisek: hd, razem: Math.max(p.oznaczenie === 'brak' ? 30 : 26, nazwa + hd + 10) }
 }
 
 function wierszInformacyjny(doc: Dokument, p: PozycjaInformacyjna, y: number): number {
   const x = MARGINES
   const hs = wysokoscPozycjiInformacyjnej(doc, p)
-  const dopisek = [p.wariant?.trim() ? `Wariant: ${p.wariant.trim()}` : null, p.sku?.trim() ? `SKU: ${p.sku.trim()}` : null].filter(Boolean).join(' · ')
+  const dopisek = dopisekInformacyjny(p)
   doc.font(FONT_B).fontSize(11).fillColor('black').text(p.nazwa, x + KI.produkt.x, y + 4, { width: KI.produkt.w, height: hs.nazwa, ellipsis: '…' })
   if (dopisek) {
     doc.fillColor('#333').font(FONT).fontSize(8).text(dopisek, x + KI.produkt.x, y + 4 + hs.nazwa, { width: KI.produkt.w, height: hs.dopisek, ellipsis: '…' })
@@ -164,6 +175,7 @@ function wierszInformacyjny(doc: Dokument, p: PozycjaInformacyjna, y: number): n
   }
   tekstJednaLinia(doc, formatIlosc(p.ilosc, p.jednostka), x + KI.ilosc.x, y + 4, KI.ilosc.w, { font: FONT_B, rozmiar: 12, align: 'right' })
   if (p.oznaczenie) tekstJednaLinia(doc, OZNACZENIE[p.oznaczenie], x + KI.oznaczenie.x, y + 5, KI.oznaczenie.w, { font: FONT_B, rozmiar: 9, align: 'right' })
+  if (p.oznaczenie === 'brak') tekstJednaLinia(doc, SPRAWDZ_NA_POLCE, x + KI.oznaczenie.x, y + 16, KI.oznaczenie.w, { rozmiar: 8, align: 'right' })
   doc.save().moveTo(x, y + hs.razem).lineTo(x + SZER, y + hs.razem).lineWidth(0.4).strokeColor('#999').stroke().restore()
   return hs.razem
 }
@@ -361,7 +373,18 @@ function wysokosciOpisu(doc: Dokument, p: PozycjaKarty): { nazwa: number; warian
 
 function wysokoscWiersza(doc: Dokument, p: PozycjaKarty): number {
   const h = wysokosciOpisu(doc, p)
-  return Math.max(MINIATURA + 8, h.nazwa + h.wariant + h.sku + 10)
+  return Math.max(MINIATURA + 8, h.nazwa + h.wariant + h.sku + (p.brak ? H_ETYKIETY + 2 : 0) + 10)
+}
+
+/** Czarna etykieta z białym tekstem (czytelna także na wydruku czarno-białym). */
+function etykietaBraku(doc: Dokument, x: number, y: number, maksSzer: number, rozmiar: number): void {
+  doc.font(FONT_B).fontSize(rozmiar)
+  const w = Math.min(doc.widthOfString(ETYKIETA_BRAKU) + 10, maksSzer)
+  const h = rozmiar + 5
+  doc.save().rect(x, y, w, h).fill('black').restore()
+  doc.fillColor('white')
+  tekstJednaLinia(doc, ETYKIETA_BRAKU, x + 5, y + 2, w - 10, { font: FONT_B, rozmiar })
+  doc.fillColor('black')
 }
 
 function miniatura(doc: Dokument, obraz: Buffer | null | undefined, x: number, y: number, bok: number): void {
@@ -406,6 +429,8 @@ function lokalizacjaWiersza(doc: Dokument, tekst: string, x: number, y: number, 
 
 function wiersz(doc: Dokument, p: PozycjaKarty, y: number, h: number): void {
   const x = MARGINES
+  // brak: szare tło całego wiersza, żeby było widać z daleka, że tego nie ma w systemie
+  if (p.brak) doc.save().rect(x, y + 1, SZER, h - 1).fill('#e6e6e6').restore().fillColor('black')
   doc.save().rect(x + 2, y + 9, 13, 13).lineWidth(1).stroke().restore()
   lokalizacjaWiersza(doc, p.lokalizacja?.trim() || '—', x + K.lokalizacja.x, y, h)
   miniatura(doc, p.miniatura, x + K.zdjecie.x + 3, y + 4, MINIATURA)
@@ -423,7 +448,9 @@ function wiersz(doc: Dokument, p: PozycjaKarty, y: number, h: number): void {
   if (o.sku) {
     doc.fillColor('#333').font(FONT).fontSize(8).text(o.sku, x + K.produkt.x, ty, opcjeTekstu(hs.sku))
     doc.fillColor('black')
+    ty += hs.sku
   }
+  if (p.brak) etykietaBraku(doc, x + K.produkt.x, ty + 2, K.produkt.w, 9)
 
   // Ilość różna od „1 szt.” w ramce — najczęstszy błąd kompletacji to wzięcie jednej sztuki zamiast kilku.
   const ilosc = formatIlosc(p.ilosc, p.jednostka)
@@ -439,11 +466,15 @@ function wiersz(doc: Dokument, p: PozycjaKarty, y: number, h: number): void {
 
 function podsumowanie(doc: Dokument, pozycje: PozycjaKarty[], y: number): void {
   if (y + 20 > DOL) return // brak miejsca: suma jest pomocnicza, nie dokładamy dla niej strony
-  const szt = pozycje.filter((p) => p.jednostka === 'szt').reduce((a, p) => a + p.ilosc, 0)
-  const g = pozycje.filter((p) => p.jednostka === 'g').reduce((a, p) => a + p.ilosc, 0)
+  // suma sztuk = to, co trzeba zebrać; braki osobno (liczba wierszy z oznaczeniem BRAK)
+  const doZebrania = pozycje.filter((p) => !p.brak)
+  const szt = doZebrania.filter((p) => p.jednostka === 'szt').reduce((a, p) => a + p.ilosc, 0)
+  const g = doZebrania.filter((p) => p.jednostka === 'g').reduce((a, p) => a + p.ilosc, 0)
+  const brakow = pozycje.length - doZebrania.length
   const czesci = [`Pozycji: ${pozycje.length}`]
   if (szt) czesci.push(`razem ${formatIlosc(szt, 'szt')}`)
   if (g) czesci.push(`razem ${formatIlosc(g, 'g')}`)
+  if (brakow) czesci.push(`z brakiem: ${brakow}`)
   tekstJednaLinia(doc, czesci.join(' · '), MARGINES, y + 6, SZER, { font: FONT_B, rozmiar: 10, align: 'right' })
 }
 
@@ -462,6 +493,10 @@ function pozycjaDuza(doc: Dokument, p: PozycjaKarty, y0: number): void {
     align: 'right',
   })
   y += 56
+  if (p.brak) {
+    etykietaBraku(doc, x, y, SZER, 16)
+    y += 30
+  }
   miniatura(doc, p.miniatura, x, y, 56)
   const o = opisProduktu(p)
   const w = SZER - 70

@@ -12,10 +12,13 @@ import Link from 'next/link'
 import { Odznaka, PasekZapisu, PoleLiczbowe, PoleTekstowe, Przycisk, PrzyciskPotwierdz, Sekcja, type EdycjaSekcji } from '@/app/ui'
 import { REMAP_STATUSES } from '@/lib/kanaly/oferty'
 import type { DaneKarty } from '@/lib/karta/dane'
-import { ODMOWA_PO_ZBIERANIU, type PowiazanieOferty } from '@/lib/karta/powiaz'
+import { ODMOWA_PO_ZBIERANIU, OPIS_PO_ZBIERANIU, type PowiazanieOferty } from '@/lib/karta/powiaz'
 import { KOMUNIKAT_KANAL } from '@/lib/karta/pozycje'
 import { adresEdycji, adresOdczytu, nazwaWKanaleInna, podsumowaniePozycji } from '@/lib/karta/uklad'
 import { KOMUNIKAT_POZYCJA_ZAMIANY, normalizujStawke } from '@/lib/rdzen/edycja'
+import { DOPIECIE_PO_ZBIERANIU } from '@/lib/rdzen/zamowienia'
+import { PO_FAKTURZE_KOMPLET } from '@/lib/rdzen/brakuje'
+import { REZERWACJA_POZA_FAKTURA } from '@/lib/rdzen/komplet-po-fakturze'
 import { czyZamiennik } from '@/lib/rdzen/zamiana'
 import { money, qty, SHORTAGE_LABEL, when } from '@/lib/panel/format'
 import { VAT_LABEL, VAT_STAWKI } from '@/lib/produkty/karta'
@@ -44,7 +47,8 @@ function Ukryte({ orderId, lineId }: { orderId: string; lineId?: string }) {
 /** „Powiąż z produktem” dla pozycji bez produktu (powiązanie oferty jak w Ustawienia → Kanały sprzedaży). */
 // oferta już powiązana → zamiast formularza informacja z SKU; gdy zamówienie jeszcze się przelicza,
 // jeden przycisk dopina ten sam produkt (bez zmiany oferty). Przepięcia oferty na inny produkt karta nie oferuje.
-function Powiaz({ orderId, lineId, offerId, mozna, jest, przelicza }: { orderId: string; lineId: string; offerId: string | null; mozna: boolean; jest: PowiazanieOferty | undefined; przelicza: boolean }) {
+// Zamówienie zbierane albo zebrane (`poZbieraniu`): ten sam przycisk dopina produkt bez rezerwacji, jako brak.
+function Powiaz({ orderId, lineId, offerId, mozna, jest, przelicza, poZbieraniu }: { orderId: string; lineId: string; offerId: string | null; mozna: boolean; jest: PowiazanieOferty | undefined; przelicza: boolean; poZbieraniu: boolean }) {
   if (!offerId || offerId.startsWith('bl-pozycja:')) return <p className="muted small kz-bez-marginesu">Kanał nie podał numeru oferty, więc nie ma czego powiązać: usuń pozycję i dodaj produkt z katalogu.</p>
   if (jest) {
     const opis = jest.active ? 'jest już powiązana' : 'była powiązana (oferta wyłączona)'
@@ -52,15 +56,16 @@ function Powiaz({ orderId, lineId, offerId, mozna, jest, przelicza }: { orderId:
       <div className="kz-poz-akcje">
         <p className="small kz-bez-marginesu">
           Oferta <span className="mono">{offerId}</span> {opis} z produktem SKU <span className="mono">{jest.sku}</span>.{' '}
-          {przelicza ? 'To zamówienie przyszło bez produktu albo się nie przeliczyło.' : ODMOWA_PO_ZBIERANIU} Z karty nie przepinamy oferty na inny produkt: jeśli w zamówieniu jest inny towar, usuń pozycję i dodaj produkt z katalogu.
+          {przelicza ? 'To zamówienie przyszło bez produktu albo się nie przeliczyło.' : poZbieraniu ? OPIS_PO_ZBIERANIU : ODMOWA_PO_ZBIERANIU} Z karty nie przepinamy oferty na inny produkt: jeśli w zamówieniu jest inny towar, usuń pozycję i dodaj produkt z katalogu.
         </p>
-        {przelicza && mozna && (
+        {(przelicza || poZbieraniu) && mozna && (
           <form action={powiazKarta}>
             <Ukryte orderId={orderId} lineId={lineId} />
             <input type="hidden" name="sku" value={jest.sku} />
             <input type="hidden" name="sztuk" value={jest.qtyBasePerOffer} />
             <Przycisk type="submit" wariant="glowny" rozmiar="sm">
               {jest.active ? `Dopnij produkt ${jest.sku}` : `Włącz ofertę i dopnij ${jest.sku}`}
+              {poZbieraniu ? ' jako brak' : ''}
             </Przycisk>
           </form>
         )}
@@ -75,6 +80,7 @@ function Powiaz({ orderId, lineId, offerId, mozna, jest, przelicza }: { orderId:
         <Ukryte orderId={orderId} lineId={lineId} />
         <p className="small kz-bez-marginesu">
           Oferta <span className="mono">{offerId}</span> zostanie na stałe powiązana z produktem: kolejne zamówienia z niej przyjdą już z produktem i rezerwacją. Kanał zostaje bez zmian.
+          {poZbieraniu ? ` ${OPIS_PO_ZBIERANIU}` : ''}
         </p>
         <PoleTekstowe id={`pw-sku-${lineId}`} etykieta="SKU produktu z katalogu" name="sku" required maxLength={100} autoComplete="off" spellCheck={false} />
         <PoleLiczbowe id={`pw-szt-${lineId}`} etykieta="Ile sztuk produktu w jednej sztuce oferty" name="sztuk" inputMode="numeric" min={1} defaultValue={1} required />
@@ -104,6 +110,7 @@ export function Pozycje({ d, uprawnienia, edytuj = false }: { d: DaneKarty; upra
     !!podgladPoz && uprawnienia.has('zamowienia.podzial') && o.status === 'DO_REALIZACJI' && (o.paymentState === 'PAID' || o.paymentState === 'COD') && aktywne.length > 0
   const now = new Date()
   const przelicza = (REMAP_STATUSES as readonly string[]).includes(o.status)
+  const poZbieraniu = (DOPIECIE_PO_ZBIERANIU as readonly string[]).includes(o.status)
   const bezOpisu = o.channel !== 'RECZNE' && o.channel !== 'EASYTOOLS' && o.lines.some((l) => !l.removed && !l.externalLineId.includes('#karta-') && !l.channelName)
   // w kolumnie: pozycje do decyzji obsługi = otwarty brak albo zwrot do zrobienia; w podglądzie też brak ze stanowiska
   const doDecyzji = new Set(
@@ -127,11 +134,18 @@ export function Pozycje({ d, uprawnienia, edytuj = false }: { d: DaneKarty; upra
   // brak „nie ma na półce” do cofnięcia przez biuro (konto w PRACY, paczka jeszcze nie spakowana)
   const jednakJest = o.mode === 'PRACA' && uprawnienia.has('braki.decyzje') && ['DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE'].includes(o.status) ? o.brakiNaPolce : []
   // spakowane z brakiem do zwrotu albo pomniejszonym pobraniem; magazyn mógł spakować komplet mimo ramki
-  // „Brakuje, nie pakuj” (rdzeń sam sprawdza stan, fakturę i etykietę pobrania)
+  // „Brakuje, nie pakuj” (rdzeń sam sprawdza stan, fakturę i etykietę pobrania). Po wystawionej fakturze z rozchodem
+  // także po wysłaniu: towar schodzi ze stanu, a brakującą część biuro dofakturowuje w wFirmie
+  const fakturaPaczki = o.invoices.find((i) => i.state === 'ISSUED' && i.packageNo === o.packageNo) ?? null
+  const kompletPoFakturze = !!fakturaPaczki && !fakturaPaczki.documentOnly && (PO_FAKTURZE_KOMPLET as readonly string[]).includes(o.status)
+  const numerFaktury = fakturaPaczki ? (fakturaPaczki.number ?? fakturaPaczki.wfirmaDocId ?? '') : ''
   const komplet =
-    o.mode === 'PRACA' && uprawnienia.has('braki.decyzje') && o.status === 'SPAKOWANE'
+    o.mode === 'PRACA' && uprawnienia.has('braki.decyzje') && (kompletPoFakturze || (o.status === 'SPAKOWANE' && !fakturaPaczki))
       ? o.lines.flatMap((l) => {
-          const ile = o.shortages.filter((s) => s.orderLineId === l.id && (s.state === 'REFUND_PENDING' || s.state === 'COD_REDUCED')).reduce((a, s) => a + s.qtyBase, 0)
+          const braki = o.shortages.filter((s) => s.orderLineId === l.id && (s.state === 'REFUND_PENDING' || s.state === 'COD_REDUCED'))
+          const ile = braki.reduce((a, s) => a + s.qtyBase, 0)
+          // pomniejszone pobranie z etykietą: rdzeń odmawia (najpierw anulowanie przesyłki), przycisku nie pokazujemy
+          if (d.etykietaPobrania && braki.some((s) => s.state === 'COD_REDUCED')) return []
           return !l.removed && l.productId && ile > 0 ? [{ orderLineId: l.id, productId: l.productId, qty: ile }] : []
         })
       : []
@@ -310,7 +324,7 @@ export function Pozycje({ d, uprawnienia, edytuj = false }: { d: DaneKarty; upra
                     const p = comp.get(r.productId)
                     return (
                       <Odznaka key={r.id} ton={r.state === 'ACTIVE' ? 'sukces' : 'neutralny'} rozmiar="sm">
-                        {RES_LABEL[r.state]}: {p ? qty(r.qtyBase, p.unit) : r.qtyBase}
+                        {r.state === 'CONSUMED' && r.releasedReason === REZERWACJA_POZA_FAKTURA ? 'wydane (do dofakturowania w wFirmie)' : RES_LABEL[r.state]}: {p ? qty(r.qtyBase, p.unit) : r.qtyBase}
                         {product?.kind === 'BUNDLE' && p ? ` · ${p.title}` : ''}
                       </Odznaka>
                     )
@@ -506,7 +520,9 @@ export function Pozycje({ d, uprawnienia, edytuj = false }: { d: DaneKarty; upra
         <div className="kz-bez-produktu" aria-labelledby="h-komplet">
           <h3 id="h-komplet">Spakowane z brakiem</h3>
           <p className="muted small kz-bez-marginesu">
-            Magazyn jednak spakował całość, bo towar leżał na półce? „Wyszedł komplet” zamyka brak bez zwrotu pieniędzy, a paczka i faktura obejmą pełną ilość. Działa, gdy towar jest już przyjęty na stan (inaczej najpierw przyjmij go w programie magazynowym i kliknij „Synchronizuj stany” w Produktach) i dopóki faktura tej paczki nie jest wystawiona. Potem kliknij „Ponów fakturę”, jeśli faktura stoi z błędem.
+            {kompletPoFakturze
+              ? `Magazyn jednak spakował całość, bo towar leżał na półce? „Wyszedł komplet” zamyka brak bez zwrotu pieniędzy i zdejmuje towar ze stanu. Faktura${numerFaktury ? ` ${numerFaktury}` : ''} jest już wystawiona bez tego towaru: dofakturujesz go w wFirmie (korekta „in plus” albo faktura na brakującą część, z WZ), potem „Poprawione w wFirmie” na liście Braki towaru → „Do poprawy w wFirmie”. Działa, gdy towar jest przyjęty na stan (inaczej najpierw przyjmij go w programie magazynowym i kliknij „Synchronizuj stany” w Produktach).`
+              : 'Magazyn jednak spakował całość, bo towar leżał na półce? „Wyszedł komplet” zamyka brak bez zwrotu pieniędzy, a paczka i faktura obejmą pełną ilość. Działa, gdy towar jest już przyjęty na stan (inaczej najpierw przyjmij go w programie magazynowym i kliknij „Synchronizuj stany” w Produktach). Potem kliknij „Ponów fakturę”, jeśli faktura stoi z błędem.'}
           </p>
           {komplet.map((b) => {
             const p = comp.get(b.productId)
@@ -518,7 +534,11 @@ export function Pozycje({ d, uprawnienia, edytuj = false }: { d: DaneKarty; upra
                 <span className="small">
                   <b>{p?.title ?? 'produkt'}</b>: w systemie brak {ile}
                 </span>
-                <PrzyciskPotwierdz rozmiar="sm" tytul="Paczka wyszła w komplecie?" pytanie={`${p?.title ?? 'Produkt'}: potwierdzasz, że brakujące ${ile} było w paczce. Zwrotu pieniędzy nie będzie, a faktura obejmie pełną ilość.`} tak="Tak, wyszedł komplet">
+                <PrzyciskPotwierdz rozmiar="sm" tytul="Paczka wyszła w komplecie?" pytanie={
+                    kompletPoFakturze
+                      ? `${p?.title ?? 'Produkt'}: potwierdzasz, że brakujące ${ile} było w paczce. Zwrotu pieniędzy nie będzie, towar zejdzie ze stanu, a faktura${numerFaktury ? ` ${numerFaktury}` : ''} zostaje bez niego: dofakturujesz go w wFirmie.`
+                      : `${p?.title ?? 'Produkt'}: potwierdzasz, że brakujące ${ile} było w paczce. Zwrotu pieniędzy nie będzie, a faktura obejmie pełną ilość.`
+                  } tak="Tak, wyszedł komplet">
                   Wyszedł komplet
                 </PrzyciskPotwierdz>
               </form>
@@ -553,7 +573,7 @@ export function Pozycje({ d, uprawnienia, edytuj = false }: { d: DaneKarty; upra
               <p className="small kz-bez-marginesu">
                 <b>{l.channelName ?? 'pozycja bez nazwy z kanału'}</b>
               </p>
-              <Powiaz orderId={o.id} lineId={l.id} offerId={l.offerId} mozna={uprawnienia.has('ustawienia')} jest={d.powiazaniaPozycji.get(l.id)} przelicza={przelicza} />
+              <Powiaz orderId={o.id} lineId={l.id} offerId={l.offerId} mozna={uprawnienia.has('ustawienia')} jest={d.powiazaniaPozycji.get(l.id)} przelicza={przelicza} poZbieraniu={poZbieraniu} />
             </div>
           ))}
         </div>

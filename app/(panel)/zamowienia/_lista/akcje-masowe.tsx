@@ -12,7 +12,7 @@ import { useRouter } from 'next/navigation'
 import { useActionState, useEffect, useState } from 'react'
 import { Modal, Przycisk, PoleWielowierszowe, ToastPoAkcji, Wybor, ZaznaczoneUkryte, useZaznaczenie } from '@/app/ui'
 import { DrukujNaStanowisku, opisStanowiskaDoWyboru, useStanowiskaDruku, useWybraneStanowisko } from '../../_komponenty/druk'
-import { MAKS_AKCJI, PROG_TLA, type RodzajAkcji } from '@/lib/zamowienia/masowo-progi'
+import { maksAkcji, PREFIKS_STATUSU_SCIEZKI, progTla, type RodzajAkcji } from '@/lib/zamowienia/masowo-progi'
 import { MAX_ZAMOWIEN } from '@/lib/stanowisko/stale'
 import { akcjaMasowa, type StanAkcjiMasowej } from '../akcje-masowe'
 
@@ -41,6 +41,8 @@ export function AkcjeMasowe({
   const z = useZaznaczenie()
   const [okno, setOkno] = useState<Okno>(null)
   const [wszystkie, setWszystkie] = useState(false)
+  /** wybrana opcja „z całą ścieżką” (jej nazwa) albo null */
+  const [celSciezki, setCelSciezki] = useState<string | null>(null)
   const [stan, wyslij, trwa] = useActionState<StanAkcjiMasowej, FormData>(akcjaMasowa, { komunikat: null })
   const stanowiska = useStanowiskaDruku()
   // domyślnie stanowisko wybrane na tym urządzeniu
@@ -72,12 +74,17 @@ export function AkcjeMasowe({
       )}
     </>
   )
-  const uwagaTla = (rodzaj: RodzajAkcji) =>
-    ile > MAKS_AKCJI[rodzaj] ? (
-      <p className="ui-pomoc zl-za-duzo">Najwyżej {MAKS_AKCJI[rodzaj]} zamówień w jednej akcji: zawęź zaznaczenie albo filtry.</p>
-    ) : ile >= PROG_TLA[rodzaj] ? (
+  // przy zmianie statusu z całą ścieżką progi są niższe (spakowanie i faktura na każde zamówienie)
+  const uwagaTla = (rodzaj: RodzajAkcji) => {
+    const status = rodzaj === 'STATUS' && celSciezki !== null ? PREFIKS_STATUSU_SCIEZKI : undefined
+    return ile > maksAkcji(rodzaj, status) ? (
+      <p className="ui-pomoc zl-za-duzo">
+        Najwyżej {maksAkcji(rodzaj, status)} zamówień w jednej akcji{status ? ' z całą ścieżką' : ''}: zawęź zaznaczenie albo filtry.
+      </p>
+    ) : ile >= progTla(rodzaj, status) ? (
       <p className="ui-pomoc">{ile} zamówień: akcja pójdzie w tle, postęp i raport zobaczysz nad listą.</p>
     ) : null
+  }
   const stopka = (tekst: string, formularz: string) => (
     <>
       <Przycisk wariant="cichy" onClick={() => setOkno(null)}>
@@ -183,7 +190,40 @@ export function AkcjeMasowe({
       <Modal otwarty={okno === 'status'} onZamknij={() => setOkno(null)} tytul={`Zmień status: ${ile} zamówień`} stopka={stopka('Zmień status', 'zl-form-status')}>
         <form id="zl-form-status" action={wyslij}>
           {ukryte('STATUS')}
-          <Wybor id="zl-status" name="status" etykieta="Nowy status" required defaultValue="" opcje={[{ wartosc: '', etykieta: 'Wybierz…' }, ...opcjeStatusow]} pomoc="Każde zamówienie przechodzi tylko wtedy, gdy ten status jest dla niego dozwolony; pozostałe dostaną powód w raporcie." />
+          <Wybor
+            id="zl-status"
+            name="status"
+            etykieta="Nowy status"
+            required
+            defaultValue=""
+            onChange={(e) => setCelSciezki(e.currentTarget.value.startsWith('S:') ? e.currentTarget.selectedOptions[0]?.text ?? '' : null)}
+            opcje={[{ wartosc: '', etykieta: 'Wybierz…' }, ...opcjeStatusow]}
+            pomoc="Każde zamówienie przechodzi tylko wtedy, gdy ten status jest dla niego dozwolony; pozostałe dostaną powód w raporcie."
+          />
+          {/* skok do przodu z całą ścieżką: lista kroków i świadome potwierdzenie (serwer odrzuca bez niego) */}
+          {celSciezki !== null && (
+            <div className="banner amber zl-sciezka" role="note">
+              <div>
+                <b>
+                  Zamówienia: {ile}. Każde przejdzie po kolei wszystkie kroki do tego statusu, tak jak przy zwykłej pracy. Faktur powstanie najwyżej {ile} (dla zamówień
+                  jeszcze bez faktury, według ustawień dokumentów firmy) i tyle samo zamówień zejdzie ze stanu:
+                </b>
+                <ol>
+                  <li>Spakowanie jak przycisk „Spakuj”: faktura według ustawień dokumentów firmy i zdjęcie towaru ze stanu.</li>
+                  <li>„Do wysłania” albo „Do odbioru” (odbiór osobisty), gdy faktura już jest; inaczej status przejdzie dalej sam po jej wystawieniu.</li>
+                  <li>Dalsze statusy, jeśli wybrany jest dalej („Wysłane”, „Odebrane”): status trafi też do kanału sprzedaży i innych systemów według ustawień konta, zadziałają reguły planu akcji.</li>
+                </ol>
+                Zamówienie z brakami, do wyjaśnienia, nieopłacone albo z błędem faktury zatrzyma się na ostatnim udanym kroku; powód zobaczysz w raporcie i w historii. Najwyżej{' '}
+                {maksAkcji('STATUS', PREFIKS_STATUSU_SCIEZKI)} zamówień w jednym zleceniu, od {progTla('STATUS', PREFIKS_STATUSU_SCIEZKI)} w tle. Listę kroków dla jednego zamówienia pokazuje karta („Więcej” → „Zmień status…”).
+                <label className="zl-sciezka-zgoda">
+                  <input type="checkbox" name="rozumiem" value="tak" required />
+                  <span>
+                    Rozumiem: te kroki wykonają się naprawdę (zamówienia: {ile}, {celSciezki}).
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
           <PoleWielowierszowe id="zl-powod" name="powod" etykieta="Powód" rows={2} required minLength={3} maxLength={300} pomoc="Zostanie w historii każdego zamówienia." />
           {uwagaTla('STATUS')}
         </form>

@@ -10,13 +10,18 @@
 //    z panelu: `Sec-Fetch-Site: same-origin` albo Origin/Referer z hostem panelu, inaczej 403. Wyjątki (klucz albo
 //    token w nagłówku, podpis w treści) z uzasadnieniem w lib/auth/csrf.ts. Akcje serwera mają dodatkowo własne
 //    sprawdzenie Origin w Next (to przepuszcza żądanie bez Origin; nasza reguła nie).
+// 1b. Publiczne formularze (logowanie, /start, zaproszenie, reset hasła): treść ponad 64 KB albo bez Content-Length = 413,
+//    zanim akcja serwera zacznie parsować formularz (lib/auth/limit-tresci.ts; samo buforowanie treści ogranicza
+//    dopiero serwer przed panelem, docs/instalacja.md).
+// Ciasteczko sesji bez Secure, a żądanie przyszło po https (X-Forwarded-Proto): jedno ostrzeżenie w logu procesu.
 // /zaproszenie (link z zaproszenia do firmy) jest publiczne, z `Referrer-Policy: no-referrer` (token
 // z adresu nie wycieka do zasobów obcych) i `X-Robots-Tag: noindex`. Każde przepuszczone żądanie dostaje nagłówek
 // żądania PATH_HEADER ze swoją ścieżką (nadpisany, nie od klienta) — requireSession rozpoznaje ekran zmiany hasła.
 import { NextResponse, type NextRequest } from 'next/server'
 import { basicAuthResponse } from '@/lib/basic-auth'
 import { KOMUNIKAT_CSRF, sprawdzCsrf } from '@/lib/auth/csrf'
-import { PATH_HEADER, SESSION_COOKIE } from '@/lib/auth/sesja-ciasteczko'
+import { KOMUNIKAT_ZA_DUZO, publicFormBodyTooLarge } from '@/lib/auth/limit-tresci'
+import { ostrzezenieCiasteczka, PATH_HEADER, SESSION_COOKIE } from '@/lib/auth/sesja-ciasteczko'
 
 // /api/v1 — API dla systemów zewnętrznych; bramką jest klucz API w samej trasie (requireApiKey), nie sesja
 // /api/druk — wyłącznie trasy agenta druku; bramką jest token stanowiska w trasie (requireStationToken),
@@ -51,14 +56,26 @@ function pass(req: NextRequest): NextResponse {
   return res
 }
 
+let ostrzezonoCiasteczko = false
+
 export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl
+  if (!ostrzezonoCiasteczko) {
+    const ostrzezenie = ostrzezenieCiasteczka(req.headers.get('x-forwarded-proto'))
+    if (ostrzezenie) {
+      ostrzezonoCiasteczko = true
+      console.warn(ostrzezenie)
+    }
+  }
   const basic = basicAuthResponse(pathname, req.headers.get('authorization'), process.env)
   if (basic) return basic
   const csrf = sprawdzCsrf(req.method, pathname, req.headers, process.env)
   if (!csrf.ok) {
     if (pathname.startsWith('/api/')) return NextResponse.json({ error: KOMUNIKAT_CSRF }, { status: 403 })
     return new NextResponse(KOMUNIKAT_CSRF, { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+  }
+  if (publicFormBodyTooLarge(req.method, pathname, req.headers)) {
+    return new NextResponse(KOMUNIKAT_ZA_DUZO, { status: 413, headers: { 'content-type': 'text/plain; charset=utf-8' } })
   }
   if (PUBLIC.some((r) => r.test(pathname))) return pass(req)
   if (!req.cookies.get(SESSION_COOKIE)?.value) {

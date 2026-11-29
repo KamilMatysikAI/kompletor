@@ -8,7 +8,8 @@
 // platformy, które i tak trwa dłużej).
 //
 // Kubełek: pojemność = limit na minutę (pełna minuta zapasu na szczyt), uzupełnianie liniowe `limit / 60 000` żetonu na
-// ms. Wywołanie zabiera jeden żeton; brak żetonu = czas do następnego (`retryAfterMs`). Zapis do kanału po odmowie jest
+// ms. Zdolność z `pojemnosc` (np. 1 przy limicie platformy „1 na sekundę”) ma mniejszy zapas na szczyt przy tym samym
+// tempie uzupełniania. Wywołanie zabiera jeden żeton; brak żetonu = czas do następnego (`retryAfterMs`). Zapis do kanału po odmowie jest
 // odkładany (wynik PRZEJSCIOWY z `odlozone`), zapis z panelu i odczyt chwilę czekają (lib/integracje/oslona.ts); odczyt
 // w tle zostawia w kubełku konta rezerwę dla zapisów (`REZERWA_ZAPISOW`). Współbieżność zdolności
 // (`maxConcurrent`) pilnowana tylko w obrębie procesu (semafor niżej): to ochrona przed równoległym zalewem z jednego
@@ -39,10 +40,10 @@ export const rezerwaKubelka = (perMinute: number): number => Math.floor(perMinut
  * `rezerwa` = ile żetonów musi zostać w kubełku po zabraniu (odczyt w tle); 0 = cały kubełek. Zegar cofnięty (różne
  * procesy) liczy się jak zero upływu.
  */
-export function zabierzZeton(stan: StanKubelka | null, perMinute: number, now: number, rezerwa = 0): { granted: boolean; retryAfterMs: number; stan: StanKubelka } {
+export function zabierzZeton(stan: StanKubelka | null, perMinute: number, now: number, rezerwa = 0, pojemnosc = perMinute): { granted: boolean; retryAfterMs: number; stan: StanKubelka } {
   const rate = perMinute / 60_000
   const prog = 1 + Math.max(0, rezerwa)
-  const tokens = stan ? Math.min(perMinute, stan.tokens + Math.max(0, now - stan.at) * rate) : perMinute
+  const tokens = stan ? Math.min(pojemnosc, stan.tokens + Math.max(0, now - stan.at) * rate) : pojemnosc
   if (tokens >= prog) return { granted: true, retryAfterMs: 0, stan: { tokens: tokens - 1, at: now } }
   return { granted: false, retryAfterMs: Math.max(1, Math.ceil((prog - tokens) / rate)), stan: { tokens, at: now } }
 }
@@ -52,20 +53,20 @@ export function zabierzZeton(stan: StanKubelka | null, perMinute: number, now: n
  * minus jeden albo uzupełnienie i zabranie, gdy jest żeton (i po zabraniu zostaje `rezerwa`). Dwa procesy naraz:
  * blokada wiersza przy ON CONFLICT. Ta sama reguła co `zabierzZeton`.
  */
-export async function zajmijZeton(db: PrismaClient, klucz: string, zakres: string, perMinute: number, now: Date, rezerwa = 0): Promise<{ granted: boolean; retryAfterMs: number }> {
+export async function zajmijZeton(db: PrismaClient, klucz: string, zakres: string, perMinute: number, now: Date, rezerwa = 0, pojemnosc = perMinute): Promise<{ granted: boolean; retryAfterMs: number }> {
   const rate = perMinute / 60_000
   const prog = 1 + Math.max(0, rezerwa)
   const rows = await db.$queryRaw<{ granted: boolean; tokens: number }[]>`
     WITH t AS (SELECT ${now}::timestamp(3) AS teraz)
     INSERT INTO "IntegrationRateBucket" AS b ("integrationKey", scope, tokens, granted, "updatedAt")
-    SELECT ${klucz}, ${zakres}, ${perMinute}::float8 - 1, true, teraz FROM t
+    SELECT ${klucz}, ${zakres}, ${pojemnosc}::float8 - 1, true, teraz FROM t
     ON CONFLICT ("organizationId", "integrationKey", scope) DO UPDATE SET
       tokens = CASE
-        WHEN LEAST(${perMinute}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8) >= ${prog}::float8
-        THEN LEAST(${perMinute}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8) - 1
-        ELSE LEAST(${perMinute}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8)
+        WHEN LEAST(${pojemnosc}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8) >= ${prog}::float8
+        THEN LEAST(${pojemnosc}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8) - 1
+        ELSE LEAST(${pojemnosc}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8)
       END,
-      granted = LEAST(${perMinute}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8) >= ${prog}::float8,
+      granted = LEAST(${pojemnosc}::float8, b.tokens + GREATEST(0, EXTRACT(EPOCH FROM (EXCLUDED."updatedAt" - b."updatedAt")) * 1000) * ${rate}::float8) >= ${prog}::float8,
       "updatedAt" = GREATEST(b."updatedAt", EXCLUDED."updatedAt")
     RETURNING granted, tokens`
   const r = rows[0]
@@ -75,8 +76,8 @@ export async function zajmijZeton(db: PrismaClient, klucz: string, zakres: strin
 }
 
 /** Oddanie żetonu (zdolność dostała żeton, a konto nie): kubełek wraca do stanu sprzed próby. */
-async function oddajZeton(db: PrismaClient, klucz: string, zakres: string, perMinute: number): Promise<void> {
-  await db.$executeRaw`UPDATE "IntegrationRateBucket" SET tokens = LEAST(${perMinute}::float8, tokens + 1)
+async function oddajZeton(db: PrismaClient, klucz: string, zakres: string, pojemnosc: number): Promise<void> {
+  await db.$executeRaw`UPDATE "IntegrationRateBucket" SET tokens = LEAST(${pojemnosc}::float8, tokens + 1)
     WHERE "integrationKey" = ${klucz} AND scope = ${zakres}`
 }
 
@@ -97,12 +98,12 @@ export interface WynikLimitu {
 export async function sprawdzLimit(db: PrismaClient, klucz: string, rate: RateLimit, cap: Capability | null, now: Date, opts: { rezerwaKonta?: boolean } = {}): Promise<WynikLimitu> {
   const lc = cap ? rate.perCapability?.[cap] : undefined
   if (lc) {
-    const r = await zajmijZeton(db, klucz, cap!, lc.requestsPerMinute, now)
+    const r = await zajmijZeton(db, klucz, cap!, lc.requestsPerMinute, now, 0, lc.pojemnosc ?? lc.requestsPerMinute)
     if (!r.granted) return { ...r, zakres: cap!, perMinute: lc.requestsPerMinute }
   }
   const k = await zajmijZeton(db, klucz, ZAKRES_KONTA, rate.requestsPerMinute, now, opts.rezerwaKonta ? rezerwaKubelka(rate.requestsPerMinute) : 0)
   if (!k.granted) {
-    if (lc) await oddajZeton(db, klucz, cap!, lc.requestsPerMinute)
+    if (lc) await oddajZeton(db, klucz, cap!, lc.pojemnosc ?? lc.requestsPerMinute)
     return { ...k, zakres: ZAKRES_KONTA, perMinute: rate.requestsPerMinute }
   }
   return { granted: true, retryAfterMs: 0 }

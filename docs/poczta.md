@@ -72,6 +72,49 @@ Każdy mail ma treść domyślną. W Szablonach zmienisz temat, tekst podglądu 
 
 Maile z linkiem do nowego hasła i z zaproszeniem do firmy mają treść stałą.
 
+## Wiadomości do klienta
+
+Szablony wiadomości, które biuro wysyła ręcznie z karty zamówienia („Napisz do klienta”, opis w
+[Karcie zamówienia](karta-zamowienia.md)): Ustawienia → Komunikacja i poczta → Poczta → **Wiadomości do klienta**.
+Każda firma dostaje na start dwa szablony: „Błędny numer telefonu” i „Brak towaru, wysyłamy bez niego”; zmienisz je
+jak własne. Gdy nowa wersja Kompletora poprawia szablon startowy, szablon, którego firma nie zmieniała, dostaje nową
+treść sam przy pierwszym otwarciu listy (wpis w dzienniku zmian); zmieniony przez firmę zostaje taki, jaki jest.
+„Dodaj szablon” zakłada nowy, strzałki zmieniają kolejność na liście wyboru na karcie, „Wyłącz” chowa
+szablon z karty (kasowania nie ma: wysłane wiadomości pamiętają nazwę szablonu).
+
+Treść to zwykły tekst; pusta linia zaczyna nowy akapit. Zmienne w podwójnych nawiasach wstawia system z zamówienia:
+`{{numerZamowienia}}`, `{{nazwaSklepu}}`, `{{nazwaFirmy}}`, `{{imieKlienta}}`, `{{telefon}}`, `{{telefonZamaskowany}}`,
+`{{pozycje}}`, `{{brakujacePozycje}}`, `{{pozycjeBezKtorychWysylamy}}`, `{{brakiBezDecyzji}}`, `{{kwotaDoZwrotu}}`,
+`{{pozycjeDoslane}}`, `{{zwrotPrzezKanal}}` (pełna lista z opisami jest na ekranie szablonów).
+
+`{{zwrotPrzezKanal}}` to „Allegro”, gdy zamówienie z Allegro nie jest za pobraniem (płatność przez Allegro, także jeszcze
+nieopłacona albo opłacona częściowo): Allegro zwraca wtedy pieniądze tylko przez Allegro Finanse, tą samą drogą, więc
+numer konta od klienta jest zbędny. Przy pobraniu i w innych kanałach
+zmienna jest pusta. Szablon startowy „Brak towaru” prosi o numer konta tylko w `{{^zwrotPrzezKanal}}…{{/zwrotPrzezKanal}}`.
+Te same szablony działają w e-mailu i w wiadomości Allegro (tam kupujący dostaje samą treść, do 2000 znaków).
+
+`{{telefon}}` to numer z zamówienia tak, jak podał go klient, ale tylko dla osoby z pełnym dostępem do danych klienta
+(„Dane klienta: pełny podgląd…”). Osoba z widokiem skróconym numeru nie dostaje: zmienna jest wtedy pusta, więc w szablonie
+użyj sekcji `{{#telefon}}…{{/telefon}}` z tekstem zastępczym w `{{^telefon}}…{{/telefon}}` (tak robi szablon startowy).
+Pełny numer trafia tylko do treści (w temacie go nie ma), a treść wysłanej wiadomości otwiera wyłącznie osoba
+z pełnym dostępem do danych klienta. `{{telefonZamaskowany}}` (np. +48 ••• ••• 789) zostaje dla starszych szablonów.
+
+Braki liczą się wg decyzji na karcie: `{{brakujacePozycje}}` to tylko pozycje z decyzją o zwrocie pieniędzy,
+`{{pozycjeBezKtorychWysylamy}}` to wszystko, co nie jedzie w tej paczce (z decyzją o zwrocie pieniędzy i jeszcze bez
+decyzji), `{{brakiBezDecyzji}}` to same pozycje bez decyzji, pozycje „dośle później” są osobno w `{{pozycjeDoslane}}`.
+Szablon, który obiecuje zwrot, oprzyj na `{{brakujacePozycje}}`: przy brakach bez decyzji ta lista jest pusta, więc
+w treści zostaje „[uzupełnij: …]” i wiadomość nie wyjdzie przed decyzją. Kwota do zwrotu liczy się tylko z braków z decyzją o zwrocie i tylko
+wtedy, gdy każdy brak ma decyzję: gdy któryś jej nie ma, w miejscu `{{kwotaDoZwrotu}}` jest „[uzupełnij: …]” z liczbą
+takich pozycji (wiadomość nie wyjdzie, dopóki decyzja nie zapadnie albo treść nie zostanie poprawiona). Szablon
+startowy „Brak towaru” wstawia listę `{{pozycjeBezKtorychWysylamy}}` i omija lukę kwoty sekcją
+`{{#brakiBezDecyzji}}…{{/brakiBezDecyzji}}`: przy brakach bez decyzji pisze zdanie bez kwoty. Tekst tylko przy wartości: `{{#kwotaDoZwrotu}}…{{/kwotaDoZwrotu}}`, tylko przy jej braku:
+`{{^kwotaDoZwrotu}}…{{/kwotaDoZwrotu}}`. Nieznana zmienna nie da się zapisać. W temacie nie ma imienia,
+telefonu ani list (temat widać w historii zamówienia). Gdy zmiennej użytej wprost brakuje w zamówieniu, na karcie
+w treści jest „[uzupełnij: …]” z ostrzeżeniem, a wiadomość nie wyjdzie, dopóki osoba tego nie poprawi.
+
+Wiadomości wychodzą tą samą pocztą co pozostałe maile (serwer, nadawca sklepu, adres do odpowiedzi) i liczą się do
+limitu maili firmy na godzinę. Wysyłka seryjna do wielu zamówień i automaty wysyłające te szablony same: jeszcze nie.
+
 ## Zaproszenia mailem
 
 W hostingu „Dodaj osobę” w Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia tworzy zaproszenie. Gdy firma ma ustawiony serwer poczty (i nie odrzucił on logowania) oraz instancja ma `POCZTA_WYSYLKA=1`, link idzie mailem wyłącznie na adres zaproszonej osoby: osoba dodająca widzi „Link wysłaliśmy na ten adres” i nie dostaje linku do ręki. Włącznik „Wysyłaj maile z planu akcji” zaproszeń nie dotyczy. Bez poczty, przy błędzie serwera albo wyniku niepewnym link wraca do skopiowania jak dotąd, a konto założone z takiego linku ma hasło do zmiany przy pierwszym logowaniu. Mail z zaproszeniem widać w Ostatnich mailach (adres zamaskowany). Ponowne wysłanie = nowe zaproszenie na ten sam adres (stary link przestaje działać).

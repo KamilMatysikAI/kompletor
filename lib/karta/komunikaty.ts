@@ -27,9 +27,14 @@ export const KOMUNIKATY_KARTY = {
   'powiaz.bez-przeliczenia': 'Powiązanie oferty zapisane. To zamówienie nie przeliczyło się samo (np. jest już po zbieraniu): sprawdź je w historii.',
   'powiaz.przeliczone': (n: number) => `Powiązano. Przeliczone zamówienia z tą ofertą: ${n}.`,
   'powiaz.ok': 'Powiązano z produktem.',
+  'powiaz.po-zbieraniu': 'Dopięto produkt bez rezerwacji: zamówienie było już zbierane, więc pozycja jest teraz brakiem. Wybierz decyzję o braku w tabeli pozycji (domyślnie „Wyślij resztę”: po spakowaniu kwota trafi na listę Braki towaru → „Do zwrotu”, a faktura wyjdzie bez tej pozycji).',
+  'powiaz.po-zbieraniu-bez-stanu': 'Dopięto produkt bez stanu (np. e-book): nie ma czego zbierać, faktura obejmie go jak dotąd.',
   'opis.odswiezono': 'Odświeżono opis z kanału.',
   'opis.bez-zmian': 'Opis z kanału bez zmian.',
   notatka: 'Zapisano notatkę.',
+  // „Napisz do klienta” (lib/wiadomosci/wysylka.ts)
+  'wiadomosc.wyslana': 'Wiadomość wysłana do klienta. Odpowiedź przyjdzie na skrzynkę firmy, nie do Kompletora.',
+  'wiadomosc.juz': 'Ta wiadomość już wyszła (drugie kliknięcie nic nie wysłało).',
   'klient.zapisano': 'Zapisano dane klienta.',
   'klient.usunieto': 'Usunięto dane klienta.',
   // edycja danych zamówienia z kanału (lib/klienci/edycja-danych.ts)
@@ -39,6 +44,11 @@ export const KOMUNIKATY_KARTY = {
   'klient.faktura-szkic': 'Zapisano dane do faktury. Szkic faktury KSeF złożono przed zmianą: kliknij „Przygotuj szkic ponownie” w bloku „Faktura KSeF”.',
   'klient.bez-zmian': 'Bez zmian: dane są takie same jak w formularzu.',
   'status.zmieniony': 'Zmieniono status.',
+  // zmiana do przodu z całą ścieżką
+  'status.sciezka': 'Zamówienie przeszło całą ścieżkę: wykonane kroki są w historii.',
+  'status.sciezka-czeka': 'Zamówienie jest spakowane i czeka na fakturę: gdy faktura powstanie, status przejdzie sam dalej (kroki są w historii). Jeśli nie stanie się to w ciągu doby, automat przestanie czekać i zobaczysz alert.',
+  'status.sciezka-przerwana': 'Ścieżkę zatrzymała w międzyczasie inna zmiana tego zamówienia: sprawdź historię i stan karty.',
+  'status.sciezka-stanowisko': 'Ktoś ma to zamówienie otwarte na stanowisku pakowania. Gdy stanowisko je spakuje (a gdy nikt nie spakuje, automat po zamknięciu okna, najpóźniej po 30 minutach), status przejdzie sam dalej. „Nie spakowano” albo przerwane zbieranie wyłącza to dokończenie; jeśli nic się nie stanie w ciągu doby, zobaczysz alert.',
   'automat.wykonany': 'Wykonano automatyczną akcję (szczegóły w historii zamówienia).',
   // „Jednak jest na półce” z karty
   'brak.cofniety': 'Brak cofnięty: towar wrócił do paczki.',
@@ -46,6 +56,11 @@ export const KOMUNIKATY_KARTY = {
   // „Wyszedł komplet” z karty i z listy Braki towaru → „Do zwrotu”
   'brak.komplet': 'Zapisane: paczka wyszła w komplecie, zwrotu nie robisz. Gdy faktura stoi z błędem, kliknij „Ponów fakturę”: wyjdzie na całość.',
   'brak.komplet-juz': 'Nic do zmiany: ten brak jest już zamknięty.',
+  'brak.komplet-faktura': 'Zapisane: paczka wyszła w komplecie, zwrotu nie robisz, towar zszedł ze stanu. Faktura była już wystawiona bez tego towaru: dofakturuj go w wFirmie dokumentem z WZ i kliknij „Poprawione w wFirmie” (Braki towaru → Do poprawy w wFirmie). Co dokładnie dofakturować, jest w alercie i w historii zamówienia.',
+  // „Towar uzupełniony” w ramce braków (lib/karta/towar-uzupelniony.ts): tylko wyniki, po których ramki już nie ma;
+  // resztę (sprawdzanie, wynik bez zmian, częściowy, błąd) pokazuje sama ramka
+  'towar.bez-brakow': 'Nic do sprawdzenia: zamówienie nie ma już otwartych braków.',
+  'towar.zamkniety': 'Braki zamknięte: towar zarezerwowany, zamówienie wraca do zwykłej realizacji.',
 } as const satisfies Record<string, string | ((n: number) => string)>
 
 export type KluczKomunikatu = keyof typeof KOMUNIKATY_KARTY

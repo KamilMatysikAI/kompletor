@@ -54,6 +54,18 @@ describe('podsumowanieOdbiorow', () => {
     expect(nic.komunikat).toBe('Nie udało się: Orlen Paczka (1 przesyłka): przewoźnik nie przyjął zamówienia (powód przy pasku kuriera). Spróbuj ponownie albo zamów odbiór w panelu przewoźnika.')
   })
 
+  it('odmowa wskazująca przesyłkę (shipmentIds): „już u przewoźnika albo anulowana”, bez rady o Allegro i bez „Ponów”', () => {
+    const p = podsumowanieOdbiorow(
+      [przyjety('ORLEN', { numer: 'N2' }), odrzucony('ALLEGRO_ONE_KURIER+WEDO', 'zamówienie kuriera Wysyłam z Allegro: Allegro nie przyjęło zamówienia odbioru: pole shipmentIds ma wartość, której Allegro nie przyjmuje: sprawdź dane przesyłki. Potem zamów odbiór ponownie. (OPENNET_ERROR shipmentIds)')],
+      'Allegro',
+      D,
+    )
+    expect(p.komunikat).toContain('One Kurier + WE|DO (1 przesyłka): Allegro nie przyjęło przesyłki do odbioru, najczęściej dlatego, że jest już u przewoźnika, w innym zamówionym odbiorze albo została anulowana. Sprawdź stan paczki na karcie zamówienia.')
+    expect(p.komunikat).not.toContain('Zamów odbiór tej paczki w Allegro')
+    expect(p.komunikat).not.toContain('Ponów')
+    expect(p.komunikat).not.toContain('shipmentIds')
+  })
+
   it('niewiadoma: wynik częściowy, nie sukces', () => {
     const p = podsumowanieOdbiorow([przyjety('ORLEN', {}), { opis: 'odbiór', grupa: 'ALLEGRO', przesylek: 2, wynik: { wynik: 'NIEJEDNOZNACZNY', zlecenie: zl({ stan: 'NIEJEDNOZNACZNY' }), istnialo: false } }], 'Allegro', D)
     expect(p).toMatchObject({ ok: true, ton: 'info' })

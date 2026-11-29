@@ -6,6 +6,7 @@ import { addReservation, flagsOf, hasOpenShortage, hintAllocate, mergeFlags, res
 import { czyZamiennik, LINIA_ZAMIANY } from './zamiana'
 import { advisoryLock, alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, orderLockKey, outbox, partsOf, qtyChannelPodzamowienia, runTx, StockBook, type Tx } from './stan'
 import type { Ctx } from './zamowienia'
+import { PRZEDROSTEK_KOMPLETU_PO_FAKTURZE, REZERWACJA_POZA_FAKTURA } from './komplet-po-fakturze'
 
 /** Odmowa decyzji obsługi albo zgłoszenia braku z komunikatem dla ekranu. */
 export class ShortageActionError extends Error {}
@@ -237,7 +238,18 @@ export interface WynikJednakWPaczce {
   units: number
   /** Po spakowaniu: zamknięte braki czekały na zwrot pieniędzy (obsługa ma go nie robić). */
   poSpakowaniu: boolean
+  /**
+   * Po wystawionej fakturze: towar zdjęty ze stanu ruchem „wydane bez dokumentu” (biuro dofakturowuje go w programie do
+   * faktur z WZ, potem „Poprawione w wFirmie”). `doFaktury` = co dofakturować (sku, ilość bazowa, kwota brutto w groszach
+   * albo null przy składniku zestawu).
+   */
+  poFakturze?: { numer: string | null; doFaktury: { sku: string; qty: number; kwotaGr: number | null }[] }
 }
+
+/** Statusy po spakowaniu, w których „Wyszedł komplet” działa przy wystawionej fakturze z rozchodem w wFirmie. */
+export const PO_FAKTURZE_KOMPLET = ['SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU', 'WYSLANE', 'ODEBRANE'] as const
+/** Przedrostek klucza ruchu „wydane bez dokumentu” po „Wyszedł komplet” przy wystawionej fakturze (poza automatem WZ). */
+export const kluczKompletuPoFakturze = (orderLineId: string, productId: string) => `${PRZEDROSTEK_KOMPLETU_PO_FAKTURZE}${orderLineId}:${productId}:`
 
 /**
  * „Jednak jest w paczce”: towar, którego w systemie brakowało, fizycznie był i trafił do paczki (np. bieżąca
@@ -252,27 +264,30 @@ export interface WynikJednakWPaczce {
  * pobraniu COD_REDUCED tylko bez przesyłki u przewoźnika (etykieta ma już kwotę pomniejszoną); ruchy „nie ma na półce”
  * tej pozycji niezatwierdzone przez biuro (MANUAL) → CANCELLED, bo towar jednak był. Drugie kliknięcie: `units: 0`.
  */
-export async function brakJednakWPaczceInTx(tx: Tx, orderLineId: string, ctx: Ctx = {}): Promise<WynikJednakWPaczce> {
+export async function brakJednakWPaczceInTx(tx: Tx, orderLineId: string, ctx: Ctx & { kwotyBrakowGr?: ReadonlyMap<string, number | null> } = {}): Promise<WynikJednakWPaczce> {
   const now = ctx.now ?? new Date()
   const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
   const actor = ctx.actorId ?? 'panel'
   const line = await lockLineOrder(tx, orderLineId)
   const o = line.order
-  const poSpakowaniu = o.status === 'SPAKOWANE'
+  // faktura paczki wystawiona: „Wyszedł komplet” także po wysłaniu, rozchód ruchem do dofakturowania (niżej)
+  const proby = await tx.invoiceAttempt.findMany({ where: { orderId: o.id, packageNo: o.packageNo }, select: { state: true, number: true, wfirmaDocId: true, documentOnly: true } })
+  const wystawiona = proby.find((a) => a.state === 'ISSUED') ?? null
+  const poFakturze = !!wystawiona && (PO_FAKTURZE_KOMPLET as readonly string[]).includes(o.status)
+  const poSpakowaniu = o.status === 'SPAKOWANE' || poFakturze
   // drugie kliknięcie albo brak zamknięty innym torem (przydział, dosłanie, zwrot): nic do zrobienia, w każdym statusie
   const wszystkie = await tx.shortage.findMany({ where: { orderLineId, state: { in: [...BRAKI_PRZED, ...BRAKI_PO] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
   if (!wszystkie.length) return { units: 0, poSpakowaniu }
-  if (!poSpakowaniu && !PRZED_PAKOWANIEM_BRAK.includes(o.status)) throw new ShortageActionError(o.status === 'NOWE' ? 'Zamówienie czeka na płatność: brak zamkniesz po opłaceniu' : 'Paczka jest już po fakturze albo wysłana: tutaj tego nie zmienisz')
+  if (!poSpakowaniu && !PRZED_PAKOWANIEM_BRAK.includes(o.status)) throw new ShortageActionError(o.status === 'NOWE' ? 'Zamówienie czeka na płatność: brak zamkniesz po opłaceniu' : 'Paczka jest już wysłana bez faktury z Kompletora: tutaj tego nie zmienisz')
   if (line.removed || !line.productId) throw new ShortageActionError('Pozycja bez produktu albo usunięta')
   const stany: readonly string[] = poSpakowaniu ? BRAKI_PO : BRAKI_PRZED
   const braki = wszystkie.filter((s) => stany.includes(s.state))
   if (!braki.length) return { units: 0, poSpakowaniu }
   if (poSpakowaniu) {
-    const proby = await tx.invoiceAttempt.findMany({ where: { orderId: o.id, packageNo: o.packageNo }, select: { state: true } })
-    if (proby.some((a) => a.state === 'ISSUED')) throw new ShortageActionError('Faktura tej paczki jest już wystawiona na mniejszą ilość: brakującą część dofakturuj albo popraw ręcznie w programie do faktur')
-    if (proby.some((a) => a.state === 'SENDING' || a.state === 'UNKNOWN')) throw new ShortageActionError('Faktura jest w toku: poczekaj na wynik i spróbuj jeszcze raz')
+    if (!wystawiona && proby.some((a) => a.state === 'SENDING' || a.state === 'UNKNOWN')) throw new ShortageActionError('Faktura jest w toku: poczekaj na wynik i spróbuj jeszcze raz')
     const bl = await fakturaZBl(tx, o)
     if (bl !== null) throw new ShortageActionError(`Zamówienie ma fakturę z BaseLinkera (${bl}): ilości popraw tam, nie w Kompletorze`)
+    if (poFakturze && wystawiona!.documentOnly) throw new ShortageActionError('Faktura tej paczki to dokument bez rozchodu (magazyn prowadzi Kompletor): brakującą część dofakturuj ręcznie w programie do faktur, a brak zamknij zwrotem')
     if (braki.some((s) => s.state === 'COD_REDUCED') && (await przesylkaWRodzinie(tx, o)).length)
       throw new ShortageActionError('Paczka za pobraniem ma już etykietę z pomniejszoną kwotą pobrania: najpierw anuluj przesyłkę, potem zamknij brak')
   } else {
@@ -306,6 +321,7 @@ export async function brakJednakWPaczceInTx(tx: Tx, orderLineId: string, ctx: Ct
     const co = zaMalo.map((p) => `${sku.get(p.productId) ?? 'produkt'}: potrzeba ${units * p.perUnit}, dostępne ${Math.max(0, book.available(p.productId))}`).join('; ')
     throw new ShortageActionError(`W systemie nie ma tego towaru na stanie (${co}). Najpierw przyjmij towar na stan w programie magazynowym i kliknij „Synchronizuj stany” (Produkty), potem spróbuj jeszcze raz.`)
   }
+  if (poFakturze) return kompletPoFakturzeInTx(tx, book, { o, orderLineId, productId: line.productId, parts, braki, units, now, actor, numer: wystawiona!.number ?? wystawiona!.wfirmaDocId, kwoty: ctx.kwotyBrakowGr })
   for (const p of parts) {
     const need = units * p.perUnit
     const resId = await addReservation(tx, book, { orderId: o.id, orderLineId, productId: p.productId, qty: need })
@@ -334,6 +350,83 @@ export async function brakJednakWPaczceInTx(tx: Tx, orderLineId: string, ctx: Ct
   })
   await book.flush(tx, now)
   return { units, poSpakowaniu }
+}
+
+/**
+ * „Wyszedł komplet” przy wystawionej fakturze paczki (rozchód w wFirmie). Kompletor drugiej faktury nie wystawi, więc
+ * towar schodzi ze stanu ruchem „wydane bez dokumentu” (MANUAL: `physical` i `available` spadają): biuro dofakturowuje
+ * brakującą część w programie do faktur dokumentem z WZ i klika „Poprawione w wFirmie” (Braki → Do poprawy w wFirmie), a
+ * odczyt wFirmy potwierdza stan. Jeden ruch na produkt, a braki zamknięte w tej samej transakcji, więc drugie kliknięcie
+ * nic nie zdejmuje. Klucz ruchu spoza `bez-dokumentu:`: automat WZ go nie obejmie (WZ wystawi biuro razem z dokumentem).
+ * Braki → RESOLVED bez zwrotu, alert dla biura z tym, co dofakturować, flaga `doKorekty`.
+ */
+async function kompletPoFakturzeInTx(
+  tx: Tx,
+  book: StockBook,
+  a: {
+    o: { id: string }
+    orderLineId: string
+    productId: string
+    parts: { productId: string; perUnit: number }[]
+    braki: { id: string; productId: string; qtyBase: number; state: string }[]
+    units: number
+    now: Date
+    actor: string
+    numer: string | null
+    kwoty?: ReadonlyMap<string, number | null>
+  },
+): Promise<WynikJednakWPaczce> {
+  const { o, orderLineId, parts, braki, units, now, actor } = a
+  const sku = new Map((await tx.product.findMany({ where: { id: { in: parts.map((p) => p.productId) } }, select: { id: true, sku: true } })).map((p) => [p.id, p.sku ?? 'produkt']))
+  const zamkniete: string[] = []
+  let czesciowo = false
+  for (const p of parts) {
+    const need = units * p.perUnit
+    book.change(p.productId, { pending: -need })
+    await tx.pendingMovement.create({
+      data: { productId: p.productId, warehouseId: book.warehouseId, delta: -need, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', sentAt: now, effectiveAt: now, wzQty: 0, orderId: o.id, idempotencyKey: `${kluczKompletuPoFakturze(orderLineId, p.productId)}${now.getTime()}` },
+    })
+    // sztuki, które wyszły, jako rezerwacja od razu zużyta, ze znacznikiem „poza fakturą”: bilans pozycji się zgadza,
+    // `reserved` bez zmian, a korekta liczona od faktury tych sztuk nie bierze
+    const wydana = await tx.reservation.create({ data: { orderId: o.id, orderLineId, productId: p.productId, warehouseId: book.warehouseId, qtyBase: need, state: 'CONSUMED', consumedAt: now, releasedReason: REZERWACJA_POZA_FAKTURA } })
+    let left = need
+    for (const s of braki.filter((x) => x.productId === p.productId)) {
+      if (left <= 0) break
+      const take = Math.min(left, s.qtyBase)
+      const zamkniety = { state: 'RESOLVED' as const, reservationId: wydana.id, resolvedAt: now, resolvedBy: actor, note: 'wyszedł komplet po fakturze' }
+      if (take === s.qtyBase) {
+        await tx.shortage.update({ where: { id: s.id }, data: zamkniety })
+        zamkniete.push(s.id)
+      } else {
+        czesciowo = true
+        await tx.shortage.update({ where: { id: s.id }, data: { qtyBase: s.qtyBase - take } })
+        await tx.shortage.create({ data: { orderId: o.id, orderLineId, productId: p.productId, qtyBase: take, ...zamkniety } })
+      }
+      left -= take
+    }
+  }
+  // kwota (ta sama co na liście „Do zwrotu”) tylko dla pozycji bez zestawu i braków zamkniętych w całości
+  const zestaw = parts.length > 1
+  const kwoty = a.kwoty
+  const kwotaGr = !zestaw && !czesciowo && kwoty && zamkniete.length && zamkniete.every((id) => typeof kwoty.get(id) === 'number') ? zamkniete.reduce((s, id) => s + (kwoty.get(id) as number), 0) : null
+  const doFaktury = parts.map((p) => ({ sku: sku.get(p.productId) ?? 'produkt', qty: units * p.perUnit, kwotaGr: zestaw ? null : kwotaGr }))
+  const co = doFaktury.map((d) => `${d.sku} × ${d.qty}${d.kwotaGr !== null ? ` (${(d.kwotaGr / 100).toFixed(2).replace('.', ',')} zł brutto)` : ''}`).join(', ')
+  const fresh = await tx.order.findUniqueOrThrow({ where: { id: o.id } })
+  await tx.order.update({ where: { id: o.id }, data: { flags: mergeFlags(fresh, { brakuje: false, doKorekty: true }) } })
+  const zostalo = await tx.shortage.count({ where: { orderId: o.id, state: { in: [...BRAKI_PO] } } })
+  if (!zostalo) await tx.alert.updateMany({ where: { kind: 'BRAK_PRZY_PAKOWANIU', ref: o.id, closedAt: null }, data: { closedAt: now } })
+  await alert(
+    tx,
+    'FAKTURA_DO_KOREKTY',
+    o.id,
+    `Paczka wyszła w komplecie, a faktura${a.numer ? ` ${a.numer}` : ''} jest bez: ${co}. Zwrotu za to nie rób. Dofakturuj to w wFirmie dokumentem z WZ (korekta „in plus” tej faktury albo faktura na brakującą część), potem kliknij „Poprawione w wFirmie” przy tej pozycji (Braki towaru → Do poprawy w wFirmie).`,
+    `komplet-po-fakturze:${orderLineId}:${now.getTime()}`,
+  )
+  await tx.orderEvent.create({
+    data: { orderId: o.id, kind: 'JEDNAK_W_PACZCE', actorId: actor, data: { pozycja: orderLineId, productId: a.productId, [zestaw ? 'zestawow' : 'sztuk']: units, poSpakowaniu: true, poFakturze: true, faktura: a.numer, doFaktury, zamknieteBraki: [...new Set(braki.map((s) => s.state))] } },
+  })
+  await book.flush(tx, now)
+  return { units, poSpakowaniu: true, poFakturze: { numer: a.numer, doFaktury } }
 }
 
 /** Lista „Nadmiar rezerwacji”: obsługa przenosi wybrane zamówienie do „brakuje” (przycisk). */
@@ -487,6 +580,24 @@ export async function markRefunded(db: Db, shortageId: string, ctx: Ctx = {}): P
     const r = await tx.shortage.updateMany({ where: { id: shortageId, state: 'REFUND_PENDING' }, data: { state: 'REFUNDED', resolvedAt: now, resolvedBy: ctx.actorId ?? 'panel' } })
     if (r.count) await tx.orderEvent.create({ data: { orderId: s0.orderId, kind: 'ZWROCONE', actorId: ctx.actorId ?? 'panel', data: { productId: s0.productId, qty: s0.qtyBase } } })
     return r.count === 1
+  })
+}
+
+/**
+ * „Zwrócone” dla całego zamówienia na liście „Do zwrotu”: każdy brak zamówienia czekający na zwrot → REFUNDED, jeden wpis
+ * w historii. Ponowne kliknięcie nic nie zmienia. Zwraca liczbę zamkniętych braków.
+ */
+export async function markRefundedOrder(db: Db, orderId: string, ctx: Ctx = {}): Promise<number> {
+  const now = ctx.now ?? new Date()
+  return runTx(db, async (tx) => {
+    const o = await tx.order.findUnique({ where: { id: orderId } })
+    if (!o) return 0
+    await advisoryLock(tx, orderLockKey(o))
+    const braki = await tx.shortage.findMany({ where: { orderId, state: 'REFUND_PENDING' }, select: { id: true, productId: true, qtyBase: true } })
+    if (!braki.length) return 0
+    const r = await tx.shortage.updateMany({ where: { id: { in: braki.map((s) => s.id) }, state: 'REFUND_PENDING' }, data: { state: 'REFUNDED', resolvedAt: now, resolvedBy: ctx.actorId ?? 'panel' } })
+    if (r.count) await tx.orderEvent.create({ data: { orderId, kind: 'ZWROCONE', actorId: ctx.actorId ?? 'panel', data: { calosc: true, pozycje: braki.map((s) => ({ productId: s.productId, qty: s.qtyBase })) } } })
+    return r.count
   })
 }
 

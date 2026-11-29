@@ -5,9 +5,11 @@
 // odbioru, kod punktu przychodzi z zapisanych danych klienta (`punktOdbioruZBazy`) i żyje tylko w pamięci liczenia.
 import { Prisma, type Carrier, type OrderStatus, type PrismaClient } from '@prisma/client'
 import { ALLEGRO_WYSYLAM_KEY, DEFAULT_SHIPPING_ADAPTER } from '@/lib/adaptery'
-import type { PowodNiepewnejKwoty, PreparedParcel, ShipmentProblem } from '@/lib/adaptery/kontrakt'
+import type { PowodNiepewnejKwoty, PreparedParcel, RecipientAddress, ShipmentProblem } from '@/lib/adaptery/kontrakt'
 import { organizationIdOf } from '@/lib/db'
-import { punktOdbioruZBazy } from '@/lib/klienci/wejscia'
+import { dlugosciOdbiorcyZBazy, punktOdbioruZBazy } from '@/lib/klienci/wejscia'
+import { CARRIER_LABEL } from '@/lib/panel/format'
+import { dlugosciOdbiorcy, limityDlaMetody, ostrzezeniaLimitowPol, parsujLimityPol } from './allegro-pola'
 import { GABARYTY, gabarytyDla, isGabaryt, ocenaGabarytu, type Gabaryt } from '@/lib/stanowisko/gabaryty'
 import { wczytajZamowienia, type ZamowienieStanowiska } from '@/lib/stanowisko/zamowienia'
 import { czyPowodInnegoModulu, POWOD_REGULY_ZMIENIONE, regulaDlaZamowienia } from '@/lib/rdzen/przewoznicy'
@@ -15,6 +17,7 @@ import { LICZENIE_PRZESYLKI, maLiczeniePrzesylki, type KluczPrzesylki } from './
 import { kwotyPobraniaRodziny } from './pobranie-paczek'
 import { POWOD_KWOTY, wagaZeSkladu } from './przesylka'
 import { konfiguracjaZKontem } from './ustawienia-konta'
+import { KOD_PROBLEMU_TELEFONU, problemTelefonu } from './telefon'
 
 type Db = PrismaClient
 
@@ -121,7 +124,13 @@ async function wybierzGabaryt(db: Db, z: ZamowienieStanowiska, gabaryt: string |
  * Przygotowuje przesyłkę zamówienia: nadpisuje wiersz PreparedShipment tego zamówienia i paczki (idempotentne).
  * „Nie dotyczy” usuwa wcześniejszy podgląd: zamówienie mogło zmienić przewoźnika, a stary wynik by kłamał.
  */
-export async function prepareForOrder(db: Db, orderId: string, gabaryt?: string | null, opcje: { punktOdbioru?: string | null } = {}): Promise<WynikPrzygotowania> {
+export async function prepareForOrder(
+  db: Db,
+  orderId: string,
+  gabaryt?: string | null,
+  /** `odbiorca`: odbiorca nadania, tylko w pamięci, do ostrzeżeń o długości pól; brak = podgląd czyta bazę. */
+  opcje: { punktOdbioru?: string | null; odbiorca?: RecipientAddress | null } = {},
+): Promise<WynikPrzygotowania> {
   const organizationId = organizationIdOf(db)
   const [z] = await wczytajZamowienia(db, [orderId])
   if (!z) throw new BladPrzesylki('Nie ma takiego zamówienia.')
@@ -185,6 +194,22 @@ export async function prepareForOrder(db: Db, orderId: string, gabaryt?: string 
   }
   // powód, dla którego kwoty paczki nie da się wyliczyć, dopisany do problemu „Nieznana kwota pobrania” adaptera
   if (paczki?.powod) for (const p of parcel.problems) if (p.kod === 'pobranie' && p.tekst.includes(POWOD_KWOTY.PODZIAL)) p.tekst = `${p.tekst.replace(/\.$/, '')} (${paczki.powod}).`
+  // limity długości pól odbiorcy z karty „Wysyłam z Allegro” (ustawienie firmy, bez limitów w kodzie);
+  // długości z odbiorcy nadania albo z zapisanych danych klienta, w problemach tylko liczby, bez wartości pól
+  if (regula.adapterKey.startsWith('allegro.wysylam')) {
+    const limity = limityDlaMetody(parsujLimityPol(regula.config['limityPolOdbiorcy']), z.metodaDostawy)
+    if (Object.keys(limity).length) {
+      const dlugosci = opcje.odbiorca !== undefined ? (opcje.odbiorca ? dlugosciOdbiorcy(opcje.odbiorca) : null) : await dlugosciOdbiorcyZBazy(db, z.id)
+      if (dlugosci) parcel.problems.push(...ostrzezeniaLimitowPol(dlugosci, limity))
+    }
+  }
+  // telefon odbiorcy, gdy moduł go wymaga (`WYMOG_TELEFONU` w lib/wysylka/telefon.ts): pusty albo sam „+48” = BLAD, więc
+  // nadanie odmawia bez wywołania przewoźnika. Tylko z odbiorcą nadania: podgląd nie czyta danych klienta dla telefonu
+  // (karta pokazuje komunikat z własnego odczytu rekordu), w tekście nigdy numer
+  if (opcje.odbiorca) {
+    const telefon = problemTelefonu(regula.adapterKey, CARRIER_LABEL[z.carrier!], opcje.odbiorca)
+    if (telefon) parcel.problems.push(telefon)
+  }
   if (wybrany.zaDuze) parcel.problems.push({ kod: 'gabaryt_za_duzy', poziom: 'BLAD', tekst: wybrany.zaDuze })
   else if (wybrany.zPodpowiedzi) parcel.problems.push({ kod: 'gabaryt_podpowiedz', poziom: 'OSTRZEZENIE', tekst: `Gabaryt ${GABARYTY[wybrany.gabaryt]} to podpowiedź: paczka nie przeszła ćwiczenia pakowania.` })
 
@@ -281,6 +306,23 @@ export async function ostrzezeniaDoPotwierdzenia(db: Db, orderId: string): Promi
   return [...new Map(lista.map((p) => [p.kod, { kod: p.kod, tekst: p.tekst }])).values()]
 }
 
+/**
+ * po poprawce odbiorcy (np. skrócona Firma) podgląd z ostrzeżeniem o długości pola liczy się od nowa, z tym
+ * samym gabarytem, żeby krok „Sprawdź przed nadaniem” nie żądał potwierdzenia nieaktualnego ostrzeżenia. Poprawka
+ * odbiorcy nie zmienia zamówienia, więc `zmienioneOd` tego nie wykryje. Błąd liczenia nie psuje zapisanej poprawki.
+ */
+export async function przeliczPodgladPoPoprawceOdbiorcy(db: Db, orderId: string): Promise<void> {
+  try {
+    const r = await db.preparedShipment.findFirst({ where: { orderId }, select: { problems: true, parcelSize: true } })
+    // także problem telefonu: po poprawce numeru czerwony komunikat z policzonego podglądu byłby nieaktualny
+    if (!r || !problemyZWiersza(r.problems).some((p) => typeof p.kod === 'string' && (p.kod.startsWith('pole_za_dlugie_') || p.kod === KOD_PROBLEMU_TELEFONU))) return
+    await prepareForOrder(db, orderId, isGabaryt(r.parcelSize) ? r.parcelSize : undefined)
+  } catch (e) {
+    // bez treści błędu: mógłby nieść dane klienta; podgląd zostaje do „Policz przesyłkę”, nadanie i tak liczy od nowa
+    console.warn(`[wysylka] podgląd po poprawce odbiorcy nieprzeliczony: zamówienie ${orderId}, ${e instanceof Error ? e.name : 'błąd'}`)
+  }
+}
+
 /** Ostatnia zmiana zamówienia albo którejkolwiek pozycji jest późniejsza niż chwila policzenia podglądu. */
 async function zmienioneOd(db: Db, orderId: string, od: Date): Promise<boolean> {
   const o = await db.order.findUnique({ where: { id: orderId }, select: { updatedAt: true } })
@@ -293,8 +335,9 @@ async function zmienioneOd(db: Db, orderId: string, od: Date): Promise<boolean> 
  * zapisanego wiersza PreparedShipment — ten jest tylko podglądem i mógł się zestarzeć. Host nadania (
  * lib/wysylka/nadanie.ts) bierze parametry stąd, z punktem odbioru z danych klienta. „Nie dotyczy” = przesyłki nie będzie.
  */
-export async function przesylkaDoNadania(db: Db, orderId: string, gabaryt?: string | null, punktOdbioru?: string | null): Promise<WynikPrzygotowania> {
+export async function przesylkaDoNadania(db: Db, orderId: string, gabaryt?: string | null, punktOdbioru?: string | null, odbiorca?: RecipientAddress | null): Promise<WynikPrzygotowania> {
   // odświeża też podgląd (wiersz znów odpowiada zamówieniu); punkt odbioru nie ma kolumny, znika tylko problem „punkt”.
-  // `null` (nie `undefined`): punkt podał odczyt odbiorcy nadania, więc podgląd nie czyta go drugi raz
-  return prepareForOrder(db, orderId, gabaryt, { punktOdbioru: punktOdbioru ?? null })
+  // `null` (nie `undefined`): punkt podał odczyt odbiorcy nadania, więc podgląd nie czyta go drugi raz;
+  // tak samo odbiorca do limitów długości pól
+  return prepareForOrder(db, orderId, gabaryt, { punktOdbioru: punktOdbioru ?? null, odbiorca: odbiorca ?? null })
 }

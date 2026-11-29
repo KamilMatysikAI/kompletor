@@ -8,6 +8,7 @@
 // lib/panel/szukaj-lista.ts) i jeden rząd filtrów, stały pasek akcji masowych z eksportem i „Kolumny” jako ikonami,
 // kolumna „Stan” (płatność, przesyłka, dokument sprzedaży, zwrot), termin wysyłki pod numerem i najwyżej 3 alerty nad
 // listą z „Ignoruj”. Lista tylko czyta; „Ignoruj” pisze wyłącznie ustawienie osoby.
+import Link from 'next/link'
 import { Baner, NaglowekStrony, PasekFiltrow, PrzyciskLink, PustyStan, StatusZamowienia, StanPlatnosci, Tabela, type KolumnaTabeli, type WierszTabeli } from '@/app/ui'
 import { zapiszKolumny } from '@/app/akcje'
 import { numerListy } from '@/lib/karta/opis'
@@ -21,6 +22,7 @@ import { ukryteKolumny } from '@/lib/panel/kolumny'
 import { requireSession } from '@/lib/panel/kontekst'
 import { orderListLines } from '@/lib/panel/lista-zamowien'
 import { nazwaBiezacego } from '@/lib/panel/menu-statusy'
+import { powodNieoplaconego, warunekNieoplaconychCzekajacych, ZAPAS_PO_TERMINIE_MS } from '@/lib/panel/nieoplacone-wymaga'
 import { stanZamowienia } from '@/lib/panel/stan-zamowienia'
 import { etykietaStatusuFirmy } from '@/lib/panel/statusy'
 import { filtryZSzukaniem } from '@/lib/panel/szukaj-lista'
@@ -39,6 +41,7 @@ import { NumerNadania } from '../_komponenty/numer-nadania'
 import { SkanListy } from './_lista/skan-listy'
 import { PostepAkcji } from './_lista/postep-akcji'
 import { Produkty, ProduktyKody } from './_lista/produkty'
+import { celeDoPrzodu, PREFIKS_SCIEZKI, UPRAWNIENIE_SCIEZKI } from '@/lib/praca/status-sciezka'
 import './_lista/lista.css'
 
 export const metadata = { title: 'Zamówienia' }
@@ -66,9 +69,14 @@ function znaczniki(o: WierszListy, now: Date): { ton: string; tekst: string }[] 
   // zamówienia z fakturą z BaseLinkera po przełączeniu (Pomoc → Przejście z BaseLinkera)
   if (o.fakturaBl) out.push({ ton: 'amber', tekst: `faktura z BaseLinkera ${o.fakturaBl}: kończy BaseLinker, nie pakuj` })
   if (o.towarPoFakturzeBl) out.push({ ton: 'amber', tekst: 'zafakturowane w BaseLinkerze przy braku towaru: sprawdź, czy towar dojechał' })
-  if (o.status === 'NOWE' && (o.paymentState === 'UNPAID' || o.paymentState === 'PARTIAL') && o.reservationDeadline) {
+  // nieopłacone z ruchem człowieka (niedopłata, termin minął bez anulowania, brak terminu) mówi, co zrobić
+  const powod = powodNieoplaconego(o, now)
+  if (powod) out.push({ ton: 'red', tekst: powod })
+  if (o.status === 'NOWE' && (o.paymentState === 'UNPAID' || o.paymentState === 'PARTIAL') && o.reservationDeadline && o.reservationDeadline.getTime() > now.getTime() - ZAPAS_PO_TERMINIE_MS) {
     // nieudana płatność online: towar wraca do sprzedaży wcześniej, zamówienie czeka do zwykłego terminu
     if (o.stockReleasedAt) out.push({ ton: 'amber', tekst: `towar wrócił do sprzedaży, czeka na płatność do ${when(o.reservationDeadline, now)}` })
+    // częściowa wpłata: po terminie bez anulowania, zamówienie trafia do „Do wyjaśnienia”
+    else if (o.paymentState === 'PARTIAL') out.push({ ton: 'amber', tekst: `dopłata do ${when(o.reservationDeadline, now)}, potem do wyjaśnienia` })
     else out.push({ ton: 'amber', tekst: `zwolni towar ${when(o.stockReleaseAt ?? o.reservationDeadline, now)}` })
   }
   return out
@@ -78,6 +86,8 @@ export default async function Zamowienia({ searchParams }: Props) {
   const ctx = await requireSession()
   const sp = await searchParams
   const canKlient = ctx.permissions.has('klienci.dane')
+  // cele „z całą ścieżką” w akcji masowej (uprawnienie i ustawienie firmy; serwer sprawdza każde zamówienie)
+  const celeSciezki = ctx.permissions.has(UPRAWNIENIE_SCIEZKI) && ctx.permissions.has('zamowienia.status_dowolny') ? await celeDoPrzodu(ctx.db) : []
   // jedno pole szukania (`qz` zaszyfrowane dla osoby z dostępem do klientów, `q` jawnie bez niego; stare `kh`/`kf`)
   const { f, szukanie } = await filtryZSzukaniem(sp, { db: ctx.db, actorId: ctx.user.id, organizationId: ctx.organization.organizationId, canKlient })
   const sort = sortZ(sp, SORTOWANIE, SORT_DOMYSLNY)
@@ -97,13 +107,15 @@ export default async function Zamowienia({ searchParams }: Props) {
   const ukryte = ukryteKolumny(ctx.kolumnyTabel, 'zamowienia')
   const kolumny = canKlient ? KOLUMNY : KOLUMNY.filter((k) => k.klucz !== 'klient')
   const czytajKlientow = canKlient && !(ukryte ?? []).includes('klient')
-  const [linie, alertyDane, klienci] = await Promise.all([
+  const [linie, alertyDane, klienci, czekaNaWplate] = await Promise.all([
     orderListLines(
       ctx.db,
       dane.wiersze.map((o) => o.id),
     ),
     daneAlertow(ctx.db, { poTerminie: liczniki.poTerminie }),
     czytajKlientow ? klienciNaLiscie(ctx.db, dane.wiersze, { actorId: ctx.user.id }) : Promise.resolve(new Map<string, string>()),
+    // „Wymaga działania” mówi, gdzie są nieopłacone, które czekają na wpłatę (prowadzi je automat)
+    f.widok === 'wymaga' ? ctx.db.order.count({ where: warunekNieoplaconychCzekajacych(new Date()) }) : Promise.resolve(0),
   ])
   // alert prowadzący do widoku, który już jest na ekranie, nic nie dodaje
   const alerty = wybierzAlerty(alertyDane, ukryteAlertyZ(ctx.ukryteAlerty, ctx.organization.organizationId), f.widok)
@@ -236,6 +248,13 @@ export default async function Zamowienia({ searchParams }: Props) {
               : 'Konta w trybie „Tylko podgląd”: wysyłkę robi sklep, więc terminu ich zamówień nie liczymy.'}
           </p>
         )}
+        {f.widok === 'wymaga' && czekaNaWplate > 0 && (
+          <p className="small muted zl-wynik">
+            Nieopłacone, które czekają na wpłatę klienta ({czekaNaWplate}), są w widoku <Link href="/zamowienia?widok=nieoplacone">„Nieopłacone z rezerwacją”</Link> (też kafel na Pulpicie): po terminie płatności Kompletor sam zwalnia
+            towar i anuluje zamówienie u siebie. Wpłatę przelewem tradycyjnym zapisz na karcie zamówienia przed terminem, inaczej opłacone zamówienie też zostanie anulowane. Tutaj trafia nieopłacone dopiero wtedy, gdy trzeba coś zrobić
+            (niedopłata, termin minął bez anulowania).
+          </p>
+        )}
 
         {akcje.map((a) => (
           <PostepAkcji key={a.id} id={a.id} poczatkowy={a} />
@@ -252,12 +271,6 @@ export default async function Zamowienia({ searchParams }: Props) {
           <button className="btn" type="submit">
             Szukaj
           </button>
-          {canKlient && (
-            // nazwisko i firma fragmentem tylko na życzenie (odszyfrowanie ostatnich zamówień, wpis w dzienniku)
-            <label className="zl-szukaj-klienci" title="Szuka fragmentu nazwiska albo nazwy firmy w danych klientów z ostatnich 2 000 zamówień. E-mail, telefon i NIP znajdziesz zawsze, bez zaznaczania.">
-              <input type="checkbox" name="k" value="tak" defaultChecked={szukanie.wKlientach} /> także w danych klientów (nazwisko, firma)
-            </label>
-          )}
           {szukam && (
             <PrzyciskLink href={`/zamowienia${powrot}`} wariant="cichy" rozmiar="sm">
               Wyczyść szukanie
@@ -267,19 +280,13 @@ export default async function Zamowienia({ searchParams }: Props) {
         {szukanie.fraza && szukanie.klientow !== null && (
           <p className="small muted zl-wynik" role="status">
             Wyniki dla „{szukanie.fraza}”: {dane.razem}, w tym zamówienia pasujących klientów: {szukanie.klientow}
-            {szukanie.klientow >= 200 ? ' (pierwsze 200)' : ''}
-            {szukanie.przejrzane !== null ? ` · przeszukane dane z ${szukanie.przejrzane} ostatnich zamówień` : ''}.
-          </p>
-        )}
-        {canKlient && szukanie.fraza && !szukanie.wKlientach && szukanie.klientow === null && /\p{L}/u.test(szukanie.fraza) && !szukanie.fraza.includes('@') && dane.razem === 0 && (
-          <p className="small muted zl-wynik" role="status">
-            Szukasz klienta po nazwisku albo firmie? Zaznacz „także w danych klientów” i wyszukaj jeszcze raz.
+            {szukanie.obciete ? ` (tylko najnowsze ${szukanie.klientow}; starsze znajdziesz dłuższą frazą, np. imieniem i nazwiskiem)` : ''}.
           </p>
         )}
         {szukanie.stary && (
           <p className="small muted zl-wynik" role="status">
             {szukanie.stary.rodzaj === 'fragment' ? `Zamówienia klientów pasujących do „${szukanie.fraza ?? ''}”` : `Zamówienia klienta o podanym ${szukanie.stary.rodzaj === 'email' ? 'e-mailu' : 'telefonie'}`}: {szukanie.stary.ile}
-            {szukanie.stary.ile >= 200 ? ' (pierwsze 200)' : ''}.
+            {szukanie.obciete ? ` (najnowsze ${szukanie.stary.ile})` : szukanie.stary.rodzaj !== 'fragment' && szukanie.stary.ile >= 200 ? ' (pierwsze 200)' : ''}.
           </p>
         )}
         {szukanie.komunikat && (
@@ -366,7 +373,7 @@ export default async function Zamowienia({ searchParams }: Props) {
           akcjeMasoweStale
           akcjeMasowe={
             <AkcjeMasowe
-              opcjeStatusow={STATUSY.map((s) => ({ wartosc: s, etykieta: STATUS_LABEL[s] }))}
+              opcjeStatusow={[...STATUSY.map((s) => ({ wartosc: s, etykieta: STATUS_LABEL[s] })), ...celeSciezki.map((c) => ({ wartosc: `${PREFIKS_SCIEZKI}${c}`, etykieta: `${STATUS_LABEL[c]} (z całą ścieżką)` }))]}
               razem={dane.razem}
               filtry={filtryQs}
               mozeStatus={ctx.permissions.has('zamowienia.status_dowolny')}

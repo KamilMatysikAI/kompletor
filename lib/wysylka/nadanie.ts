@@ -22,7 +22,7 @@ import { statusyKuriera } from './status-kuriera'
 import type { Carrier, OrderStatus, Prisma, PrismaClient, Shipment, ShipmentState, ShippingModule } from '@prisma/client'
 import { appModeOf } from '@/lib/organizacje'
 import { defaultRegistry } from '../adaptery/domyslne'
-import { AdapterError, hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, type ChannelAdapter, type LabelFormat, type PotwierdzenieRecznego, type ShipmentCreator, type WriteOutcome } from '../adaptery/kontrakt'
+import { AdapterError, hasPickupApplicability, hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, type ChannelAdapter, type LabelFormat, type PotwierdzenieRecznego, type ShipmentCreator, type WriteOutcome } from '../adaptery/kontrakt'
 import { AdapterConfigError, deriveReference, type AdapterRegistry } from '../adaptery/rejestr'
 import { executeWrite } from '../adaptery/zapis'
 import { organizationIdOf } from '../db'
@@ -49,9 +49,13 @@ import { paczkaDodatkowej, STATUSY_DODATKOWEJ, walidujDodatkowa } from './dodatk
 import { powodNieDotyczy, przesylkaDoNadania } from './podglad'
 import { propozycjaPodjazduFirmy } from './podjazd'
 import { linkSledzeniaPanelu } from './link-sledzenia'
+import { poUtworzeniuEtykiety } from './po-etykiecie'
 import { zglosNumerNadania } from './zdarzenia'
 import { odciskReferencji } from './zlecenie-orlenpaczka'
 import { odciskGls } from './gls'
+import { konfiguracjaZKontem } from './ustawienia-konta'
+import { problemTelefonu } from './telefon'
+import { CARRIER_LABEL } from '../panel/format'
 
 type Db = PrismaClient
 
@@ -158,6 +162,10 @@ export async function adapterNadania(db: Db, regula: RegulaNadania, orderId: str
     if (!o || o.channel !== 'ALLEGRO') throw new AdapterConfigError('Wysyłam z Allegro nadaje tylko zamówienia z Allegro')
     const config: Record<string, unknown> = { zapisWlaczony: regula.config['zapisWlaczony'] === true }
     if (regula.config['formatEtykiety'] === 'ZPL' || regula.config['formatEtykiety'] === 'PDF') config['formatEtykiety'] = regula.config['formatEtykiety']
+    // „Przewoźnik odbioru” z karty Wysyłam z Allegro (ustawienia firmy nad regułą), ten sam co przy zamawianiu kuriera
+    const org = await db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } })
+    const przewoznik = konfiguracjaZKontem(org?.settings, key, regula.config)['przewoznikOdbioru']
+    if (typeof przewoznik === 'string' && przewoznik.trim()) config['przewoznikOdbioru'] = przewoznik.trim()
     return createWysylamAdapter(db, registry, o.channelAccountId, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, adapterKey: key, config, ...(deps.http ? { http: deps.http } : {}), ...oslonaNadania(deps) })
   }
   return adapterPrzewoznika(db, regula, registry, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, ...oslonaNadania(deps) })
@@ -316,7 +324,7 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
   // odbiorca z bazy, a rekord zmienił się w trakcie odczytu = poprawka w toku (z kanału rekord zapisał sam odczyt)
   const wersjaOdbiorcy = await wersjaKlienta(db, o.id)
   if (odb.zrodlo === 'BAZA' && wersjaOdbiorcy !== wersjaPrzed) return { wynik: 'ODMOWA', powod: ZMIANA_ODBIORCY }
-  const p = await przesylkaDoNadania(db, o.id, z.gabaryt, odb.punktOdbioru?.kod ?? null)
+  const p = await przesylkaDoNadania(db, o.id, z.gabaryt, odb.punktOdbioru?.kod ?? null, odb.recipient)
   if (p.wynik !== 'przygotowane') return { wynik: 'ODMOWA', powod: p.powod }
   await deps.poOdczycieOdbiorcy?.()
   // problemy INFO (np. waga domyślna z ustawień przewoźnika firmy) są zgodą firmy daną raz w ustawieniach,
@@ -472,11 +480,11 @@ async function zakonczUtworzona(
     if (!zmieniono) return wynikIstniejacej(w)
     return { wynik: 'NIEJEDNOZNACZNA', przesylka: w, istniala: false }
   }
-  const numer = await numerNadania(adapter, externalRef)
+  const numer = await numerNadania(adapter, externalRef, true)
   const actorId = `user:${o.userId}`
   const w = await runTx(db, async (tx) => {
     await advisoryLock(tx, kluczBlokadyPrzesylki(s.orderId))
-    const u = await tx.shipment.updateMany({ where: { id: s.id, state: { in: NIEROZSTRZYGNIETE } }, data: { state: 'UTWORZONA', externalRef, trackingNumber: numer.numer, failureKind: null, lastError: [o.uwaga, numer.blad].filter(Boolean).join(' ') || null } })
+    const u = await tx.shipment.updateMany({ where: { id: s.id, state: { in: NIEROZSTRZYGNIETE } }, data: { state: 'UTWORZONA', externalRef, trackingNumber: numer.numer, failureKind: null, lastError: [o.uwaga, numer.blad].filter(Boolean).join(' ') || null, ...numer.odbior } })
     if (!u.count) return null
     // `uwaga` = informacja przewoźnika przy udanym nadaniu (np. zmieniony punkt odbioru); karta czyta ją ze zdarzenia.
     // Przesyłka dodatkowa ma własne zdarzenie bez pola `nadanie` (numer zamówienia w API, automaty „utworzono
@@ -498,7 +506,9 @@ async function zakonczUtworzona(
   }
   const info: string[] = []
   // dodatkowa przesyłka nie zmienia statusu zamówienia
-  const st = s.extraNo > 0 ? null : await doWyslania(db, s.orderId, actorId, numer.numer)
+  // procedura firmy „Po utworzeniu etykiety” (lib/wysylka/po-etykiecie.ts); NIC = dawne „Do wysłania”
+  const proc = s.extraNo > 0 ? null : await poUtworzeniuEtykiety(db, { orderId: s.orderId, actorId, numer: numer.numer, now })
+  const st = proc === null ? null : proc.obsluzone ? proc.info : await doWyslania(db, s.orderId, actorId, numer.numer)
   if (st) info.push(st)
   const e = await pobierzEtykiete(db, w.id, { ...o.deps, adapter })
   if (e.blad) info.push(e.blad)
@@ -507,14 +517,27 @@ async function zakonczUtworzona(
   return { wynik: 'UTWORZONA', przesylka: fresh, istniala: false, info: info.length ? info.join(' ') : null }
 }
 
-async function numerNadania(adapter: ChannelAdapter & ShipmentCreator, externalRef: string): Promise<{ numer: string | null; blad: string | null }> {
+async function numerNadania(adapter: ChannelAdapter & ShipmentCreator, externalRef: string, zPrzewoznikiem = false): Promise<{ numer: string | null; blad: string | null; odbior?: { pickupCarrierKey: string } }> {
   if (typeof adapter.getTrackingNumber !== 'function') return { numer: externalRef, blad: null }
+  let wynik: { numer: string | null; blad: string | null }
   try {
     const n = await adapter.getTrackingNumber(externalRef)
-    return { numer: n, blad: n ? null : 'Przewoźnik jeszcze nie nadał numeru: „Pobierz etykietę” spróbuje ponownie.' }
+    wynik = { numer: n, blad: n ? null : 'Przewoźnik jeszcze nie nadał numeru: „Pobierz etykietę” spróbuje ponownie.' }
   } catch (e) {
     return { numer: null, blad: `Numer nadania niedostępny: ${krotko(e instanceof Error ? e.message : String(e))}` }
   }
+  // moduł zamawiający odbiór konkretnych przesyłek: zapisujemy fakt (przewoźnika przesyłki u pośrednika, np. paczka
+  // Wysyłam z Allegro nadawana w automacie), nie werdykt; czy czeka na kuriera z Kompletora, liczy wybór przesyłek
+  // do odbioru z bieżącym ustawieniem konta. Odpowiedź z tego samego odczytu co numer; błąd = bez wiedzy
+  if (zPrzewoznikiem && hasPickupApplicability(adapter)) {
+    try {
+      const o = await adapter.odbiorPrzesylki(externalRef)
+      if (o?.grupa) return { ...wynik, odbior: { pickupCarrierKey: o.grupa.slice(0, 40) } }
+    } catch {
+      // bez wiedzy: przesyłka zachowuje się jak dotąd (sprawdzi ją zamawianie odbioru)
+    }
+  }
+  return wynik
 }
 
 // ─── Dodatkowa przesyłka do tego samego zamówienia ───────────────────────────
@@ -670,6 +693,9 @@ export async function utworzDodatkowa(db: Db, z: ZlecenieDodatkowej, deps: DepsN
   const [zs] = await wczytajZamowienia(db, [o.id])
   const parcel = zs ? paczkaDodatkowej(zs, key, regula.config, v.wejscie.gabaryt, odb.punktOdbioru?.kod ?? null) : null
   if (!parcel) return { wynik: 'ODMOWA', powod: 'Ten moduł przewoźnika nie liczy paczki: wybierz inny moduł.' }
+  // telefon wymagany przez moduł (jak w podglądzie głównej przesyłki): brak = odmowa bez wywołania przewoźnika
+  const telefon = problemTelefonu(key, CARRIER_LABEL[regula.carrier], odb.recipient)
+  if (telefon) parcel.problems.push(telefon)
   const bledy = parcel.problems.filter((x) => x.poziom === 'BLAD')
   if (bledy.length) return { wynik: 'ODMOWA', powod: `Przesyłka nie jest gotowa: ${bledy.map((x) => x.tekst).join(' ')}` }
   // problemy INFO (np. waga domyślna z ustawień przewoźnika firmy) idą do adaptera jako potwierdzone, jak w `utworzPrzesylke`:
@@ -1279,6 +1305,19 @@ export async function przesylkaPodBlokada(tx: Tx, orderId: string): Promise<bool
   await advisoryLock(tx, kluczBlokadyPrzesylki(orderId))
   const o = await tx.order.findUnique({ where: { id: orderId }, select: { packageNo: true } })
   return !!o && !!(await aktywnaPaczki(tx, orderId, o.packageNo))
+}
+
+/**
+ * Czy punkt odbioru zamówienia wybiera kanał, a nie karta: Wysyłam z Allegro bierze punkt z propozycji dostawy Allegro
+ * (`odbiorcaAllegro`), więc kod wpisany w Kompletorze do przesyłki nie trafia. Reguła jak przy nadaniu
+ * (`regulaZamowienia`); tylko odczyt, bez sieci.
+ */
+export async function punktWybieraKanal(db: Db, orderId: string): Promise<boolean> {
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { channel: true, carrier: true, deliveryMethod: true, shippingModule: true, flags: true } })
+  if (!o || o.channel !== 'ALLEGRO') return false
+  const { regula } = await regulaZamowienia(db, { channel: o.channel, carrier: o.carrier, metodaDostawy: o.deliveryMethod, shippingModule: o.shippingModule, przewoznikRecznie: flagsOf(o).przewoznikRecznie === true })
+  const key = regula ? kluczReguly(regula) : null
+  return !!key && WYSYLAM_KEY_RE.test(key)
 }
 
 /** Czy wolno poprawić adres i punkt (przed nadaniem: brak aktywnej przesyłki paczki). */

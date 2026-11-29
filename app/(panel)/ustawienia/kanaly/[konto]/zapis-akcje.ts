@@ -1,9 +1,11 @@
 'use server'
 // Ustawienia → Kanały sprzedaży → konto → „Zapis do sklepu”: mapa statusów, „Wypchnij teraz”, przełączenie
-// na wersję z zapisem. Tylko z uprawnieniem `ustawienia`. Akcje zapisują wyłącznie w bazie Kompletora; do sklepu pisze
+// na wersję z zapisem. Tylko z uprawnieniem `ustawienia`; akcje, które wysyłają do sklepu albo otwierają drogę zapisu
+// („Wypchnij teraz”, „Wyślij stany ponownie”, „Przełącz na wersję z zapisem”), dodatkowo z `kanaly.tryb` (wyłącznik
+// zapisu do sklepu), jak włączenie trybu pracy na pulpicie. Akcje zapisują wyłącznie w bazie Kompletora; do sklepu pisze
 // worker i tylko przy trybie „praca” i włączonym zapisie konta. Komunikaty błędów: tylko nasze teksty.
 import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import { kodKonta, type KontoRef, parseKodKonta } from '@/lib/kanaly/konta'
 import { wypchnijTeraz, wyslijStanyPonownie, zapiszMapeStatusow, zapiszPelnyZapisStanow, zmienRodzajKonta } from '@/lib/kanaly/zapis-host'
@@ -24,6 +26,11 @@ function back(ref: KontoRef, q: Record<string, string>): never {
   redirect(`${path}?${new URLSearchParams(q)}#zapis`)
 }
 
+/** Akcja wysyłająca do sklepu: ekran konta wymaga `ustawienia`, wysyłka i wersja z zapisem także `kanaly.tryb` (brak = 404). */
+function wymagaUstawien(permissions: ReadonlySet<string>): void {
+  if (!permissions.has('ustawienia')) notFound()
+}
+
 const msgOf = (e: unknown) => (e instanceof Error && /^(Zły|Nie ma|Ten rodzaj|Wersja)/.test(e.message) ? e.message.slice(0, 300) : 'Nie udało się zapisać, spróbuj ponownie')
 
 export async function zapiszMapeStatusowKonta(form: FormData): Promise<void> {
@@ -40,7 +47,8 @@ export async function zapiszMapeStatusowKonta(form: FormData): Promise<void> {
 }
 
 export async function wypchnijTerazKonto(form: FormData): Promise<void> {
-  const ctx = await requirePermission('ustawienia')
+  const ctx = await requirePermission('kanaly.tryb')
+  wymagaUstawien(ctx.permissions)
   const ref = refOf(form)
   try {
     await wypchnijTeraz(ctx.db, ref, { actorId: ctx.user.id })
@@ -51,7 +59,8 @@ export async function wypchnijTerazKonto(form: FormData): Promise<void> {
 }
 
 export async function przelaczNaZapis(form: FormData): Promise<void> {
-  const ctx = await requirePermission('ustawienia')
+  const ctx = await requirePermission('kanaly.tryb')
+  wymagaUstawien(ctx.permissions)
   const ref = refOf(form)
   try {
     await zmienRodzajKonta(ctx.db, ref, 'zapis', { registry, actorId: ctx.user.id })
@@ -75,7 +84,8 @@ export async function przelaczNaOdczyt(form: FormData): Promise<void> {
 
 /** „Wyślij stany ponownie” — zapomina, co już jest w sklepie, i wysyła stany wszystkich ofert konta od nowa. */
 export async function wyslijStanyPonownieKonto(form: FormData): Promise<void> {
-  const ctx = await requirePermission('ustawienia')
+  const ctx = await requirePermission('kanaly.tryb')
+  wymagaUstawien(ctx.permissions)
   const ref = refOf(form)
   try {
     await wyslijStanyPonownie(ctx.db, ref, { actorId: ctx.user.id })

@@ -10,8 +10,23 @@ import { addBusinessDays } from './kalendarz'
 import { failedOnlineRemindAt, getPolicy, stockReleaseAtFor, termsFor, type Policy, type Terms } from './polityka'
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
 import { fakturaZBl } from './faktura-bl'
+import { BEZ_CELU_SCIEZKI, zamknijSciezkeTx } from './sciezka-cel'
 import { forcePushForOrder } from './propagacja'
 import { loadCarrierRules } from './przewoznicy'
+import {
+  ALERT_PLATNOSC_PO_ANULOWANIU,
+  ALERT_ZWROT_WPLATY,
+  alertZastepujacy,
+  alertZwrotuWplaty,
+  grosze,
+  kwotaZWaluta,
+  POWOD_PLATNOSC_PO_ANULOWANIU,
+  PREFIKS_NIEDOPLATY,
+  wplataKlienta,
+  walutaZdarzenia,
+  wplataZKanalu,
+  zamknijAlertyZwrotu,
+} from './wplata-klienta'
 import {
   addReservation,
   clarifyReasons,
@@ -82,10 +97,16 @@ export interface IncomingOrder {
   createdAtChannel: Date
   paymentState: PaymentState
   paymentMethod: string
-  /** Kanał: bramka online odrzuciła płatność (ChannelOrder.paymentFailedOnline). Krótka rezerwacja z zasad firmy. */
+  /** Kanał: płatność bramką online nieudana albo nieukończona (ChannelOrder.paymentFailedOnline). Krótka rezerwacja z zasad firmy. */
   paymentFailedOnline?: boolean
+  /** Kanał: klient wciąż płaci w bramce (ChannelOrder.paymentOnlineInProgress); dolna granica krótkiej rezerwacji. */
+  paymentOnlineInProgress?: boolean
+  /** Kanał: bramka online potwierdza wpłatę (ChannelOrder.paymentOnlineConfirming); zdejmuje krótką rezerwację. */
+  paymentOnlineConfirming?: boolean
   /** Kanał: metoda offline (przelew tradycyjny, czek, pobranie); zdejmuje krótką rezerwację po nieudanej płatności. */
   paymentOffline?: boolean
+  /** Kwota częściowej wpłaty z kanału (ChannelOrder.paidAmount); opisowa, do powodu i rozliczenia karty. */
+  paidAmount?: number | null
   totalGross: number
   deliveryMethod?: string | null
   wantInvoiceNip?: boolean
@@ -620,7 +641,7 @@ async function createOrder(tx: Tx, input: IncomingOrder, now: Date, wh: string):
   const failedOnline = failedOnlineAfter(false, input)
   const terms = paid || input.cancelled ? null : termsFor(input.createdAtChannel, policy)
   // nieudana płatność online: towar trzymany tylko do krótkiego terminu, zamówienie czeka dalej do `reservationDeadline`
-  const stockReleaseAt = terms && failedOnline ? stockReleaseAtFor(input.createdAtChannel, policy) : null
+  const stockReleaseAt = terms && failedOnline ? stockReleaseAtFor(input.createdAtChannel, policy, { wTrakcie: !!input.paymentOnlineInProgress }) : null
   const order = await tx.order.create({
     data: {
       channel: input.channel,
@@ -645,7 +666,12 @@ async function createOrder(tx: Tx, input: IncomingOrder, now: Date, wh: string):
       reservationDeadline: terms?.reservationDeadline ?? null,
       stockReleaseAt,
       createdAtChannel: input.createdAtChannel,
-      flags: { ...withReasons(reasons), niedoplata: input.paymentState === 'PARTIAL' || undefined, nieudanaPlatnoscOnline: failedOnline || undefined },
+      flags: {
+        ...withReasons(reasons),
+        niedoplata: input.paymentState === 'PARTIAL' || undefined,
+        wplataKanalu: wplataZKanalu(input),
+        nieudanaPlatnoscOnline: failedOnline || undefined,
+      },
     },
   })
   let reserved = 0
@@ -696,8 +722,85 @@ function setClarify(order: Order, reason: string): Partial<Order> {
   return {
     status: 'DO_WYJASNIENIA',
     statusBeforeClarify: order.status === 'DO_WYJASNIENIA' ? order.statusBeforeClarify : order.status,
-    flags: mergeFlags(order, withReasons([...clarifyReasons(flagsOf(order)), reason])) as Order['flags'],
+    // „Do wyjaśnienia” zatrzymuje automatyczne dokończenie ścieżki (cel zdjęty w tym samym zapisie)
+    flags: mergeFlags(order, { ...withReasons([...clarifyReasons(flagsOf(order)), reason]), ...BEZ_CELU_SCIEZKI }) as Order['flags'],
   }
+}
+
+/// ── Wpłata klienta przy zamówieniu nieopłaconym (częściowa z kanału albo zapisana na karcie) ──────────────────────
+
+/** Powód „Do wyjaśnienia” po terminie płatności przy wpłacie klienta. Bez „; ” w treści (to separator powodów). */
+async function powodNiedoplaty(tx: Tx, o: Pick<Order, 'id' | 'totalGross' | 'flags'>, wplata: { gr: number | null }): Promise<string> {
+  const wplacono = wplata.gr === null ? 'część kwoty (kwota w sklepie)' : await kwotaZWaluta(tx, o.id, wplata.gr)
+  const brak = flagsOf(o).brakuje ? ', brak części towaru' : ''
+  return `${PREFIKS_NIEDOPLATY}: klient wpłacił ${wplacono} z ${await kwotaZWaluta(tx, o.id, grosze(o.totalGross))}${brak} (dopłata albo anulowanie i zwrot wpłaty)`
+}
+
+const bezNiedoplaty = (powody: readonly string[]): string[] => powody.filter((p) => !p.startsWith(PREFIKS_NIEDOPLATY))
+
+/**
+ * Termin płatności minął przy wpłacie klienta: zamiast anulowania „Do wyjaśnienia” z kwotą i tym, co zrobić (dopłata
+ * albo anulowanie ze zwrotem wpłaty). Rezerwacje bez zmian (decyzja obsługi). Termin płatności i przypomnienie schodzą
+ * (spełniły rolę, automat już tego zamówienia nie wybiera). Znacznik `niedoplataPoTerminie` mówi „Wyjaśnione”, że bez
+ * dopłaty zamówienie dostaje nowy termin płatności, po którym znów trafi do obsługi.
+ */
+async function niedoplataPoTerminieInTx(tx: Tx, o: Order, wplata: { gr: number | null }, actorId: string, now: Date): Promise<void> {
+  const powod = await powodNiedoplaty(tx, o, wplata)
+  const c = setClarify({ ...o, flags: mergeFlags(o, withReasons(bezNiedoplaty(clarifyReasons(flagsOf(o))))) } as Order, powod)
+  await tx.order.update({
+    where: { id: o.id },
+    data: { ...c, pendingAction: null, reservationDeadline: null, remindAt: null, flags: mergeFlags({ flags: c.flags! }, { niedoplataPoTerminie: now.toISOString() }) } as never,
+  })
+  await tx.orderEvent.create({
+    data: { orderId: o.id, kind: 'NIEDOPLATA_PO_TERMINIE', actorId, data: { kwota: wplata.gr === null ? null : (wplata.gr / 100).toFixed(2), zamowienie: (grosze(o.totalGross) / 100).toFixed(2), ...(await walutaZdarzenia(tx, o.id)) } },
+  })
+}
+
+/**
+ * Częściowa wpłata zgłoszona przez kanał po przyjęciu (UNPAID → PARTIAL albo nowa kwota przy PARTIAL): stan PARTIAL,
+ * flaga niedopłaty, kwota z kanału i zdarzenie w historii. Częściowo opłacone trzyma towar do zwykłego terminu, więc
+ * towar zwolniony po nieudanej płatności online wraca do zamówienia jak przy pełnej wpłacie (czego nie ma, idzie na
+ * braki), a zaplanowane zwolnienie schodzi. Opłaconego nie cofa, wpisów płatności z karty nie rusza. Powód niedopłaty
+ * w „Do wyjaśnienia” dostaje nową kwotę. Anulowane: pieniądze do zwrotu, alert z kwotą (zamówienie zostaje anulowane);
+ * nowa kwota zastępuje poprzedni alert.
+ */
+async function zapiszWplateCzesciowaInTx(
+  tx: Tx,
+  book: StockBook,
+  cat: Map<string, CatalogEntry>,
+  orderId: string,
+  input: Pick<IncomingOrder, 'paymentState' | 'paidAmount'>,
+  actorId: string,
+  now: Date,
+): Promise<OrderStatus> {
+  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
+  if (isPaid(o.paymentState)) return o.status
+  const f = flagsOf(o)
+  const kwota = wplataZKanalu(input)
+  if (o.paymentState === 'PARTIAL' && (kwota === undefined || kwota === f.wplataKanalu)) return o.status
+  const zamowienie = Number(o.totalGross.toString()).toFixed(2)
+  if (o.status === 'ANULOWANE') {
+    const po = await tx.order.update({
+      where: { id: o.id },
+      data: { paymentState: 'PARTIAL', flags: mergeFlags(o, { niedoplata: true, wplataKanalu: kwota ?? f.wplataKanalu, ...withReasons([...clarifyReasons(f), POWOD_PLATNOSC_PO_ANULOWANIU]) }) },
+    })
+    const razem = await wplataKlienta(tx, po)
+    const ile = razem?.gr == null ? 'kwota w sklepie' : await kwotaZWaluta(tx, o.id, razem.gr)
+    await zamknijAlertyZwrotu(tx, o.id, now, [ALERT_ZWROT_WPLATY])
+    await alertZastepujacy(tx, ALERT_PLATNOSC_PO_ANULOWANIU, o.id, `Częściowa wpłata do anulowanego zamówienia, razem ${ile}: zwrot pieniędzy albo przywrócenie przez obsługę`, now)
+    await tx.orderEvent.create({ data: { orderId: o.id, kind: 'PLATNOSC_PO_ANULOWANIU', actorId, data: { payment: 'PARTIAL', kwota: kwota ?? null, zamowienie, ...(await walutaZdarzenia(tx, o.id)) } } })
+    return 'ANULOWANE'
+  }
+  const po = await tx.order.update({ where: { id: o.id }, data: { paymentState: 'PARTIAL', stockReleaseAt: null, flags: mergeFlags(o, { niedoplata: true, wplataKanalu: kwota ?? f.wplataKanalu }) } })
+  await tx.orderEvent.create({ data: { orderId: o.id, kind: 'WPLATA_CZESCIOWA', actorId, data: { kwota: kwota ?? null, zamowienie, ...(await walutaZdarzenia(tx, o.id)) } } })
+  if (po.stockReleasedAt) await reserveReleasedInTx(tx, book, cat, o.id, actorId, now)
+  const teraz = await tx.order.findUniqueOrThrow({ where: { id: o.id } })
+  const powody = clarifyReasons(flagsOf(teraz))
+  if (teraz.status === 'DO_WYJASNIENIA' && powody.some((p) => p.startsWith(PREFIKS_NIEDOPLATY))) {
+    const w = await wplataKlienta(tx, teraz)
+    if (w) await tx.order.update({ where: { id: o.id }, data: { flags: mergeFlags(teraz, withReasons([...bezNiedoplaty(powody), await powodNiedoplaty(tx, teraz, w)])) } })
+  }
+  return teraz.status
 }
 
 async function updateOrder(
@@ -899,6 +1002,9 @@ async function updateOrder(
         await tx.order.update({ where: { id: order.id }, data: { flags: mergeFlags(fresh, { kwotaZaplacona: input.totalGross.toFixed(2) }) } })
     }
     status = await applyPaymentInTx(tx, book, order.id, input.paymentState, cat, `system:${input.source}`, now)
+  } else if (input.paymentState === 'PARTIAL' && !isPaid(order.paymentState)) {
+    // częściowa wpłata po przyjęciu (wcześniej ginęła: zamówienie zostawało UNPAID i automat je anulował)
+    status = await zapiszWplateCzesciowaInTx(tx, book, cat, order.id, input, `system:${input.source}`, now)
   }
   if (!(await hasOpenShortage(tx, order.id))) {
     const fresh = await tx.order.findUniqueOrThrow({ where: { id: order.id } })
@@ -913,11 +1019,13 @@ async function updateOrder(
 }
 
 /**
- * Znacznik nieudanej płatności online po odczycie z kanału: raz ustawiony zostaje (np. Woo `failed` → `pending` przy
- * ponownej próbie tej samej bramki), schodzi przy metodzie offline (klient wybrał przelew tradycyjny) i przy wpłacie.
+ * Znacznik nieudanej albo nieukończonej płatności online po odczycie z kanału: raz ustawiony zostaje (np. Woo `failed`
+ * → `pending` przy ponownej próbie tej samej bramki), schodzi przy metodzie offline (klient wybrał przelew
+ * tradycyjny), przy wpłacie i gdy bramka potwierdza wpłatę (pieniądze mogły już wyjść od klienta: wariant ostrożny,
+ * towaru takiego zamówienia nie zwalniamy wcześniej).
  */
-function failedOnlineAfter(prev: boolean, input: Pick<IncomingOrder, 'paymentFailedOnline' | 'paymentOffline' | 'paymentState'>): boolean {
-  if (input.paymentOffline || isPaid(input.paymentState)) return false
+function failedOnlineAfter(prev: boolean, input: Pick<IncomingOrder, 'paymentFailedOnline' | 'paymentOffline' | 'paymentOnlineConfirming' | 'paymentState'>): boolean {
+  if (input.paymentOffline || input.paymentOnlineConfirming || isPaid(input.paymentState)) return false
   return prev || !!input.paymentFailedOnline
 }
 
@@ -935,10 +1043,13 @@ function remindAtOf(terms: Terms, failedOnlineUnpaid: boolean, from: Date, polic
  * Działa tylko dla zamówienia otwartego, nieopłaconego i z terminem płatności; zwykłe terminy (przypomnienie,
  * anulowanie) się nie zmieniają. Włączenie = termin zwolnienia towaru od złożenia z zasad firmy (minął → zwolnienie od
  * razu, gdy zamówienie jest w Nowych; w „Do wyjaśnienia” zwolni je worker po wyjaśnieniu). Zdjęcie (klient wybrał
- * przelew tradycyjny albo pobranie) = bez terminu zwolnienia, a towar już zwolniony wraca na to, co jest na stanie.
+ * przelew tradycyjny albo pobranie, albo bramka potwierdza wpłatę) = bez terminu zwolnienia, a towar już zwolniony
+ * wraca na to, co jest na stanie. Płatność w toku (klient wciąż płaci w bramce) trzyma towar co najmniej
+ * `MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS` od złożenia. Znacznik bez zmian (np. płatność w toku, potem odrzucona) =
+ * termin zwolnienia bez zmian.
  * Anulowane i opłacone: sam znacznik.
  */
-async function updateFailedOnlinePayment(tx: Tx, book: StockBook, cat: Map<string, CatalogEntry>, orderId: string, input: Pick<IncomingOrder, 'paymentFailedOnline' | 'paymentOffline' | 'paymentState'>, actorId: string, now: Date): Promise<void> {
+async function updateFailedOnlinePayment(tx: Tx, book: StockBook, cat: Map<string, CatalogEntry>, orderId: string, input: Pick<IncomingOrder, 'paymentFailedOnline' | 'paymentOffline' | 'paymentOnlineConfirming' | 'paymentOnlineInProgress' | 'paymentState'>, actorId: string, now: Date): Promise<void> {
   const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
   const prev = flagsOf(o).nieudanaPlatnoscOnline === true
   const next = failedOnlineAfter(prev, input)
@@ -962,14 +1073,15 @@ async function updateFailedOnlinePayment(tx: Tx, book: StockBook, cat: Map<strin
   }
   if (next) {
     if (o.stockReleasedAt) return
-    const at = stockReleaseAtFor(o.createdAtChannel, policy)
+    const at = stockReleaseAtFor(o.createdAtChannel, policy, { wTrakcie: !!input.paymentOnlineInProgress })
     await tx.order.update({ where: { id: orderId }, data: { stockReleaseAt: at } })
     await tx.orderEvent.create({ data: { orderId, kind: 'NIEUDANA_PLATNOSC_ONLINE', actorId, data: { zwolnienieTowaru: at.toISOString() } } })
     if (at <= now && o.status === 'NOWE' && o.paymentState === 'UNPAID') await releaseStockInTx(tx, book, orderId, actorId, now)
     return
   }
   await tx.order.update({ where: { id: orderId }, data: { stockReleaseAt: null } })
-  await tx.orderEvent.create({ data: { orderId, kind: 'PLATNOSC_OFFLINE', actorId, data: { towarZwolniony: !!o.stockReleasedAt } } })
+  const kind = input.paymentOffline ? 'PLATNOSC_OFFLINE' : 'PLATNOSC_ONLINE_W_POTWIERDZENIU'
+  await tx.orderEvent.create({ data: { orderId, kind, actorId, data: { towarZwolniony: !!o.stockReleasedAt } } })
   if (o.stockReleasedAt) await reserveReleasedInTx(tx, book, cat, orderId, actorId, now)
 }
 
@@ -1049,7 +1161,7 @@ async function reactivateInTx(
   tx: Tx,
   book: StockBook,
   order: Order & { lines: { id: string; productId: string | null; qty: number; qtyRejected: number; removed: boolean }[] },
-  input: Pick<IncomingOrder, 'paymentState' | 'paymentFailedOnline' | 'paymentOffline'>,
+  input: Pick<IncomingOrder, 'paymentState' | 'paymentFailedOnline' | 'paymentOffline' | 'paymentOnlineConfirming' | 'paymentOnlineInProgress'>,
   cat: Map<string, CatalogEntry>,
   actorId: string,
   now: Date,
@@ -1077,7 +1189,7 @@ async function reactivateInTx(
   const failedOnline = failedOnlineAfter(flagsOf(order).nieudanaPlatnoscOnline === true, input)
   const policy = await getPolicy(tx)
   const terms = paid ? null : termsFor(termsFrom, policy) // nowy termin płatności (domyślnie od chwili przywrócenia)
-  const stockReleaseAt = terms && failedOnline ? stockReleaseAtFor(termsFrom, policy) : null
+  const stockReleaseAt = terms && failedOnline ? stockReleaseAtFor(termsFrom, policy, { wTrakcie: !!input.paymentOnlineInProgress }) : null
   const reasons: string[] = []
   if (short > 0) reasons.push('przywrócone w kanale po anulowaniu: brak towaru')
   if (order.lines.some((l) => !l.removed && !l.productId)) reasons.push('niezmapowana oferta')
@@ -1095,9 +1207,18 @@ async function reactivateInTx(
     stockReleaseAt,
     stockReleasedAt: null,
     shortageWaitUntil: short > 0 && reserved === 0 ? addBusinessDays(now, policy.allOutOfStockWaitBusinessDays) : null,
-    flags: mergeFlags(order, { brakuje: short > 0 || undefined, doWyjasnienia: reasons.length ? reasons.join('; ') : null, niedoplata: input.paymentState === 'PARTIAL' || undefined, nieudanaPlatnoscOnline: failedOnline || undefined }) as Order['flags'],
+    // nowy termin płatności: znacznik niedopłaty po terminie schodzi (po nowym terminie znów decyduje obsługa)
+    flags: mergeFlags(order, {
+      brakuje: short > 0 || undefined,
+      ...withReasons(reasons),
+      niedoplata: input.paymentState === 'PARTIAL' || undefined,
+      nieudanaPlatnoscOnline: failedOnline || undefined,
+      niedoplataPoTerminie: undefined,
+    }) as Order['flags'],
   }
   const fresh = await tx.order.update({ where: { id: order.id }, data: upd as never })
+  // zamówienie znów otwarte: wpłata klienta należy do niego, nie jest już do zwrotu
+  await zamknijAlertyZwrotu(tx, order.id, now)
   await tx.orderEvent.create({ data: { orderId: order.id, kind: eventKind, actorId, data: { reserved, short, status: upd.status } } })
   if (stockReleaseAt && stockReleaseAt <= now && upd.status === 'NOWE' && input.paymentState === 'UNPAID') {
     await releaseStockInTx(tx, book, order.id, actorId, now)
@@ -1179,9 +1300,10 @@ export type WynikOznaczeniaNieudanej = 'oznaczone' | 'oznaczone-zwolnione' | 'po
  * złożenia z zasad firmy (minął = towar zwolniony od razu, gdy zamówienie jest w Nowych i bez wpłaty) i przypomnienie
  * z pytaniem o płatność rano następnego dnia (gdy przypomnienie jeszcze nie poszło). Termin anulowania bez zmian.
  * Warunki pod blokadą: przed zbieraniem, nieopłacone, z terminem płatności, bez znacznika, kopia w `statusKanalu`.
+ * `wTrakcie`: kopia to płatność w toku (np. Woo `pending`), dolna granica trzymania towaru jak przy odczycie kanału.
  * Inne = 'pominiete'. Idempotentne (drugie przejście widzi znacznik).
  */
-export async function oznaczNieudanaPlatnoscOtwartego(db: Db, orderId: string, ctx: Ctx & { naSucho?: boolean; statusKanalu: string }): Promise<WynikOznaczeniaNieudanej> {
+export async function oznaczNieudanaPlatnoscOtwartego(db: Db, orderId: string, ctx: Ctx & { naSucho?: boolean; statusKanalu: string; wTrakcie?: boolean }): Promise<WynikOznaczeniaNieudanej> {
   const now = ctx.now ?? new Date()
   const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
   const actorId = ctx.actorId ?? 'system:nieudana-platnosc'
@@ -1192,10 +1314,10 @@ export async function oznaczNieudanaPlatnoscOtwartego(db: Db, orderId: string, c
     if (!ctx.statusKanalu || kopia?.channelStatus !== ctx.statusKanalu) return 'pominiete'
     if ((await tx.reservation.count({ where: { orderId, state: { in: ['CONSUMING', 'CONSUMED'] } } })) > 0) return 'pominiete'
     const policy = await getPolicy(tx)
-    const zwolni = order.status === 'NOWE' && order.paymentState === 'UNPAID' && stockReleaseAtFor(order.createdAtChannel, policy) <= now
+    const zwolni = order.status === 'NOWE' && order.paymentState === 'UNPAID' && stockReleaseAtFor(order.createdAtChannel, policy, { wTrakcie: !!ctx.wTrakcie }) <= now
     if (ctx.naSucho) return zwolni ? 'oznaczone-zwolnione' : 'oznaczone'
     const { book, cat } = await bookForOrder(tx, orderId, wh)
-    await updateFailedOnlinePayment(tx, book, cat, orderId, { paymentState: order.paymentState, paymentFailedOnline: true, paymentOffline: false }, actorId, now)
+    await updateFailedOnlinePayment(tx, book, cat, orderId, { paymentState: order.paymentState, paymentFailedOnline: true, paymentOffline: false, paymentOnlineInProgress: !!ctx.wTrakcie }, actorId, now)
     await book.flush(tx, now)
     const fresh = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { stockReleasedAt: true } })
     return fresh.stockReleasedAt ? 'oznaczone-zwolnione' : 'oznaczone'
@@ -1226,20 +1348,35 @@ async function applyPaymentInTx(
       const r = await reserveUnits(tx, book, order.id, l.id, entry, l.qty - l.qtyRejected)
       short += r.shortUnits
     }
-    const upd: Partial<Order> = { paymentState: payment, reservationDeadline: null, remindAt: null, stockReleaseAt: null, stockReleasedAt: null, cancelReason: null, status: 'DO_REALIZACJI' }
+    // pełna zapłata wraca do realizacji: wcześniejsza częściowa wpłata nie jest już do zwrotu (alert i powód schodzą)
+    const zostaje = bezNiedoplaty(clarifyReasons(flagsOf(order))).filter((p) => p !== POWOD_PLATNOSC_PO_ANULOWANIU)
+    const flagi = { niedoplata: false, niedoplataPoTerminie: undefined, ...withReasons(zostaje) }
+    const upd: Partial<Order> = {
+      paymentState: payment,
+      reservationDeadline: null,
+      remindAt: null,
+      stockReleaseAt: null,
+      stockReleasedAt: null,
+      cancelReason: null,
+      status: 'DO_REALIZACJI',
+      flags: mergeFlags(order, flagi) as Order['flags'],
+    }
     if (short > 0)
       Object.assign(upd, setClarify({ ...order, status: 'DO_REALIZACJI' } as Order, 'opłacone po anulowaniu'), {
-        flags: mergeFlags(order, { brakuje: true, ...withReasons(['opłacone po anulowaniu']) }),
+        flags: mergeFlags(order, { ...flagi, brakuje: true, ...withReasons([...zostaje, 'opłacone po anulowaniu']) }),
       })
     await tx.order.update({ where: { id: order.id }, data: upd as never })
+    await zamknijAlertyZwrotu(tx, order.id, now)
     await refreshShortageWait(tx, order.id, now) // pełny brak → termin 3 dni jak przy przyjęciu
     await tx.orderEvent.create({ data: { orderId, kind: 'OPLACONE_PO_ANULOWANIU', actorId, data: { short } } })
     return upd.status as OrderStatus
   }
   if (order.status === 'ANULOWANE') {
     // płatność do zamówienia anulowanego w kanale albo przez obsługę: bez rezerwacji, pieniądze do zwrotu
-    await tx.order.update({ where: { id: order.id }, data: { paymentState: payment, flags: mergeFlags(order, withReasons([...clarifyReasons(flagsOf(order)), 'płatność po anulowaniu'])) } })
-    await alert(tx, 'PLATNOSC_PO_ANULOWANIU', order.id, 'Płatność do anulowanego zamówienia — zwrot pieniędzy albo przywrócenie przez obsługę', `platnosc-po-anulowaniu:${order.id}`)
+    await tx.order.update({ where: { id: order.id }, data: { paymentState: payment, flags: mergeFlags(order, withReasons([...clarifyReasons(flagsOf(order)), POWOD_PLATNOSC_PO_ANULOWANIU])) } })
+    // nowy alert zastępuje alert o wcześniejszej wpłacie częściowej albo o zwrocie wpłaty (aktualna kwota w treści)
+    await zamknijAlertyZwrotu(tx, order.id, now, [ALERT_ZWROT_WPLATY])
+    await alertZastepujacy(tx, ALERT_PLATNOSC_PO_ANULOWANIU, order.id, `Płatność do anulowanego zamówienia (${await kwotaZWaluta(tx, order.id, grosze(order.totalGross))}): zwrot pieniędzy albo przywrócenie przez obsługę`, now)
     await tx.orderEvent.create({ data: { orderId, kind: 'PLATNOSC_PO_ANULOWANIU', actorId, data: { payment } } })
     return 'ANULOWANE'
   }
@@ -1248,10 +1385,24 @@ async function applyPaymentInTx(
   // po powrocie rezerwacji świeży wiersz (powrót mógł przenieść zamówienie do „Do wyjaśnienia”)
   const current = order.stockReleasedAt ? await tx.order.findUniqueOrThrow({ where: { id: orderId } }) : order
   const upd: Partial<Order> = { paymentState: payment, reservationDeadline: null, remindAt: null, stockReleaseAt: null }
+  // anulowanie za brak wpłaty odłożone na czas faktury: wpłata usuwa jego powód, więc faktura go już nie wykona
+  // (anulowanie ręczne, `CANCEL:CANCELLED`, zostaje)
+  const anulowanieBezWplaty = current.pendingAction === 'CANCEL:EXPIRED_UNPAID'
+  if (anulowanieBezWplaty) upd.pendingAction = null
   if (current.status === 'NOWE') upd.status = 'DO_REALIZACJI'
   if (current.status === 'DO_WYJASNIENIA' && current.statusBeforeClarify === 'NOWE') upd.statusBeforeClarify = 'DO_REALIZACJI'
-  await tx.order.update({ where: { id: order.id }, data: { ...upd, flags: mergeFlags(current, { niedoplata: false }) } as never })
+  // pełna wpłata po „niedopłacie po terminie”: ten powód schodzi; gdy był jedyny, zamówienie wychodzi z „Do wyjaśnienia”
+  // i idzie do realizacji jak każde opłacone (inne powody zostają do decyzji obsługi)
+  const powody = clarifyReasons(flagsOf(current))
+  const zostaje = bezNiedoplaty(powody)
+  const bezPowodu = zostaje.length !== powody.length
+  const wyjasnione = bezPowodu && current.status === 'DO_WYJASNIENIA' && zostaje.length === 0
+  if (wyjasnione) Object.assign(upd, { status: recomputeStatus({ statusBeforeClarify: upd.statusBeforeClarify ?? current.statusBeforeClarify, paymentState: payment }), statusBeforeClarify: null })
+  const flagi = { niedoplata: false, niedoplataPoTerminie: undefined, ...(bezPowodu ? withReasons(zostaje) : {}) }
+  await tx.order.update({ where: { id: order.id }, data: { ...upd, flags: mergeFlags(current, flagi) } as never })
+  if (anulowanieBezWplaty) await tx.orderEvent.create({ data: { orderId, kind: 'ANULOWANIE_ODLOZONE_ZDJETE', actorId, data: { powod: 'wpłata klienta' } } })
   await tx.orderEvent.create({ data: { orderId, kind: eventKind, actorId, data: { payment } } })
+  if (wyjasnione) await tx.orderEvent.create({ data: { orderId, kind: 'WYJASNIONE', actorId, data: { status: upd.status, powod: 'pełna wpłata po niedopłacie' } } })
   return (upd.status ?? current.status) as OrderStatus
 }
 
@@ -1306,8 +1457,31 @@ export async function markPaid(db: Db, orderId: string, payment: 'PAID' | 'COD' 
   return runTx(db, async (tx) => {
     const order = await lockOrderById(tx, orderId)
     if (isPaid(order.paymentState)) return order.status
+    if (payment === 'PAID') await podstawaPelnejWplaty(tx, order)
     return platnoscPodBlokada(tx, orderId, payment, { ...ctx, now, warehouseId: wh })
   })
+}
+
+/**
+ * Kwota zapłacona poza wpisami z karty (`kwotaZaplacona`), gdy ktoś ręcznie oznacza zamówienie jako opłacone w całości.
+ * Rozliczenie karty i faktury liczy „zapłacono” jako tę kwotę plus dopłaty minus zwroty różnicy, a bez niej bierze całą
+ * kwotę zamówienia: dopłata zapisana przed oznaczeniem liczyłaby się wtedy drugi raz i dawała fałszywe „Do zwrotu”.
+ * Pełna wpłata = kwota zamówienia, więc podstawa = kwota zamówienia minus saldo wpisów, najmniej 0 (dopłata większa niż
+ * brak zostaje prawdziwą nadpłatą). Bez wpisów i bez zapisanej podstawy nic nie zapisuje (faktura w całości jak dotąd).
+ */
+export function kwotaZaplaconaPrzyPelnejWplacie(
+  totalGross: { toString(): string } | number,
+  wpisy: { kind: string; amount: { toString(): string } | number }[],
+): string {
+  const ruch = wpisy.reduce((s, w) => s + (w.kind === 'ZWROT' ? -1 : 1) * grosze(w.amount), 0)
+  return (Math.max(0, grosze(totalGross) - ruch) / 100).toFixed(2)
+}
+
+async function podstawaPelnejWplaty(tx: Tx, order: Order): Promise<void> {
+  const wpisy = await tx.orderPayment.findMany({ where: { orderId: order.id }, select: { kind: true, amount: true } })
+  if (!wpisy.length && flagsOf(order).kwotaZaplacona === undefined) return
+  const kwotaZaplacona = kwotaZaplaconaPrzyPelnejWplacie(order.totalGross, wpisy)
+  await tx.order.update({ where: { id: order.id }, data: { flags: mergeFlags(order, { kwotaZaplacona }) } })
 }
 
 /**
@@ -1358,7 +1532,7 @@ export async function cofnijPobraniePodBlokada(tx: Tx, order: Order, ctx: Ctx = 
   }
   if (order.status === 'DO_REALIZACJI') upd.status = 'NOWE'
   if (order.status === 'DO_WYJASNIENIA' && order.statusBeforeClarify === 'DO_REALIZACJI') upd.statusBeforeClarify = 'NOWE'
-  await tx.order.update({ where: { id: order.id }, data: { ...upd, flags: mergeFlags(order, { platnoscZKarty: 'UNPAID', nieudanaPlatnoscOnline: undefined }) } as never })
+  await tx.order.update({ where: { id: order.id }, data: { ...upd, flags: mergeFlags(order, { platnoscZKarty: 'UNPAID', nieudanaPlatnoscOnline: undefined, niedoplataPoTerminie: undefined }) } as never })
   await tx.orderEvent.create({ data: { orderId: order.id, kind: ZDARZENIE_POBRANIE_COFNIETE, actorId: ctx.actorId ?? 'system:platnosc', data: { payment: 'UNPAID' } } })
   return (upd.status ?? order.status) as OrderStatus
 }
@@ -1385,6 +1559,7 @@ export async function cancelInTx(
   if (consuming > 0) {
     await tx.order.update({ where: { id: order.id }, data: { pendingAction: `CANCEL:${reason}` } })
     await tx.orderEvent.create({ data: { orderId: order.id, kind: 'ANULOWANIE_ODLOZONE', actorId, data: { reason } } })
+    await zamknijSciezkeTx(tx, order.id, now) // anulowanie zlecone: automat dokończenia ścieżki już nie rusza
     return order.status
   }
   const consumed =
@@ -1405,7 +1580,10 @@ export async function cancelInTx(
     },
   })
   await zwolnijKoszykPoStatusie(tx, order.id, 'ANULOWANE') // anulowane wychodzi z koszyka
-  await tx.orderEvent.create({ data: { orderId: order.id, kind: 'ANULOWANE', actorId, data: { reason, released, poFakturze: consumed > 0 } } })
+  // klient coś wpłacił (częściowo w kanale albo wpłata na karcie): pieniądze do zwrotu, alert z kwotą
+  const doZwrotu = await alertZwrotuWplaty(tx, fresh, now)
+  await tx.orderEvent.create({ data: { orderId: order.id, kind: 'ANULOWANE', actorId, data: { reason, released, poFakturze: consumed > 0, ...doZwrotu } } })
+  await zamknijSciezkeTx(tx, order.id, now) // cel ścieżki zdjęty i alerty ścieżki zamknięte razem z anulowaniem
   await forcePushForOrder(tx, fresh, now) // kanał oddał sobie sztuki anulowanego zamówienia (6.1 pkt 4)
   return 'ANULOWANE'
 }
@@ -1473,6 +1651,49 @@ export async function remapOrder(db: Db, orderId: string, ctx: Ctx = {}): Promis
     await book.flush(tx, now)
     await hintAllocate(tx, orderId, now)
     return { mapped, stillUnmapped: still }
+  })
+}
+
+/** Statusy, w których „Powiąż z produktem” dopina produkt bez rezerwacji (`dopnijPoZbieraniu`). */
+export const DOPIECIE_PO_ZBIERANIU: OrderStatus[] = ['ZBIERANIE', 'ZEBRANE']
+
+/** Kind zdarzenia w historii zamówienia przy dopięciu produktu po zbieraniu. */
+export const ZDARZENIE_DOPIETO_PO_ZBIERANIU = 'DOPIETO_PO_ZBIERANIU'
+
+export type WynikDopiecia = { dopieto: true; brakJednostek: number } | { dopieto: false; powod: 'STATUS' | 'POZYCJA' | 'OFERTA' }
+
+/**
+ * Pozycja bez produktu w zamówieniu już zbieranym (oferta powiązana dopiero po przyjęciu): produkt oferty dopięty bez
+ * rezerwacji, a cała ilość pozycji staje się brakiem OPEN. Karta zbierania nie miała tego towaru do zebrania (pozycja bez
+ * produktu nie ma rezerwacji), więc paczka wychodzi bez niego: przy spakowaniu brak przechodzi jak każdy inny na
+ * „Do zwrotu” (opłacone) albo mniejsze pobranie, a dokument sprzedaży go pomija (`BRAKI_POZA_DOKUMENTEM`). Gdy towar
+ * jednak jest w paczce, biuro zamyka brak tak jak inne braki (decyzja o braku przed pakowaniem, „Wyszedł komplet” po).
+ * Stan magazynu bez zmian (nic nie wydano i nic nie zarezerwowano), bilans pozycji = rezerwacje + braki (niezmiennik 4).
+ * Produkt bez stanu (DIGITAL): sam produkt, bez braku. Idempotentne: pozycja z produktem = `POZYCJA`.
+ */
+export async function dopnijPoZbieraniu(db: Db, orderId: string, lineId: string, ctx: Ctx = {}): Promise<WynikDopiecia> {
+  const now = ctx.now ?? new Date()
+  return runTx(db, async (tx) => {
+    const order = await lockOrderById(tx, orderId)
+    if (!DOPIECIE_PO_ZBIERANIU.includes(order.status)) return { dopieto: false, powod: 'STATUS' } as const
+    const l = await tx.orderLine.findFirst({ where: { id: lineId, orderId, productId: null, removed: false } })
+    if (!l?.offerId) return { dopieto: false, powod: 'POZYCJA' } as const
+    const off = await tx.channelOffer.findFirst({ where: { channel: order.channel, channelAccountId: order.channelAccountId, externalId: l.offerId, active: true } })
+    const entry = off ? (await loadCatalog(tx, [off.productId])).get(off.productId) : undefined
+    if (!off || !entry) return { dopieto: false, powod: 'OFERTA' } as const
+    // pozycja bez produktu ma w `qty` ilość z kanału (sztuki oferty), jak w `remapOrder`
+    const kanal = l.qtyChannel ?? l.qty
+    const qty = kanal * off.qtyBasePerOffer
+    await tx.orderLine.update({ where: { id: l.id }, data: { productId: off.productId, qty, qtyChannel: kanal } })
+    const units = Math.max(0, qty - l.qtyRejected)
+    const parts = units > 0 ? partsOf(entry) : []
+    for (const p of parts) {
+      await tx.shortage.create({ data: { orderId, orderLineId: l.id, productId: p.productId, qtyBase: units * p.perUnit, state: 'OPEN', note: 'pozycja bez produktu po zbieraniu' } })
+    }
+    if (parts.length) await tx.order.update({ where: { id: orderId }, data: { flags: mergeFlags(order, { brakuje: true }) } })
+    await tx.orderEvent.create({ data: { orderId, kind: ZDARZENIE_DOPIETO_PO_ZBIERANIU, actorId: ctx.actorId ?? 'panel', data: { pozycja: l.id, productId: off.productId, oferta: l.offerId, qty, brak: parts.length ? units : 0 } } })
+    await refreshShortageWait(tx, orderId, now)
+    return { dopieto: true, brakJednostek: parts.length ? units : 0 } as const
   })
 }
 
@@ -1641,8 +1862,15 @@ export async function resolveClarification(db: Db, orderId: string, ctx: Ctx & {
       if (!rule) throw new TransitionError('Tego przewoźnika nie ma w regułach firmy (Ustawienia → Wysyłka i druk → Przewoźnicy)')
       carrier = { carrier: rule.carrier, shippingModule: rule.shippingModule }
     }
-    await tx.order.update({ where: { id: orderId }, data: { status, statusBeforeClarify: null, flags: mergeFlags(order, withReasons([])), ...(carrier ?? {}) } })
-    await tx.orderEvent.create({ data: { orderId, kind: 'WYJASNIONE', actorId: ctx.actorId ?? 'panel', data: { status, ...(carrier ? { przewoznik: carrier.carrier } : {}) } } })
+    // wyjaśnione bez dopłaty po terminie płatności przy wpłacie klienta: nowy termin płatności od teraz, po którym
+    // zamówienie znów trafi do obsługi (bez tego stałoby w „Nowe” z rezerwacją bez końca); bez drugiego przypomnienia
+    const nowyTermin =
+      flagsOf(order).niedoplataPoTerminie && status === 'NOWE' && !isPaid(order.paymentState) && !order.reservationDeadline ? termsFor(ctx.now ?? new Date(), await getPolicy(tx)) : null
+    const termin = nowyTermin ? { reservationDeadline: nowyTermin.reservationDeadline, termsSeasonMode: nowyTermin.seasonMode } : {}
+    await tx.order.update({ where: { id: orderId }, data: { status, statusBeforeClarify: null, ...termin, flags: mergeFlags(order, { ...withReasons([]), niedoplataPoTerminie: undefined }), ...(carrier ?? {}) } })
+    await tx.orderEvent.create({
+      data: { orderId, kind: 'WYJASNIONE', actorId: ctx.actorId ?? 'panel', data: { status, ...(carrier ? { przewoznik: carrier.carrier } : {}), ...(nowyTermin ? { terminPlatnosci: nowyTermin.reservationDeadline.toISOString() } : {}) } },
+    })
     await hintAllocate(tx, orderId, ctx.now ?? new Date()) // braki mogą dostać towar już leżący na stanie
     return status
   })
@@ -1683,6 +1911,13 @@ export async function runReservationExpiry(db: Db, ctx: Ctx = {}): Promise<Expir
         if (o.status !== 'NOWE' || isPaid(o.paymentState)) return []
         if (o.reservationDeadline && o.reservationDeadline <= now) {
           if ((await tx.reservation.count({ where: { orderId: id, state: 'CONSUMING' } })) > 0) return []
+          // klient coś wpłacił (częściowo w kanale albo wpłata zapisana na karcie): bez anulowania, decyzja obsługi
+          // w „Do wyjaśnienia” (dopłata albo anulowanie i zwrot); termin schodzi, więc kolejne przebiegi go nie biorą
+          const wplata = await wplataKlienta(tx, o)
+          if (wplata) {
+            await niedoplataPoTerminieInTx(tx, o, wplata, 'system:reservation-expiry', now)
+            return ['wyjasnienie']
+          }
           const { book } = await bookForOrder(tx, id, wh)
           await cancelInTx(tx, book, o, 'EXPIRED_UNPAID', 'system:reservation-expiry', now)
           await book.flush(tx, now)
@@ -1706,6 +1941,7 @@ export async function runReservationExpiry(db: Db, ctx: Ctx = {}): Promise<Expir
         return done
       })
       if (r.includes('zwolnione')) stats.released++
+      if (r.includes('wyjasnienie')) stats.toClarify++
       if (r.includes('towar')) stats.stockReleased++
       if (r.includes('przypomnienie')) stats.reminders++
     } catch (e) {

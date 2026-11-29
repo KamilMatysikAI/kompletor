@@ -11,11 +11,14 @@ import { forcePushForOrder } from './propagacja'
 import { flagsOf, mergeFlags, releaseOrder } from './rezerwacja'
 import { alert, advisoryLock, type Db, DEFAULT_WAREHOUSE, orderLockKey, outbox, runTx, StockBook, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
+import { zamknijAlertySciezki } from './sciezka-alerty'
 import { blokadaPakowaniaFakturaBl, brakiJakoWydanePoFakturzeBlInTx, fakturaZBl, kontoWPodgladzie, odmowaPakowaniaFakturaBl, oznaczPominietaFaktureBl, PRZED_SPAKOWANIEM, zglosDwieFaktury, zglosFaktureBlPoSpakowaniu, zglosFaktureBlWKolejce, zglosTowarPoFakturzeBl } from './faktura-bl'
 import { chwilaAutomatuWz } from '../dokumenty/ustawienia'
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
 import { blokadaFakturyWaluta, FAKTURA_OBCA_WALUTA, FAKTURA_WALUTA_PONOWIONA, walutaCzekaNaPonowienie } from './waluta'
 import type { Ctx } from './zamowienia'
+import { BEZ_KOMPLETU_PO_FAKTURZE } from './komplet-po-fakturze'
+import { alertZwrotuWplaty, wplataKlienta } from './wplata-klienta'
 
 export interface InvoiceLine {
   productId: string
@@ -167,6 +170,7 @@ export async function packOrderInTx(tx: Tx, orderId: string, ctx: Ctx = {}): Pro
   const invoiced = open.length ? await tx.invoiceAttempt.count({ where: { orderId, packageNo: o.packageNo, state: 'ISSUED' } }) : 0
   await tx.order.update({ where: { id: orderId }, data: { status: 'SPAKOWANE', flags: mergeFlags(o, { brakuje: false, ...(invoiced ? { doKorekty: true } : {}) }) } })
   await zwolnijKoszykPoStatusie(tx, orderId, 'SPAKOWANE') // spakowane z karty też wychodzi z koszyka
+  await zamknijAlertySciezki(tx, orderId, 'SPAKOWANE', now) // każda droga spakowania zamyka alert o pakowaniu
   await tx.orderEvent.create({ data: { orderId, kind: 'SPAKOWANE', actorId: ctx.actorId ?? 'panel', data: { braki: open.length, tor: open.length ? target : null, ...(bezWysylki ? { bezWysylki: true } : {}) } } })
   if (open.length) {
     const co = target === 'COD_REDUCED' ? 'pomniejsz kwotę pobrania o brakujące pozycje' : 'zwróć pieniądze za brakujące pozycje (lista „Do zwrotu”)'
@@ -418,18 +422,24 @@ export async function completeInvoice(db: Db, attemptId: string, docId: string, 
     const poAnulowaniu = a.documentOnly && o.status === 'ANULOWANE'
     if (poAnulowaniu) await alert(tx, 'FAKTURA_DO_KOREKTY', o.id, `Faktura ${ctx.number ?? docId} weszła dla anulowanego zamówienia: wystaw korektę w programie do faktur`, `faktura-po-anulowaniu:${docId}`)
     // Anulowanie odłożone na czas faktury → tor „po fakturze” (T6). Jeden zapis flag.
-    const cancelAfter = !poAnulowaniu && !!o.pendingAction?.startsWith('CANCEL')
+    // anulowanie po terminie płatności odłożone, a klient coś wpłacił: bez anulowania (decyzja obsługi, jak niżej przy
+    // nieudanej fakturze)
+    const wplataPrzedAnulowaniem = !poAnulowaniu && o.pendingAction === 'CANCEL:EXPIRED_UNPAID' ? await wplataKlienta(tx, o) : null
+    const cancelAfter = !poAnulowaniu && !wplataPrzedAnulowaniem && !!o.pendingAction?.startsWith('CANCEL')
     await tx.order.update({
       where: { id: o.id },
       data: {
         flags: mergeFlags(o, { fakturaBlad: false, fakturaBezWz: withoutWz > 0 || undefined, ...(cancelAfter || poAnulowaniu ? { doKorekty: true } : {}) }),
         ...(cancelAfter ? { status: 'ANULOWANE' as const, cancelReason: 'CANCELLED', pendingAction: null } : {}),
+        ...(wplataPrzedAnulowaniem ? { pendingAction: null } : {}),
       },
     })
     await tx.orderEvent.create({ data: { orderId: o.id, kind: 'FAKTURA', actorId: 'system:faktury', data: { docId, idExternal: a.idExternal, bezWz: withoutWz, ...(ctx.number ? { numer: ctx.number.slice(0, 100) } : {}), ...(a.documentOnly ? { bezRozchodu: true } : {}) } } })
+    if (wplataPrzedAnulowaniem) await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANIE_ODLOZONE_ZDJETE', actorId: 'system:faktury', data: { powod: 'wpłata klienta' } } })
     if (cancelAfter) {
       await zwolnijKoszykPoStatusie(tx, o.id, 'ANULOWANE')
-      await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANE', actorId: 'system:faktury', data: { poFakturze: true } } })
+      const doZwrotu = await alertZwrotuWplaty(tx, o, now)
+      await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANE', actorId: 'system:faktury', data: { poFakturze: true, ...doZwrotu } } })
       await forcePushForOrder(tx, o, now) // 6.1 pkt 4
     }
     await book.flush(tx, now) // available bez zmian; flush tylko dla wersji
@@ -590,13 +600,20 @@ export async function failInvoice(db: Db, attemptId: string, message: string, ct
       await tx.orderEvent.create({ data: { orderId: o.id, kind: 'FAKTURA_BLAD', actorId: 'system:faktury', data: { idExternal: a.idExternal, definite } } })
     }
     // Anulowanie odłożone → tor „przed fakturą” (T5).
-    if (o.pendingAction?.startsWith('CANCEL')) {
+    // anulowanie po terminie płatności odłożone, a w międzyczasie klient coś wpłacił: bez anulowania, odłożona akcja
+    // schodzi, a automat wygaszania przy najbliższym przebiegu przeniesie zamówienie do „Do wyjaśnienia” (niedopłata)
+    const wplataPrzedAnulowaniem = o.pendingAction === 'CANCEL:EXPIRED_UNPAID' ? await wplataKlienta(tx, o) : null
+    if (wplataPrzedAnulowaniem) {
+      await tx.order.update({ where: { id: o.id }, data: { pendingAction: null } })
+      await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANIE_ODLOZONE_ZDJETE', actorId: 'system:faktury', data: { powod: 'wpłata klienta' } } })
+    } else if (o.pendingAction?.startsWith('CANCEL')) {
       await releaseOrder(tx, book, o.id, 'CANCELLED', now)
       const fresh = await tx.order.findUniqueOrThrow({ where: { id: o.id } })
       await tx.order.update({ where: { id: o.id }, data: { status: 'ANULOWANE', cancelReason: 'CANCELLED', pendingAction: null, flags: mergeFlags(fresh, { fakturaBlad: false }) } })
       await zwolnijKoszykPoStatusie(tx, o.id, 'ANULOWANE')
       await closeInvoiceAlerts(tx, o.id, now) // anulowane: faktura nie jest już potrzebna
-      await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANE', actorId: 'system:faktury', data: { poFakturze: false } } })
+      const doZwrotu = await alertZwrotuWplaty(tx, o, now)
+      await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANE', actorId: 'system:faktury', data: { poFakturze: false, ...doZwrotu } } })
       await forcePushForOrder(tx, o, now) // 6.1 pkt 4
     }
     await book.flush(tx, now)
@@ -857,7 +874,7 @@ async function officeConfirmManualInTx(tx: Tx, movementId: string, now: Date, ac
   await tx.auditLog.create({ data: { entity: 'PendingMovement', entityId: m.id, actorId, before: { state: 'MANUAL' }, after: { state: 'APPLIED', effectiveAt: now.toISOString(), ...(wfirmaDocId ? { wfirmaDocId } : {}) } } })
   // ostatni ruch „wydane bez dokumentu” zamówienia potwierdzony = alerty zamówienia
   // o brakującym dokumencie i WZ zamknięte (z `dedupeKey = null`, żeby nie wisiały w digeście ani nie blokowały)
-  if (m.type === 'ISSUED_WITHOUT_DOCUMENT' && m.orderId && !(await tx.pendingMovement.count({ where: { orderId: m.orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL' } })))
+  if (m.type === 'ISSUED_WITHOUT_DOCUMENT' && m.orderId && !(await tx.pendingMovement.count({ where: { orderId: m.orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', ...BEZ_KOMPLETU_PO_FAKTURZE } })))
     await tx.alert.updateMany({ where: { kind: { in: ALERTY_BEZ_DOKUMENTU }, ref: m.orderId, closedAt: null }, data: { closedAt: now, dedupeKey: null } })
   // ostatnia pozycja faktury bez WZ zamknięta = alert „faktura bez WZ” tej faktury zamknięty (ten sam wzór co wyżej)
   if ((m.type === 'BL_INVOICE' || m.type === 'OWN_INVOICE') && m.wfirmaDocId && !(await tx.pendingMovement.count({ where: { wfirmaDocId: m.wfirmaDocId, type: m.type, state: 'MANUAL' } })))
@@ -1010,7 +1027,8 @@ export async function potwierdzDokumentWystawiony(db: Db, orderId: string, ctx: 
   const n = await runTx(db, async (tx) => {
     if (!(await tx.order.findUnique({ where: { id: orderId }, select: { id: true } }))) return 0
     await lockOrder(tx, orderId)
-    const moves = await tx.pendingMovement.findMany({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL' }, orderBy: { id: 'asc' }, select: { id: true } })
+    // bez ruchu „komplet po fakturze”: ten zamyka biuro po dofakturowaniu („Poprawione w wFirmie”), nie ten przycisk
+    const moves = await tx.pendingMovement.findMany({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', ...BEZ_KOMPLETU_PO_FAKTURZE }, orderBy: { id: 'asc' }, select: { id: true } })
     let done = 0
     for (const m of moves) if (await officeConfirmManualInTx(tx, m.id, now, actorId)) done++
     if (done) await tx.orderEvent.create({ data: { orderId, kind: 'DOKUMENT_WYSTAWIONY_RECZNIE', actorId, data: { ruchy: done } } })
@@ -1071,7 +1089,8 @@ export async function applyBlInvoice(db: Db, orderId: string, docId: string, wz:
   await runTx(db, async (tx) => {
     const o = await lockOrder(tx, orderId)
     const res = await tx.reservation.findMany({ where: { orderId, state: 'ACTIVE', warehouseId: wh } })
-    const withoutDoc = await tx.pendingMovement.findMany({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL' } })
+    // ruch „komplet po fakturze” zostaje przy biurze (dokument do własnej faktury), nie przechodzi w fakturę BL
+    const withoutDoc = await tx.pendingMovement.findMany({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', ...BEZ_KOMPLETU_PO_FAKTURZE } })
     const book = await StockBook.lock(tx, wh, [...res.map((r) => r.productId), ...withoutDoc.map((m) => m.productId)])
     const per = new Map<string, number>()
     for (const r of res) per.set(r.productId, (per.get(r.productId) ?? 0) + r.qtyBase)

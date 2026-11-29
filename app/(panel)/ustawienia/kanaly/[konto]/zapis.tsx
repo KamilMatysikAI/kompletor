@@ -136,7 +136,7 @@ export function ZapisDoSklepu({ kod, e, now, aktywne, warunki, uprawnienie }: { 
             ? ' Przełącz na wersję z zapisem: odczyt działa jak dotąd, a zapis zostaje wyłączony, dopóki go tu nie włączysz.'
             : ' Wersji z zapisem dla tego sklepu jeszcze nie ma.'}
         </p>
-        {e.kluczZZapisem && (
+        {e.kluczZZapisem && uprawnienie && (
           <form action={przelaczNaZapis}>
             <input type="hidden" name="konto" value={kod} />
             <Przycisk type="submit">Przełącz na wersję z zapisem</Przycisk>
@@ -180,17 +180,19 @@ export function ZapisDoSklepu({ kod, e, now, aktywne, warunki, uprawnienie }: { 
         Stan oferty, który sklep już ma z ostatniego udanego zapisu, nie idzie drugi raz (oszczędza limity sklepu). Zapamiętanych ofert: {int(e.bezZmian.zapamietane)}. Mimo braku zmian stany idą od nowa co {int(e.bezZmian.pelnyZapisCoGodz)} h, po korekcie stanu, zmianie powiązania oferty, zmianie ustawień, kluczy albo trybu konta i gdy odczyt ofert pokaże w sklepie inną ilość.
       </p>
       <div className="actions">
-        <form action={wyslijStanyPonownieKonto}>
-          <input type="hidden" name="konto" value={kod} />
-          <PrzyciskPotwierdz
-            tytul="Wysłać stany ponownie?"
-            pytanie="Kompletor zapomni, które stany sklep już ma, i wyśle stany wszystkich ofert konta od nowa, także te bez zmian. Statusów zamówień i numerów nadania to nie dotyczy. W trybie podglądu tylko przeliczy, co by wysłał."
-            tak="Wyślij stany ponownie"
-            powodWylaczenia={aktywne ? undefined : 'Konto jest wyłączone'}
-          >
-            Wyślij stany ponownie
-          </PrzyciskPotwierdz>
-        </form>
+        {uprawnienie && (
+          <form action={wyslijStanyPonownieKonto}>
+            <input type="hidden" name="konto" value={kod} />
+            <PrzyciskPotwierdz
+              tytul="Wysłać stany ponownie?"
+              pytanie="Kompletor zapomni, które stany sklep już ma, i wyśle stany wszystkich ofert konta od nowa, także te bez zmian. Statusów zamówień i numerów nadania to nie dotyczy. W trybie podglądu tylko przeliczy, co by wysłał."
+              tak="Wyślij stany ponownie"
+              powodWylaczenia={aktywne ? undefined : 'Konto jest wyłączone'}
+            >
+              Wyślij stany ponownie
+            </PrzyciskPotwierdz>
+          </form>
+        )}
         <form action={zapiszPelnyZapisKonta} className="filters" aria-label="Pełne wysłanie stanów">
           <input type="hidden" name="konto" value={kod} />
           <label className="small" htmlFor="pelny-zapis">
@@ -415,15 +417,18 @@ export function ZapisDoSklepu({ kod, e, now, aktywne, warunki, uprawnienie }: { 
         </table>
       )}
 
-      <form action={wypchnijTerazKonto}>
-        <input type="hidden" name="konto" value={kod} />
-        <button className="btn" type="submit" disabled={!aktywne}>
-          Wypchnij teraz
-        </button>
-      </form>
+      {uprawnienie ? (
+        <form action={wypchnijTerazKonto}>
+          <input type="hidden" name="konto" value={kod} />
+          <button className="btn" type="submit" disabled={!aktywne}>
+            Wypchnij teraz
+          </button>
+        </form>
+      ) : null}
       <p className="muted small">
         „Wypchnij teraz” wysyła od nowa stany wszystkich ofert konta (także te bez zmian) i ponawia zapisy z błędem albo niepewne z ostatnich 2 dób. Przy koncie w podglądzie tylko przelicza, co byśmy wysłali.
         {!aktywne && ' Konto jest wyłączone.'}
+        {!uprawnienie && ' „Wypchnij teraz”, „Wyślij stany ponownie” i przełączenie na wersję z zapisem wymagają uprawnienia do zmiany trybu kanału.'}
       </p>
       {e.kluczTylkoOdczyt && (
         <>

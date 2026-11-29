@@ -22,6 +22,7 @@ import { arkuszeRaportuSprzedazy, BRAK_CENY_ZAKUPU } from '@/lib/arkusz/raport-s
 import { wartoscPozycjiGr } from '@/lib/rdzen/ceny'
 import { przelicznikiPozycji, wartoscCzesciGr } from '@/lib/rdzen/zamiana'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
+import { tworcaKlucza } from './klucze-tworca'
 import { testAppDbUrl, testDbUrl } from './global-setup'
 import { ACC, bundle, product, seedBase, type TestChannel } from './rdzen-fixtures'
 
@@ -484,9 +485,9 @@ describe('GET /api/v1/raporty/sprzedaz', () => {
   it('zakres raporty:odczyt, ten sam wynik co funkcja, 400 na złe parametry, bez danych klientów', async () => {
     await a.order.create({ data: { id: 'zamapi', ...ACC.WOO_SD, externalId: 'T-api', paymentState: 'PAID', paymentMethod: 'BLIK', totalGross: '50.00', createdAtChannel: fromWarsaw('2026-10-10', 3600_000) } })
     expect((await trasa.GET(req('/api/v1/raporty/sprzedaz'))).status).toBe(401)
-    const zly = (await createApiKey(a, { name: 't', scopes: ['stany:odczyt'] }, 'u')).token
+    const zly = (await createApiKey(a, { name: 't', scopes: ['stany:odczyt'] }, await tworcaKlucza(a))).token
     expect((await trasa.GET(req('/api/v1/raporty/sprzedaz', zly))).status).toBe(403)
-    const t = (await createApiKey(a, { name: 't', scopes: ['raporty:odczyt'] }, 'u')).token
+    const t = (await createApiKey(a, { name: 't', scopes: ['raporty:odczyt'] }, await tworcaKlucza(a))).token
     const res = await trasa.GET(req('/api/v1/raporty/sprzedaz?od=2026-10-01&do=2026-10-31&grupuj=tydzien', t))
     expect(res.status).toBe(200)
     const j = await res.json()

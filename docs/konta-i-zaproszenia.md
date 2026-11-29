@@ -12,7 +12,10 @@ później. Kod: `lib/auth/*` (konta, sesje, zaproszenia), `lib/panel/uzytkownicy
   uprawnienia odebrane z zestawu roli (`deniedPermissions`), stan (włączony albo wyłączony) i `lastSeenAt`: ostatnia
   aktywność w tej firmie. Uprawnienia osoby = (zestaw roli ∪ dodatkowe) − odebrane, liczone tylko w `permissionsOf`
   (`lib/auth/uprawnienia.ts`); szczegóły niżej, „Dokładne uprawnienia osoby”.
-- **Sesja** (`Session`) to zalogowana przeglądarka. W bazie jest tylko skrót SHA-256 tokenu z ciasteczka.
+- **Sesja** (`Session`) to zalogowana przeglądarka. W bazie jest tylko skrót SHA-256 tokenu z ciasteczka. Wygasa po
+  12 h bezczynności albo 7 dniach od logowania. Odświeżanie liczników menu (co 60 s) nie liczy się jako
+  aktywność (`resolveSession(..., { touch: false })`). Wyjątek: ekrany Pakowanie i stanowisko pakowania pytają o stan
+  drukarek co 30 s zwykłą drogą, więc karta otwarta na tych ekranach podtrzymuje sesję do limitu 7 dni.
 
 `User`, `Session` i `Invitation` mają RLS z polityką „nikt”: rola aplikacji ich nie czyta, obsługuje je tylko kod
 systemowy z firmą w każdym zapytaniu.
@@ -112,8 +115,7 @@ z linku skopiowanego przez zapraszającego ma `true` (sekcja „Hosting”).
 ## Zakończ pozostałe sesje
 
 `/ustawienia/haslo` → „Inne urządzenia” → „Zakończ pozostałe sesje”. Bez hasła i bez sprawdzania blokady konta, więc
-działa także wtedy, gdy ktoś znający tylko e-mail podtrzymuje blokadę złymi logowaniami (wtedy zmiana hasła z panelu
-stoi). Kończy wszystkie sesje tej osoby we wszystkich firmach poza bieżącą, tylko z żywej sesji tej osoby, z wpisem
+działa także w czasie blokady (wtedy zmiana hasła z panelu stoi). Kończy wszystkie sesje tej osoby we wszystkich firmach poza bieżącą, tylko z żywej sesji tej osoby, z wpisem
 w AuditLog firmy w tej samej transakcji (z przeglądarką sesji, która została: `zostalaPrzegladarka`). Wynik:
 „Zakończono N sesji”.
 
@@ -124,6 +126,27 @@ po sprawdzeniu tożsamości poza panelem nadaje hasło startowe CLI `haslo` (ko�
 AuditLog pokazuje, z jakiej przeglądarki kliknięto. Na później: osobny licznik błędów dla „obecnego hasła” przy
 zmianie hasła z żywej sesji, tak by blokada z logowania nie zatrzymywała zmiany hasła: wtedy hasło daje przewagę
 właścicielowi i problem znika.
+
+## Blokada konta a adres klienta
+
+5 złych haseł z rzędu (logowanie, „Mam już konto” w zaproszeniu, obecne hasło przy zmianie) blokuje konto na 15 minut
+(`User.lockedUntil`, `lib/auth/sesje.ts`). Sama blokada dawała obcemu, który zna tylko e-mail, sposób na trzymanie konta
+zamkniętego bez końca, więc w czasie blokady logowanie z adresu bez złej próby na to konto (`lib/auth/blokada.ts`):
+
+- dobre hasło = logowanie przechodzi; blokada zostaje dla pozostałych adresów, nie jest zdejmowana ani przedłużana;
+- złe hasło = adres zapamiętany na 15 minut i do końca okna nie dostaje kolejnego sprawdzenia; licznik konta w bazie nie
+  rośnie;
+- po 10 złych próbach z różnych adresów w czasie jednej blokady przepustek nie ma do jej końca;
+- adres „nieznany” (brak `X-Forwarded-For` od serwera przed panelem) nigdy nie dostaje przepustki;
+- w każdej gałęzi liczy się porównanie argon2 (na atrapie, gdy hasła nie sprawdzamy), więc czas odpowiedzi nie zdradza
+  ani konta, ani blokady; komunikat jest wspólny.
+
+Ile prób zyskuje zgadujący: bez przepustki 5 haseł na 15 minut na konto, z dowolnej puli adresów; z przepustką najwyżej
+5 + 10 = 15 haseł na 15 minut (1 440 na dobę zamiast 480), niezależnie od wielkości puli. Żeby odciąć właściciela,
+napastnik potrzebuje teraz ponad 10 różnych adresów co 15 minut, a nie samego e-maila. Liczniki adresów żyją w pamięci
+procesu panelu (jak limit per IP): restart je zeruje, przy kilku instancjach liczą się per instancja. Hasło dłuższe niż
+1024 znaki nigdy nie trafia do argon2 (porównanie na stałym krótkim tekście), a kolejka argon2 ma najwyżej 32
+czekających: ponad to odmowa tym samym komunikatem, bez liczenia do blokady.
 
 ## Na później (opis, bez zmian w kodzie)
 
@@ -153,7 +176,7 @@ ponowne włączenie przywraca uprawnienia osoby, więc liczy się jak ich nadani
 eskalacją, przywrócenie cudzych uprawnień już tak.
 
 Jeśli w firmie Biuro ma zarządzać magazynierami w obie strony, właściciel nadaje tej osobie z Biura dodatkowe
-uprawnienie „Stanowisko pakowania” (`pakowanie.stanowisko`) jednym kliknięciem w Ustawieniach → Zespół i dostęp → Użytkownicy i uprawnienia. To
+uprawnienie „Stanowisko pakowania” (`pakowanie.stanowisko`) jednym kliknięciem w Ustawieniach → Zespół i dostęp → Użytkownicy i uprawnienia, a także „Przejmij zamówienie” (`pakowanie.przejecie`, rola Magazyn ma je w zestawie, więc bez niego Biuro nie przywróci dostępu magazyniera ze stanowiskiem; przejęcie działa tylko razem ze stanowiskiem, więc osoba bez stanowiska go nie ma, a Biuro bez obu uprawnień dalej zaprasza Magazyn z odebranym stanowiskiem). To
 decyzja właściciela konkretnej firmy, nie zmiana ról: domyślne uprawnienia ról w `lib/auth/uprawnienia.ts` zostają bez
 zmian.
 
@@ -163,7 +186,7 @@ Gdzie: Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia (`/ustaw
 z uprawnieniem „Użytkownicy i uprawnienia”, domyślnie rola Właściciel):
 
 - przycisk **„Zaproś osobę”** (hosting) albo **„Dodaj osobę”** (instalacja własna) nad tabelą: imię i nazwisko (tylko
-  instalacja własna), e-mail, rola, a pod rolą rozwijana sekcja **„Dokładne uprawnienia: N z 31”**. Wybór roli
+  instalacja własna), e-mail, rola, a pod rolą rozwijana sekcja **„Dokładne uprawnienia: N z M”** (M = liczba wszystkich uprawnień, 29). Wybór roli
   zaznacza jej zestaw; każde uprawnienie da się zaznaczyć albo odznaczyć, także całą grupę („Zaznacz grupę”,
   „Odznacz grupę”). Zaproszenie niesie ten zestaw i osoba dostaje go przy przyjęciu; w instalacji własnej konto
   dostaje go od razu;
@@ -173,6 +196,15 @@ z uprawnieniem „Użytkownicy i uprawnienia”, domyślnie rola Właściciel):
 
 Czego ten ekran nie robi: nie dzieli uprawnienia „Ustawienia firmy” na działy (kanały, faktury, poczta, druk…): to
 jedno pole. Wyłączenie osoby to przycisk „Wyłącz dostęp do firmy” w jej szczegółach, nie odznaczanie wszystkiego.
+
+### Zmiana zestawu roli w nowej wersji
+
+Zestaw roli nie jest zapisany przy osobie: baza trzyma tylko dołożone i odebrane względem roli, a zestaw liczy się przy
+każdym żądaniu. Gdy nowa wersja dokłada uprawnienie do roli (np. rola Magazyn ma od wersji z listopada 2026
+„Karta zamówienia: wiadomość do klienta”, `zamowienia.wiadomosci`), dostają je od razu wszystkie osoby z tą rolą,
+też w istniejących firmach i bez ponownego zapisu. Wyjątek: osoba, której to uprawnienie wcześniej odebrano
+(jest w jej odebranych), dalej go nie ma. Kto miał je dołożone ręcznie, ma je dalej; na ekranie przestaje być „dołożone”.
+Firma, która nie chce tego u magazynierów, odznacza je w „Szczegóły” przy osobie (grupa „Zamówienia”).
 
 ### Zapis i bezpieczniki (serwer, `lib/panel/uzytkownicy.ts`)
 

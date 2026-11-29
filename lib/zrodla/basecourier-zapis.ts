@@ -121,31 +121,104 @@ export function bezDanych(tekst: string, wrazliwe: readonly string[] = []): stri
   return t.replace(EMAIL_RE, '…').replace(CYFRY_RE, '…').replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 
-/** `data.validationErrors` niepuste (obiekt albo tablica z czymkolwiek). */
-function maWalidacje(data: unknown): boolean {
-  const ve = isRecord(data) ? data['validationErrors'] : undefined
-  return Array.isArray(ve) ? ve.length > 0 : isRecord(ve) ? Object.keys(ve).length > 0 : false
+/** Błędy walidacji z odpowiedzi: `data.validationErrors`, a gdy ich tam nie ma, `validationErrors` w korzeniu treści. */
+function bledyWalidacji(data: unknown, json?: unknown): unknown {
+  const zData = isRecord(data) ? data['validationErrors'] : undefined
+  if (zData !== undefined && zData !== null) return zData
+  return isRecord(json) ? json['validationErrors'] : undefined
+}
+
+/** Błędy walidacji niepuste (obiekt albo tablica z czymkolwiek), w `data` albo w korzeniu treści. */
+function maWalidacje(data: unknown, json?: unknown): boolean {
+  const ve = bledyWalidacji(data, json)
+  return Array.isArray(ve) ? ve.length > 0 : isRecord(ve) ? Object.keys(ve).length > 0 : typeof ve === 'string' ? ve.trim().length > 0 : false
+}
+
+/** Nazwa pola: snake_case albo camelCase, do 40 znaków; ścieżka z kropkami („Cart.0.Order.taker_phone”) = ostatni człon. */
+const NAZWA_POLA = /^[A-Za-z][A-Za-z0-9_]{0,39}$/
+/** Klucze-pojemniki odpowiedzi (nie są polami przesyłki). */
+const POJEMNIKI = new Set(['Cart', 'Order', 'CourierSearch', 'CartOrder', 'validationErrors', 'errors', 'fields', 'message', 'msg', 'code', 'rule'])
+/** Klucze obiektu błędu w tablicy (`[{ field: "taker_phone", message: "…" }]`). */
+const KLUCZE_POLA = ['field', 'property', 'path', 'name', 'pole'] as const
+
+function nazwaPola(k: string): string | null {
+  const ostatni = k.split('.').filter((x) => x && !/^\d+$/.test(x)).pop() ?? ''
+  return NAZWA_POLA.test(ostatni) && !POJEMNIKI.has(ostatni) ? ostatni : null
+}
+
+/** Wartość błędu pola: tekst, tablica tekstów albo mapa reguła → tekst (CakePHP: `{ notBlank: "…" }`). */
+function jestKomunikatem(v: unknown): boolean {
+  if (typeof v === 'string') return true
+  if (Array.isArray(v)) return v.length > 0 && v.every((x) => typeof x === 'string')
+  return isRecord(v) && Object.keys(v).length > 0 && Object.values(v).every((x) => typeof x === 'string')
 }
 
 /**
- * Nazwy pól z `validationErrors.CourierSearch.<pole>` i `validationErrors.Cart[].<model>.<pole>` (nigdy wartości, mogą
- * mieć dane odbiorcy), najwyżej 10.
+ * Nazwy pól z błędów walidacji (nigdy wartości, mogą mieć dane odbiorcy), najwyżej 10. Kształty spotykane w API
+ * Base Courier i jego wtyczkach: `CourierSearch.<pole>`, `Cart[].<model>.<pole>`, `Order.<pole>` bez `Cart`,
+ * `<pole>` w korzeniu, klucz-ścieżka z kropkami, mapa reguła → komunikat i tablica `[{ field, message }]`. Z tekstów
+ * komunikatów bierzemy tylko nazwy z `znanePola` (klucze wysłanej treści), bo w tekście mogą być dane klienta.
  */
-export function polaWalidacji(data: unknown): string[] {
-  const ve = isRecord(data) ? data['validationErrors'] : undefined
-  const cart = isRecord(ve) ? ve['Cart'] : undefined
+export function polaWalidacji(data: unknown, znanePola: readonly string[] = [], json?: unknown): string[] {
   const out = new Set<string>()
-  const cs = isRecord(ve) ? ve['CourierSearch'] : undefined
-  if (isRecord(cs)) for (const pole of Object.keys(cs)) if (/^[a-z_]{1,40}$/.test(pole)) out.add(pole)
-  const pozycje = Array.isArray(cart) ? cart : isRecord(cart) ? Object.values(cart) : []
-  for (const poz of pozycje) {
-    if (!isRecord(poz)) continue
-    for (const model of Object.values(poz)) {
-      if (!isRecord(model)) continue
-      for (const pole of Object.keys(model)) if (/^[a-z_]{1,40}$/.test(pole)) out.add(pole)
+  const znane = new Set(znanePola)
+  const zTekstu = (t: string) => {
+    for (const slowo of t.split(/[^A-Za-z0-9_]+/)) if (znane.has(slowo)) out.add(slowo)
+  }
+  const idz = (v: unknown, glebokosc: number): void => {
+    if (glebokosc > 6 || out.size >= 10) return
+    if (typeof v === 'string') return zTekstu(v)
+    if (Array.isArray(v)) {
+      for (const x of v) {
+        // obiekt błędu z nazwą pola: bierzemy samą nazwę, komunikat obok może mieć dane klienta
+        const klucz = isRecord(x) ? KLUCZE_POLA.find((k) => typeof x[k] === 'string') : undefined
+        if (klucz) {
+          const n = nazwaPola((x as Record<string, string>)[klucz]!)
+          if (n) out.add(n)
+        } else idz(x, glebokosc + 1)
+      }
+      return
+    }
+    if (!isRecord(v)) return
+    for (const [k, w] of Object.entries(v)) {
+      if ((KLUCZE_POLA as readonly string[]).includes(k)) continue
+      const n = nazwaPola(k)
+      if (n && jestKomunikatem(w)) {
+        out.add(n)
+        continue
+      }
+      idz(w, glebokosc + 1)
     }
   }
+  idz(bledyWalidacji(data, json), 0)
   return [...out].slice(0, 10)
+}
+
+/** Opis pól odbiorcy po polsku do komunikatu (co poprawić na karcie). */
+const OPIS_POLA: Readonly<Record<string, string>> = {
+  taker_phone: 'telefon odbiorcy',
+  taker_email: 'e-mail odbiorcy',
+  taker_name: 'imię i nazwisko odbiorcy',
+  taker_street: 'ulica odbiorcy',
+  taker_house_no: 'numer domu odbiorcy',
+  taker_locum_no: 'numer lokalu odbiorcy',
+  taker_postal: 'kod pocztowy odbiorcy',
+  taker_city: 'miasto odbiorcy',
+  taker_point: 'punkt odbioru',
+}
+
+/** „ Popraw na karcie zamówienia: telefon odbiorcy.” dla pól odbiorcy; pusty tekst, gdy żadne pole nie jest polem odbiorcy. */
+export function wskazowkaPol(pola: readonly string[]): string {
+  const opisy = [...new Set(pola.map((p) => OPIS_POLA[p]).filter((x): x is string => !!x))]
+  return opisy.length ? ` Popraw na karcie zamówienia („Popraw adres albo punkt odbioru przed nadaniem”): ${opisy.join(', ')}.` : ''
+}
+
+/** Klucze wysłanej treści (`CourierSearch`, `Cart[0].Order`): słownik nazw pól do odczytu z tekstów komunikatów. */
+function kluczeTresci(payload: Record<string, unknown>): string[] {
+  const cs = isRecord(payload['CourierSearch']) ? Object.keys(payload['CourierSearch']) : []
+  const cart = Array.isArray(payload['Cart']) ? payload['Cart'] : []
+  const order = isRecord(cart[0]) && isRecord(cart[0]['Order']) ? Object.keys(cart[0]['Order']) : []
+  return [...cs, ...order].filter((k) => k.length >= 4)
 }
 
 /** `data.Order` jako tablica (createOrderV2) albo obiekt (getOrderDetails) → pierwszy rekord. */
@@ -309,8 +382,11 @@ export class BaseCourierZapis {
     if (r.status >= 500) return nj(`HTTP ${r.status}`)
     if (r.status === 429) return { wynik: { kind: 'PRZEJSCIOWY', reference, message: `Base Courier ${e}: HTTP 429`, ...(r.retryAfterMs ? { retryAfterMs: r.retryAfterMs } : {}) }, przesylka: null }
     if (r.status === 401 || r.status === 403) return trwaly(`Base Courier ${e}: odmowa logowania (sprawdź e-mail konta i klucz API)`)
-    const pola = polaWalidacji(data)
-    if (pola.length || maWalidacje(data)) return trwaly(`Base Courier odrzucił przesyłkę${komunikat ? `: ${komunikat}` : ''}${pola.length ? ` (pola: ${pola.join(', ')})` : ''}`)
+    const pola = polaWalidacji(data, kluczeTresci(payload), json)
+    if (pola.length || maWalidacje(data, json))
+      return trwaly(
+        `Base Courier odrzucił przesyłkę${komunikat ? `: ${komunikat}` : ''}${pola.length ? ` (pola: ${pola.join(', ')})` : ' (API nie podało nazw pól: sprawdź telefon, e-mail, kod pocztowy i punkt odbioru odbiorcy)'}.${wskazowkaPol(pola)}`,
+      )
     if (!json) return nj(`HTTP ${r.status}, pusta albo nieczytelna odpowiedź`)
     if (ok2xx && json['success'] !== false) return nj('odpowiedź bez numeru zamówienia Base Courier')
     // odmowa bez walidacji i bez śladu (np. brak środków) albo inny 4xx

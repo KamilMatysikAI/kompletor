@@ -25,6 +25,17 @@ describe('rozliczenie płatności', () => {
     expect(rozliczenie({ totalGross: '50.00', paymentState: 'PARTIAL', flags: {} }, [{ kind: 'WPLATA', amount: '20.00' }])).toMatchObject({ zaplaconoGr: 2000, roznicaGr: 3000, pokaz: true })
   })
 
+  it('częściowa wpłata ze sklepu liczy się do „zapłacono”; zwrot wpłaty do całej wpłaty, przy opłaconym tylko nadpłata', () => {
+    expect(rozliczenie({ totalGross: '20.00', paymentState: 'PARTIAL', flags: { wplataKanalu: '8.00' } }, [])).toMatchObject({ zaplaconoGr: 800, roznicaGr: 1200, zwrotMaxGr: 800, zwrotWplaty: true })
+    expect(rozliczenie({ totalGross: '20.00', paymentState: 'PARTIAL', flags: { wplataKanalu: '8.00' } }, [{ kind: 'DOPLATA', amount: '2.00' }, { kind: 'ZWROT', amount: '3.00' }])).toMatchObject({ zaplaconoGr: 700, zwrotMaxGr: 700 })
+    // kwota ze sklepu po pełnej wpłacie nie jest liczona drugi raz
+    expect(rozliczenie({ totalGross: '20.00', paymentState: 'PAID', flags: { wplataKanalu: '8.00' } }, [])).toMatchObject({ zaplaconoGr: 2000, roznicaGr: 0, zwrotMaxGr: 0, zwrotWplaty: false })
+    // nieopłacone z dopłatą z karty: zwrot całej wpłaty
+    expect(rozliczenie({ totalGross: '50.00', paymentState: 'UNPAID', flags: {} }, [{ kind: 'DOPLATA', amount: '30.00' }])).toMatchObject({ zaplaconoGr: 3000, zwrotMaxGr: 3000, zwrotWplaty: true })
+    expect(rozliczenie({ totalGross: '50.00', paymentState: 'UNPAID', flags: {} }, [])).toMatchObject({ zwrotMaxGr: 0 })
+    expect(rozliczenie({ totalGross: '80.00', paymentState: 'PAID', flags: { kwotaZaplacona: '100.00' } }, [])).toMatchObject({ zwrotMaxGr: 2000, zwrotWplaty: false })
+  })
+
   it('data wpłaty: dziś domyślnie, nie z przyszłości, najwyżej rok wstecz; cena z przecinkiem', () => {
     expect(dataWplaty('', T)).toBe(T)
     expect(dataWplaty('2026-11-04', T)?.toISOString()).toBe('2026-11-04T12:00:00.000Z')
@@ -35,6 +46,16 @@ describe('rozliczenie płatności', () => {
     expect(cenaZTekstu('1 234,99')).toBe(123499)
     expect(cenaZTekstu('1,234')).toBeNull()
     expect(cenaZTekstu('-1')).toBeNull()
+  })
+})
+
+describe('historia: przejęcie pakowania', () => {
+  it('od kogo z nazwą osoby firmy, porzucone okno osobno, obce id bez nazwy', () => {
+    const nazwy = new Map([['u-anna', 'Anna Testowa']])
+    expect(opisZdarzenia('PAKOWANIE_PRZEJETE', { od: 'u-anna', odGodz: '2026-11-25T14:28:00.000Z', porzucone: false }, nazwy)).toBe('Pakowanie przejęte od: Anna Testowa (pakowanie od 15:28)')
+    expect(opisZdarzenia('PAKOWANIE_PRZEJETE', { od: 'u-anna', odGodz: '2026-11-25T14:28:00.000Z', porzucone: true }, nazwy)).toBe('Pakowanie przejęte z porzuconego okna: Anna Testowa (pakowanie od 15:28)')
+    expect(opisZdarzenia('PAKOWANIE_PRZEJETE', { od: 'u-obcy' }, nazwy)).toBe('Pakowanie przejęte od: inna osoba')
+    expect(opisZdarzenia('PAKOWANIE_PRZEJETE', null)).toBe('Pakowanie przejęte od: inna osoba')
   })
 })
 
@@ -134,6 +155,8 @@ describe('akcje serwera karty: właściwe uprawnienie w pierwszej linii', () => 
       zwrotRoznicyKarta: 'zwroty.pieniadze',
       dodajNotatkeKarta: 'zamowienia.notatki',
       poprawNotatkeKarta: 'zamowienia.notatki',
+      wyslijWiadomoscKarta: 'zamowienia.wiadomosci',
+      podgladWiadomosciKarta: 'zamowienia.wiadomosci',
       kopiujDaneKlienta: 'klienci.dane',
       // akcje też pod strażnikiem
       odswiezKlienta: 'klienci.dane',
@@ -169,6 +192,7 @@ describe('akcje serwera karty: właściwe uprawnienie w pierwszej linii', () => 
       zapiszDecyzjeKarta: 'braki.decyzje',
       // „Wyszedł komplet” po spakowaniu z brakiem
       wyszedlKompletKarta: 'braki.decyzje',
+      towarUzupelnionyKarta: 'braki.decyzje',
       // „Ponów fakturę” po błędzie wFirmy
       ponowFakture: 'zamowienia.faktury',
       // „Dokument wystawiony” po wysyłce bez faktury
@@ -179,7 +203,7 @@ describe('akcje serwera karty: właściwe uprawnienie w pierwszej linii', () => 
     }
     const znalezione: Record<string, string> = {}
     let eksportow = 0
-    for (const f of ['akcje-pozycje.ts', 'akcje-platnosc.ts', 'akcje-notatki.ts', 'akcje-kopiuj.ts', 'akcje-klient.ts', 'akcje-opis.ts', 'akcje-status.ts', 'akcje-przesylka.ts', 'akcje-faktura.ts', 'akcje-szukaj.ts']) {
+    for (const f of ['akcje-pozycje.ts', 'akcje-platnosc.ts', 'akcje-notatki.ts', 'akcje-kopiuj.ts', 'akcje-klient.ts', 'akcje-opis.ts', 'akcje-status.ts', 'akcje-przesylka.ts', 'akcje-faktura.ts', 'akcje-szukaj.ts', 'akcje-wiadomosci.ts']) {
       const src = readFileSync(path.join(dir, f), 'utf8')
       expect(src.startsWith("'use server'"), f).toBe(true)
       eksportow += [...src.matchAll(/^export async function /gm)].length
@@ -266,5 +290,14 @@ describe('numer w kolejce Pakowania', () => {
     expect(zrodlo).not.toMatch(/shortExternalId\(/)
     expect(zrodlo.match(/numerListyZPrzedrostkiem\(/g)?.length).toBe(2)
     expect(zrodlo).toMatch(/channelNumber: true/)
+  })
+})
+
+describe('wiadomości do klienta: bramka pełnego numeru telefonu na karcie', () => {
+  it('karta liczy pełny numer tylko z `klienci.dane` przez klientDoWiadomosci, bez stałego pelnyTelefon: true', () => {
+    const zrodlo = readFileSync(new URL('../../app/(panel)/zamowienia/[id]/wiadomosci.tsx', import.meta.url), 'utf8')
+    expect(zrodlo).toMatch(/const pelne = uprawnienia\.has\('klienci\.dane'\)/)
+    expect(zrodlo).toMatch(/daneDoWiadomosci\(db, d\.o\.id, klientDoWiadomosci\(klient, pelne\)\)/)
+    expect(zrodlo).not.toMatch(/pelnyTelefon\s*:/)
   })
 })

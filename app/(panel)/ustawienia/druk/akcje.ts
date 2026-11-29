@@ -10,7 +10,7 @@ import { TYPY_ZLECEN } from '@/lib/druk/role'
 import { ostrzezenieAdresuSerwera } from '@/lib/druk/adres'
 import { adresSerwera, dodajStanowisko, nowyToken, uniewaznijToken, ustawRouting, ustawWylaczenie, zmienNazweStanowiska } from '@/lib/druk/stanowiska'
 import { BladDruku } from '@/lib/druk/zlecenia'
-import type { StanAkcji, StanTokenu } from './stan-formularzy'
+import { BRAK_UPRAWNIENIA_TOKENU, type StanAkcji, type StanTokenu } from './stan-formularzy'
 
 const SCIEZKA = '/ustawienia/druk'
 const tekstBledu = (e: unknown): string => {
@@ -54,6 +54,8 @@ export async function wylacz(_prev: StanAkcji, form: FormData): Promise<StanAkcj
 
 export async function utworzToken(_prev: StanTokenu, form: FormData): Promise<StanTokenu> {
   const ctx = await requirePermission('ustawienia')
+  // token pobiera etykiety z adresem klienta: zakłada go tylko osoba, która sama pakuje (istniejące tokeny bez zmian)
+  if (!ctx.permissions.has('pakowanie.stanowisko')) return { error: BRAK_UPRAWNIENIA_TOKENU, utworzony: null }
   try {
     const id = form.get('id')
     const serwer = adresSerwera(await headers())

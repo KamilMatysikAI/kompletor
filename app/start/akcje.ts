@@ -5,6 +5,7 @@
 import { cookies, headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { clientIp } from '@/lib/auth/limiter'
+import { MAX_PASSWORD_LENGTH } from '@/lib/auth/hasla'
 import { SESSION_COOKIE, sessionCookieOpts } from '@/lib/auth/sesja-ciasteczko'
 import { wykonajKreator } from '@/lib/instalacja/kreator'
 
@@ -24,7 +25,8 @@ export async function zalozFirme(_prev: StartState, form: FormData): Promise<Sta
   const r = await wykonajKreator({
     kod: pole('kod', 200),
     ...back,
-    haslo: String(form.get('haslo') ?? ''),
+    // o znak ponad limit: dłuższe hasło dostaje komunikat o limicie z kreatora
+    haslo: String(form.get('haslo') ?? '').slice(0, MAX_PASSWORD_LENGTH + 1),
     tryb: form.get('tryb') === 'demo' ? 'demo' : 'firma',
     ip: clientIp(h),
     userAgent: h.get('user-agent'),

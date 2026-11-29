@@ -52,6 +52,9 @@ export async function crossOrgLeaks(sys: PrismaClient = testSystemDb()): Promise
   const checks: Record<string, string> = {
     stock_produkt: `SELECT count(*) FROM "Stock" x JOIN "Product" p ON p.id = x."productId" WHERE p."organizationId" <> x."organizationId"`,
     oferta_produkt: `SELECT count(*) FROM "ChannelOffer" x JOIN "Product" p ON p.id = x."productId" WHERE p."organizationId" <> x."organizationId"`,
+    // ceny w kanałach: cena w cenniku → produkt, cena ręczna → oferta (cennik ma klucz złożony z firmą)
+    cena_produkt: `SELECT count(*) FROM "PriceListEntry" x JOIN "Product" p ON p.id = x."productId" WHERE p."organizationId" <> x."organizationId"`,
+    cena_oferty: `SELECT count(*) FROM "ChannelOfferPrice" x JOIN "ChannelOffer" o ON o.id = x."channelOfferId" WHERE o."organizationId" <> x."organizationId"`,
     // kategoria produktu i rodzic kategorii (klucze złożone z firmą, tu druga linia obrony)
     produkt_kategoria: `SELECT count(*) FROM "Product" x JOIN "ProductCategory" k ON k.id = x."categoryId" WHERE k."organizationId" <> x."organizationId"`,
     kategoria_rodzic: `SELECT count(*) FROM "ProductCategory" x JOIN "ProductCategory" k ON k.id = x."parentId" WHERE k."organizationId" <> x."organizationId"`,
@@ -68,6 +71,7 @@ export async function crossOrgLeaks(sys: PrismaClient = testSystemDb()): Promise
     job_stanu: `SELECT count(*) FROM "StockSyncJob" x JOIN "ChannelOffer" o ON o.id = x."offerId" WHERE o."organizationId" <> x."organizationId"`,
     log_wysylki: `SELECT count(*) FROM "ChannelPushLog" x JOIN "ChannelOffer" o ON o.id = x."offerId" WHERE o."organizationId" <> x."organizationId"`,
     zwrot: `SELECT count(*) FROM "Return" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
+    wiadomosc_zamowienia: `SELECT count(*) FROM "OrderMessage" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     klient_zamowienia: `SELECT count(*) FROM "OrderCustomer" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     pozycja_archiwum: `SELECT count(*) FROM "ArchivedOrderLine" x JOIN "ArchivedOrder" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     pozycja_zwrotu: `SELECT count(*) FROM "ReturnLine" x JOIN "Return" r ON r.id = x."returnId" JOIN "Product" p ON p.id = x."productId" WHERE r."organizationId" <> x."organizationId" OR p."organizationId" <> x."organizationId"`,

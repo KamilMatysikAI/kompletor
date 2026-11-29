@@ -88,7 +88,7 @@ describe('parsujZapisKursow (ustawienia firmy)', () => {
 })
 
 describe('harmonogram', () => {
-  it('kursy walut: zadanie okresowe raz na dobę (pierwsze zaraz po starcie workera)', () => {
+  it('kursy walut: zadanie okresowe co 6 h (pierwsze zaraz po starcie workera)', () => {
     expect(HARMONOGRAM_RDZENIA.find((h) => h.kind === KURSY_WALUT_JOB)).toEqual({ kind: 'kursy-walut', everyMs: 6 * 3600_000 })
   })
 })

@@ -94,6 +94,31 @@ export function assertDemoDozwolone(env: Record<string, string | undefined>): vo
  * Produkty, stany i zamówienia demo. `db` = klient firmy demo (RLS), więc zapis nie może trafić do innej firmy.
  * `dni` = ile dni wstecz (zamówienia z bieżącego miesiąca, do wykresu pulpitu).
  */
+/**
+ * Ceny w kanałach w demo: cennik „Detaliczny” wpisany w Kompletorze (cena produktu na wagę za kilogram), sklep
+ * internetowy porównuje się z nim, a odczyt cen sklepu ma jedną różnicę, jedną promocję i jedną ofertę bez ceny.
+ * Zmyślone kwoty; nic nie idzie do kanałów.
+ */
+async function cennikDemo(db: PrismaClient, ids: string[]): Promise<void> {
+  const now = new Date()
+  const list = await db.priceList.create({ data: { key: 'detaliczny', name: 'Detaliczny', source: 'KOMPLETOR' } })
+  for (const [i, [, , unit, , price]] of PRODUCTS.entries()) {
+    if (i === 11) continue // jeden produkt bez ceny w cenniku
+    // cena produktu na wagę w demo jest za gram (jednostka bazowa), cennik trzyma cenę za kilogram
+    const zaJednostke = unit === 'KG' ? price * 1000 : price
+    await db.priceListEntry.create({ data: { priceListId: list.id, productId: ids[i]!, priceGross: zaJednostke.toFixed(2), source: 'RECZNE', readAt: now, changedAt: now, changedBy: 'demo' } })
+  }
+  await db.channelPriceRule.create({ data: { channel: 'WOO', channelAccountId: 'sklep', mode: 'CENNIK', priceListId: list.id, rule: 'BEZ_ZMIANY' } })
+  for (const [i, [, title, , , price]] of PRODUCTS.entries()) {
+    if (i === 9) continue // oferta bez odczytu ceny z kanału
+    const wKanale = i === 3 ? 64.9 : price // różnica
+    const promo = i === 0 ? 19.92 : null // promocja w sklepie
+    await db.channelOfferRead.create({
+      data: { channel: 'WOO', channelAccountId: 'sklep', externalId: String(1000 + i), name: title, priceGross: wKanale.toFixed(2), promoPriceGross: promo === null ? null : promo.toFixed(2), currency: 'PLN', state: 'POWIAZANA', runId: 'demo', seenAt: now },
+    })
+  }
+}
+
 export async function wypelnijDemo(db: PrismaClient, opts: { now?: Date; dni?: number } = {}): Promise<{ produkty: number; zamowienia: number }> {
   const ids: string[] = []
   for (const [sku, title, unit, stock, price, zakup] of PRODUCTS) {
@@ -104,6 +129,7 @@ export async function wypelnijDemo(db: PrismaClient, opts: { now?: Date; dni?: n
   const bundle = await db.product.create({ data: { sku: 'D-Z01', kind: 'BUNDLE', unit: 'SZT', title: 'Zestaw kuchenny: młynek i łyżka', nameAccounting: 'Zestaw kuchenny: młynek i łyżka' } })
   await db.bundleComponent.createMany({ data: [{ bundleId: bundle.id, componentId: ids[3]!, qtyBase: 1 }, { bundleId: bundle.id, componentId: ids[4]!, qtyBase: 1 }] })
   for (const [i, id] of ids.entries()) await db.channelOffer.create({ data: { channel: 'WOO', channelAccountId: 'sklep', externalId: String(1000 + i), productId: id } })
+  await cennikDemo(db, ids)
 
   const accounts = [
     ['WOO', 'sklep', 'Paczkomaty InPost'],

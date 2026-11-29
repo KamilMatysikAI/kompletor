@@ -129,6 +129,8 @@ async function zrodloFirmy(db: Db, rule: KluczReguly, targetType: 'ZAMOWIENIE' |
     // wariant jak w wysyłce: ze stanu zamówienia teraz, dane do przelewu (rachunek, pełna nazwa) z Danych firmy;
     // bez nich zwykły „Brak płatności” i informacja dla biura, czego brakuje
     out.wariant = wariantPrzypomnienia(o)
+    // kwota w walucie zamówienia, jak w wysyłce (lib/poczta/wysylka.ts)
+    out.waluta = o.waluta
     if (out.wariant === 'nieudana-platnosc') {
       const settings = (await db.organization.findFirst({ select: { settings: true } }))?.settings
       const przelew = danePrzelewu(settings)

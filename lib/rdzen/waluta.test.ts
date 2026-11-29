@@ -1,6 +1,6 @@
 // waluta zamówienia z kopii kanału i bezpiecznik faktury. Atrapa klienta bazy (bez bazy), dane fikcyjne.
 import { describe, expect, it } from 'vitest'
-import { blokadaFakturyWaluta, FAKTURA_OBCA_WALUTA, normalizujWalute, obcaWaluta, powodFakturyRecznej, walutaZamowieniaPoId, walutyZamowien, type ZamowienieDoWaluty } from './waluta'
+import { blokadaFakturyWaluta, FAKTURA_OBCA_WALUTA, normalizujWalute, numerGlowny, obcaWaluta, powodFakturyRecznej, walutaZamowieniaPoId, walutyZamowien, type ZamowienieDoWaluty } from './waluta'
 import type { Db } from './stan'
 
 type Kopia = { channel: string; channelAccountId: string; externalId: string; orderId: string | null; currency: string }
@@ -74,6 +74,26 @@ describe('walutyZamowien', () => {
     const a = atrapa([kopia('A#1', 'PLN'), kopia('A', 'CZK'), kopia('B', 'CZK')])
     const m = await walutyZamowien(a.db, [zam('1', { externalId: 'A#1' }), zam('2', { externalId: 'B#dosle-1', parentOrderId: 'b' })])
     expect(Object.fromEntries(m)).toEqual({ '1': 'PLN', '2': 'CZK' })
+  })
+
+  it('paczka numeru z własnym `#` („A#1#dosle-2”) bierze walutę „A#1”, nie „A” ani PLN', async () => {
+    const a = atrapa([kopia('A#1', 'CZK'), kopia('A', 'PLN')])
+    const m = await walutyZamowien(a.db, [
+      zam('d', { externalId: 'A#1#dosle-2', parentOrderId: 'g' }),
+      zam('p', { externalId: 'A#1#paczka-2#dosle-1', parentOrderId: 'g' }),
+      zam('x', { externalId: 'A#2' }),
+    ])
+    expect(Object.fromEntries(m)).toEqual({ d: 'CZK', p: 'CZK', x: 'PLN' })
+    expect(await blokadaFakturyWaluta(a.db, zam('d', { externalId: 'A#1#dosle-2', parentOrderId: 'g' }))).toEqual({ waluta: 'CZK', powod: POWOD_CZK })
+  })
+
+  it('numerGlowny: ucina tylko końcowy dopisek paczki', () => {
+    expect(numerGlowny('A#1#dosle-2')).toBe('A#1')
+    expect(numerGlowny('ext-g#paczka-3')).toBe('ext-g')
+    expect(numerGlowny('ext-g#paczka-2#dosle-1')).toBe('ext-g')
+    expect(numerGlowny('A#1')).toBeNull()
+    expect(numerGlowny('A#dosle')).toBeNull()
+    expect(numerGlowny('#dosle-1')).toBeNull()
   })
 
   it('paczka innego konta albo kanału nie bierze waluty cudzej kopii', async () => {

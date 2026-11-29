@@ -24,6 +24,37 @@ export class SlidingLimiter {
     return true
   }
 
+  /** Zapis zdarzenia bez sprawdzania limitu (licznik zdarzeń w oknie, np. złe próby per konto i adres). */
+  record(key: string, now = Date.now()): void {
+    const from = now - this.windowMs
+    const list = (this.hits.get(key) ?? []).filter((t) => t > from)
+    list.push(now)
+    // ostatnie użycie na końcu kolejności Map: przy przepełnieniu wypadają najdawniej używane klucze
+    this.hits.delete(key)
+    this.hits.set(key, list)
+    if (this.hits.size > this.maxKeys) this.prune(now)
+  }
+
+  /** Cofa jeden zapis klucza o czasie `at` (zwrot rezerwacji); brak takiego zapisu = bez zmian. */
+  undo(key: string, at: number): void {
+    const list = this.hits.get(key)
+    if (!list) return
+    const i = list.lastIndexOf(at)
+    if (i < 0) return
+    list.splice(i, 1)
+    if (list.length === 0) this.hits.delete(key)
+  }
+
+  /** Liczba zdarzeń klucza w oknie (bez zapisu). */
+  count(key: string, now = Date.now()): number {
+    const from = now - this.windowMs
+    return (this.hits.get(key) ?? []).filter((t) => t > from).length
+  }
+
+  clear(): void {
+    this.hits.clear()
+  }
+
   prune(now = Date.now()): void {
     const from = now - this.windowMs
     for (const [k, v] of this.hits) if (!v.some((t) => t > from)) this.hits.delete(k)
@@ -32,16 +63,30 @@ export class SlidingLimiter {
   }
 }
 
+/** Kolejka semafora pełna: zadanie nie zostało uruchomione. */
+export class SemaphoreFullError extends Error {
+  constructor() {
+    super('Kolejka pełna')
+    this.name = 'SemaphoreFullError'
+  }
+}
+
 export class Semaphore {
   private active = 0
   private queue: (() => void)[] = []
-  constructor(private readonly max: number) {}
+  /** `maxQueue`: najwięcej czekających; kolejny wywołujący dostaje od razu `SemaphoreFullError` (bez limitu = Infinity). */
+  constructor(
+    private readonly max: number,
+    private readonly maxQueue = Number.POSITIVE_INFINITY,
+  ) {}
 
   async run<T>(fn: () => Promise<T>): Promise<T> {
     // Zwalniający przekazuje miejsce czekającemu bez zmniejszania licznika, więc nowy wywołujący nie wciśnie się
     // między dekrementację a wybudzenie (drugi przegląd, drobne 3: inaczej chwilowo max+1).
-    if (this.active >= this.max) await new Promise<void>((r) => this.queue.push(r))
-    else this.active++
+    if (this.active >= this.max) {
+      if (this.queue.length >= this.maxQueue) throw new SemaphoreFullError()
+      await new Promise<void>((r) => this.queue.push(r))
+    } else this.active++
     try {
       return await fn()
     } finally {
@@ -54,14 +99,21 @@ export class Semaphore {
   get running(): number {
     return this.active
   }
+
+  get waiting(): number {
+    return this.queue.length
+  }
 }
 
 /**
- * IP klienta za odwrotnym proxy (Traefik w Coolify dopisuje adres na KOŃCU X-Forwarded-For; pierwsze wpisy może
- * podać sam klient, więc ich nie ufamy). Bez nagłówków: „nieznany” (wspólny kubełek).
+ * IP klienta za odwrotnym proxy (Traefik w Coolify, Caddy i nginx dopisują adres na KOŃCU X-Forwarded-For; pierwsze
+ * wpisy może podać sam klient, więc ich nie ufamy). `X-Real-IP` tylko przy jawnym `TRUST_X_REAL_IP=1` (proxy, które
+ * ten nagłówek ustawia, a X-Forwarded-For nie): bez proxy podaje go sam klient i wybierałby sobie kubełek limitu.
+ * Bez nagłówków: „nieznany” (wspólny kubełek).
  */
-export function clientIp(h: { get(name: string): string | null }): string {
+export function clientIp(h: { get(name: string): string | null }, env: Record<string, string | undefined> = process.env): string {
   const xff = h.get('x-forwarded-for')
   const last = xff?.split(',').map((s) => s.trim()).filter(Boolean).at(-1)
-  return (last || h.get('x-real-ip')?.trim() || 'nieznany').slice(0, 64)
+  const realIp = env.TRUST_X_REAL_IP === '1' ? h.get('x-real-ip')?.trim() : undefined
+  return (last || realIp || 'nieznany').slice(0, 64)
 }

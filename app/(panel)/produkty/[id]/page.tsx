@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 import { accountName, accounts, productDetail } from '@/lib/panel/dane'
 import { channelPrefix, money, qty, SHORTAGE_LABEL, shortExternalId, STATUS_LABEL, when } from '@/lib/panel/format'
 import { requireSession } from '@/lib/panel/kontekst'
+import { bezCenyZakupu, widziCeneZakupu } from '@/lib/produkty/cena-zakupu'
 import { productZoneInfo } from '@/lib/pakowanie/dane'
 import { Miniatura } from '../../_komponenty/miniatura'
 import { StrefaProduktu } from './strefa'
@@ -77,6 +78,8 @@ export default async function Produkt({ params, searchParams }: Props) {
   const [p, accs, zone, hasWfirma] = await Promise.all([productDetail(ctx.db, id), accounts(ctx.db), productZoneInfo(ctx.db, id), firmaMaWfirme(ctx.db)])
   if (!p) notFound()
   const canEdit = ctx.permissions.has('produkty.dodawanie')
+  // cena zakupu i jej zmiany tylko dla osób, które widzą koszt także w innych ścieżkach (lib/produkty/cena-zakupu.ts)
+  const zakup = widziCeneZakupu(ctx.permissions)
   const [zdjecia, historia, ai, opcjeSkladu, stanySkladnikow, packshot, kategorie, przeszkody] = await Promise.all([
     zdjeciaProduktu(ctx.db, p.id),
     historiaProduktu(ctx.db, p.id),
@@ -125,7 +128,7 @@ export default async function Produkt({ params, searchParams }: Props) {
     opis: p.description ?? '',
     cena: p.priceGross === null ? '' : Number(p.priceGross.toString()).toFixed(2).replace('.', ','),
     vat: p.vatRate ?? '',
-    cenaZakupu: dec(p.purchasePriceNet),
+    ...(zakup ? { cenaZakupu: dec(p.purchasePriceNet) } : {}),
     netto: money(p.priceNet),
     waga: p.weightG === null ? '' : String(p.weightG),
     dlugosc: dec(p.lengthCm),
@@ -427,7 +430,7 @@ export default async function Produkt({ params, searchParams }: Props) {
           <ul className="plain">
             {historia.map((h) => (
               <li key={h.id}>
-                <span className="mono small muted">{when(h.createdAt, now)}</span> {opisZmiany(h.before, h.after)} <span className="muted small">· {h.actorId.startsWith('system:') ? 'system' : 'użytkownik'}</span>
+                <span className="mono small muted">{when(h.createdAt, now)}</span> {zakup ? opisZmiany(h.before, h.after) : opisZmiany(bezCenyZakupu(h.before), bezCenyZakupu(h.after))} <span className="muted small">· {h.actorId.startsWith('system:') ? 'system' : 'użytkownik'}</span>
               </li>
             ))}
           </ul>

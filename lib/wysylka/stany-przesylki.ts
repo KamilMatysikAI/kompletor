@@ -4,6 +4,7 @@
 //
 // Stan na osi nie zastępuje `StanPrzesylki` z kontraktu (czy paczka pojechała, z niego magazyn przenosi zamówienie do
 // „Wysłane”); to druga, dokładniejsza informacja o drodze paczki do historii, widoku i późniejszych reguł firmy.
+import type { Prisma } from '@prisma/client'
 import type { StanDrogi, StanPrzesylki } from '../adaptery/kontrakt'
 
 export type { StanDrogi }
@@ -38,13 +39,41 @@ export const OPIS_STANU_DROGI: Record<StanDrogi, string> = {
 }
 
 const KONCOWE: ReadonlySet<StanDrogi> = new Set(['DORECZONA', 'ZWROT', 'ANULOWANA'])
-const PRZED_PRZEKAZANIEM: ReadonlySet<StanDrogi> = new Set(['UTWORZONA', 'ANULOWANA', 'NIEZNANY'])
+/**
+ * Stany, które same dowodzą, że przewoźnik miał paczkę. Problem i nieudane doręczenie do nich nie należą: przewoźnik
+ * podaje je też bez odbioru (np. odmowa przyjęcia, kod wyliczony z samego przedrostka), więc przekazanie przy nich
+ * liczy się tylko z dowodu (stan kontraktu „przekazana” albo „doręczona” albo wcześniejszy odczyt).
+ */
+const PRZEKAZANIE_PEWNE: ReadonlySet<StanDrogi> = new Set(['PRZEKAZANA', 'W_DRODZE', 'W_DORECZENIU', 'W_PUNKCIE', 'DORECZONA', 'ZWROT'])
 
 /** Stan końcowy: przesyłka po nim nie jest już pytana. */
 export const jestKoncowy = (s: StanDrogi): boolean => KONCOWE.has(s)
 
-/** Paczka jest (albo była) u przewoźnika: od tego stanu liczy się data przekazania. */
-export const poPrzekazaniu = (s: StanDrogi): boolean => !PRZED_PRZEKAZANIEM.has(s)
+/** Stan sam dowodzi przekazania przewoźnikowi: od niego liczy się data przekazania. */
+export const potwierdzaPrzekazanie = (s: StanDrogi): boolean => PRZEKAZANIE_PEWNE.has(s)
+
+/**
+ * Stany drogi paczki, która może dalej czekać na kuriera: utworzona, nieznany, nieudane doręczenie i problem (te dwa
+ * bez daty przekazania znaczą zwykle, że paczka stoi w magazynie). Nie czeka paczka w stanie, który dowodzi
+ * przekazania (przekazana, w drodze, w doręczeniu, w punkcie, doręczona, zwrot), ani anulowana u przewoźnika.
+ */
+export const STANY_CZEKA_NA_KURIERA: readonly StanDrogi[] = STANY_DROGI.filter((s) => !potwierdzaPrzekazanie(s) && s !== 'ANULOWANA')
+
+/**
+ * Paczka czeka na kuriera wg śledzenia: bez chwili przekazania przewoźnikowi, bez stanu dowodzącego przekazania i nie
+ * anulowana u przewoźnika. Bez śledzenia (brak stanu i chwili przekazania) = czeka, jak przed śledzeniem. Jedno
+ * kryterium dla zamawiania odbioru, licznika paczek przy pasku kuriera i automatu (`GDZIE_CZEKA_NA_KURIERA` to samo
+ * w zapytaniu).
+ */
+export function czekaNaKuriera(s: { handedOverAt: Date | null; trackState: StanDrogi | null }): boolean {
+  return s.handedOverAt === null && (s.trackState === null || STANY_CZEKA_NA_KURIERA.includes(s.trackState))
+}
+
+/** `czekaNaKuriera` jako warunek zapytania o przesyłki (dokłada się do `where` bez własnego `OR`/`AND`). */
+export const GDZIE_CZEKA_NA_KURIERA = {
+  handedOverAt: null,
+  AND: [{ OR: [{ trackState: null }, { trackState: { in: [...STANY_CZEKA_NA_KURIERA] } }] }],
+} satisfies Prisma.ShipmentWhereInput
 
 /** Najdłużej tyle dni od utworzenia przesyłki pytamy o nią po „Wysłane” (paczka, która nie doszła przez miesiąc, to sprawa dla biura). */
 export const SLEDZENIE_DO_KONCA_DNI = 30

@@ -3,8 +3,9 @@
 // `find` i odczyt WZ dziedziczy z podglądu (tylko odczyt przez `WfirmaReadOnly`). Sam zapis idzie wyłącznie przez
 // klienta `WfirmaZapis` (lib/zrodla/wfirma-zapis.ts) — w tym module nie ma żadnej ścieżki API.
 //
-// Bezpiecznik zgodności: rdzeń podaje pozycje z rezerwacji (to, co spakowane), treść faktury bierze się z zamówienia.
-// Gdy ilości towarów się różnią (brak przy pakowaniu, pozycja odrzucona po złożeniu), faktura NIE wychodzi: błąd
+// Bezpiecznik zgodności: rdzeń podaje pozycje z rezerwacji (to, co spakowane), treść faktury bierze się z zamówienia
+// pomniejszonego o braki po spakowaniu (zwrot pieniędzy, mniejsze pobranie: `BRAKI_POZA_DOKUMENTEM`, lib/dokumenty/pozycje.ts).
+// Gdy ilości towarów mimo to się różnią (np. brak części składników zestawu), faktura NIE wychodzi: błąd
 // jednoznaczny z kodem różnicy, alert i ręczne wystawienie albo „Ponów fakturę” po poprawce. Druga faktura albo faktura
 // na inny towar niż w paczce byłyby gorsze niż ręczna robota.
 //
@@ -22,7 +23,7 @@ import { type ZlozonaFaktura, zlozFakture } from './faktura'
 import { parseKonfiguracjaFaktur } from './konfiguracja'
 import { dzienWystawienia, zaplaconoDoFaktury } from './platnosci'
 import { pozycjeZamowienia } from './podglad'
-import { komunikatDokumentu, kosztWysylkiZamowienia, kwotaPaczkiDodatkowej, rabatLiczonyNaDokumencie } from '../dokumenty/pozycje'
+import { komunikatDokumentu, kosztWysylkiZamowienia, kwotaPaczkiDodatkowej, rabatLiczonyNaDokumencie, WYBOR_BRAKOW_POZA_DOKUMENTEM } from '../dokumenty/pozycje'
 // funkcja przeniesiona do lib/dokumenty/pozycje.ts (woła ją też szkic KSeF); eksport zostaje dla zgodności
 export { kwotaPaczkiDodatkowej } from '../dokumenty/pozycje'
 import { PROBA_NIEWIADOMA } from './proba-niewiadoma'
@@ -140,7 +141,8 @@ export async function zlozFaktureZamowienia(
   orderId: string,
   opcje: { idExternal: string; odbiorca: ZaleznosciZapisu['odbiorca']; produktyDodatkowe?: string[]; towarBezPowiazania?: boolean; now?: Date },
 ): Promise<WynikZlozenia> {
-  const o = await db.order.findUniqueOrThrow({ where: { id: orderId }, include: { lines: true, payments: { select: { kind: true, amount: true } } } })
+  // braki po spakowaniu tej paczki (zwrot, mniejsze pobranie): faktura obejmuje to, co wyszło w paczce
+  const o = await db.order.findUniqueOrThrow({ where: { id: orderId }, include: { lines: true, payments: { select: { kind: true, amount: true } }, shortages: WYBOR_BRAKOW_POZA_DOKUMENTEM } })
   // waluta z kopii kanału (paczka dodatkowa dziedziczy walutę zamówienia głównego). Obca tylko przy włączonym
   // „Faktury w walucie zamówienia” (druga warstwa za bezpiecznikiem rdzenia: faktura robocza próby idzie tą samą drogą)
   const waluta = await walutaZamowienia(db, o)
@@ -170,7 +172,7 @@ export async function zlozFaktureZamowienia(
   const k = kontrahentDoWystawienia(odbiorca, o.wantInvoiceNip || !!glowne?.wantInvoiceNip)
   if (!k.ok) return { kind: 'ERROR', message: `Brak danych nabywcy do faktury: ${k.braki.join(', ')}` }
 
-  const pozycje = pozycjeZamowienia(o, products, offers)
+  const pozycje = pozycjeZamowienia(o, products, offers, o.shortages)
   const rabatMatki = !!glowne && rabatLiczonyNaDokumencie({ totalGross: Number(glowne.totalGross), kosztWysylki: kosztWysylkiZamowienia(glowne), pozycje: pozycjeZamowienia(glowne, products, offers), rabatMaksProcent: cfg.rabatMaksProcent })
   const z = zlozFakture({ idExternal: opcje.idExternal, totalGross: o.parentOrderId ? kwotaPaczkiDodatkowej(pozycje) : Number(o.totalGross), paymentMethod: o.paymentMethod, paymentState: o.paymentState, pozycje, konfiguracja: cfg, kosztWysylki: kosztWysylkiZamowienia(o), ...(paczkiDodatkowe ? { paczkiDodatkowe: true } : {}), ...(rabatMatki ? { rabatMatkiNaDokumencie: true } : {}), kontrahent: k.wartosc, ...(opcje.towarBezPowiazania ? { towarBezPowiazania: true } : {}), zaplacono: zaplaconoDoFaktury(o, o.payments), dataWystawienia: dzienWystawienia(opcje.now ?? new Date()), ...(obcaWaluta(waluta) ? { waluta } : {}) })
   if (!z.tresc) return { kind: 'ERROR', message: komunikatDokumentu(z.problemy) ?? `Faktura nie dała się złożyć: ${[...new Set(z.problemy.map((p) => (p.sku ? `${p.kod} (${p.sku})` : p.kod)))].join(', ')}`.slice(0, 900) }

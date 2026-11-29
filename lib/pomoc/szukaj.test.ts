@@ -125,6 +125,9 @@ describe('szukajWPomocy', () => {
     // asystent Pomocy odpowiada, jak otworzyć zamówienie czytnikiem albo wklejonym numerem
     for (const fraza of ['czytnik kodów lista zamówień', 'wklej numer zamówienia z przelewu', 'skan etykiety przewoźnika'])
       expect(szukajWPomocy(fraza).some((x) => x.slug === 'lista-zamowien' && x.sekcja === 'Czytnik kodów i wklejony numer'), fraza).toBe(true)
+    // asystent Pomocy odpowiada, co zrobić z zamówieniem, które „pakuje inna osoba”
+    for (const fraza of ['przejmij zamówienie', 'pakuje je inna osoba', 'zamówienie zajęte przez inną osobę'])
+      expect(szukajWPomocy(fraza).some((x) => x.slug === 'pakowanie' && x.sekcja === 'Zamówienie pakuje inna osoba: „Przejmij zamówienie”'), fraza).toBe(true)
     for (const fraza of ['skan karty na kolejce pakowania', 'czytnik kodów pakowanie'])
       expect(szukajWPomocy(fraza).some((x) => x.slug === 'pakowanie' && x.sekcja === 'Czytnik kodów na kolejce i liście zbierania'), fraza).toBe(true)
     // ok. 20 wyszukiwań po wszystkich dokumentach z dysku: osobno ok. 2,5 s, w pełnym przebiegu pod obciążeniem ponad 5 s

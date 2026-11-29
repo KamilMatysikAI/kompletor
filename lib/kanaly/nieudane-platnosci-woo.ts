@@ -65,7 +65,17 @@ export interface WynikNieudanychPlatnosci {
 export const MAKS_WIEK_ODCZYTU_MS = 15 * 60_000
 
 /** Ile identyfikatorów zamówień w jednym zapytaniu `id in (…)` (limit parametrów zapytania Postgresa). */
-const PACZKA_ID = 1000
+export const PACZKA_ID = 1000
+
+/** Ostatni udany odczyt zamówień każdego konta Woo (`ChannelCursor.lastOkAt`), posortowane po koncie; `stary` = ponad próg. */
+export async function swiezoscOdczytuWoo(db: PrismaClient, konta: string[], now: Date, maksWiekMs: number): Promise<{ konto: string; ostatniOdczyt: Date | null; stary: boolean }[]> {
+  const posortowane = [...new Set(konta)].sort()
+  const kursory = posortowane.length ? await db.channelCursor.findMany({ where: { channel: 'WOO', channelAccountId: { in: posortowane } }, select: { channelAccountId: true, lastOkAt: true } }) : []
+  return posortowane.map((konto) => {
+    const ostatniOdczyt = kursory.find((k) => k.channelAccountId === konto)?.lastOkAt ?? null
+    return { konto, ostatniOdczyt, stary: !ostatniOdczyt || now.getTime() - ostatniOdczyt.getTime() > maksWiekMs }
+  })
+}
 
 export async function przeliczNieudanePlatnosciWoo(
   db: PrismaClient,
@@ -90,12 +100,8 @@ export async function przeliczNieudanePlatnosciWoo(
     : new Set((await db.channelConfig.findMany({ where: { channel: 'WOO', statusMode: 'PRACA', ...kontoWhere }, select: { channelAccountId: true } })).map((k) => k.channelAccountId))
   // stan zamówień u nas jest tak świeży jak ostatni udany odczyt sklepu: zapis tylko przy świeżym odczycie każdego
   // konta, którego dotyczy (sklep mógł zmienić status albo przyjąć wpłatę); inaczej wynik jak na sucho z odmową
-  const konta = [...new Set(snaps.filter((x) => x.orderId && !kontaWPracy.has(x.channelAccountId)).map((x) => x.channelAccountId))].sort()
-  const kursory = konta.length ? await db.channelCursor.findMany({ where: { channel: 'WOO', channelAccountId: { in: konta } }, select: { channelAccountId: true, lastOkAt: true } }) : []
-  wynik.swiezosc = konta.map((konto) => {
-    const ostatniOdczyt = kursory.find((k) => k.channelAccountId === konto)?.lastOkAt ?? null
-    return { konto, ostatniOdczyt, stary: !ostatniOdczyt || now.getTime() - ostatniOdczyt.getTime() > maksWiekMs }
-  })
+  const konta = [...new Set(snaps.filter((x) => x.orderId && !kontaWPracy.has(x.channelAccountId)).map((x) => x.channelAccountId))]
+  wynik.swiezosc = await swiezoscOdczytuWoo(db, konta, now, maksWiekMs)
   const stare = wynik.swiezosc.filter((x) => x.stary)
   if (!naSucho && stare.length) {
     wynik.odmowa = `Ostatni udany odczyt zamówień ze sklepu starszy niż ${Math.round(maksWiekMs / 60_000)} min (konto ${stare.map((x) => x.konto).join(', ')}): poczekaj na kolejny odczyt sklepu (worker co kilka minut) i powtórz polecenie. Nic nie zapisano.`

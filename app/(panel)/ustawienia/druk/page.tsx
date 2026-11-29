@@ -7,6 +7,7 @@
 import { klasyPrzycisku, NaglowekStrony, Przycisk } from '@/app/ui'
 import { ADRES_POBRANIA_PACZKI, paczkaProgramu, rozmiarDlaLudzi } from '@/lib/druk/paczka'
 import { requirePermission } from '@/lib/panel/kontekst'
+import { tworcyKluczy } from '@/lib/api/zarzadzanie'
 import { ostatnieZlecenia, stanowiskaDlaPanelu } from '@/lib/druk/panel'
 import { agentDziala, drukarkiZBazy, opisRoli, TYP_LABEL, TYPY_ZLECEN, wartoscPrzypisania } from '@/lib/druk/role'
 import { ktoKorzystaZDrukarek, stanowiskaUstawien } from '@/lib/druk/stanowiska'
@@ -55,6 +56,7 @@ export default async function Druk() {
   const ctx = await requirePermission('ustawienia')
   const now = new Date()
   const [stanowiska, zlecenia, paczka, panel] = await Promise.all([stanowiskaUstawien(ctx.db), ostatnieZlecenia(ctx.db, 20), paczkaProgramu(), stanowiskaDlaPanelu(ctx.db, now)])
+  const autorzyTokenow = await tworcyKluczy(ctx.db, stanowiska.flatMap((s) => (s.tokenAutorId ? [s.tokenAutorId] : [])))
   // drukarki wszystkich włączonych stanowisk firmy do wyboru w „Co na jakiej drukarce” (własne pierwsze)
   const wszystkieDrukarki = stanowiska
     .filter((s) => !s.disabledAt)
@@ -246,7 +248,9 @@ export default async function Druk() {
                   nazwa={s.name}
                   maToken={s.maToken}
                   utworzono={s.tokenCreatedAt ? atFmt.format(s.tokenCreatedAt) : null}
+                  tworca={s.tokenAutorId ? (autorzyTokenow.get(s.tokenAutorId) ?? null) : null}
                   pobranieUrl={pobranie?.href ?? null}
+                  mozeTworzyc={ctx.permissions.has('pakowanie.stanowisko')}
                 />
               </>
             )}

@@ -24,6 +24,8 @@ export const PERMISSIONS = {
   'produkty.dodawanie': 'Dodawanie i edycja produktów (dane, zdjęcia, zestawy) i lista produktów bez stanu',
   'kanaly.tryb': 'Zmiana trybu kanału (tylko podgląd albo aktywny) i wyłącznika zapisu do sklepu',
   'pakowanie.stanowisko': 'Stanowisko pakowania: druk kart i pakowanie (także pakowanie próbne)',
+  // przejęcie okna pakowania, które trzyma inna osoba (bez czekania 30 minut na zwolnienie)
+  'pakowanie.przejecie': 'Stanowisko pakowania: „Przejmij zamówienie”, które pakuje inna osoba',
   'pakowanie.do_poprawy': 'Zamykanie pozycji „Do poprawy” po pakowaniu próbnym',
   'braki.decyzje': 'Brak towaru: decyzja obsługi (wyślij resztę, dośle, poczekaj, zamień produkt)',
   ustawienia: 'Ustawienia firmy',
@@ -39,9 +41,13 @@ export const PERMISSIONS = {
   'zamowienia.ceny_pozycji': 'Karta zamówienia: zmiana ceny i stawki VAT pozycji (tylko w Kompletorze, kanał bez zmian)',
   'zamowienia.podzial': 'Karta zamówienia: podział zamówienia na paczki',
   'zamowienia.notatki': 'Karta zamówienia: notatki wewnętrzne',
+  // e-mail do klienta z karty (szablon albo własna treść); pełny adres widzi tylko osoba z klienci.dane
+  'zamowienia.wiadomosci': 'Karta zamówienia: wiadomość do klienta (e-mail z szablonu albo własna treść, przez pocztę firmy)',
   // zamówienia ręczne i zmiana statusu z listy (ratowanie pomyłek, z powodem w historii)
   'zamowienia.dodawanie': 'Dodawanie zamówień ręcznych (Zamówienia → Dodaj zamówienie)',
   'zamowienia.status_dowolny': 'Zmiana statusu na dowolny dozwolony (z powodem w historii), także cofnięcie pomyłki',
+  // skok do przodu wykonuje kroki pośrednie (spakowanie z fakturą i rozchodem), więc osobno od zwykłej zmiany
+  'zamowienia.status_sciezka': 'Zmiana statusu do przodu z całą ścieżką (spakowanie, faktura, zdjęcie ze stanu, kolejne statusy)',
   // przesyłka „do sprawdzenia u przewoźnika” rozstrzygana przez człowieka
   // faktura z programu do faktur na karcie zamówienia
   'zamowienia.faktury': 'Faktura na karcie zamówienia: pobranie PDF i „Ponów fakturę” po błędzie',
@@ -63,18 +69,20 @@ export const GRUPY_UPRAWNIEN: readonly { tytul: string; uprawnienia: readonly Pe
     uprawnienia: [
       'zamowienia.przejscia',
       'zamowienia.notatki',
+      'zamowienia.wiadomosci',
       'zamowienia.edycja_pozycji',
       'zamowienia.ceny_pozycji',
       'zamowienia.podzial',
       'zamowienia.dodawanie',
       'zamowienia.status_dowolny',
+      'zamowienia.status_sciezka',
       'zamowienia.oznacz_oplacone',
       'zamowienia.anuluj_po_fakturze',
       'zamowienia.faktury',
     ],
   },
   { tytul: 'Dane klientów', uprawnienia: ['klienci.skrot', 'klienci.dane'] },
-  { tytul: 'Magazyn i pakowanie', uprawnienia: ['pakowanie.stanowisko', 'pakowanie.kurier', 'pakowanie.do_poprawy', 'braki.decyzje', 'przesylki.rozstrzyganie'] },
+  { tytul: 'Magazyn i pakowanie', uprawnienia: ['pakowanie.stanowisko', 'pakowanie.przejecie', 'pakowanie.kurier', 'pakowanie.do_poprawy', 'braki.decyzje', 'przesylki.rozstrzyganie'] },
   { tytul: 'Produkty', uprawnienia: ['produkty.dodawanie', 'produkty.zatwierdzanie'] },
   { tytul: 'Zwroty', uprawnienia: ['zwroty.przyjecie', 'zwroty.korekty', 'zwroty.pieniadze'] },
   { tytul: 'Administracja', uprawnienia: ['ustawienia', 'uzytkownicy', 'kanaly.tryb'] },
@@ -101,12 +109,15 @@ const ROLE_DEFAULTS: Record<MemberRole, readonly Permission[]> = {
     'zamowienia.edycja_pozycji',
     'zamowienia.podzial',
     'zamowienia.notatki',
+    'zamowienia.wiadomosci',
     'zamowienia.dodawanie',
     'zamowienia.faktury',
     'zwroty.przyjecie',
     'zwroty.korekty',
   ],
-  MAGAZYN: ['panel.podglad', 'pakowanie.kurier', 'pakowanie.stanowisko', 'klienci.skrot', 'zamowienia.przejscia', 'zamowienia.notatki', 'zwroty.przyjecie'],
+  // wiadomość do klienta z karty: magazyn pisze sam przy brakach i dosyłkach (zestaw roli liczony przy każdym odczycie,
+  // więc osoby z rolą Magazyn w istniejących firmach dostają je od razu, chyba że ktoś je osobie odebrał)
+  MAGAZYN: ['panel.podglad', 'pakowanie.kurier', 'pakowanie.stanowisko', 'pakowanie.przejecie', 'klienci.skrot', 'zamowienia.przejscia', 'zamowienia.notatki', 'zamowienia.wiadomosci', 'zwroty.przyjecie'],
 }
 
 export function isPermission(v: string): v is Permission {
@@ -133,13 +144,23 @@ export interface UprawnieniaOsoby {
  * API, odczyt danych klienta i bezpieczniki zmian osób biorą wynik stąd. Nieznane nazwy z bazy są pomijane (nie dają
  * i nie odbierają niczego). Rola Właściciel ma zawsze komplet: odebranych się jej nie zapisuje (lib/panel/uzytkownicy.ts),
  * a gdyby jakieś leżały w bazie (np. zapis ręczny), też nic nie odbierają, więc firma zawsze ma kogoś z pełnym dostępem.
+ * Uprawnienie zależne odpada razem z tym, od którego zależy (UPRAWNIENIA_ZALEZNE): bez niego nic nie daje, więc nie
+ * wchodzi do zestawu osoby i nie jest wymagane od nadającego.
  */
 export function permissionsOf(m: UprawnieniaOsoby): Set<Permission> {
   const out = uprawnieniaRoli(m.role)
   for (const p of m.permissions) if (isPermission(p)) out.add(p)
   if (m.role !== 'WLASCICIEL') for (const p of m.deniedPermissions ?? []) if (isPermission(p)) out.delete(p)
+  for (const [zalezne, wymaga] of UPRAWNIENIA_ZALEZNE) if (!out.has(wymaga)) out.delete(zalezne)
   return out
 }
+
+/**
+ * Uprawnienie → uprawnienie, bez którego nic nie daje. „Przejmij zamówienie” działa tylko na stanowisku pakowania:
+ * osoba bez stanowiska (odebrane albo spoza roli) nie ma też przejęcia, więc biuro bez stanowiska zaprasza
+ * Magazyn z odebranym stanowiskiem jak dotąd, a stanowisko dalej nada tylko ktoś, kto sam je ma.
+ */
+export const UPRAWNIENIA_ZALEZNE: readonly (readonly [Permission, Permission])[] = [['pakowanie.przejecie', 'pakowanie.stanowisko']]
 
 export function can(m: UprawnieniaOsoby, p: Permission): boolean {
   return permissionsOf(m).has(p)

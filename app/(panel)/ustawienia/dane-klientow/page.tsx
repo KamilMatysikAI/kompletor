@@ -30,6 +30,7 @@ const CEL: Record<string, string> = {
   WYSZUKIWANIE: 'wyszukiwanie',
   EKSPORT: 'eksport',
   OBSLUGA_KLIENTA: 'obsługa klienta przez API (zamówienia po e-mailu albo telefonie)',
+  PAKOWANIE: 'pakowanie (tylko uwagi klienta)',
 }
 const KLUCZ = { ok: 'ustawiony', brak: 'brak', blad: 'zła wartość' } as const
 // filtr „Osoba”: wartości zbiorcze (odczyty chatbota przez klucz API nie wypychają podglądów ludzi z listy)
@@ -54,7 +55,7 @@ export default async function DaneKlientow({ searchParams }: Props) {
     zapisInstancji = null
   }
   const klucze = stanKluczyKlientow(process.env)
-  const [u, { zDanymi: liczba, usuniete }, wpisy, czlonkowie, accs] = await Promise.all([
+  const [u, { zDanymi: liczba, usuniete, bezNazwy }, wpisy, czlonkowie, accs] = await Promise.all([
     ustawieniaKlientow(ctx.db),
     licznikiKlientow(ctx.db),
     dziennikPodgladow(ctx.db, { actorId: autorZbiorczy(osoba) ? undefined : osoba || undefined, autor: autorZbiorczy(osoba), od: od ? fromWarsaw(od, 0) : undefined, do: doDnia ? fromWarsaw(dzienPlus(doDnia), 0) : undefined, limit: 200 }),
@@ -115,6 +116,7 @@ export default async function DaneKlientow({ searchParams }: Props) {
           </label>
           <p className="muted small">
             W bazie: {liczba} zamówień z danymi klienta, {usuniete} z usuniętymi danymi. Zapis na tej instalacji: {zapisKlientaWlaczony(process.env) ? 'włączony' : 'wyłączony'}.
+            {bezNazwy > 0 ? ` Szukanie po imieniu, nazwisku i firmie obejmuje ${liczba - bezNazwy} z ${liczba} zamówień: starsze rekordy czekają na uzupełnienie (administrator: npm run klienci -- nazwy).` : ''}
           </p>
         </section>
 

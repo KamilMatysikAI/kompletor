@@ -82,3 +82,41 @@ describe('wydruk informacyjny', () => {
     })
   })
 })
+
+describe('braki na wydruku: całe zamówienie, brak z oznaczeniem', () => {
+  const KARTA_Z_BRAKIEM = {
+    ...KARTA,
+    uwagiMagazynu: null,
+    pozycje: [
+      { lokalizacja: 'A-1-1', nazwa: 'Lampka testowa', sku: 'TST-L', ilosc: 1, jednostka: 'szt' as const },
+      { lokalizacja: 'A-1-1', nazwa: 'Lampka testowa', sku: 'TST-L', ilosc: 2, jednostka: 'szt' as const, brak: true },
+      { lokalizacja: 'B-2-1', nazwa: 'Kubek testowy', sku: 'TST-K', ilosc: 1, jednostka: 'szt' as const },
+    ],
+  }
+
+  it('karta do zbierania: wiersz braku w tabeli z oznaczeniem, suma sztuk bez braku', async () => {
+    const [s] = await tekstStron(await kartyZamowien([KARTA_Z_BRAKIEM]))
+    expect(s).toContain('BRAK NA STANIE, sprawdź na półce')
+    expect(s!.match(/Lampka testowa/g)).toHaveLength(2)
+    expect(s).toContain('Kubek testowy')
+    expect(s).toContain('Pozycji: 3 · razem 2 szt. · z brakiem: 1')
+  })
+
+  it('karta „jedna pozycja na kartkę”: brak dostaje własną kartkę z oznaczeniem', async () => {
+    const strony = await tekstStron(await kartyZamowien([KARTA_Z_BRAKIEM], { jednaPozycjaNaKarte: true }))
+    expect(strony).toHaveLength(3)
+    expect(strony.filter((s) => s.includes('BRAK NA STANIE, sprawdź na półce'))).toHaveLength(1)
+    expect(strony[1]).toContain('Pozycja 2 z 3')
+    expect(strony[1]).toContain('BRAK NA STANIE')
+  })
+
+  it('wydruk informacyjny: brak z lokalizacją i podpowiedzią „sprawdź na półce”', async () => {
+    const [s] = await tekstStron(
+      await kartyZamowien([{ ...INFORMACYJNA, powod: 'brakuje całego towaru', pozycje: [{ nazwa: 'Lampka testowa', sku: 'TST-L', lokalizacja: 'A-1-1', ilosc: 3, jednostka: 'szt', oznaczenie: 'brak' }] }]),
+    )
+    expect(s).toContain('Wydruk informacyjny: brakuje całego towaru')
+    expect(s).toContain('Lokalizacja: A-1-1')
+    expect(s).toContain('BRAK NA STANIE')
+    expect(s).toContain('sprawdź na półce')
+  })
+})

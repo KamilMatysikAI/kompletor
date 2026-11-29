@@ -5,6 +5,7 @@ import {
   afterBusinessDays,
   businessDays,
   failedOnlineExample,
+  inProgressFloorNote,
   failedOnlineReminderExample,
   hours,
   formValuesOf,
@@ -91,6 +92,9 @@ describe('zasady rezerwacji: nieudana płatność online (godziny)', () => {
     expect([1, 2, 5, 12, 22, 72].map(hours)).toEqual(['1 godzinę', '2 godziny', '5 godzin', '12 godzin', '22 godziny', '72 godziny'])
     expect(failedOnlineExample(2)).toMatch(/towar czeka 2 godziny od złożenia/)
     expect(failedOnlineExample(0)).toMatch(/od razu wraca do sprzedaży/)
+    expect(failedOnlineExample(0)).toMatch(/gdy klient jeszcze płaci: 1 godzinę/)
+    expect(failedOnlineExample(2)).not.toMatch(/klient jeszcze płaci/)
+    expect(inProgressFloorNote()).toMatch(/co najmniej 1 godzinę od złożenia, nawet przy krótszym ustawieniu/)
     expect(failedOnlineExample(2)).toMatch(/zamówienie czeka na płatność do zwykłego terminu/)
     expect(failedOnlineExample(73)).toBeNull()
     expect(failedOnlineExample(Number.NaN)).toBeNull()

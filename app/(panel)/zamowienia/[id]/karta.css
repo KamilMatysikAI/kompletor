@@ -198,3 +198,21 @@ details.kz-historia > :not(summary) + :not(summary) { margin-top: 0; }
   /* produkt bierze całą resztę szerokości (kolumny liczb mają 1% i nie zawijają, decyzja o braku ma własne min. 24ch) */
   .kz-pozycje th.kz-produkt { width: 100%; min-width: 28ch; }
 }
+
+/* zmiana statusu z całą ścieżką: okno potwierdzenia na karcie */
+.kz-sciezka .kz-sciezka-kroki { margin: 0; padding-left: 1.4em; display: grid; gap: 6px; }
+.kz-sciezka .kz-sciezka-kroki li { line-height: 1.45; }
+.kz-sciezka-zgoda { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 0; cursor: pointer; }
+.kz-sciezka-zgoda input[type='checkbox'] { width: 20px; height: 20px; margin: 2px 0 0; flex: none; }
+/* „Towar uzupełniony”: wynik ostatniego sprawdzenia osobnym blokiem w ramce braków, po linii na produkt */
+.kz-towar-wynik { display: block; margin-top: var(--odstep-2, 8px); padding-top: var(--odstep-2, 8px); border-top: 1px solid currentColor; border-top-color: color-mix(in srgb, currentColor 25%, transparent); }
+.kz-towar-linia { display: block; margin-top: 4px; }
+
+/* „Napisz do klienta”: przyciski w jednym rzędzie (zawijają się na telefonie), podgląd maila w ramce jak pola formularza */
+.kz-wiad-przyciski { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.kz-wiad-podglad { display: flex; flex-direction: column; gap: var(--s2); }
+.kz-wiad-podglad iframe { border: 1px solid var(--line); border-radius: var(--r); background: #fff; max-width: 100%; }
+#napisz-do-klienta textarea { width: 100%; max-width: 100%; box-sizing: border-box; }
+.kz-wiad-tresc { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* podgląd wiadomości w kanale sprzedaży: sam tekst, ta sama rama co podgląd maila */
+.kz-wiad-tekst { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r); background: #fff; max-height: 520px; overflow: auto; }

@@ -14,6 +14,7 @@ import { zIgnorowanym } from '@/lib/panel/alerty-listy'
 import { systemPrisma } from '@/lib/db'
 import { attemptLogin } from '@/lib/auth/logowanie'
 import { clientIp } from '@/lib/auth/limiter'
+import { MAX_PASSWORD_LENGTH } from '@/lib/auth/hasla'
 import { logout, resolveSession, SESSION_COOKIE, switchOrganization } from '@/lib/auth/sesje'
 import { sessionCookieOpts } from '@/lib/auth/sesja-ciasteczko'
 import { attemptAccept, MSG_INVITE_FAIL, type AcceptInput } from '@/lib/auth/zaproszenia'
@@ -26,10 +27,13 @@ export interface LoginState {
 }
 
 const cookieOpts = sessionCookieOpts
+// hasło z formularza przycięte o znak ponad limit: dłuższe nadal rozpoznaje sprawdzenie długości (odmowa), a dalej nie
+// idzie cała treść od klienta
+const haslo = (form: FormData, k: string) => String(form.get(k) ?? '').slice(0, MAX_PASSWORD_LENGTH + 1)
 
 export async function zaloguj(_prev: LoginState, form: FormData): Promise<LoginState> {
   const email = String(form.get('email') ?? '').slice(0, 254)
-  const password = String(form.get('haslo') ?? '')
+  const password = haslo(form, 'haslo')
   const h = await headers()
   const r = await attemptLogin(systemPrisma(), { email, password, ip: clientIp(h), userAgent: h.get('user-agent') })
   if (!r.ok) return { error: r.message, email }
@@ -139,9 +143,9 @@ export async function przyjmijZaproszenie(_prev: ZaproszenieState, form: FormDat
     if (!s) return { error: MSG_INVITE_FAIL }
     input = { kind: 'session', token, userId: s.user.id }
   } else if (droga === 'logowanie') {
-    input = { kind: 'login', token, email: val('email', 254), password: val('haslo', 1100) }
+    input = { kind: 'login', token, email: val('email', 254), password: haslo(form, 'haslo') }
   } else {
-    input = { kind: 'new', token, email: val('email', 254), name: val('imie', 120), password: val('haslo', 1100), repeat: val('powtorz', 1100) }
+    input = { kind: 'new', token, email: val('email', 254), name: val('imie', 120), password: haslo(form, 'haslo'), repeat: haslo(form, 'powtorz') }
   }
   const h = await headers()
   const r = await attemptAccept(sys, input, { ip: clientIp(h), userAgent: h.get('user-agent') })
@@ -181,8 +185,8 @@ export async function ustawHasloZLinku(_prev: NoweHasloState, form: FormData): P
   const h = await headers()
   const r = await ustawNoweHaslo(systemPrisma(), {
     token: String(form.get('t') ?? '').slice(0, 200),
-    next: String(form.get('haslo') ?? ''),
-    repeat: String(form.get('haslo2') ?? ''),
+    next: haslo(form, 'haslo'),
+    repeat: haslo(form, 'haslo2'),
     ip: clientIp(h),
   })
   return r.ok ? { error: null, ok: true } : { error: r.message, ok: false }

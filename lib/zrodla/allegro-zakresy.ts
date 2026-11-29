@@ -13,7 +13,10 @@ export const ALLEGRO_ORDERS_WRITE_SCOPE = 'allegro:api:orders:write'
 /** Zmiana stanów ofert (`/sale/offer-quantity-change-commands`). */
 export const ALLEGRO_OFFERS_WRITE_SCOPE = 'allegro:api:sale:offers:write'
 
-export type FunkcjaAllegro = 'zamowienia' | 'oferty' | 'przesylki' | 'zapisZamowien' | 'zapisStanow' | 'wysylamZAllegro'
+/** Wiadomości do kupujących w Centrum wiadomości (`/messaging/*`). */
+export const ALLEGRO_MESSAGING_SCOPE = 'allegro:api:messaging'
+
+export type FunkcjaAllegro = 'zamowienia' | 'oferty' | 'przesylki' | 'zapisZamowien' | 'zapisStanow' | 'wysylamZAllegro' | 'wiadomosci'
 
 export interface OpisFunkcjiAllegro {
   funkcja: FunkcjaAllegro
@@ -48,6 +51,7 @@ export const FUNKCJE_ALLEGRO: readonly OpisFunkcjiAllegro[] = [
     zakresy: [ALLEGRO_SHIPMENTS_READ_SCOPE, ALLEGRO_SHIPMENTS_WRITE_SCOPE],
     zapis: true,
   },
+  { funkcja: 'wiadomosci', etykieta: 'Wiadomości do kupujących', opis: 'Wysyłanie wiadomości do kupującego z karty zamówienia.', zakresy: [ALLEGRO_MESSAGING_SCOPE], zapis: true },
 ]
 
 const FUNKCJA = new Map(FUNKCJE_ALLEGRO.map((f) => [f.funkcja, f]))

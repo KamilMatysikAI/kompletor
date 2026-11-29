@@ -14,6 +14,13 @@ describe('stockReleaseAtFor', () => {
   it('0 godzin: w chwili złożenia', () => {
     expect(stockReleaseAtFor(T, { ...DEFAULT_POLICY, failedOnlinePaymentHoldHours: 0 })).toEqual(T)
   })
+
+  it('płatność w toku: co najmniej 1 godzina od złożenia, dłuższe ustawienie bez zmian; odrzucona bez granicy', () => {
+    const zero = { ...DEFAULT_POLICY, failedOnlinePaymentHoldHours: 0 }
+    expect(stockReleaseAtFor(T, zero, { wTrakcie: true })).toEqual(new Date('2026-11-14T21:36:00Z'))
+    expect(stockReleaseAtFor(T, zero, { wTrakcie: false })).toEqual(T)
+    expect(stockReleaseAtFor(T, DEFAULT_POLICY, { wTrakcie: true })).toEqual(new Date('2026-11-14T22:36:00Z'))
+  })
 })
 
 describe('termsFor', () => {

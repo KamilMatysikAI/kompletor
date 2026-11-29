@@ -97,14 +97,15 @@ describe('cień: reszta się pakuje, rdzeń bez zmian', () => {
     expect(await stanRdzenia(a)).toBe(przed)
   })
 
-  it('brakuje wszystkiego = NIE PAKUJ i bez pustej karty', async () => {
+  it('brakuje wszystkiego = NIE PAKUJ, bez pustej karty, wydruk informacyjny z całym zamówieniem', async () => {
     const p1 = await product(a, 'HERB-1', 0)
     const p2 = await product(a, 'KUBEK', 5)
     const pusty = await zamowienie(a, '2002', [{ productId: p1, qty: 1 }])
     const inny = await zamowienie(a, '2003', [{ productId: p2, qty: 1 }])
-    const { wydruki, pominiete } = await drukujKarty(a, [pusty, inny], KTO)
+    const { wydruki, pominiete, informacyjne } = await drukujKarty(a, [pusty, inny], KTO)
     expect(wydruki.map((w) => w.orderId)).toEqual([inny])
-    expect(pominiete.map((x) => x.orderId)).toEqual([pusty])
+    expect(pominiete).toEqual([])
+    expect(informacyjne.map((x) => [x.orderId, x.powod])).toEqual([[pusty, 'brakuje całego towaru']])
     const [s] = await sesjaZamowien(a, [pusty])
     expect(s).toMatchObject({ czerwona: true, komunikat: expect.stringMatching(/^NIE PAKUJ.*brakuje wszystkich/) })
   })
@@ -119,6 +120,8 @@ describe('cień: reszta się pakuje, rdzeń bez zmian', () => {
     expect(await a.shortageDecision.count()).toBe(1)
     const [s] = await sesjaZamowien(a, [id])
     expect(s).toMatchObject({ czerwona: true, komunikat: expect.stringContaining('czeka na towar') })
+    // pakujący wie, gdzie biuro zmienia decyzję
+    expect(s!.komunikat).toContain('sekcja „Pozycje” → kolumna „Decyzja o braku”')
     await zdecydujOBraku(a, { orderLineId: l.id, akcja: 'WYSLIJ_RESZTE', userId: BIURO })
     expect((await sesjaZamowien(a, [id]))[0]).toMatchObject({ czerwona: false, stan: 'czeka' })
     expect(await stanRdzenia(a)).toBe(przed)

@@ -10,6 +10,10 @@
 //  - anulowane (status ANULOWANE) są poza sprzedażą i liczą się osobno (liczba i kwota);
 //  - zamówienie liczy się raz (podzamówienie „dośle później” nie jest osobnym zamówieniem), pozycje liczą się z
 //    zamówienia i podzamówień; ilość pozycji = ilość − odrzucone (dosłane, zamienione, odrzucone liczą się tam, gdzie są);
+//  - braki po spakowaniu (zwrot pieniędzy albo mniejsze pobranie: `BRAKI_POZA_DOKUMENTEM`, lib/dokumenty/pozycje.ts)
+//    odejmują się od ilości i wartości pozycji tak jak na fakturze paczki (zestaw: min po składnikach, w dół); wartość
+//    zamówień brutto zostaje kwotą z kanału (jak pulpit, zwroty też jej nie zmniejszają). Podpowiedzi zatowarowania
+//    liczą popyt (`popyt: true`): zamówione ilości, bez odejmowania braków;
 //  - zwroty (zwrot albo korekta, poza odrzuconymi) odejmują się od sprzedaży okresu, w którym złożono zamówienie;
 //  - netto pozycji = brutto / (1 + stawka VAT pozycji albo produktu; „zw”, „np”, „0” = bez VAT; brak stawki = 23%);
 //  - koszt = ilość × cena zakupu netto produktu (wFirma albo karta produktu; produkt na wagę: cena za kg), zestaw bez
@@ -39,7 +43,10 @@ import { naGrosze, obceDoApi, sumaWalut, type KursyWalut, type WalutaApi } from 
 import { addDays, fromWarsaw, toWarsaw, type IsoDay } from '@/lib/rdzen/kalendarz'
 import { ApiInputError } from './odpowiedzi'
 import { sqlBrakWKompletorze } from '@/lib/archiwum/rozlacznosc'
-import { kluczePorownania, poprawnyDzien, type TrybPorownania, zakresPorownania, zapytaniePorownania } from './raporty-porownanie'
+import { BRAKI_POZA_DOKUMENTEM } from '@/lib/dokumenty/pozycje'
+import { paryOkresow, poprawnyDzien, type TrybPorownania, zakresPorownania, zapytaniePorownania } from './raporty-porownanie'
+// zmiana w procentach mieszka w raporty-porownanie.ts (czysta, wspólna z wykresem panelu), eksport bez zmian
+export { zmianaProcent } from './raporty-porownanie'
 
 export type Grupowanie = 'dzien' | 'tydzien' | 'miesiac'
 export const GRUPOWANIA: readonly Grupowanie[] = ['dzien', 'tydzien', 'miesiac']
@@ -178,7 +185,10 @@ export interface Miary {
    */
   nieznanaStawkaPozycji: number
   anulowanych: number
+  /** anulowane brutto w złotych: PLN plus obce waluty przeliczone kursem NBP (jak `wartoscBrutto`) */
   anulowaneBrutto: number
+  /** rozbicie anulowanych w innych walutach jak `inneWaluty` (waluta bez kursu: `bruttoPln: null`, poza `anulowaneBrutto`); pusta bez takich */
+  anulowaneInneWaluty: WalutaApi[]
 }
 
 export interface WierszOkresu extends Miary {
@@ -189,8 +199,9 @@ export interface WierszOkresu extends Miary {
   /** okres zaczyna się przed zakresem albo kończy po nim (pierwszy/ostatni tydzień, miesiąc) */
   niepelny: boolean
   /**
-   * okres porównania stojący przy tym okresie (dni przycięte do zakresu porównania); null = bez porównania
-   * albo bez pary (np. 29.02 rok do roku). `daneNiepelne`: okres zaczyna się przed początkiem danych kont raportu.
+   * okres porównania stojący przy tym okresie; te same dni przesunięte o różnicę zakresów
+   * (`paryOkresow` w lib/api/raporty-porownanie.ts), suma par = `poprzedni.razem`. null = bez porównania albo bez pary
+   * (np. 29.02 rok do roku). `daneNiepelne`: okres zaczyna się przed początkiem danych kont raportu.
    */
   porownanie: (Miary & { od: IsoDay; do: IsoDay; daneNiepelne: boolean }) | null
 }
@@ -310,22 +321,25 @@ interface ZamRow {
 /**
  * Pozycje okresu zgrupowane w zestawach: okres, konto kanału, produkt, całość. `zestaw` = GROUPING(okres, channel,
  * account, product): 7 = okres (bity kanału, konta, produktu ustawione), 9 = konto (okres i produkt), 14 = produkt, 15 = całość.
+ * `stanyBrakow` = stany braku po spakowaniu odejmowane od pozycji (`ZakresyPorownania.popyt`); pusta lista = zamówione ilości.
  */
-async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, konto: string | null, kursy: string): Promise<LiniaRow[]> {
+async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, konto: string | null, kursy: string, stanyBrakow: readonly string[], mapa: string | null = null): Promise<LiniaRow[]> {
+  const stany = [...stanyBrakow]
   return db.$queryRaw<LiniaRow[]>`
     WITH o AS (
       SELECT o."id", o."channel", o."channelAccountId", o."parentOrderId",
-             to_char(date_trunc(${trunc}, (o."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD') AS okres,
+             CASE WHEN ${mapa}::jsonb IS NULL THEN to_char(date_trunc(${trunc}, (o."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD') ELSE ${mapa}::jsonb ->> to_char((o."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD') END AS okres,
              -- PLN = 1, obca waluta = kurs NBP z parametru (JSON kod → kurs), brak kursu = NULL (kwoty poza sumą)
              CASE WHEN coalesce(wk.waluta, 'PLN') = 'PLN' THEN 1::numeric ELSE (${kursy}::jsonb ->> wk.waluta)::numeric END AS kurs
       FROM "Order" o
-      -- waluta z kopii kanału po kluczu unikalnym; paczka dodatkowa („…#dosle-n”) po numerze zamówienia głównego
+      -- waluta z kopii kanału po kluczu unikalnym; paczka dodatkowa („…#dosle-n”, „…#paczka-n”) po numerze zamówienia głównego
       -- (jak walutyZamowien w lib/rdzen/waluta.ts); bez kopii = PLN
       LEFT JOIN LATERAL (
         SELECT coalesce(nullif(upper(btrim(k."currency")), ''), 'PLN') AS waluta
         FROM "ChannelOrderSnapshot" k
         WHERE k."organizationId" = o."organizationId" AND k."channel" = o."channel" AND k."channelAccountId" = o."channelAccountId"
-          AND k."externalId" IN (o."externalId", split_part(o."externalId", '#', 1))
+          -- numer bez końcowego dopisku paczki (SUFIKS_PACZKI w lib/rdzen/waluta.ts): „A#1#dosle-2” → „A#1”, nie „A”
+          AND k."externalId" IN (o."externalId", regexp_replace(o."externalId", '(#(dosle|paczka)-[0-9]+)+$', ''))
         ORDER BY (k."externalId" = o."externalId") DESC
         LIMIT 1
       ) wk ON true
@@ -335,7 +349,7 @@ async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, kont
       -- archiwum zamówień sprzed odczytu kanału; zamówienie, które ma już wiersz „Order”, liczy się tylko
       -- stamtąd (rozłączność, lib/archiwum/import.ts). Kurs jak wyżej, waluta z wiersza archiwum
       SELECT a."id", a."channel", a."channelAccountId",
-             to_char(date_trunc(${trunc}, (a."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD') AS okres,
+             CASE WHEN ${mapa}::jsonb IS NULL THEN to_char(date_trunc(${trunc}, (a."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD') ELSE ${mapa}::jsonb ->> to_char((a."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD') END AS okres,
              CASE WHEN coalesce(nullif(upper(btrim(a."currency")), ''), 'PLN') = 'PLN' THEN 1::numeric
                   ELSE (${kursy}::jsonb ->> upper(btrim(a."currency")))::numeric END AS kurs
       FROM "ArchivedOrder" a
@@ -343,12 +357,35 @@ async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, kont
         AND (${konto}::text IS NULL OR (a."channel"::text || ':' || a."channelAccountId") = ${konto}::text)
         -- reguła rozłączności (id albo numer zamówienia w oknie daty): lib/archiwum/rozlacznosc.ts
         AND ${sqlBrakWKompletorze('a')}
+    ), b AS (
+      -- braki po spakowaniu pozycji okresu (paczka wyszła bez tych sztuk, klient dostaje zwrot albo mniejsze pobranie):
+      -- jednostki bazowe na pozycję i produkt (składnik przy zestawie); OrderLine.qtyRejected ich nie obejmuje
+      SELECT s."orderLineId" AS line, s."productId" AS product, sum(s."qtyBase") AS q
+      FROM "Shortage" s JOIN o ON o."id" = s."orderId"
+      WHERE s."state"::text = ANY(${stany}::text[])
+      GROUP BY 1, 2
+    ), bl AS (
+      -- jednostki pozycji zdjęte przez braki po spakowaniu, jak jednostkiBrakowPozaDokumentem (lib/dokumenty/pozycje.ts):
+      -- produkt wprost; zestaw = tyle zestawów, ile brakuje każdego składnika (min po składnikach, w dół), więc brak
+      -- części składników zestawu go nie zdejmuje; pozycja bez produktu = 0; najwyżej ilość po odrzuconych. Liczone
+      -- tylko dla pozycji z brakiem, dalej złączenie po id pozycji
+      SELECT l."id" AS line,
+             least(greatest(l."qty" - l."qtyRejected", 0), coalesce(CASE
+               WHEN p."kind" = 'BUNDLE' THEN (
+                 SELECT CASE WHEN bool_or(NOT (bc."qtyBase" > 0)) THEN 0 ELSE min(floor(coalesce(b.q, 0)::numeric / bc."qtyBase")) END
+                 FROM "BundleComponent" bc LEFT JOIN b ON b.line = l."id" AND b.product = bc."componentId"
+                 WHERE bc."bundleId" = p."id")
+               ELSE (SELECT b.q FROM b WHERE b.line = l."id" AND b.product = p."id")
+             END, 0))::int AS n
+      FROM "OrderLine" l
+      LEFT JOIN "Product" p ON p."id" = l."productId"
+      WHERE l."id" IN (SELECT b.line FROM b)
     ), l0 AS (
       -- pozycje zamówień Kompletora i pozycje archiwum; stawka VAT i koszt liczą się niżej, jedną regułą dla obu źródeł
       SELECT o.okres, o."channel"::text AS channel, o."channelAccountId" AS account, l."productId" AS product,
              coalesce(o."parentOrderId", o."id") AS zam, o.kurs IS NOT NULL AS pln,
-             (l."qty" - l."qtyRejected")::numeric AS q,
-             l."unitPriceGross" * (l."qty" - l."qtyRejected") / coalesce(nullif(co."qtyBasePerOffer", 0), 1) * coalesce(o.kurs, 0) AS brutto,
+             (l."qty" - l."qtyRejected" - coalesce(bl.n, 0))::numeric AS q,
+             l."unitPriceGross" * (l."qty" - l."qtyRejected" - coalesce(bl.n, 0)) / coalesce(nullif(co."qtyBasePerOffer", 0), 1) * coalesce(o.kurs, 0) AS brutto,
              l."vatRate" AS vat_l,
              coalesce(r.ret, 0) AS ret
       FROM "OrderLine" l
@@ -363,6 +400,7 @@ async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, kont
         ON l."productId" IS NOT NULL AND co."organizationId" = l."organizationId" AND co."channel"::text = o."channel"::text
        AND co."channelAccountId" = o."channelAccountId" AND co."externalId" = coalesce(lp."offerId", l."offerId")
       LEFT JOIN LATERAL (SELECT count(*) AS n FROM "BundleComponent" bc WHERE bc."bundleId" = p."id") zn ON p."kind" = 'BUNDLE'
+      LEFT JOIN bl ON bl.line = l."id"
       -- zwrócone jednostki pozycji: produkt wprost; zestaw z ruchów składników (zwrot pozycji zestawu zapisuje składniki):
       -- każdy składnik waży 1/(liczba składników) zestawu, więc zwrot całego zestawu = 1, jednego z dwóch składników = 0,5
       LEFT JOIN LATERAL (
@@ -371,7 +409,7 @@ async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, kont
         LEFT JOIN "BundleComponent" bc ON p."kind" = 'BUNDLE' AND bc."bundleId" = p."id" AND bc."componentId" = rl."productId"
         WHERE rl."orderLineId" = l."id" AND rt."status" <> 'ODRZUCONY'
       ) r ON true
-      WHERE NOT l."removed" AND l."qty" - l."qtyRejected" > 0
+      WHERE NOT l."removed" AND l."qty" - l."qtyRejected" - coalesce(bl.n, 0) > 0
       UNION ALL
       -- archiwum: ilość w jednostce bazowej, wartość całej pozycji brutto (przeliczona kursem), zwrot jako zwrócone
       -- jednostki (refundQty)
@@ -421,10 +459,53 @@ async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, kont
 }
 
 /**
+ * Dni (czas polski), w których produkt się sprzedał w zakresie `od`–`do`, we wszystkich kanałach: te same zamówienia co
+ * w raporcie (data złożenia w kanale, bez anulowanych, pozycje bez usuniętych i z ilością po odrzuconych > 0, archiwum
+ * z regułą rozłączności), bez względu na walutę, późniejsze zwroty i braki po spakowaniu (popyt jak `popyt: true`). Pozycja zestawu daje dzień
+ * zestawowi i każdemu jego składnikowi. Jedno zapytanie na zakres; wynik tylko dla `ids`. Używa go silnik podpowiedzi
+ * (lib/podpowiedzi/dane.ts): dzień ze sprzedażą nie jest dniem bez towaru.
+ */
+export async function dniSprzedazyProduktow(db: PrismaClient, ids: string[], od: IsoDay, doDnia: IsoDay): Promise<Map<string, Set<IsoDay>>> {
+  const out = new Map<string, Set<IsoDay>>()
+  if (!ids.length) return out
+  const { from, to } = zakresUtc(od, doDnia)
+  const rows = await db.$queryRaw<{ productId: string; dzien: string }[]>`
+    WITH o AS (
+      SELECT o."id", to_char((o."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD') AS dzien
+      FROM "Order" o
+      WHERE o."createdAtChannel" >= ${from} AND o."createdAtChannel" < ${to} AND o."status" <> 'ANULOWANE'
+    ), a AS (
+      SELECT a."id", to_char((a."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD') AS dzien
+      FROM "ArchivedOrder" a
+      WHERE a."createdAtChannel" >= ${from} AND a."createdAtChannel" < ${to} AND a."status" IS DISTINCT FROM 'ANULOWANE'
+        AND ${sqlBrakWKompletorze('a')}
+    ), l AS (
+      SELECT l."productId" AS product, o.dzien
+      FROM "OrderLine" l JOIN o ON o."id" = l."orderId"
+      WHERE NOT l."removed" AND l."qty" - l."qtyRejected" > 0 AND l."productId" IS NOT NULL
+      UNION ALL
+      SELECT al."productId", a.dzien
+      FROM "ArchivedOrderLine" al JOIN a ON a."id" = al."orderId"
+      WHERE al."qty" > 0 AND al."productId" IS NOT NULL
+    ), x AS (
+      SELECT product, dzien FROM l
+      UNION ALL
+      SELECT bc."componentId", l.dzien FROM l JOIN "BundleComponent" bc ON bc."bundleId" = l.product
+    )
+    SELECT DISTINCT x.product AS "productId", x.dzien FROM x WHERE x.product = ANY(${ids}::text[])`
+  for (const r of rows) {
+    const z = out.get(r.productId)
+    if (z) z.add(r.dzien)
+    else out.set(r.productId, new Set([r.dzien]))
+  }
+  return out
+}
+
+/**
  * Zamówienia okresu (bez podzamówień) w zestawach: okres, konto, całość, każdy rozbity po walucie (waluta z
  * kopii kanału, bez kopii = PLN); `zestaw` = GROUPING(okres, channel, account), stałe Z_* niżej.
  */
-async function zamowienia(db: PrismaClient, from: Date, to: Date, trunc: string, konto: string | null): Promise<ZamRow[]> {
+async function zamowienia(db: PrismaClient, from: Date, to: Date, trunc: string, konto: string | null, mapa: string | null = null): Promise<ZamRow[]> {
   return db.$queryRaw<ZamRow[]>`
     SELECT (GROUPING(okres, channel, account))::int AS zestaw, okres, channel, account, waluta,
            count(*) FILTER (WHERE NOT anul) AS zamowien, (sum(brutto) FILTER (WHERE NOT anul))::text AS brutto,
@@ -432,7 +513,7 @@ async function zamowienia(db: PrismaClient, from: Date, to: Date, trunc: string,
            count(*) FILTER (WHERE arch AND NOT anul) AS z_archiwum, (sum(brutto) FILTER (WHERE arch AND NOT anul))::text AS z_archiwum_brutto,
            count(*) FILTER (WHERE odtw AND NOT anul) AS z_odtworzonym, (sum(brutto) FILTER (WHERE odtw AND NOT anul))::text AS z_odtworzonym_brutto
     FROM (
-      SELECT to_char(date_trunc(${trunc}, (o."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD') AS okres,
+      SELECT CASE WHEN ${mapa}::jsonb IS NULL THEN to_char(date_trunc(${trunc}, (o."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD') ELSE ${mapa}::jsonb ->> to_char((o."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD') END AS okres,
              o."channel"::text AS channel, o."channelAccountId" AS account, o."totalGross" AS brutto, o."status" = 'ANULOWANE' AS anul,
              coalesce(nullif(upper(btrim(k."currency")), ''), 'PLN') AS waluta, false AS arch, false AS odtw
       FROM "Order" o
@@ -443,7 +524,7 @@ async function zamowienia(db: PrismaClient, from: Date, to: Date, trunc: string,
       UNION ALL
       -- archiwum bez wierszy, które mają już „Order” (status null = nieustalony, liczy się do sprzedaży);
       -- waluta z wiersza archiwum, dalej ta sama reguła walut co dla „Order”
-      SELECT to_char(date_trunc(${trunc}, (a."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD'),
+      SELECT CASE WHEN ${mapa}::jsonb IS NULL THEN to_char(date_trunc(${trunc}, (a."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw'), 'YYYY-MM-DD') ELSE ${mapa}::jsonb ->> to_char((a."createdAtChannel" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD') END,
              a."channel"::text, a."channelAccountId", a."totalGross", a."status" IS NOT DISTINCT FROM 'ANULOWANE',
              coalesce(nullif(upper(btrim(a."currency")), ''), 'PLN'), true, a."channelInferred"
       FROM "ArchivedOrder" a
@@ -487,7 +568,19 @@ const gr = (v: string | null | undefined): number => (v === null || v === undefi
 const zl = (g: number): number => g / 100
 
 function pustaMiara(): Miary {
-  return { zamowien: 0, wartoscBrutto: 0, inneWaluty: [], sredniaWartosc: null, produktyBrutto: 0, produktyNetto: 0, sztuk: 0, kg: 0, zwrotyBrutto: 0, koszt: 0, marza: null, marzaProcent: null, bezCenyZakupuNetto: 0, nieznanaStawkaPozycji: 0, anulowanych: 0, anulowaneBrutto: 0 }
+  return { zamowien: 0, wartoscBrutto: 0, inneWaluty: [], sredniaWartosc: null, produktyBrutto: 0, produktyNetto: 0, sztuk: 0, kg: 0, zwrotyBrutto: 0, koszt: 0, marza: null, marzaProcent: null, bezCenyZakupuNetto: 0, nieznanaStawkaPozycji: 0, anulowanych: 0, anulowaneBrutto: 0, anulowaneInneWaluty: [] }
+}
+
+/**
+ * Anulowane jednego klucza (wiersze po walucie): liczba z każdej waluty, kwota w złotych tą samą regułą co sprzedaż
+ * (PLN plus obce kursem NBP), rozbicie obcych walut z kursem; waluta bez kursu tylko w rozbiciu.
+ */
+export function miaraAnulowanych(zs: readonly Pick<ZamRow, 'waluta' | 'anulowanych' | 'anulowane_brutto'>[], kursy: KursyWalut | null): Pick<Miary, 'anulowanych' | 'anulowaneBrutto' | 'anulowaneInneWaluty'> {
+  const s = sumaWalut(
+    zs.map((z) => ({ waluta: z.waluta, grosze: gr(z.anulowane_brutto), zamowien: Number(z.anulowanych) })),
+    kursy,
+  )
+  return { anulowanych: s.zamowien, anulowaneBrutto: zl(s.grosze), anulowaneInneWaluty: obceDoApi(s.obce.filter((o) => o.zamowien > 0)) }
 }
 
 /** `zs` = wiersze zamówień jednego klucza (okres, konto albo całość), po jednym na walutę. */
@@ -500,15 +593,9 @@ function miara(l: LiniaRow | undefined, zs: readonly ZamRow[], kursy: KursyWalut
     )
     m.zamowien = s.zamowien
     m.wartoscBrutto = zl(s.grosze)
-    m.inneWaluty = obceDoApi(s.obce)
+    m.inneWaluty = obceDoApi(s.obce.filter((o) => o.zamowien > 0))
     m.sredniaWartosc = s.zamowienWSumie ? Math.round(s.grosze / s.zamowienWSumie) / 100 : null
-    m.anulowanych = zs.reduce((a, z) => a + Number(z.anulowanych), 0)
-    m.anulowaneBrutto = zl(
-      sumaWalut(
-        zs.map((z) => ({ waluta: z.waluta, grosze: gr(z.anulowane_brutto) })),
-        kursy,
-      ).grosze,
-    )
+    Object.assign(m, miaraAnulowanych(zs, kursy))
   }
   if (l) {
     const brutto = gr(l.brutto) - gr(l.zwrot_brutto)
@@ -662,6 +749,12 @@ export interface ZakresyPorownania {
   produktow: number
   /** okres B; null = bez porównania. `tryb` decyduje tylko o parowaniu okresów (rok wcześniej: ta sama data) */
   porownanie: { od: IsoDay; do: IsoDay; tryb?: TrybPorownania } | null
+  /**
+   * true = popyt: pozycje w zamówionych ilościach (po odrzuconych), bez odejmowania braków po spakowaniu (podpowiedzi
+   * zatowarowania: klient chciał towaru, którego zabrakło). Domyślnie sprzedaż: braki `BRAKI_POZA_DOKUMENTEM` odjęte
+   * jak na fakturze paczki (ekran Raporty, pulpit, eksport, API, MCP).
+   */
+  popyt?: boolean
 }
 
 /**
@@ -676,15 +769,20 @@ export async function porownanieSprzedazy(db: PrismaClient, q: ZakresyPorownania
   const prev = q.porownanie ? { od: q.porownanie.od, do: q.porownanie.do } : null
   const trybP: TrybPorownania = q.porownanie?.tryb ?? 'wlasny'
   const p = prev ? zakresUtc(prev.od, prev.do) : null
+  // okresy porównania składane z dni porównania wg par z okresami raportu (te same dni
+  // przesunięte o różnicę zakresów), jednym zapytaniem z mapą dzień → okres raportu
+  const pary = prev ? paryOkresow({ od: q.od, do: q.do, porownanie: prev, tryb: trybP, grupuj: q.grupuj }) : null
+  const mapaP = pary ? JSON.stringify(pary.mapa) : null
   // kursy NBP zapisane przez worker (jeden odczyt z bazy, bez sieci); ten sam kurs dla zakresu i porównania
   const kursy = await czytajKursy(db)
   const kursyJson = JSON.stringify(kursy?.kursy ?? {})
+  const stanyBrakow: readonly string[] = q.popyt ? [] : BRAKI_POZA_DOKUMENTEM
   const [lin, zam, poza, linP, zamP, accs] = await Promise.all([
-    linie(db, from, to, trunc, q.konto, kursyJson),
+    linie(db, from, to, trunc, q.konto, kursyJson, stanyBrakow),
     zamowienia(db, from, to, trunc, q.konto),
     pozaKompletorem(db, from, to, q.konto),
-    p ? linie(db, p.from, p.to, trunc, q.konto, kursyJson) : Promise.resolve([] as LiniaRow[]),
-    p ? zamowienia(db, p.from, p.to, trunc, q.konto) : Promise.resolve([] as ZamRow[]),
+    p ? linie(db, p.from, p.to, trunc, q.konto, kursyJson, stanyBrakow, mapaP) : Promise.resolve([] as LiniaRow[]),
+    p ? zamowienia(db, p.from, p.to, trunc, q.konto, mapaP) : Promise.resolve([] as ZamRow[]),
     accounts(db),
   ])
   const kluczKonta = (r: { channel: string | null; account: string | null }) => accountKey(r.channel as Channel, r.account ?? '')
@@ -718,17 +816,13 @@ export async function porownanieSprzedazy(db: PrismaClient, q: ZakresyPorownania
   const starty = kontaDanych.map((k) => poczatki.get(k)).filter((d): d is IsoDay => !!d)
   const najpozniejszyStart = starty.length ? starty.reduce((x, y) => (y > x ? y : x)) : null
 
+  // klucze wierszy porównania = klucze okresów raportu (mapa z `paryOkresow`)
   const okresP = new Map(linP.filter((r) => r.zestaw === L_OKRES).map((r) => [r.okres!, r]))
   const okresZP = grupuj(zamP.filter((r) => r.zestaw === Z_OKRES), (r) => r.okres!)
-  const paryOkresow = prev ? kluczePorownania(okresyLista, okresy(prev.od, prev.do, q.grupuj), trybP, q.grupuj) : okresyLista.map(() => null)
-  const wierszeOkresow: WierszOkresu[] = okresyLista.map((k, i) => {
-    const kp = paryOkresow[i] ?? null
+  const wierszeOkresow: WierszOkresu[] = okresyLista.map((k) => {
+    const para = pary?.pary.get(k) ?? null
     let porownanie: WierszOkresu['porownanie'] = null
-    if (prev && kp) {
-      const od = kp < prev.od ? prev.od : kp
-      const kon = koniecOkresu(kp, q.grupuj)
-      porownanie = { od, do: kon > prev.do ? prev.do : kon, daneNiepelne: najpozniejszyStart === null || najpozniejszyStart > od, ...miara(okresP.get(kp), okresZP.get(kp) ?? [], kursy) }
-    }
+    if (para) porownanie = { od: para.od, do: para.do, daneNiepelne: najpozniejszyStart === null || najpozniejszyStart > para.od, ...miara(okresP.get(k), okresZP.get(k) ?? [], kursy) }
     return { okres: k, okresDo: koniecOkresu(k, q.grupuj), niepelny: k < q.od || koniecOkresu(k, q.grupuj) > q.do, ...miara(okresL.get(k), okresZ.get(k) ?? [], kursy), porownanie }
   })
 
@@ -855,8 +949,3 @@ export function rozbicieWalut(m: Pick<Miary, 'zamowien' | 'wartoscBrutto' | 'inn
   return out
 }
 
-/** Zmiana względem poprzedniego okresu w procentach (null = brak bazy do porównania). */
-export function zmianaProcent(teraz: number, wczesniej: number): number | null {
-  if (!wczesniej) return null
-  return Math.round(((teraz - wczesniej) / Math.abs(wczesniej)) * 1000) / 10
-}

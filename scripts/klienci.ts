@@ -5,6 +5,8 @@
 //   npm run klienci -- przeszyfruj --firma moja-firma --skroty       — też przeliczenie skrótów (po zmianie CUSTOMER_LOOKUP_KEY)
 //   npm run klienci -- przeszyfruj --wszystkie-firmy [--skroty]      — to samo po kolei dla każdej firmy (jej klientem, pod RLS)
 //   npm run klienci -- retencja --firma moja-firma                   — przebieg retencji teraz (tryb z ustawień firmy)
+//   npm run klienci -- nazwy --firma moja-firma [--limit 5000]        — uzupełnienie pola szukania po imieniu, nazwisku i firmie
+//   npm run klienci -- nazwy --wszystkie-firmy [--limit 5000]         —   w rekordach sprzed zmiany (partiami, idempotentnie)
 //   npm run klienci -- uzupelnij --firma moja-firma [--proba] [--limit 500] [--odstep-ms 3000] [--wszystkie] [--ponow]
 //                                                                    —: zadania odczytu klienta z kanału dla
 //                                                                      zamówień bez danych (otwartych; --wszystkie też
@@ -15,6 +17,7 @@ import { createOrgClient, createSystemClient } from '../lib/db'
 import { przebiegRetencji } from '../lib/klienci/retencja'
 import { uzupelnijDaneKlientow } from '../lib/klienci/uzupelnij'
 import { reencryptCustomers, wersjeKluczyKlientow } from '../lib/klienci/szyfr'
+import { uzupelnijNazwyDoSzukania } from '../lib/klienci/nazwy-uzupelnij'
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name)
@@ -23,12 +26,12 @@ const arg = (name: string) => {
 
 async function main(): Promise<number> {
   const cmd = process.argv[2]
-  if (!cmd || !['stan', 'przeszyfruj', 'retencja', 'uzupelnij'].includes(cmd))
-    throw new Error('Użycie: klienci stan | przeszyfruj | retencja | uzupelnij --firma <slug> (przeszyfruj także --wszystkie-firmy, --skroty; uzupelnij --proba, --limit, --odstep-ms, --wszystkie, --ponow)')
+  if (!cmd || !['stan', 'przeszyfruj', 'retencja', 'uzupelnij', 'nazwy'].includes(cmd))
+    throw new Error('Użycie: klienci stan | przeszyfruj | retencja | uzupelnij | nazwy --firma <slug> (przeszyfruj i nazwy także --wszystkie-firmy; przeszyfruj --skroty; nazwy --limit; uzupelnij --proba, --limit, --odstep-ms, --wszystkie, --ponow)')
   const all = process.argv.includes('--wszystkie-firmy')
   const slug = arg('--firma')
   if (!slug === !all) throw new Error('Podaj --firma <slug> albo --wszystkie-firmy')
-  if (all && cmd !== 'przeszyfruj') throw new Error('--wszystkie-firmy działa tylko z przeszyfruj')
+  if (all && cmd !== 'przeszyfruj' && cmd !== 'nazwy') throw new Error('--wszystkie-firmy działa tylko z przeszyfruj i nazwy')
   const sys = createSystemClient({ poolMax: 1 })
   const orgs = await (all ? sys.organization.findMany({ orderBy: { slug: 'asc' } }) : sys.organization.findMany({ where: { slug } })).finally(() => sys.$disconnect())
   if (!orgs.length) throw new Error(`Nie ma firmy ${slug}`)
@@ -48,6 +51,11 @@ async function main(): Promise<number> {
             ? `[klienci] ${org.slug}: próba — do zaplanowania albo wznowienia: ${r.kandydaci}, już w kolejce ${r.wKolejce}, wykonane bez zapisu (bez --ponow pomijane) ${r.pominieteWykonane}`
             : `[klienci] ${org.slug}: nowe zadania ${r.zaplanowane}, wznowione ${r.wznowione}, już w kolejce ${r.wKolejce} (wykona worker; nie liczą się do --limit), wykonane bez zapisu pominięte ${r.pominieteWykonane} (--ponow je wznawia)`,
         )
+      } else if (cmd === 'nazwy') {
+        const limit = arg('--limit') === undefined ? undefined : Number(arg('--limit'))
+        const r = await uzupelnijNazwyDoSzukania(db, process.env, { limit })
+        console.log(`[klienci] ${org.slug}: pole szukania uzupełnione ${r.uzupelnione}, pominięte (zmienione w trakcie) ${r.pominiete}, błędy ${r.bledy} (numery zamówień wyżej), bez pola zostało ${r.pozostale}`)
+        if (r.bledy) kod = 1
       } else if (cmd === 'retencja') {
         const r = await przebiegRetencji(db, process.env, { actorId: 'system:cli' })
         console.log(`[klienci] ${org.slug}: tryb ${r.tryb}, przeliczone terminy ${r.przeliczone}, po terminie ${r.poTerminie}, usunięte ${r.usuniete}, błędy ${r.bledy}`)

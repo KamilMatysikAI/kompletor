@@ -37,6 +37,13 @@
 //     (etap 2: to samo dla Allegro z API albo ze zrzutu, Empiku z OR11 i EasyTools z pliku)
 //                                                             ceny pozycji zamówień Woo z rabatem
 //                                                             z ujemnych opłat (sklep tylko czytany); bez --wykonaj na sucho
+//   npm run cien -- platnosci-w-toku-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj]
+//                                                             zamówienia Woo przyjęte jako „Oczekujące na płatność” z bramką
+//                                                             online, zanim dostawały krótki termin: dostają go od złożenia
+//                                                             (minął → towar od razu w sprzedaży); bez --wykonaj na sucho;
+//                                                             --pomin: numery zamówień bez zmian (np. przelew z ręcznym
+//                                                             statusem); konta w trybie pracy pomijane bez --takze-w-pracy
+//                                                             (z nią pytanie o płatność wyjdzie do klientów naprawdę)
 //   npm run cien -- nieudane-platnosci-woo [--konto <id>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj]
 //                                                             zamówienia Woo z nieudaną płatnością (`failed`) zapisane dawniej
 //                                                             jako anulowane: w terminie płatności wracają do „Nowe,
@@ -85,6 +92,7 @@ import { rabatWooCli } from './rabat-woo'
 import { archiwumCli, archiwumWooCli } from './archiwum'
 import { opisPunktuCiecia, punktCiecia } from '../lib/kanaly/punkt-ciecia'
 import { opisNieudanychPlatnosciWoo, przeliczNieudanePlatnosciWoo } from '../lib/kanaly/nieudane-platnosci-woo'
+import { opisPlatnosciWTokuWoo, przeliczPlatnosciWTokuWoo } from '../lib/kanaly/platnosci-w-toku-woo'
 import { przywrocRezerwacjeZwolnionych } from '../lib/rdzen/powrot-rezerwacji'
 import { authorizeAllegro } from './allegro-autoryzacja'
 import { allegroWysylamTest } from './allegro-wysylam'
@@ -278,6 +286,25 @@ async function nieudanePlatnosciWooCli(db: PrismaClient): Promise<number> {
   return w.bledy.length ? 1 : 0
 }
 
+/** Jednorazowe przeliczenie zamówień Woo z płatnością bramką online w toku (lib/kanaly/platnosci-w-toku-woo.ts). Kod 1 = błędy, 2 = odmowa (stary odczyt). */
+async function platnosciWTokuWooCli(db: PrismaClient): Promise<number> {
+  const konto = arg('--konto')
+  if (konto !== undefined && !/^[!-~]{1,100}$/.test(konto)) throw new Error('zły identyfikator konta')
+  const wiek = arg('--maks-wiek-minuty')
+  const minuty = wiek === undefined ? undefined : Number(wiek)
+  if (minuty !== undefined && !(Number.isInteger(minuty) && minuty >= 1 && minuty <= 24 * 60)) throw new Error('--maks-wiek-minuty: liczba całkowita 1–1440')
+  const pominArg = arg('--pomin')
+  const pomin = pominArg === undefined ? [] : pominArg.split(',').map((x) => x.trim()).filter(Boolean)
+  if (pomin.length > 1000 || pomin.some((x) => !/^[!-~]{1,100}$/.test(x))) throw new Error('--pomin: numery zamówień po przecinku (najwyżej 1000)')
+  const takzeWPracy = flag('--takze-w-pracy')
+  if (takzeWPracy && flag('--wykonaj')) console.log('UWAGA: --takze-w-pracy z --wykonaj: na kontach w trybie pracy pytanie o płatność wyjdzie do klientów naprawdę (przy włączonej wysyłce poczty).')
+  const now = new Date()
+  const w = await przeliczPlatnosciWTokuWoo(db, { now, naSucho: !flag('--wykonaj'), pomin, takzeWPracy, ...(konto ? { channelAccountId: konto } : {}), ...(minuty ? { maksWiekMs: minuty * 60_000 } : {}) })
+  console.log(opisPlatnosciWTokuWoo(w, now))
+  if (w.odmowa) return 2
+  return w.bledy.length ? 1 : 0
+}
+
 /** Powrót rezerwacji zwolnionych po nieudanej płatności online (lib/rdzen/powrot-rezerwacji.ts). Kod 1 = błędy (reszta zrobiona). */
 async function przywrocRezerwacjeCli(db: PrismaClient, firma: string): Promise<number> {
   const w = await przywrocRezerwacjeZwolnionych(db, { naSucho: !flag('--wykonaj'), actorId: 'cli:przywroc-rezerwacje' })
@@ -337,6 +364,7 @@ async function main(): Promise<number> {
     else if (cmd === 'rozjazdy') await rozjazdy(db)
     else if (cmd === 'punkt-ciecia') return await punktCieciaCli(db)
     else if (cmd === 'nieudane-platnosci-woo') return await nieudanePlatnosciWooCli(db)
+    else if (cmd === 'platnosci-w-toku-woo') return await platnosciWTokuWooCli(db)
     else if (cmd === 'przywroc-rezerwacje') return await przywrocRezerwacjeCli(db, org.slug)
     else if (cmd === 'faktury-podglad') await fakturyPodglad(db, dayArg(addDays(toWarsaw(new Date()).day, -1)))
     else if (cmd === 'faktura-robocza') return await fakturaRoboczaCli(db, { zamowienie: arg('--zamowienie'), wykonaj: flag('--wykonaj'), usun: arg('--usun'), sprawdz: arg('--sprawdz'), takzeZNip: flag('--takze-z-nip'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback } })
@@ -346,7 +374,7 @@ async function main(): Promise<number> {
     else if (cmd === 'allegro-autoryzuj') return await authorizeAllegro(db, { channelAccountId: arg('--konto'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback }, zPrzesylkami: flag('--z-przesylkami'), zOfertami: flag('--z-ofertami') })
     else if (cmd === 'allegro-wysylam-test') return await allegroWysylamTest(db, { channelAccountId: arg('--konto'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback } })
     else {
-      console.error('Użycie: tsx scripts/cien.ts konfiguruj [--preset <nazwa> | --plik <ścieżka>] | test | worker [--minut N] | raport --od <ISO> [--do <ISO>] [--porownaj] [--okno-godzin N] [--plik <md>] | sprzedaz-dnia [--dzien dzis|RRRR-MM-DD] | rozjazdy [--dzien RRRR-MM-DD] [--plik <md>] | faktury-podglad [--dzien RRRR-MM-DD] [--firma <slug>] | faktura-robocza --zamowienie <id> [--wykonaj [--takze-z-nip]] | faktura-robocza --usun <docId> | faktura-robocza --sprawdz <docId> | punkt-ciecia [--kanal K] [--konto <id>] [--zapisz] [--maks-wiek-minuty N] [--plik <md>] | nieudane-platnosci-woo [--konto <id>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj] | przywroc-rezerwacje [--firma <slug>] [--wykonaj] | allegro-autoryzuj [--konto <id>] [--z-przesylkami] [--z-ofertami] | allegro-wysylam-test [--konto <id>] | rabat-woo [--od RRRR-MM-DD] [--do RRRR-MM-DD] [--konto <id>] [--limit-na-minute N] [--limit-czasu-s N] [--wykonaj] | archiwum [--kanal WOO|ALLEGRO|EMPIK|EASYTOOLS] --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--z-pliku <json> | --z-faktur-bl <jsonl> [--zrodla-bl <csv> --mapa-zrodel "nazwa=KANAŁ|POMIN;…" [--prog-bez-odpowiednika <zł> | --pozwol-bez-odpowiednika]]] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>] | archiwum-woo --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>]  (klucze: --klucze-z <mapa.json>)')
+      console.error('Użycie: tsx scripts/cien.ts konfiguruj [--preset <nazwa> | --plik <ścieżka>] | test | worker [--minut N] | raport --od <ISO> [--do <ISO>] [--porownaj] [--okno-godzin N] [--plik <md>] | sprzedaz-dnia [--dzien dzis|RRRR-MM-DD] | rozjazdy [--dzien RRRR-MM-DD] [--plik <md>] | faktury-podglad [--dzien RRRR-MM-DD] [--firma <slug>] | faktura-robocza --zamowienie <id> [--wykonaj [--takze-z-nip]] | faktura-robocza --usun <docId> | faktura-robocza --sprawdz <docId> | punkt-ciecia [--kanal K] [--konto <id>] [--zapisz] [--maks-wiek-minuty N] [--plik <md>] | nieudane-platnosci-woo [--konto <id>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj] | platnosci-w-toku-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj] | przywroc-rezerwacje [--firma <slug>] [--wykonaj] | allegro-autoryzuj [--konto <id>] [--z-przesylkami] [--z-ofertami] | allegro-wysylam-test [--konto <id>] | rabat-woo [--od RRRR-MM-DD] [--do RRRR-MM-DD] [--konto <id>] [--limit-na-minute N] [--limit-czasu-s N] [--wykonaj] | archiwum [--kanal WOO|ALLEGRO|EMPIK|EASYTOOLS] --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--z-pliku <json> | --z-faktur-bl <jsonl> [--zrodla-bl <csv> --mapa-zrodel "nazwa=KANAŁ|POMIN;…" [--prog-bez-odpowiednika <zł> | --pozwol-bez-odpowiednika]]] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>] | archiwum-woo --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>]  (klucze: --klucze-z <mapa.json>)')
       return 2
     }
     return 0

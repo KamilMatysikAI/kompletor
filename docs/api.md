@@ -7,7 +7,9 @@ klucz należy do jednej firmy i widzi wyłącznie jej dane (RLS w Postgresie).
 
 **API nie udostępnia danych osobowych klientów** (adresów, e-maili, telefonów, imion). Kompletor przechowuje
 je zaszyfrowane i pokazuje w panelu wg uprawnień (`docs/dane-klienta.md`), ale klucz API ich nie dostaje. Odpowiedzi ich
-nie mają, a zapis je odrzuca. Jedyny wyjątek to osobny klucz obsługi klienta (zakres `obsluga:odczyt`, sekcja
+nie mają. Zapis zamówienia w kształcie ogólnym (zakres `zamowienia:zapis`) przyjmuje dane klienta potrzebne do
+wysyłki i faktury, zapisuje je zaszyfrowane i nie zwraca ich w odpowiedzi; dlatego ten zakres założy tylko osoba
+z uprawnieniem „Dane klienta: pełny podgląd”. Jedyny wyjątek przy odczycie to osobny klucz obsługi klienta (zakres `obsluga:odczyt`, sekcja
 „Obsługa klienta” na końcu): przyjmuje e-mail albo telefon klienta w treści zapytania i odpowiada listą jego zamówień,
 ale też bez adresu, imienia, e-maila, telefonu i NIP-u w odpowiedzi; każde zapytanie trafia do dziennika podglądów.
 
@@ -17,9 +19,19 @@ Przykłady niżej mają fikcyjne dane: adres `https://kompletor.example.invalid`
 
 1. Panel → **Ustawienia → Integracje i agenci AI → Klucze API** (`/ustawienia/klucze-api`, uprawnienie „Ustawienia firmy”).
 2. Nazwa (np. „Chatbot sklepu”) i zakresy: tylko te, których system potrzebuje. Osobny klucz dla każdego systemu.
+   **Klucz nie daje więcej niż Twoje uprawnienia w panelu:** zakres, za którym w panelu stoi uprawnienie, którego nie
+   masz, jest na formularzu wyłączony z wyjaśnieniem, a próba założenia kończy się komunikatem z nazwą brakującego
+   uprawnienia. Wymagane uprawnienia: `stany:odczyt`, `produkty:odczyt` = „Podgląd panelu”; `zamowienia:odczyt` =
+   podgląd i „Ustawienia firmy” (trasa automatów czyta reguły); `zamowienia:zapis` = podgląd, „Dodawanie zamówień
+   ręcznych” i „Dane klienta: pełny podgląd” (kształt ogólny zapisuje adres, telefon i NIP); `raporty:odczyt` = podgląd i „Raporty sprzedaży i marża”; `mcp:odczyt` = podgląd, „Ustawienia firmy”
+   i „Raporty sprzedaży i marża”; `obsluga:odczyt` = „Dane klienta: pełny podgląd”. Mapa żyje w `lib/api/zakresy.ts`
+   (`UPRAWNIENIA_ZAKRESU`).
 3. **Pełny klucz widać jeden raz**, zaraz po utworzeniu: skopiuj go i wpisz w konfiguracji systemu. W bazie zostaje
    wyłącznie skrót SHA-256 i początek (`kmp_` + 8 znaków) do rozpoznania na liście.
 4. Klucz, który wyciekł albo nie jest potrzebny: **Odwołaj**. Od tej chwili każde żądanie z nim dostaje 401.
+5. Kolumna **„Utworzył”** pokazuje osobę, która założyła klucz; przy aktywnym kluczu osoby, która nie ma już dostępu
+   do firmy, stoi oznaczenie „osoba bez dostępu”. Takie klucze **działają dalej** (integracja sklepu nie staje, gdy
+   ktoś odchodzi z firmy) i nie zmieniają się, gdy twórcy odebrano uprawnienie: przejrzyj je i odwołaj, jeśli trzeba.
 
 Klucz wysyła się w nagłówku:
 
@@ -410,7 +422,7 @@ no-store`, nieznany parametr = 400 z polem `pole`, bez danych osobowych (odpowie
 | Zakres | Co daje |
 | --- | --- |
 | `produkty:odczyt` | `GET /api/v1/produkty`, `GET /api/v1/produkty/<sku>` |
-| `raporty:odczyt` | `GET /api/v1/raporty/dzien`, `/raporty/braki`, `/raporty/rezerwacje`, `/raporty/sprzedaz` |
+| `raporty:odczyt` | `GET /api/v1/raporty/dzien`, `/raporty/braki`, `/raporty/rezerwacje`, `/raporty/sprzedaz`, `/raporty/podpowiedzi` |
 | `mcp:odczyt` | serwer MCP `POST /api/mcp` (klucz agenta AI, nie dla tras REST): Ustawienia → Integracje i agenci AI → Agenci AI |
 
 `GET /api/v1/statusy` wymaga istniejącego zakresu `zamowienia:odczyt`.
@@ -478,7 +490,7 @@ Liczby dzisiejszego dnia (Europe/Warsaw) jak pulpit „Dziś” w panelu, bez pa
 ```
 
 `wyslaneDzis` = zamówienia z przejściem do „Wysłane” dzisiaj. `brutto` = zamówienia w PLN plus zamówienia
-w innej walucie (waluta z kanału) przeliczone po ostatnim kursie średnim NBP (tabela A, pobiera go worker raz na dobę;
+w innej walucie (waluta z kanału) przeliczone po ostatnim kursie średnim NBP (tabela A, pobiera go worker co 6 h;
 wartość informacyjna, nie księgowa), a `zamowien` liczy każdą walutę. `inneWaluty` to rozbicie, z którego da się
 odtworzyć liczby: `[{ "waluta": "CZK", "zamowien": 1, "brutto": 957, "kurs": 0.1712, "dataKursu": "2026-11-21",
 "bruttoPln": 163.84 }]` (`brutto` w walucie, `bruttoPln` wliczone do `brutto` w złotych; pusta lista bez takich
@@ -512,7 +524,7 @@ wartość = 400 z polem `pole`.
 ```json
 {
   "od": "2026-10-01", "do": "2026-10-31", "grupuj": "dzien", "konto": null, "stanNa": "2026-11-09T00:00:00.000Z",
-  "razem": { "zamowien": 1500, "wartoscBrutto": 123456.78, "sredniaWartosc": 82.3, "produktyBrutto": 110000, "produktyNetto": 91000.5, "sztuk": 4200, "kg": 12.5, "zwrotyBrutto": 350, "koszt": 40000, "marza": 38000.5, "marzaProcent": 48.7, "bezCenyZakupuNetto": 13000, "nieznanaStawkaPozycji": 0, "anulowanych": 40, "anulowaneBrutto": 3200 },
+  "razem": { "zamowien": 1500, "wartoscBrutto": 123456.78, "sredniaWartosc": 82.3, "produktyBrutto": 110000, "produktyNetto": 91000.5, "sztuk": 4200, "kg": 12.5, "zwrotyBrutto": 350, "koszt": 40000, "marza": 38000.5, "marzaProcent": 48.7, "bezCenyZakupuNetto": 13000, "nieznanaStawkaPozycji": 0, "anulowanych": 40, "anulowaneBrutto": 3200, "anulowaneInneWaluty": [] },
   "poprzedni": { "od": "2026-08-31", "do": "2026-09-30", "tryb": "poprzedni", "dni": 31, "razem": { "zamowien": 1300 }, "poczatekDanych": "2025-01-01", "kontaBezDanych": [], "bezDanych": false },
   "okresy": [{ "okres": "2026-10-01", "okresDo": "2026-10-01", "niepelny": false, "zamowien": 50, "wartoscBrutto": 4100 }],
   "konta": [{ "konto": "WOO:sd", "nazwa": "Sklep Demo", "zamowien": 900, "wartoscBrutto": 80000 }],
@@ -530,11 +542,13 @@ dzień danych kont raportu (najwcześniejszy z: pierwszy pełny dzień odczytu k
 importu archiwum konta; pierwsze zamówienie tylko bez tych granic), `kontaBezDanych` = konta, których
 dane zaczynają się po pierwszym dniu porównania (`{ konto, nazwa, daneOd }`), `bezDanych: true` = cały okres porównania
 przed danymi. Przy niepustym `kontaBezDanych` albo `bezDanych` porównanie jest niepełne: nie licz z niego wzrostu.
-Każdy wiersz `okresy` ma `porownanie` (pola `razem` + `od`, `do` okresu porównania i `daneNiepelne`; rok do roku po
-dniach i miesiącach paruje tę samą datę, inne tryby kolejno, wiersz bez pary = `null`), każdy wiersz `konta` ma
+Każdy wiersz `okresy` ma `porownanie` (pola `razem` + `od`, `do` okresu porównania i `daneNiepelne`; para to te same
+dni przesunięte o różnicę zakresów: rok i miesiąc wcześniej te same daty, inne tryby ten sam numer dnia od początku
+zakresu, także w tygodniach i miesiącach; suma par = `poprzedni.razem`, wiersz bez pary = `null`), każdy wiersz `konta` ma
 `porownanie` (pola `razem` + `daneOd`, `daneNiepelne`), każdy produkt `porownanie` (`ilosc`, `brutto`, `netto`,
 `zamowien`, `marza`); bez porównania wszystkie są `null`. Reguły: anulowane poza sprzedażą
-(osobno `anulowanych`, `anulowaneBrutto`), zwroty odjęte w okresie złożenia zamówienia, netto ze stawki VAT pozycji,
+(osobno `anulowanych`, `anulowaneBrutto`; anulowane w innej walucie: rozbicie w `anulowaneInneWaluty`, tak jak
+`inneWaluty`), zwroty odjęte w okresie złożenia zamówienia, netto ze stawki VAT pozycji,
 `produkty*` bez dostawy, `wartoscBrutto` z dostawą jak pulpit, `ilosc` w jednostce bazowej (sztuki albo gramy), marża
 tylko z ceną zakupu produktu: produkt bez niej ma `koszt`, `marza` = null i `brakCenyZakupu: true`, a `razem.marza`
 liczy się tylko ze sprzedaży z ceną zakupu (`bezCenyZakupuNetto` = reszta). `nieznanaStawkaPozycji`: pozycje ze stawką
@@ -548,6 +562,55 @@ przejścia sklepu na Kompletora; są już wliczone w `razem`, `okresy`, `konta` 
 kwota w złotych tą samą regułą walut (waluta wiersza archiwum, rozbicie w `inneWaluty`). `zKanalemOdtworzonym`: część
 `zArchiwum`, w której kanał odtworzono z faktur poprzedniego systemu. Pełny opis: `docs/raporty.md`. Same agregaty,
 bez danych klientów. Kod: `lib/api/raporty-sprzedaz.ts`, test `tests/raporty-sprzedaz.integration.test.ts`.
+
+### `GET /api/v1/raporty/podpowiedzi`
+
+Podpowiedzi sprzedażowe rok do roku: co sprzedaje się gorzej niż rok temu, jaki szczyt nadchodzi i ile towaru brakuje,
+co rośnie szybciej, niż starczy zapasu, gdzie spadek to brak towaru. Liczy kod z historii sprzedaży i ruchów stanu
+(nie model językowy); liczby pochodzą z tego samego liczenia co `GET /api/v1/raporty/sprzedaz`, a pole `raport` to
+odnośnik do ekranu Raporty z dokładnymi datami (`porownaj=wlasny`), pod którym widać te same liczby (wyjątek: towar, którego
+zabrakło przy pakowaniu, podpowiedzi liczą jako popyt, a Raporty go odejmują). Zakres
+`raporty:odczyt`. Parametry (wszystkie opcjonalne): `rodzaj` (lista po przecinku z `spadek`, `szczyt`, `wzrost`,
+`brak_towaru`; domyślnie wszystkie), `limit` 1–50 (domyślnie 20), `konto` (klucz konta kanału jak w raporcie
+sprzedaży; domyślnie wszystkie konta), `ukryte` (`pokaz` domyślnie: także podpowiedzi ukryte w panelu przyciskiem
+„Nie pokazuj”, z `ukryta: true`; `bez`: bez nich). Nieznany albo powtórzony parametr i zła wartość = 400 z polem
+`pole`. Okna, kalendarz świąt i progi: `docs/podpowiedzi.md`.
+
+```json
+{
+  "stanNa": "2026-11-25T09:00:00.000Z",
+  "okna": { "dzien": "2026-11-24", "teraz": { "od": "2026-10-28", "do": "2026-11-24" }, "rokTemu": { "od": "2025-10-28", "do": "2025-11-24" }, "szczyt": { "od": "2026-11-25", "do": "2026-12-08" }, "szczytRokTemu": { "od": "2025-11-26", "do": "2025-12-09" }, "przedSzczytemRokTemu": { "od": "2025-11-12", "do": "2025-11-25" } },
+  "kotwice": { "teraz": ["Wszystkich Świętych"], "szczyt": ["Black Friday", "Cyber Monday", "Mikołajki"], "rokTemu": ["Wszystkich Świętych"], "szczytRokTemu": ["Black Friday", "Cyber Monday", "Mikołajki"] },
+  "uwagi": ["Kompletor nie zna stanów magazynu sprzed roku: tam, gdzie rok temu brakowało towaru, sprzedaż rok temu może być zaniżona.", "Porównanie opiera się na jednym roku historii: jednorazowe zdarzenie sprzed roku (promocja, brak towaru) wygląda tu jak stały wzorzec."],
+  "konto": null, "wszystkich": 3, "ukrytych": 0,
+  "podpowiedzi": [{
+    "id": "szczyt:TEST-SZCZYT", "rodzaj": "szczyt",
+    "obiekt": { "typ": "produkt", "sku": "TEST-SZCZYT", "nazwa": "Towar testowy TEST-SZCZYT", "jednostka": "SZT" },
+    "okres": { "od": "2026-11-25", "do": "2026-12-08" }, "okresRokTemu": { "od": "2025-11-26", "do": "2025-12-09" },
+    "liczby": { "teraz": { "ilosc": 7, "brutto": 70, "zamowien": 7 }, "rokTemu": { "ilosc": 4, "brutto": 40, "zamowien": 2 }, "zmianaProcent": 75, "dniOkna": 28, "dniZTowarem": 28, "dniTempa": 28, "historiaStanowNiepelna": false, "dniBezTowaru": 0, "dniNieznane": 0, "dostepny": 30, "tempoDzienne": 0.3, "szczytRokTemu": { "ilosc": 120, "brutto": 1200, "zamowien": 12 }, "przedSzczytemRokTemu": { "ilosc": 4, "brutto": 40, "zamowien": 2 }, "trend": 1, "prognoza": 120, "brakuje": 90 },
+    "zdanie": "„Towar testowy TEST-SZCZYT”: rok temu w dniach 26.11–9.12.2025 sprzedano 120 szt., 30× więcej niż w 14 dniach przed nimi; szacunek na 25.11–8.12: ok. 120 szt. (bez korekty trendu: za mała sprzedaż do porównania); dostępne 30 szt., ok. 90 szt. mniej niż szacunek.",
+    "raport": "/raporty?od=2025-11-26&do=2025-12-09&grupuj=dzien&porownaj=wlasny&porownaj_od=2025-11-12&porownaj_do=2025-11-25",
+    "pewnosc": { "poziom": "wysoka", "znaczniki": [], "kontaNiepelne": [] },
+    "ukryta": false
+  }]
+}
+```
+
+(Dane fikcyjne z testu, jedna podpowiedź z trzech. `liczby.teraz` i `liczby.rokTemu` to zawsze 28 dni do wczoraj i to samo okno
+rok temu; przy szczycie `okres` to nadchodzące 14 dni, `okresRokTemu` to samo okno rok temu, a `raport` pokazuje `szczytRokTemu` wobec `przedSzczytemRokTemu`; przy wzroście jest też `zapasDni`: zapas w dniach z jednym miejscem po przecinku, dodatni najmniej `0.1` (poniżej 1 = mniej niż dzień), `0` = towaru nie ma. `dniZTowarem` (znany stan z towarem), `dniBezTowaru` (znany stan zerowy przez cały dzień) i `dniNieznane` sumują się do `dniOkna`, także przy kategorii (tam `dniBezTowaru` = 0, `dniNieznane` = najwięcej z produktów w sumie);
+`dniTempa` = mianownik tempa (`tempoDzienne` = sprzedaż z 28 dni / `dniTempa`): dni okna bez dni bez towaru, najmniej 14, dni nieznane w nim zostają; `historiaStanowNiepelna` = ponad 7 z 28 dni o nieznanym stanie (znacznik i dopisek w zdaniu, wzór tempa ten sam).
+Zmiana od 25.11.2026: wcześniej `dniZTowarem` obejmowało też dni o nieznanym stanie (sprzed pierwszego ruchu stanu) i było mianownikiem tempa; teraz to tylko dni o znanym stanie z towarem, a mianownik jest w `dniTempa`.)
+Kolejność: największa kwota, której dotyczy podpowiedź, pierwsza. `ilosc` w jednostce bazowej (sztuki albo gramy),
+kwoty brutto w złotych po zwrotach. `uwagi`: zastrzeżenia wspólne dla całej listy (jeden rok historii, brak stanów
+sprzed roku, stan wspólny przy `konto`). `pewnosc.poziom` = `niska` przy `niepelne_dane_rok_temu` (konto z danymi od
+późniejszego dnia, nazwy w `kontaNiepelne`), `kalendarz_przyblizony` (święta w oknach nie pasują do siebie) albo
+`malo_dni_z_towarem` (stan zerowy przez ponad 7 z 28 dni, czyli `dniTempa` poniżej 21; przy historii niepełnej zamiast
+niego `historia_stanow_niepelna`) albo `historia_stanow_niepelna` (ponad 7 z 28 dni o nieznanym stanie); `srednia` przy `stan_nieznany_dni` (do 7 dni sprzed
+pierwszego ruchu stanu firmy albo produktu), `kanal_odtworzony_z_faktur` albo `stan_wspolny` (stan dzielony z zestawami albo innymi kanałami);
+`wysoka` bez znaczników. Wynik jest liczony najwyżej co 30 minut na firmę i konto (`stanNa`). Sprawdzenie liczb:
+`GET /api/v1/raporty/sprzedaz` z parametrami z `raport` i `produktow=1000`. To fakty
+z liczbami, nie rekomendacje: decyzję (kampania, zamówienie towaru) podejmuje człowiek. Same agregaty, bez danych
+klientów. Kod: `lib/api/podpowiedzi.ts`, test `tests/podpowiedzi-a415.integration.test.ts`.
 
 ### `GET /api/v1/zamowienia`: nowe filtry
 

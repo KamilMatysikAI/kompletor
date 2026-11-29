@@ -166,11 +166,24 @@ export function ktoKorzystaZDrukarek(id: string, stanowiska: { id: string; name:
   return out
 }
 
-/** Lista stanowisk do ekranu ustawień (z wyłączonymi), bez tokenów. */
+/**
+ * Lista stanowisk do ekranu ustawień (z wyłączonymi), bez tokenów. `tokenAutorId`: kto utworzył obecny token
+ * (ostatni wpis „token: nowy” w historii stanowiska; null = brak tokenu albo brak wpisu).
+ */
 export async function stanowiskaUstawien(db: Db) {
   const rows = await db.printStation.findMany({
     orderBy: [{ disabledAt: { sort: 'asc', nulls: 'first' } }, { name: 'asc' }],
     select: { id: true, code: true, name: true, tokenHash: true, tokenCreatedAt: true, routing: true, printers: true, agentVersion: true, lastReportAt: true, disabledAt: true },
   })
-  return rows.map(({ tokenHash, ...r }) => ({ ...r, maToken: !!tokenHash, przypisania: przypisaniaStanowiska(r.routing, r.id) }))
+  const zTokenem = rows.filter((r) => r.tokenHash).map((r) => r.id)
+  const wpisy = zTokenem.length
+    ? await db.auditLog.findMany({
+        where: { entity: 'PrintStation', entityId: { in: zTokenem }, after: { path: ['token'], equals: 'nowy' } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { entityId: true, actorId: true },
+      })
+    : []
+  const autor = new Map<string, string>()
+  for (const w of wpisy) if (!autor.has(w.entityId)) autor.set(w.entityId, w.actorId)
+  return rows.map(({ tokenHash, ...r }) => ({ ...r, maToken: !!tokenHash, tokenAutorId: tokenHash ? (autor.get(r.id) ?? null) : null, przypisania: przypisaniaStanowiska(r.routing, r.id) }))
 }

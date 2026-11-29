@@ -7,13 +7,14 @@
 import Link from 'next/link'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { listApiKeys } from '@/lib/api/zarzadzanie'
-import { MCP_SCOPES } from '@/lib/api/zakresy'
+import { brakujaceDoZakresu, MCP_SCOPES, nazwaUprawnienia } from '@/lib/api/zakresy'
 import { recentMcpCalls } from '@/lib/mcp/dziennik'
 import { mcpServerUrl } from '@/lib/mcp/http'
 import { MCP_PROTOCOL_LATEST } from '@/lib/mcp/protokol'
 import { TOOLS } from '@/lib/mcp/narzedzia'
 import { HEAVY_CALLS_PER_DAY, TOOL_CALLS_PER_MINUTE } from '@/lib/mcp/limity'
 import { Konfiguracje, Kopiuj, NowyKluczAgenta } from './formularz'
+import { Tworca } from '../klucze-api/tworca'
 import { dostawcaAiFirmy, MODELE_AI, zrodloKluczaAi, zrodloKluczaObrazow } from '@/lib/ai'
 import { appModeOf } from '@/lib/organizacje'
 import { DostawcaAi } from './dostawca'
@@ -85,7 +86,7 @@ export default async function AgenciAi() {
       </section>
 
       <div style={{ marginTop: 16 }}>
-        <NowyKluczAgenta url={shownUrl} />
+        <NowyKluczAgenta url={shownUrl} brak={brakujaceDoZakresu('mcp:odczyt', ctx.permissions).map(nazwaUprawnienia)} />
       </div>
 
       <section className="card" aria-labelledby="h-konf" style={{ marginTop: 16 }}>
@@ -113,6 +114,7 @@ export default async function AgenciAi() {
               <tr>
                 <th scope="col">Nazwa</th>
                 <th scope="col">Klucz</th>
+                <th scope="col">Utworzył</th>
                 <th scope="col">Ostatnie użycie</th>
                 <th scope="col">Stan</th>
               </tr>
@@ -126,6 +128,9 @@ export default async function AgenciAi() {
                   </td>
                   <td data-label="Klucz" className="mono small">
                     {k.prefix}…
+                  </td>
+                  <td data-label="Utworzył">
+                    <Tworca tworca={k.tworca} aktywny={!k.revokedAt} />
                   </td>
                   <td data-label="Ostatnie użycie" className="small">
                     {k.lastUsedAt ? atFmt.format(k.lastUsedAt) : <span className="muted">nieużywany</span>}

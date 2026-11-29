@@ -24,6 +24,7 @@ import { rekordZOdbiorcy } from '@/lib/klienci/rekord'
 import { zapiszRekordKlienta } from '@/lib/klienci/zapis'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
+import { tworcaKlucza } from './klucze-tworca'
 import { testAppDbUrl, testDbUrl } from './global-setup'
 import { order, product, seedBase, T0 } from './rdzen-fixtures'
 
@@ -107,8 +108,9 @@ describe('klucz obsługi klienta', () => {
     await expect(createApiKey(a, { name: 'x', scopes: ['obsluga:odczyt'] }, 'bez-czlonkostwa')).rejects.toThrow(/Dane klienta/)
     const k = await createApiKey(a, { name: 'Chatbot', scopes: ['obsluga:odczyt'], wszystkieKonta: true }, szef)
     expect((await sys.apiKey.findUniqueOrThrow({ where: { id: k.id } })).scopes).toEqual(['obsluga:odczyt'])
-    // zwykły klucz bez członkostwa dalej powstaje jak dotąd
-    await expect(createApiKey(a, { name: 'y', scopes: ['stany:odczyt'] }, 'bez-czlonkostwa')).resolves.toBeTruthy()
+    // klucz nie daje więcej niż uprawnienia twórcy: bez członkostwa w firmie nie powstaje żaden
+    await expect(createApiKey(a, { name: 'y', scopes: ['stany:odczyt'] }, 'bez-czlonkostwa')).rejects.toThrow(/nie możesz założyć/)
+    await expect(createApiKey(a, { name: 'y', scopes: ['stany:odczyt'] }, szef)).resolves.toBeTruthy()
     // zapis z pominięciem walidacji: warunek w bazie
     await expect(sys.apiKey.create({ data: { organizationId: ORG_A, name: 'z', prefix: 'kmp_zzzzzzzz', tokenHash: 'f'.repeat(64), scopes: ['obsluga:odczyt', 'stany:odczyt'], createdBy: szef } })).rejects.toThrow()
     await expect(sys.apiKey.create({ data: { organizationId: ORG_A, name: 'z', prefix: 'kmp_zzzzzzzz', tokenHash: 'e'.repeat(64), scopes: ['nieznany'], createdBy: szef } })).rejects.toThrow()
@@ -118,7 +120,7 @@ describe('klucz obsługi klienta', () => {
     const { token } = await kluczObslugi(a, ORG_A)
     expect((await stany.GET(new NextRequest('http://localhost:3100/api/v1/stany?sku=X', { headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': IP } }))).status).toBe(403)
     expect((await lista.GET(new NextRequest('http://localhost:3100/api/v1/zamowienia', { headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': IP } }))).status).toBe(403)
-    const zwykly = (await createApiKey(a, { name: 'ogólny', scopes: ['zamowienia:odczyt', 'stany:odczyt', 'produkty:odczyt', 'raporty:odczyt', 'mcp:odczyt'] }, 'u')).token
+    const zwykly = (await createApiKey(a, { name: 'ogólny', scopes: ['zamowienia:odczyt', 'stany:odczyt', 'produkty:odczyt', 'raporty:odczyt', 'mcp:odczyt'] }, await tworcaKlucza(a))).token
     const r = await postSzukaj(zwykly, { email: ALA.email })
     expect(r.status).toBe(403)
     expect(await r.json()).toEqual({ error: 'Klucz nie ma zakresu obsluga:odczyt' })

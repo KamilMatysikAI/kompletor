@@ -512,7 +512,7 @@ class MiraklEmpikAdapter implements ChannelAdapter, OrderFeed, RecipientReader, 
       }
       try {
         const o = empikOfferFromApi(raw)
-        items.push({ externalId: id, sku: o.shopSku, ean: o.ean, name: o.name || null, qty: raw['quantity'] === null ? null : readInt(raw['quantity'], `stan oferty ${id}`), active: o.active })
+        items.push({ externalId: id, sku: o.shopSku, ean: o.ean, name: o.name || null, qty: raw['quantity'] === null ? null : readInt(raw['quantity'], `stan oferty ${id}`), active: o.active, ...cenaOfertyEmpik(raw), currency: str(raw['currency_iso_code']) ?? 'PLN' })
       } catch (e) {
         if (!(e instanceof UnreadableDataError)) throw e
         unreadable.push({ externalId: id, message: e.message })
@@ -525,6 +525,31 @@ class MiraklEmpikAdapter implements ChannelAdapter, OrderFeed, RecipientReader, 
   }
 }
 
+
+/**
+ * Cena oferty Empik z OF21 (ceny w Empiku są brutto): `price` to cena obowiązująca; przy rabacie (`discount`) cena
+ * regularna to `discount.origin_price`, a obowiązująca `price` jest promocyjna. Kształt pola `discount` do
+ * potwierdzenia na pierwszym odczycie z prawdziwego konta: nieczytelna kwota = brak ceny, nie błąd oferty.
+ */
+export function cenaOfertyEmpik(raw: Record<string, unknown>): { priceGross?: number; promoPriceGross?: number; promoUntil?: Date | null } {
+  const kwota = (v: unknown) => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null
+  }
+  const price = kwota(raw['price'])
+  const rd = raw['discount']
+  if (rd === null || rd === undefined || rd === '') return price === null ? {} : { priceGross: price }
+  const d = typeof rd === 'object' && !Array.isArray(rd) ? (rd as Record<string, unknown>) : null
+  const origin = d ? kwota(d['origin_price']) : null
+  if (origin !== null && price !== null && price < origin) {
+    const end = typeof d?.['end_date'] === 'string' ? new Date(d['end_date']) : null
+    return { priceGross: origin, promoPriceGross: price, promoUntil: end && !Number.isNaN(end.getTime()) ? end : null }
+  }
+  if (origin !== null && price !== null) return { priceGross: price } // rabat bez obniżki: cena obowiązująca jest regularną
+  // rabat w nieznanym kształcie: obowiązująca cena może być promocyjna, a regularnej nie znamy, więc bez ceny
+  // (wiersz „kanał nie podał ceny”) i bez oznaczenia promocji; nigdy fałszywa różnica
+  return {}
+}
 
 // ─── Zapis za wyłącznikiem ───────────────────────────────────────
 // Mirakl nie przyjmuje klucza idempotencji, więc każdy zapis jest tak zbudowany, żeby ponowienie było bezpieczne:

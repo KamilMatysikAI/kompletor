@@ -3,9 +3,11 @@
 // Token i kod instalacyjny widać tylko raz, w stanie formularza po utworzeniu (wzór: klucze API).
 // wyniki jako toasty (useToast), kod stanowiska tworzy się z nazwy (własny kod w „Zaawansowane”), bez stylów
 // inline (klasy druk-* w app/panel.css).
+import type { TworcaKlucza } from '@/lib/api/zarzadzanie'
+import { Tworca } from '../klucze-api/tworca'
 import { useActionState, useEffect, useRef, useState } from 'react'
 import { dodaj, testuj, uniewaznij, utworzToken, wylacz, zapiszRouting, zmienNazwe } from './akcje'
-import { STAN_AKCJI, STAN_TOKENU, type StanAkcji } from './stan-formularzy'
+import { BRAK_UPRAWNIENIA_TOKENU, STAN_AKCJI, STAN_TOKENU, type StanAkcji } from './stan-formularzy'
 import { PoleTekstowe, Przycisk, PrzyciskPotwierdz, useToast, Zaawansowane } from '@/app/ui'
 import { kodZNazwy } from '@/lib/druk/role'
 
@@ -126,7 +128,25 @@ export function WlaczWylacz({ id, nazwa, wylaczone, korzystaja = [] }: { id: str
   )
 }
 
-export function TokenStanowiska({ id, nazwa, maToken, utworzono, pobranieUrl }: { id: string; nazwa: string; maToken: boolean; utworzono: string | null; pobranieUrl: string | null }) {
+export function TokenStanowiska({
+  id,
+  nazwa,
+  maToken,
+  utworzono,
+  pobranieUrl,
+  tworca = null,
+  mozeTworzyc = true,
+}: {
+  id: string
+  nazwa: string
+  maToken: boolean
+  utworzono: string | null
+  pobranieUrl: string | null
+  /** kto utworzył obecny token (oznaczenie, gdy osoba nie ma już dostępu do firmy) */
+  tworca?: TworcaKlucza | null
+  /** nowy token tylko z uprawnieniem „Stanowisko pakowania” (token pobiera etykiety z adresem klienta) */
+  mozeTworzyc?: boolean
+}) {
   const [s, action, pending] = useActionState(utworzToken, STAN_TOKENU)
   const [u, uAction, uPending] = useActionState(uniewaznij, STAN_AKCJI)
   const [skopiowano, setSkopiowano] = useState('')
@@ -174,11 +194,25 @@ export function TokenStanowiska({ id, nazwa, maToken, utworzono, pobranieUrl }: 
         </div>
       )}
       <div className="druk-wiersz-srodek">
-        <span className="small">{maToken ? <>token utworzony {utworzono}</> : <span className="muted">brak aktywnego tokenu</span>}</span>
+        <span className="small">
+          {maToken ? (
+            <>
+              token utworzony {utworzono}
+              {tworca && (
+                <>
+                  , utworzył: <Tworca tworca={tworca} aktywny />
+                </>
+              )}
+            </>
+          ) : (
+            <span className="muted">brak aktywnego tokenu</span>
+          )}
+        </span>
         <form action={action} onSubmit={() => setSkopiowano('')}>
           <input type="hidden" name="id" value={id} />
           <PrzyciskPotwierdz
             disabled={pending}
+            powodWylaczenia={mozeTworzyc ? undefined : BRAK_UPRAWNIENIA_TOKENU}
             pomin={!maToken}
             tytul={`Utworzyć nowy token dla „${nazwa}”?`}
             pytanie="Poprzedni przestanie działać od razu: program druku na komputerze dostanie odmowę, dopóki nie wkleisz nowego kodu w instalatorze."

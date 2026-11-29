@@ -7,7 +7,7 @@ import { defaultOption } from '@/tests/allegro-wysylam-atrapa'
 import { ALLEGRO_SECRETS as S } from './allegro'
 import { ALLEGRO_WYSYLAM_KEY } from './allegro-wysylam'
 import { klasaBledu } from '../integracje/oslona'
-import { ALLEGRO_WYSYLAM_ZAPIS_KEY, AllegroWysylamZapisAdapter, commandIdUtworzenia, CZEKAJ_MS, FUNKCJA_WYSYLAM, NADAWANIE_WYLACZONE, odbiorcaAllegro, stanAllegro, telefonyAllegro } from './allegro-wysylam-zapis'
+import { ALLEGRO_WYSYLAM_ZAPIS_KEY, AllegroWysylamZapisAdapter, BLAD_PRZEWOZNIKA, BLAD_PRZEWOZNIKA_PUNKT, commandIdUtworzenia, CZEKAJ_MS, FUNKCJA_WYSYLAM, NADAWANIE_WYLACZONE, odbiorcaAllegro, stanAllegro, telefonyAllegro } from './allegro-wysylam-zapis'
 import { defaultRegistry } from './domyslne'
 import { hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, hasShipmentTracker, type PreparedParcel, type RecipientAddress, type ShipmentCreateRequest } from './kontrakt'
 import { PII_SENTINELS } from './suita-kontraktowa'
@@ -142,6 +142,99 @@ describe('utworzenie przesyłki', () => {
     it('kilka opcji z różnymi limitami: „niejednoznaczny”, wymiary gabarytu bez przycięcia', async () => {
       const m = await odmowa([defaultOption(), defaultOption({ limits: { dimensions: dims(50, 30, 45) } })])
       expect(m).toContain('Wysłane wymiary: 64×38×8 cm; limit tej metody dostawy wg Allegro: niejednoznaczny (kilka metod z różnymi limitami)')
+    })
+  })
+
+  describe('odmowa z nazwą pola (errors[].path), bez wartości pola', () => {
+    const FIRMA = 'Żłobek Atrapka Fikcyjna Testowo Sp'
+    it('FIELD_TOO_LONG receiver.company (przypadek z produkcji): pole Firma, gdzie poprawić, kod; wartości nie ma', async () => {
+      const fake = fakeNow()
+      fake.nextCreateOutcome = ['ERROR']
+      fake.createErrorCode = 'FIELD_TOO_LONG'
+      fake.createErrorPath = 'input.receiver.company'
+      const out = await make(fake).createShipment(req({ recipient: { ...recipient, firma: FIRMA } }), REF)
+      expect(out.kind).toBe('TRWALY')
+      const m = out.kind === 'OK' ? '' : out.message
+      expect(m).toContain('Wysyłam z Allegro: Allegro nie przyjęło przesyłki: pole Firma jest za długie. Skróć je w „Popraw adres albo punkt odbioru przed nadaniem”')
+      expect(m).toContain('(FIELD_TOO_LONG receiver.company)')
+      // atrapa powtarza wartość w message/userMessage/details jak prawdziwe Allegro: nie może wyjść
+      expect(JSON.stringify(out)).not.toContain('Atrapka')
+      expect(JSON.stringify(out)).not.toContain('Odbiorca Poprawiony')
+    })
+    it('błąd bez ścieżki: stary komunikat z samymi kodami', async () => {
+      const fake = fakeNow()
+      fake.nextCreateOutcome = ['ERROR']
+      fake.createErrorCode = 'FIELD_TOO_LONG'
+      const out = await make(fake).createShipment(req(), REF)
+      expect(out.kind === 'OK' ? '' : out.message).toBe('Wysyłam z Allegro: Allegro odrzuciło przesyłkę (FIELD_TOO_LONG)')
+    })
+    it('błąd przewoźnika (*_TRANSACTION_ERROR): kod w nawiasie, co zrobić, rodzaj TRWALY, bez treści z Allegro', async () => {
+      const fake = fakeNow()
+      fake.nextCreateOutcome = ['ERROR']
+      fake.createErrorCode = 'INPOST_TRANSACTION_ERROR'
+      const out = await make(fake).createShipment(req(), REF)
+      expect(out.kind).toBe('TRWALY')
+      expect(out.kind === 'OK' ? '' : out.message).toBe(`Wysyłam z Allegro: Allegro odrzuciło przesyłkę (INPOST_TRANSACTION_ERROR). ${BLAD_PRZEWOZNIKA} ${BLAD_PRZEWOZNIKA_PUNKT}`)
+      expect(BLAD_PRZEWOZNIKA).toMatch(/spróbuj ponownie za kilka minut/)
+      expect(BLAD_PRZEWOZNIKA).toMatch(/zmień sposób wysyłki.*albo zgłoś to do biura/)
+      // przesyłka do punktu (propozycja z `receiver.point`): niedostępny punkt jako częsta przyczyna, bez obietnicy, i dwie drogi
+      expect(BLAD_PRZEWOZNIKA_PUNKT).toMatch(/częsta przyczyna to niedostępny punkt \(wyłączony, pełny albo nie przyjmuje tego gabarytu\)/)
+      expect(BLAD_PRZEWOZNIKA_PUNKT).toMatch(/Allegro jej nie podało/)
+      expect(BLAD_PRZEWOZNIKA_PUNKT).toMatch(/poproś kupującego przez Allegro o wybranie innego punktu/)
+      expect(BLAD_PRZEWOZNIKA_PUNKT).toMatch(/„Zmień sposób wysyłki przed nadaniem”\) na własnego przewoźnika z kodem punktu/)
+    })
+    it('błąd przewoźnika przy przesyłce na adres (propozycja bez punktu): bez dopisku o punkcie', async () => {
+      const fake = fakeNow()
+      const pr = deliveryProposal(ORDER)
+      const si = pr['suggestedInput'] as Record<string, unknown>
+      const bezPunktu = { ...(si['receiver'] as Record<string, unknown>) }
+      delete bezPunktu['point']
+      si['receiver'] = bezPunktu
+      fake.wys.proposals.set(ORDER, pr)
+      fake.nextCreateOutcome = ['ERROR']
+      fake.createErrorCode = 'DPD_TRANSACTION_ERROR'
+      const out = await make(fake).createShipment(req(), REF)
+      expect(out.kind === 'OK' ? '' : out.message).toBe(`Wysyłam z Allegro: Allegro odrzuciło przesyłkę (DPD_TRANSACTION_ERROR). ${BLAD_PRZEWOZNIKA}`)
+    })
+    it('błąd przewoźnika: żaden opis z Allegro (message, userMessage) nie trafia do komunikatu', async () => {
+      for (const [userMessage, message] of [
+        ['Usługa przewoźnika chwilowo niedostępna.', null],
+        ['Nie można nadać przesyłki dla Ewy Fikcyjnej', 'Odbiorca Poprawiony'],
+        ['Błędny telefon 600100200', 'Nieznany adres e-mail x@example.invalid'],
+      ] as const) {
+        const fake = fakeNow()
+        fake.nextCreateOutcome = ['ERROR']
+        fake.createErrorCode = 'INPOST_TRANSACTION_ERROR'
+        fake.createErrorUserMessage = userMessage
+        fake.createErrorMessage = message
+        const out = await make(fake).createShipment(req(), REF)
+        expect(out.kind === 'OK' ? '' : out.message).toBe(`Wysyłam z Allegro: Allegro odrzuciło przesyłkę (INPOST_TRANSACTION_ERROR). ${BLAD_PRZEWOZNIKA} ${BLAD_PRZEWOZNIKA_PUNKT}`)
+        for (const s of ['chwilowo', 'Fikcyjnej', 'Poprawiony', '600100200', 'example', 'atrapa', ...PII_SENTINELS]) expect(JSON.stringify(out)).not.toContain(s)
+      }
+    })
+    it('inne kody bez ścieżki: bez opisu z Allegro (treść może powtarzać wartość pola)', async () => {
+      const fake = fakeNow()
+      fake.nextCreateOutcome = ['ERROR']
+      fake.createErrorCode = 'FIELD_TOO_LONG'
+      fake.createErrorUserMessage = 'Wartość za długa'
+      const out = await make(fake).createShipment(req(), REF)
+      expect(out.kind === 'OK' ? '' : out.message).toBe('Wysyłam z Allegro: Allegro odrzuciło przesyłkę (FIELD_TOO_LONG)')
+    })
+    it('odmowa synchroniczna 4xx z path: nazwa pola i HTTP; wartości nie ma', async () => {
+      const fake = fakeNow()
+      fake.writeFailures.push({ status: 422, code: 'FIELD_TOO_LONG', path: 'input.receiver.name' })
+      const out = await make(fake).createShipment(req({ recipient: { ...recipient, firma: FIRMA } }), REF)
+      expect(out.kind).toBe('TRWALY')
+      const m = out.kind === 'OK' ? '' : out.message
+      expect(m).toContain('Allegro nie przyjęło przesyłki: pole Imię i nazwisko jest za długie. Skróć je w „Popraw adres albo punkt odbioru przed nadaniem”')
+      expect(m).toContain('(FIELD_TOO_LONG receiver.name) (HTTP 422)')
+      for (const s of ['Atrapka', 'Odbiorca Poprawiony', ...PII_SENTINELS]) expect(JSON.stringify(out)).not.toContain(s)
+    })
+    it('odmowa synchroniczna 4xx bez path: stary komunikat z kodem', async () => {
+      const fake = fakeNow()
+      fake.writeFailures.push({ status: 422 })
+      const out = await make(fake).createShipment(req(), REF)
+      expect(out.kind === 'OK' ? '' : out.message).toBe('Wysyłam z Allegro: Allegro odrzuciło komendę (HTTP 422 (ATRAPA))')
     })
   })
 

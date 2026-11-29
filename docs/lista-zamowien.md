@@ -24,7 +24,7 @@ i licznik. Pod wybranym statusem z kolejką magazynu widać przewoźników z lic
 | Pozycja | Co pokazuje |
 |---|---|
 | Wszystkie | wszystkie zamówienia firmy; ten widok otwiera się po kliknięciu „Zamówienia” |
-| Wymaga działania | zamówienia, przy których ktoś musi coś zrobić: do wyjaśnienia, braki towaru, nieopłacone z rezerwacją, faktura, która się nie wystawiła; licznik w kolorze ostrzeżenia, gdy jest ich więcej niż zero |
+| Wymaga działania | zamówienia, przy których ktoś musi coś zrobić: do wyjaśnienia, braki towaru, faktura, która się nie wystawiła, i nieopłacone wymagające decyzji (opis niżej, „Nieopłacone”); licznik w kolorze ostrzeżenia, gdy jest ich więcej niż zero |
 | Po terminie | zamówienia, których planowany dzień wysyłki minął, a paczka jeszcze nie pojechała (opis niżej, „Termin wysyłki”); licznik czerwony, gdy jest ich więcej niż zero. Pozycja jest tylko u firmy z ustawionymi odbiorami przewoźników |
 | Nowe | czekają na płatność albo przyjęcie |
 | Do realizacji | opłacone, do zebrania z półek; pod spodem liczba per przewoźnik |
@@ -55,6 +55,26 @@ i filtry. Na telefonie statusy są w tym samym menu: przycisk „Menu” w górn
 już rozwinięte, z innego ekranu strzałka obok). Tytuł nad tabelą mówi, który status oglądasz, np. „Do realizacji: 12”.
 
 Nazwy, kolory i grupy statusów zmieniasz w Ustawienia → Sprzedaż i kanały → Statusy zamówień, nie w menu.
+
+## Nieopłacone
+
+Nieopłacone zamówienie w terminie płatności prowadzi Kompletor sam: po terminie zwalnia towar i anuluje zamówienie
+u siebie ([Rezerwacje](rezerwacje.md), „Płatność”); anulowanie w sklepie albo kanale zależy od trybu konta. Przypomnienie
+do klienta wychodzi tylko wtedy, gdy firma ma włączoną regułę przypomnień, a konto nie jest w trybie „Tylko podgląd”.
+Takie zamówienie nie trafia do „Wymaga działania”, bo do terminu płatności zwykle nie ma przy nim nic do zrobienia.
+Wyjątek: **przelew tradycyjny**. Wpłatę z wyciągu zapisuje człowiek na karcie zamówienia; bez zapisu zamówienie opłacone
+przelewem zostanie po terminie anulowane, a towar wróci do sprzedaży. Zamówień czekających na przelew szukaj w widoku
+„Nieopłacone z rezerwacją”. Wszystkie nieopłacone „Nowe” z terminem
+w kolumnie „Status” („zwolni towar …”, „czeka na płatność do …”) są w widoku „Nieopłacone z rezerwacją”: kafel na Pulpicie
+albo link nad listą „Wymaga działania” (adres `/zamowienia?widok=nieoplacone`). W menu są też w statusie „Nowe” (u firmy z własnymi statusami w statusie etapu „Nowe”, np. „Nowe zamówienia”), razem z innymi nowymi.
+
+Do „Wymaga działania” nieopłacone trafia tylko z powodem w kolumnie „Status” (czerwonym):
+
+| Powód | Dlaczego człowiek | Co zrobić |
+|---|---|---|
+| niedopłata | klient zapłacił część; Kompletor nie anuluje zamówienia z wpłatą, po terminie przenosi je do „Do wyjaśnienia” | poproś o dopłatę albo na karcie zamówienia „Oznacz jako opłacone”; gdy klient rezygnuje, anuluj i zapisz „Zwrot wpłaty” |
+| termin płatności minął, a zamówienie nie anulowało się samo | anulowanie po terminie zatrzymała faktura w drodze albo błąd (Kompletor sprawdza terminy co 5 minut, więc zamówienie trafia tu godzinę po terminie) | sprawdź wpłatę i historię zamówienia na karcie |
+| nieopłacone bez terminu płatności | bez terminu Kompletor nigdy go nie anuluje | sprawdź wpłatę albo anuluj zamówienie w sklepie |
 
 ## Termin wysyłki i „Po terminie”
 
@@ -88,24 +108,32 @@ Nad listą stoją najwyżej trzy paski z tym, co wymaga uwagi, każdy z przycisk
 „Ignoruj” chowa alert tylko Tobie, w tej firmie, do czasu, aż zmieni się liczba: gdy dojdzie kolejne zamówienie po
 terminie, alert wróci. Wybór zapisuje się na Twoim koncie (działa na każdym komputerze).
 
+**Niedopłata po terminie.** Zamówienie, za które klient zapłacił część kwoty (albo z wpłatą zapisaną na karcie),
+po terminie płatności nie jest anulowane, tylko trafia do „Do wyjaśnienia” (więc też do „Wymaga działania”) z powodem
+„niedopłata po terminie: klient wpłacił X z Y (dopłata albo anulowanie i zwrot wpłaty)”. Pełna wpłata w sklepie albo
+„Oznacz jako opłacone” na karcie (sekcja „Płatność”) zdejmuje ten powód i zamówienie idzie do realizacji. Gdy klient
+rezygnuje: „Więcej” → „Zmień status…” → „Anulowane”, a po przelewie w banku „Zwrot wpłaty” w sekcji „Płatność”.
+„Wyjaśnione” bez dopłaty daje nowy termin płatności. Szczegóły: [Rezerwacje i płatność](rezerwacje.md).
+
 ## Szukanie i filtry
 
 - **Jedno pole szukania**: wpisz numer zamówienia (także fragment numeru Allegro), numer przesyłki (od 4 znaków), SKU,
-  nazwę albo EAN produktu, a także klienta: pełny e-mail, telefon albo NIP (z „PL”, kreskami albo bez). Rodzaj frazy
+  nazwę albo EAN produktu, a także klienta: fragment imienia, nazwiska albo nazwy firmy, pełny e-mail, telefon albo
+  NIP (z „PL”, kreskami albo bez). Rodzaj frazy
   rozpoznaje serwer i szuka naraz w zamówieniach i w klientach; wynik to suma, a nad tabelą widać, ile zamówień
   przyszło z klientów. Szukanie rusza po Enter albo „Szukaj”, „Wyczyść szukanie” wraca do listy bez frazy (filtry
   zostają).
-- **Nazwisko albo firma klienta** (od 3 liter): zaznacz przy polu „także w danych klientów (nazwisko, firma)” i wyszukaj.
-  Bez zaznaczenia fraza z literami szuka tylko w zamówieniach (numer, produkt, przesyłka), więc wpisanie nazwy
-  produktu nie przegląda danych klientów. Zaznaczenie zostaje przy przechodzeniu między stronami i przy sortowaniu
-  tego samego wyszukiwania. Gdy fraza z literami nic nie znalazła, lista podpowiada to pole.
+- **Imię, nazwisko albo firma klienta** (od 3 liter): wpisz kawałek, jak w BaseLinkerze, bez zaznaczania czegokolwiek.
+  Pasuje też środek słowa („walsk” znajdzie Kowalską), wielkość liter i polskie znaki nie mają znaczenia, a kilka słów
+  może stać w dowolnej kolejności („nowak anna”), byle każde było w danych tego samego klienta. Szukamy w imieniu
+  i nazwisku nabywcy i odbiorcy oraz w nazwie firmy (nabywca, dostawa, dane do faktury), we wszystkich zamówieniach.
 - 9 cyfr to najpierw numer zamówienia: gdy pasuje do numeru, lista pokazuje to zamówienie i nie szuka telefonu
   klienta. Telefon w innym zapisie („+48 511 222 333”, „511-222-333”) szuka klienta jak zwykle.
 - Dane klientów są zaszyfrowane, więc fraza nie trafia do adresu strony jawnie: zapisuje się w zaszyfrowanym znaczniku
   ważnym 2 godziny tylko dla Ciebie (po tym czasie lista prosi o wpisanie frazy jeszcze raz). E-mail, telefon i NIP
-  szukamy po skrótach w całej historii, nazwisko (tylko z zaznaczonym „także w danych klientów”) w danych z ostatnich
-  2 000 zamówień; z klientów najwyżej 200 zamówień. Każde wyszukiwanie po klientach zostaje w dzienniku podglądów
-  danych klientów (bez wpisanej frazy). Link z wyszukiwaniem działa tylko u osoby, która szukała: u kogoś innego
+  szukamy po skrótach, imię, nazwisko i firmę po jawnym polu wyszukiwania, w całej historii; z klientów najwyżej 500
+  najnowszych zamówień (gdy jest więcej, nad tabelą stoi „tylko najnowsze”). Wyszukiwanie po klientach zostaje
+  w dzienniku podglądów danych klientów (bez wpisanej frazy; po samej nazwie tylko wtedy, gdy coś znaleziono). Link z wyszukiwaniem działa tylko u osoby, która szukała: u kogoś innego
   (albo po odebraniu dostępu do danych klientów) lista pokazuje komunikat i prosi o wpisanie frazy jeszcze raz.
 - Osoba bez dostępu do danych klientów szuka tylko w zamówieniach (numer, produkt, przesyłka); e-maila ani telefonu
   w zapisie telefonicznym („+48 …”, ze spacjami albo kreskami) w tym polu nie przyjmujemy, bo trafiłby do adresu
@@ -123,7 +151,7 @@ terminie, alert wróci. Wybór zapisuje się na Twoim koncie (działa na każdym
 - **Po czym otwarto**: karta otwarta skanem, wklejeniem albo z pola „Szukaj” ma na górze krótką informację, np. „Otwarte po numerze 45210.” albo „Otwarte po numerze przesyłki …”. Sprawdź ją, zanim coś zmienisz na karcie (np. oznaczysz płatność z tytułu przelewu).
 - **Etykiety przewoźników**: obsługiwane są trzy rodzaje kodu: (1) kod z samym numerem nadania (np. InPost, DPD, GLS), (2) kod, w którym numer nadania stoi w środku razem z dodatkami (np. kod pocztowy i usługa przed i za numerem), (3) kod QR z adresem śledzenia, w którym jest numer nadania. Ograniczenia: otwiera się tylko przesyłka utworzona w Kompletorze (etykieta zrobiona np. w BaseLinkerze, bez przesyłki w Kompletorze, się nie otworzy), a kod musi zawierać cały numer nadania zapisany przy przesyłce (kod krótszy niż ten numer albo z numerem pociętym na części nie trafi). Pierwszą etykietę każdego przewoźnika warto sprawdzić czytnikiem.
 - **Wklejony numer** (Ctrl+V, gdy kursor nie stoi w polu, albo wklejenie w pole „Szukaj”): numer zamówienia z przedrostkiem sklepu albo bez („SD 48213”, „48213”), numer ze sklepu z maila do klienta, numer nadania, kod karty. Otoczka z maila i tytułu przelewu nie przeszkadza („#48213”, „Zamówienie nr 48213.”). Z dłuższego tekstu (cały tytuł przelewu) lista bierze tylko numer z opisem tuż przed nim: przedrostek sklepu („SD 48213”), „zamówienie”, „zam.”, „nr”, „numer” albo „#”, a także kod karty i numer nadania. Sama liczba w środku tekstu („Faktura 45210”) karty nie otwiera. Kartę otwiera tylko wtedy, gdy wklejony tekst wskazuje dokładnie jedno zamówienie. Kilka trafień (np. ten sam numer w dwóch sklepach, wtedy dopisz przedrostek) albo żadne: krótki tekst (do 40 znaków, jedna linia) filtruje listę jak po wpisaniu w „Szukaj”, a dłuższy daje komunikat „Nie znalazłem numeru zamówienia we wklejonym tekście” i nie trafia do wyszukiwarki.
-- **Enter w „Szukaj”**: wpisany albo wklejony numer jednego zamówienia otwiera jego kartę. Sama liczba bez przedrostka sklepu otwiera kartę dopiero od 5 cyfr (krótsza, np. „1234”, filtruje listę: to może być końcówka numeru albo SKU). Przy zaznaczonym „także w danych klientów” Enter zawsze filtruje. Chcesz zobaczyć listę zamiast karty: na karcie kliknij „Pokaż wyniki dla »…«” obok informacji, po czym otwarto; na tej liście kolejny Enter w „Szukaj” też filtruje.
+- **Enter w „Szukaj”**: wpisany albo wklejony numer jednego zamówienia otwiera jego kartę. Sama liczba bez przedrostka sklepu otwiera kartę dopiero od 5 cyfr (krótsza, np. „1234”, filtruje listę: to może być końcówka numeru albo SKU). Chcesz zobaczyć listę zamiast karty: na karcie kliknij „Pokaż wyniki dla »…«” obok informacji, po czym otwarto; na tej liście kolejny Enter w „Szukaj” też filtruje.
 - Wklejenie do innych pól (daty, notatki, okienka) niczego nie otwiera.
 - Czytnik ma wysyłać Enter po kodzie (ustawienie fabryczne większości czytników). Zwykłe pisanie i skróty klawiszowe skanu nie uruchamiają: lista rozpoznaje czytnik po tempie wpisywania.
 
@@ -161,7 +189,7 @@ te same zamówienia co ekran.
 
 | Akcja | Co robi |
 |---|---|
-| Zmień status | nowy status z powodem; każde zamówienie przechodzi tylko wtedy, gdy ten status jest dla niego dozwolony (jak „Zmień status” na karcie), powód zostaje w historii każdego zamówienia |
+| Zmień status | nowy status z powodem; każde zamówienie przechodzi tylko wtedy, gdy ten status jest dla niego dozwolony (jak „Zmień status” na karcie), powód zostaje w historii każdego zamówienia; opcje „(z całą ścieżką)” (gdy firma na nie pozwala) przechodzą po kolei wszystkie kroki tak jak zwykła praca (spakowanie z fakturą i zdjęciem ze stanu), wymagają zaznaczenia „Rozumiem”, najwyżej 200 zamówień w zleceniu, od 10 w tle (szczegóły: karta zamówienia, „Zmiana statusu do przodu z całą ścieżką”) |
 | Utwórz przesyłki | przesyłka u przewoźnika dla każdego zamówienia; rozmiar A/B/C dobiera gabaryt do przewoźnika (paczkomat, Allegro), przy DPD i kurierze InPost jest jeden gabaryt |
 | Drukuj etykiety | etykiety zamówień z utworzoną przesyłką na wybranym stanowisku druku |
 | Drukuj listę, lista wysyłkowa | jak w kolejce pakowania, najwyżej 200 zamówień |
@@ -178,22 +206,30 @@ zamówienia: **Wydruki → Drukuj kartę / Pobierz PDF karty**.
 Każde zaznaczone zamówienie dostaje swoją stronę, w kolejności zaznaczenia, niezależnie od statusu i stanu towaru:
 
 - **Karta do zbierania** (jak dotąd) dla zamówień, w których jest co zebrać: numer wydruku, kod do skanowania na
-  stanowisku pakowania, a dla zamówienia „Do realizacji” wydruk zaczyna zbieranie. Brakująca część zamówienia stoi
-  w polu „Uwagi dla magazynu” jako „BRAK, NIE PAKOWAĆ”.
+  stanowisku pakowania, a dla zamówienia „Do realizacji” wydruk zaczyna zbieranie. Karta ma wszystkie pozycje
+  zamówienia: brakująca pozycja (albo jej brakująca część) stoi w tej samej tabeli, przy swojej lokalizacji, na szarym
+  tle z czarnym oznaczeniem „BRAK NA STANIE, sprawdź na półce”, żeby magazyn mógł ją jeszcze poszukać albo potwierdzić
+  brak. Suma „razem N szt.” liczy tylko towar do zebrania, a „z brakiem: N” mówi, ile wierszy ma brak. Ta sama lista
+  braków jest też w polu „Uwagi dla magazynu” jako „BRAK, NIE PAKOWAĆ”.
 - **Wydruk informacyjny** dla zamówień wysłanych, odebranych, anulowanych, z samymi produktami bez wysyłki (np.
   e-book), z brakiem całego towaru i bez numeru, z którego powstaje kod karty. U góry ma szary pas „Wydruk
-  informacyjny: <powód>”, pokazuje wszystkie pozycje zamówienia z oznaczeniem „BRAK NA STANIE” albo „BEZ STANU (bez
-  wysyłki)”, nagłówek jak karta (numer, kanał, data, status, sposób wysyłki, odbiorca wg uprawnień). Nie ma kodu
+  informacyjny: <powód>”, pokazuje wszystkie pozycje zamówienia z lokalizacją i oznaczeniem „BRAK NA STANIE, sprawdź
+  na półce” albo „BEZ STANU (bez wysyłki)”, nagłówek jak karta (numer, kanał, data, status, sposób wysyłki, odbiorca wg uprawnień). Nie ma kodu
   kreskowego ani numeru wydruku, więc stanowisko pakowania go nie przyjmie, i niczego nie zmienia w zamówieniu
   (status, flagi, historia zostają jak były). Służy jako dokument zamówienia: do teczki, reklamacji, rozmowy z klientem.
+
+Zamówienie, w którym brakuje całego towaru, drukuje się tak samo z **Pakowanie → Drukuj karty**: dostaje wydruk
+informacyjny „brakuje całego towaru” ze wszystkimi pozycjami i lokalizacjami (bez kodu, bo nie ma czego zbierać ani
+pakować). Gdy towar się znajdzie, kliknij „Towar uzupełniony” w ramce „Brakuje towaru” na karcie zamówienia i wydrukuj
+kartę do zbierania jeszcze raz.
 
 Gdy wydruk się nie uda (np. zamówienie zniknęło z listy po połączeniu), nowa karta przeglądarki pokazuje stronę „Nie
 udało się wydrukować kart” z opisem, co zrobić, i przyciskami „Wróć do zamówień” i „Zamknij kartę”. To samo dla
 „Drukuj listę wysyłkową”.
 
-Kolejka pakowania (**Pakowanie** → zaznacz → karty zamówień) drukuje tylko karty do zbierania: zamówienia wysłane,
-anulowane i bez towaru do zebrania pomija i wymienia na ostatniej stronie „Pominięto”. Wydruk informacyjny robisz
-z listy zamówień.
+Kolejka pakowania (**Pakowanie** → zaznacz → karty zamówień) drukuje karty do zbierania, a zamówienie z brakiem
+całego towaru jako wydruk informacyjny (opis wyżej). Zamówienia wysłane, anulowane i z samymi produktami bez wysyłki
+pomija i wymienia na ostatniej stronie „Pominięto”; ich wydruk informacyjny robisz z listy zamówień.
 
 Mała akcja wykonuje się od razu, a wynik widzisz w komunikacie; zamówienia, przy których się nie udało, są wypisane pod
 paskiem z powodem. Większa idzie w tle: zmiana statusu od 50 zamówień, przesyłki i etykiety już od 10 (każda przesyłka to
@@ -213,7 +249,9 @@ pozostałe zaznacz i uruchom akcję jeszcze raz (zrobione wcześniej nie zmieni�
 - Nie wystawia faktur masowo: fakturę prowadzi karta zamówienia i ustawienia dokumentów sprzedaży.
 - Nie łączy ani nie dzieli zamówień: podział jest na karcie zamówienia.
 - Filtr „Status” wybiera etap pracy Kompletora; status firmy wybierasz w menu „Zamówienia” po lewej.
-- Nazwisko klienta szuka tylko w danych ostatnich 2 000 zamówień (e-mail, telefon i NIP w całej historii).
+- Nie szuka po ulicy, mieście ani fragmencie e-maila czy telefonu (e-mail i telefon tylko pełną wartością). Zamówienia
+  zapisane przed wprowadzeniem szukania po nazwisku znajdzie po nazwisku dopiero po jednorazowym uzupełnieniu przez
+  administratora ([Dane klienta](dane-klienta.md), „Uzupełnienie pola u starszych zamówień”).
 - Nie śledzi przesyłek sama z siebie: alert „przesyłka bez ruchu” liczy dni od utworzenia przesyłki; postęp u przewoźnika
   widać na karcie zamówienia.
 - Nie zmienia odbiorów przewoźników: dni i godziny, z których liczy się termin wysyłki, ustawiasz w Ustawienia →

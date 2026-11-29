@@ -162,7 +162,7 @@ describe('oferta już powiązana', () => {
     await expectInvariants(db)
   })
 
-  it('ten sam produkt, zamówienie po zbieraniu: odmowa bez rezerwacji; dwa SKU różniące się wielkością liter: tylko dokładne', async () => {
+  it('ten sam produkt, zamówienie spakowane: odmowa bez rezerwacji; dwa SKU różniące się wielkością liter: tylko dokładne', async () => {
     const b = await product(db, 'HERB-B', 10)
     await product(db, 'herb-b', 10)
     const { orderId } = await ingestOrder(db, order([{ offerExternalId: '777002', qty: 1, unitPriceGross: 10 }], { channel: 'ALLEGRO' }), { now: T0 })
@@ -175,7 +175,7 @@ describe('oferta już powiązana', () => {
     await db.order.update({ where: { id: orderId! }, data: { status: 'SPAKOWANE' } })
     const w = await powiazPozycje(db, { orderId, lineId: line.id, sku: 'HERB-B', sztuk: '1', actorId: 'u-test' })
     expect(w.zmiana).toBe(false)
-    expect(w.blad).toContain('dalej niż „Do realizacji”')
+    expect(w.blad).toContain('już spakowane albo dalej')
     expect((await db.orderLine.findUniqueOrThrow({ where: { id: line.id } })).productId).toBeNull()
     expect((await db.order.findUniqueOrThrow({ where: { id: orderId! }, include: { reservations: true } })).reservations).toHaveLength(0)
   })

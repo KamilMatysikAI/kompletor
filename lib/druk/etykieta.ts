@@ -7,7 +7,8 @@
 // Prawdziwa etykieta przewoźnika w trybie PRACA to późniejsza implementacja tego samego interfejsu.
 import type { PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
-import { CARRIER_LABEL } from '@/lib/panel/format'
+import { CARRIER_LABEL, jednostkaWaluty } from '@/lib/panel/format'
+import { walutaZamowieniaPoId } from '@/lib/rdzen/waluta'
 import { wczytajZamowienia } from '@/lib/stanowisko/zamowienia'
 import { MM, doBufora, formatDataGodzina, nowyDokument, FONT, FONT_B } from '@/lib/wydruki/wspolne'
 import { BladDruku } from './zlecenia'
@@ -118,7 +119,8 @@ export const atrapaEtykiety: ZrodloEtykiety = {
       usluga: s.courierCode,
       gabaryt: s.parcelSize ?? (s.sideXCm && s.sideYCm && s.sideZCm ? `${s.sideXCm} × ${s.sideYCm} × ${s.sideZCm} cm` : null),
       wagaKg: s.weightKg === null ? null : Number(s.weightKg),
-      pobranie: s.codAmount === null ? null : `${Number(s.codAmount).toLocaleString('pl-PL', { minimumFractionDigits: 2 })} zł`,
+      // kwota pobrania w walucie zamówienia („957,00 CZK”), nigdy „zł” przy koronach
+      pobranie: s.codAmount === null ? null : `${Number(s.codAmount).toLocaleString('pl-PL', { minimumFractionDigits: 2 })} ${jednostkaWaluty(await walutaZamowieniaPoId(db, orderId))}`,
       data: now,
     }
     return { pdf: await atrapaPdf(d), zpl: atrapaZpl(d), opis: `Etykieta PRÓBNA: ${z.numer}, paczka ${s.packageNo}` }

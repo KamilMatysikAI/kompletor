@@ -2,6 +2,7 @@
 // Szczegóły osoby w oknie: rola i uprawnienia w grupach, przełącznik dostępu. Wynik jako toast, błąd zapisu
 // pod polem roli (okno zostaje otwarte). Wyłączenie dostępu najpierw pyta. Sprawdzenia uprawnień: serwer
 // (lib/panel/uzytkownicy.ts); ekran tylko nie pokazuje przycisków, których i tak nie wolno użyć.
+import Link from 'next/link'
 import { useActionState, useEffect, useState } from 'react'
 import type { MemberRole } from '@prisma/client'
 import { Modal, Przycisk, PrzyciskPotwierdz, ToastPoAkcji } from '@/app/ui'
@@ -15,6 +16,7 @@ export function SzczegolyOsoby({
   ownerActor,
   tylkoWlasciciel,
   przelacznik,
+  aktywneKlucze = 0,
 }: {
   osoba: { userId: string; name: string; email: string; role: MemberRole; extra: Permission[]; denied: Permission[]; active: boolean; self: boolean }
   allowed: Permission[]
@@ -23,6 +25,8 @@ export function SzczegolyOsoby({
   tylkoWlasciciel: boolean
   /** można włączyć albo wyłączyć dostęp */
   przelacznik: boolean
+  /** aktywne klucze API, które ta osoba założyła (zostają aktywne po wyłączeniu dostępu) */
+  aktywneKlucze?: number
 }) {
   const [otwarte, setOtwarte] = useState(false)
   const [stan, akcja, trwa] = useActionState<StanOsoby, FormData>(zapiszOsobe, {})
@@ -85,13 +89,19 @@ export function SzczegolyOsoby({
             <input type="hidden" name="osoba" value={osoba.userId} />
             <input type="hidden" name="dostep" value={osoba.active ? 'wylacz' : 'wlacz'} />
             <h3 className="osoba-grupa-tytul">Dostęp do firmy</h3>
+            {osoba.active && aktywneKlucze > 0 && (
+              <p className="small" data-klucze-osoby={aktywneKlucze}>
+                Ta osoba założyła {kluczeOpis(aktywneKlucze)}. Po wyłączeniu dostępu klucze działają dalej (integracje sklepu nie przestaną działać); niepotrzebne odwołaj w{' '}
+                <Link href="/ustawienia/klucze-api">Ustawienia → Integracje i agenci AI → Klucze API</Link> (kolumna „Utworzył”).
+              </p>
+            )}
             {osoba.active ? (
               <PrzyciskPotwierdz
                 wariant="niebezpieczny"
                 rozmiar="sm"
                 ladowanie={trwaD}
                 tytul={`Wyłączyć dostęp: ${osoba.name}?`}
-                pytanie="Osoba zostanie wylogowana z tej firmy. Konto i historia zostają; dostęp włączysz ponownie tym samym przyciskiem."
+                pytanie={`Osoba zostanie wylogowana z tej firmy. Konto i historia zostają; dostęp włączysz ponownie tym samym przyciskiem.${aktywneKlucze > 0 ? ` Jej ${kluczeOpis(aktywneKlucze)} ${aktywneKlucze === 1 ? 'zostaje' : 'zostają'} bez zmian.` : ''}`}
                 tak="Wyłącz dostęp"
               >
                 Wyłącz dostęp do firmy
@@ -106,6 +116,14 @@ export function SzczegolyOsoby({
       </Modal>
     </>
   )
+}
+
+/** „1 aktywny klucz API”, „3 aktywne klucze API”, „5 aktywnych kluczy API”. */
+function kluczeOpis(n: number): string {
+  if (n === 1) return '1 aktywny klucz API'
+  const d = n % 10
+  const s = n % 100
+  return d >= 2 && d <= 4 && (s < 12 || s > 14) ? `${n} aktywne klucze API` : `${n} aktywnych kluczy API`
 }
 
 /** „Cofnij” zaproszenie (hosting): wynik jako toast. */

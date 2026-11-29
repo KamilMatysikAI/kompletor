@@ -14,6 +14,7 @@ import { organizationIdOf } from '../db'
 import type { Env } from '../sekrety'
 import { PUSTY_REKORD } from './rekord'
 import { kluczeKlientowZEnv, zaszyfrujKlienta } from './szyfr'
+import { usunWiadomosciZamowienia } from './wiadomosc'
 import { ustawieniaKlientow, type UstawieniaKlientow } from './ustawienia'
 
 export const RETENCJA_JOB = 'klienci-retencja'
@@ -157,9 +158,11 @@ export async function usunDaneKlientow(
     for (const r of rows) {
       try {
         const s = zaszyfrujKlienta(ring, organizationId, r.orderId, PUSTY_REKORD)
-        await db.orderCustomer.update({ where: { id: r.id }, data: { ...s, emailHash: null, phoneHash: null, nipHash: null, country: null, purgedAt: o.now } })
+        await db.orderCustomer.update({ where: { id: r.id }, data: { ...s, emailHash: null, phoneHash: null, nipHash: null, country: null, searchName: null, purgedAt: o.now } })
         // etykieta przewoźnika ma adres odbiorcy: znika razem z danymi klienta (numer nadania zostaje)
         await db.shipment.updateMany({ where: { orderId: r.orderId, labelCiphertext: { not: null } }, data: { labelCiphertext: null, labelIv: null, labelAuthTag: null, labelKeyVersion: null, labelError: ETYKIETA_USUNIETA } })
+        // wiadomości do klienta z karty (treść i temat) znikają razem z danymi klienta; autor, czas i maska adresu zostają
+        await usunWiadomosciZamowienia(db, r.orderId, o.now)
         usuniete++
       } catch (e) {
         bledy++

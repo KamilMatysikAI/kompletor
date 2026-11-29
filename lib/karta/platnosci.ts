@@ -8,6 +8,7 @@ import { lockOrder } from '@/lib/rdzen/przejscia'
 import { cenaZTekstu, grosze } from '@/lib/rdzen/edycja'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { runTx } from '@/lib/rdzen/stan'
+import { zamknijAlertyZwrotu } from '@/lib/rdzen/wplata-klienta'
 import { isPaid, markPaid } from '@/lib/rdzen/zamowienia'
 import { bramkaKarty } from './bramka'
 import { BEZ_UPRAWNIENIA, type WynikKarty } from './pozycje'
@@ -30,21 +31,37 @@ export interface Rozliczenie {
   pokaz: boolean
   /** Za pobraniem: klient płaci kurierowi przy odbiorze, więc to nie jest wpłata („Do zapłaty przy odbiorze”). */
   pobranie: boolean
+  /**
+   * Najwyższy zwrot, jaki można zapisać: przy opłaconym nadpłata („Do zwrotu”), przy nieopłaconym w pełni cała wpłata
+   * klienta (zwrot wpłaty, gdy klient rezygnuje). 0 = zwrotu nie ma czego zapisać.
+   */
+  zwrotMaxGr: number
+  /** Zwrot dotyczy wpłaty klienta przy zamówieniu nieopłaconym w pełni, nie nadpłaty: inna etykieta przycisku. */
+  zwrotWplaty: boolean
 }
 
 /**
  * Rozliczenie (czysta funkcja). Podstawa „zapłacono”: kwota sprzed pierwszej edycji z karty (`kwotaZaplacona`), a bez
- * edycji kwota zamówienia, gdy jest opłacone. Pobranie: klient płaci kurierowi kwotę bieżącą, więc różnicy nie ma,
- * a „zapłacono” to tylko zapisane wpisy (pobranie nie jest wpłatą, dopóki kurier nie odda pieniędzy).
+ * edycji kwota zamówienia, gdy jest opłacone; przy częściowej wpłacie kwota podana przez sklep (`wplataKanalu`).
+ * Pobranie: klient płaci kurierowi kwotę bieżącą, więc różnicy nie ma, a „zapłacono” to tylko zapisane wpisy (pobranie
+ * nie jest wpłatą, dopóki kurier nie odda pieniędzy).
  */
-export function rozliczenie(o: { totalGross: { toString(): string } | number; paymentState: PaymentState; flags: unknown }, wpisy: { kind: OrderPaymentKind; amount: { toString(): string } | number }[]): Rozliczenie {
+export function rozliczenie(
+  o: { totalGross: { toString(): string } | number; paymentState: PaymentState; flags: unknown },
+  wpisy: { kind: OrderPaymentKind; amount: { toString(): string } | number }[],
+): Rozliczenie {
   const zamowienieGr = grosze(o.totalGross)
   const ruch = wpisy.reduce((s, w) => s + (w.kind === 'ZWROT' ? -1 : 1) * grosze(w.amount), 0)
-  if (o.paymentState === 'COD') return { zamowienieGr, zaplaconoGr: ruch, roznicaGr: 0, pokaz: false, pobranie: true }
+  if (o.paymentState === 'COD') return { zamowienieGr, zaplaconoGr: ruch, roznicaGr: 0, pokaz: false, pobranie: true, zwrotMaxGr: 0, zwrotWplaty: false }
   const f = flagsOf({ flags: o.flags as Order['flags'] })
-  const podstawa = isPaid(o.paymentState) ? (f.kwotaZaplacona !== undefined ? grosze(f.kwotaZaplacona) : zamowienieGr) : 0
+  const oplacone = isPaid(o.paymentState)
+  const kanal = o.paymentState === 'PARTIAL' && f.wplataKanalu !== undefined ? grosze(f.wplataKanalu) : 0
+  const podstawa = oplacone ? (f.kwotaZaplacona !== undefined ? grosze(f.kwotaZaplacona) : zamowienieGr) : kanal
   const zaplaconoGr = podstawa + ruch
-  return { zamowienieGr, zaplaconoGr, roznicaGr: zamowienieGr - zaplaconoGr, pokaz: isPaid(o.paymentState) || o.paymentState === 'PARTIAL' || wpisy.length > 0, pobranie: false }
+  const roznicaGr = zamowienieGr - zaplaconoGr
+  const zwrotWplaty = !oplacone
+  const zwrotMaxGr = Math.max(0, zwrotWplaty ? zaplaconoGr : -roznicaGr)
+  return { zamowienieGr, zaplaconoGr, roznicaGr, pokaz: oplacone || o.paymentState === 'PARTIAL' || wpisy.length > 0, pobranie: false, zwrotMaxGr, zwrotWplaty }
 }
 
 /** Data wpłaty z formularza (RRRR-MM-DD), najwyżej rok wstecz i nie z przyszłości; puste = dziś. */
@@ -89,10 +106,12 @@ export async function zapiszPlatnosc(db: Db, z: ZleceniePlatnosci, env: Env = pr
     const o = await lockOrder(tx, b.o.id)
     const wpisy = await tx.orderPayment.findMany({ where: { orderId: o.id }, select: { kind: true, amount: true } })
     const r = rozliczenie(o, wpisy)
-    if (rodzaj === 'ZWROT' && gr > -r.roznicaGr) return { blad: 'Kwota większa niż różnica do zwrotu.', zmiana: false }
+    if (rodzaj === 'ZWROT' && gr > r.zwrotMaxGr) return { blad: r.zwrotWplaty ? 'Kwota większa niż wpłata klienta.' : 'Kwota większa niż różnica do zwrotu.', zmiana: false }
     const kwota = (gr / 100).toFixed(2)
     await tx.orderPayment.create({ data: { orderId: o.id, kind: rodzaj, amount: kwota, method: metoda, paidAt, actorId } })
-    await tx.orderEvent.create({ data: { orderId: o.id, kind: rodzaj === 'ZWROT' ? 'ZWROT_ROZNICY' : 'DOPLATA_ZAPISANA', actorId, data: { kwota, metoda } } })
+    await tx.orderEvent.create({ data: { orderId: o.id, kind: rodzaj === 'ZWROT' ? (r.zwrotWplaty ? 'ZWROT_WPLATY' : 'ZWROT_ROZNICY') : 'DOPLATA_ZAPISANA', actorId, data: { kwota, metoda } } })
+    // anulowane zamówienie: cała wpłata zwrócona, więc alert „zwrot wpłaty” albo „płatność po anulowaniu” jest załatwiony
+    if (rodzaj === 'ZWROT' && o.status === 'ANULOWANE' && r.zaplaconoGr - gr <= 0) await zamknijAlertyZwrotu(tx, o.id, now)
     await tx.auditLog.create({ data: { entity: AUDIT_PLATNOSC, entityId: o.id, actorId, after: { rodzaj, kwota, metoda, dzien: paidAt.toISOString().slice(0, 10) } } })
     return { blad: null, zmiana: true }
   })

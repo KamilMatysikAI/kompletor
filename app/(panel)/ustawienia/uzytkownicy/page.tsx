@@ -8,6 +8,7 @@ import { notFound } from 'next/navigation'
 import { Karta, NaglowekStrony, Odznaka, Tabela, type KolumnaTabeli, type WierszTabeli } from '@/app/ui'
 import { ROLE_LABEL, type Permission } from '@/lib/auth/uprawnienia'
 import { requirePermission } from '@/lib/panel/kontekst'
+import { aktywneKluczeOsob } from '@/lib/api/zarzadzanie'
 import { isHosted, listInvitations, listMembers, switchRefusal } from '@/lib/panel/uzytkownicy'
 import { DodajOsobe } from './dodaj'
 import { CofnijZaproszenie, SzczegolyOsoby } from './osoba'
@@ -34,7 +35,7 @@ export default async function Uzytkownicy() {
   const ctx = await requirePermission('uzytkownicy')
   const actor = { userId: ctx.user.id, organizationId: ctx.organization.organizationId }
   const hosted = isHosted()
-  const [list, invitations] = await Promise.all([listMembers(actor), hosted ? listInvitations(actor) : Promise.resolve(null)])
+  const [list, invitations, klucze] = await Promise.all([listMembers(actor), hosted ? listInvitations(actor) : Promise.resolve(null), aktywneKluczeOsob(ctx.db)])
   // uprawnienie odebrane w chwili między sesją a odczytem — 404 jak bez uprawnienia, nie błąd 500
   if (!list) notFound()
   const allowed = [...ctx.permissions] as Permission[]
@@ -71,7 +72,7 @@ export default async function Uzytkownicy() {
         ) : (
           <Odznaka ton="ostrzezenie">wyłączony</Odznaka>
         ),
-        akcje: <SzczegolyOsoby osoba={m} allowed={allowed} ownerActor={ownerActor} tylkoWlasciciel={wider} przelacznik={switchable} />,
+        akcje: <SzczegolyOsoby osoba={m} allowed={allowed} ownerActor={ownerActor} tylkoWlasciciel={wider} przelacznik={switchable} aktywneKlucze={klucze.get(m.userId) ?? 0} />,
       },
     }
   })

@@ -32,6 +32,7 @@ Zacznij od [Pierwszych kroków](pierwsze-kroki.md) i listy tego, czego system je
 | [Stan magazynu i dokumenty sprzedaży](dokumenty-sprzedazy.md) | Kto prowadzi stan, program do faktur albo praca bez niego, dane firmy. |
 | [Rezerwacje](rezerwacje.md) | Jak liczymy dostępny towar, terminy płatności, braki, przykład. |
 | [Wysyłka stanów: kiedy stan nie idzie drugi raz](synchronizacja-stanow.md) | Pomijanie stanów, które sklep już ma, licznik „pominięte bez zmian”, „Wyślij stany ponownie”, kiedy stan idzie mimo braku zmian. |
+| [Ceny w kanałach: skąd cena i gdzie kanał ma inną](ceny.md) | Cenniki (z wFirmy albo wpisane, np. detaliczny i hurtowy), źródło ceny każdego konta (nie ruszaj, cennik, narzut), cena ręczna oferty, raport różnic z promocjami oznaczonymi osobno, eksport XLSX. Bez wysyłki cen do kanałów. |
 | [Prowadzenie zamówienia z karty](tryb-praca.md) | Sekcja „Co dalej” na karcie zamówienia: przyciski, włączenie, czego nie robi. |
 | [Statusy zamówień firmy: nazwy, kolory i grupy](statusy.md) | Własne statusy firmy nad etapami Kompletora: nazwa, kolor, grupa panelu listy, przewoźnicy, status w sklepie, ukrywanie. |
 | [Automatyczne akcje: co Kompletor robi sam](automatyczne-akcje.md) | Reguły „kiedy → jeśli → zrób” jak w BaseLinkerze: zdarzenia, warunki, kroki, grupy, przyciski na karcie i stanowisku, podgląd na sucho, bezpieczniki. |

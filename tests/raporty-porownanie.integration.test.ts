@@ -16,8 +16,9 @@ import { zapiszXlsx } from '@/lib/arkusz/xlsx'
 import { odczytajXlsx } from '@/lib/arkusz/xlsx-odczyt'
 import { odswiezKursy } from '@/lib/kursy/nbp'
 import { createApiKey } from '@/lib/api/zarzadzanie'
-import { fromWarsaw } from '@/lib/rdzen/kalendarz'
+import { addDays, fromWarsaw } from '@/lib/rdzen/kalendarz'
 import { testDb, testSystemDb, truncateAll } from './db'
+import { tworcaKlucza } from './klucze-tworca'
 import { testAppDbUrl, testDbUrl } from './global-setup'
 import { ACC, product, seedBase, type TestChannel } from './rdzen-fixtures'
 
@@ -190,10 +191,78 @@ describe('porównanie raportu sprzedaży', () => {
     expect(z.okresy[0]!.porownanie).toMatchObject({ od: '2025-11-01', do: '2025-11-25', zamowien: 3 })
   })
 
+  // pary okresów to te same dni przesunięte o różnicę zakresów, więc suma okresów porównania
+  // równa się porównaniu w kaflach (`poprzedni.razem`) w każdym podziale i trybie; nic z porównania nie wypada
+  it('suma okresów porównania = poprzedni.razem: dni, tygodnie, miesiące, poprzedni okres i rok wcześniej', async () => {
+    // co 3. dzień od 1.07.2025 do 29.11.2026 zamówienie (Kompletor albo archiwum), co 10. także anulowane
+    let i = 0
+    for (let d = '2025-07-01'; d <= '2026-11-29'; d = addDays(d, 3), i++) {
+      const kwota = `${(i % 7) + 1}0.00`
+      if (i % 2) await zam('WOO_SD', `s${i}`, d, kwota)
+      else await arch('ALLEGRO', `s${i}`, d, kwota)
+      if (i % 10 === 0) await zam('WOO_SD', `x${i}`, d, '15.00', 'ANULOWANE')
+    }
+    const uklady: [string, string][] = [
+      ['2026-11-01', '2026-11-25'],
+      ['2026-11-02', '2026-11-29'],
+      ['2026-08-01', '2026-11-25'],
+    ]
+    let sprawdzonych = 0
+    for (const [od, doDnia] of uklady)
+      for (const porownaj of ['poprzedni', 'rok'] as const)
+        for (const grupuj of ['dzien', 'tydzien', 'miesiac'] as const) {
+          const r = await raportSprzedazy(a, zapytanieSprzedazy({ od, do: doDnia, grupuj, porownaj }, NOW), NOW)
+          const P = r.poprzedni!
+          const pary = r.okresy.map((o) => o.porownanie).filter((p) => p !== null)
+          const suma = (f: (m: (typeof pary)[number]) => number) => Math.round(pary.reduce((s, p) => s + f(p), 0) * 100) / 100
+          const opis = `${od}–${doDnia} ${porownaj} ${grupuj}`
+          expect(P.razem.zamowien, opis).toBeGreaterThan(0)
+          expect(suma((p) => p.zamowien), opis).toBe(P.razem.zamowien)
+          expect(suma((p) => p.wartoscBrutto), opis).toBe(P.razem.wartoscBrutto)
+          expect(suma((p) => p.produktyBrutto), opis).toBe(P.razem.produktyBrutto)
+          expect(suma((p) => p.sztuk), opis).toBe(P.razem.sztuk)
+          expect(suma((p) => p.anulowanych), opis).toBe(P.razem.anulowanych)
+          expect(Math.abs(suma((p) => p.produktyNetto) - P.razem.produktyNetto), opis).toBeLessThanOrEqual(0.01 * pary.length)
+          // pary rozłączne, w zakresie porównania, każda tyle samo dni co okres raportu
+          for (const o of r.okresy) {
+            if (!o.porownanie) continue
+            const dni = (x: string, y: string) => Math.round((Date.parse(y) - Date.parse(x)) / 86_400_000) + 1
+            const teraz = dni(o.okres < od ? od : o.okres, o.okresDo > doDnia ? doDnia : o.okresDo)
+            expect(dni(o.porownanie.od, o.porownanie.do), `${opis} ${o.okres}`).toBe(teraz)
+            expect(o.porownanie.od >= P.od && o.porownanie.do <= P.do).toBe(true)
+          }
+          sprawdzonych++
+        }
+    expect(sprawdzonych).toBe(18)
+    // przypadek z przeglądu: 2–29.11.2026 rok do roku po tygodniach = te same daty rok wcześniej
+    const t = await raportSprzedazy(a, zapytanieSprzedazy({ od: '2026-11-02', do: '2026-11-29', grupuj: 'tydzien', porownaj: 'rok' }, NOW), NOW)
+    expect(t.okresy.map((o) => [o.okres, o.porownanie?.od, o.porownanie?.do])).toEqual([
+      ['2026-11-02', '2025-11-02', '2025-11-08'],
+      ['2026-11-09', '2025-11-09', '2025-11-15'],
+      ['2026-11-16', '2025-11-16', '2025-11-22'],
+      ['2026-11-23', '2025-11-23', '2025-11-29'],
+    ])
+  })
+
+  it('rok wcześniej z 29.02 w roku porównania: dzień doliczony do 28.02, suma bez strat; XLSX bez procentu z liczbą dni', async () => {
+    await zam('WOO_SD', 'l28', '2024-02-28', '10.00')
+    await arch('ALLEGRO', 'l29', '2024-02-29', '20.00')
+    await zam('WOO_SD', 'b28', '2025-02-28', '40.00')
+    const r = await raportSprzedazy(a, zapytanieSprzedazy({ od: '2025-02-01', do: '2025-02-28', grupuj: 'dzien', porownaj: 'rok' }, NOW), NOW)
+    expect(r.poprzedni).toMatchObject({ od: '2024-02-01', do: '2024-02-29', razem: { zamowien: 2, wartoscBrutto: 30 } })
+    expect(r.okresy.at(-1)!.porownanie).toMatchObject({ od: '2024-02-28', do: '2024-02-29', zamowien: 2, wartoscBrutto: 30 })
+    const wiersz = arkusz(zapiszXlsx(arkuszeRaportuSprzedazy(r, 'wszystkie kanały')), 'Okresy').find((w) => w[0] === '2025-02-28')!
+    expect(wiersz.at(-1)).toBe('1 dzień wobec 2')
+    expect(wiersz.at(-2)).toBeNull() // zmiana % pusta
+    // ten sam zakres po miesiącach: cały luty z całym lutym, zmiana w procentach zostaje
+    const m = await raportSprzedazy(a, zapytanieSprzedazy({ od: '2025-02-01', do: '2025-02-28', grupuj: 'miesiac', porownaj: 'rok' }, NOW), NOW)
+    expect(m.okresy[0]!.porownanie).toMatchObject({ od: '2024-02-01', do: '2024-02-29', wartoscBrutto: 30 })
+  })
+
   it('API v1: te same parametry z białej listy; zły tryb = 400 z polem', async () => {
     await dane()
     expect(parseZapytanieSprzedazy(new URLSearchParams('od=2026-11-01&do=2026-11-25&porownaj=wlasny&porownaj_od=2025-11-01&porownaj_do=2025-11-30'), NOW)).toMatchObject({ porownaj: 'wlasny', porownajOd: '2025-11-01', porownajDo: '2025-11-30' })
-    const key = (await createApiKey(a, { name: 't', scopes: ['raporty:odczyt'] }, 'u')).token
+    const key = (await createApiKey(a, { name: 't', scopes: ['raporty:odczyt'] }, await tworcaKlucza(a))).token
     const get = (qs: string) => trasa.GET(new NextRequest(`http://localhost/api/v1/raporty/sprzedaz?${qs}`, { headers: { 'x-forwarded-for': '198.51.100.52', authorization: `Bearer ${key}` } }))
     const ok = await get('od=2026-11-01&do=2026-11-25&porownaj=rok')
     expect(ok.status).toBe(200)

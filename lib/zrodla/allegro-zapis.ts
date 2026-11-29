@@ -19,6 +19,7 @@
 //   POST /shipment-management/pickups/create-commands         Wysyłam z Allegro: zamówienie odbioru przez kuriera
 //   GET  /shipment-management/pickups/create-commands/{uuid}
 //   POST /sale/product-offers                                 wystawienie oferty (za `wystawianieOfertWlaczone`)
+//   POST /messaging/messages                                  wiadomość do kupującego (za `wiadomosciWlaczone`)
 //
 // Zapis NIGDY nie jest ponawiany w tym kliencie: brak odpowiedzi (sieć, timeout) = SourceError, a o powtórce decyduje
 // adapter (komendy z tym samym commandId są bezpieczne, reszta po świeżym odczycie). Bez logowania treści żądań
@@ -49,6 +50,8 @@ const WRITE_PATHS: readonly { method: Method; re: RegExp }[] = [
   { method: 'GET', re: new RegExp(`^/shipment-management/pickups/create-commands/${UUID}$`) },
   // wystawienie oferty (osobny wyłącznik konta `wystawianieOfertWlaczone`, lib/oferty/wystawianie.ts)
   { method: 'POST', re: /^\/sale\/product-offers$/ },
+  // wiadomość do kupującego przypięta do zamówienia (osobny wyłącznik konta `wiadomosciWlaczone`)
+  { method: 'POST', re: /^\/messaging\/messages$/ },
 ]
 
 /** Ścieżka do komunikatu: identyfikatory zamienione na {id}. */
@@ -80,6 +83,31 @@ export function kodyBledowAllegro(body: Record<string, unknown> | null): string[
     .filter((c): c is string => typeof c === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(c))
     .slice(0, 10)
 }
+
+/**
+ * kody błędów Allegro razem z nazwą pola (`errors[].path`, np. `receiver.company`), bez `message`,
+ * `userMessage` i `details` (mogą powtarzać wartość pola, czyli dane osoby). Ścieżka przechodzi tylko w kształcie
+ * nazwy pola (litery, cyfry, kropki, indeksy w nawiasach), do 120 znaków; inna = null. Przedrostek `input.` (komenda
+ * przesyłki) zdjęty, żeby ta sama ścieżka miała jedną postać.
+ */
+export function bledyPolAllegro(body: Record<string, unknown> | null): { kod: string; sciezka: string | null }[] {
+  const e = body?.['errors']
+  if (!Array.isArray(e)) return []
+  const out: { kod: string; sciezka: string | null }[] = []
+  for (const x of e) {
+    if (!x || typeof x !== 'object') continue
+    const kod = (x as Record<string, unknown>)['code']
+    if (typeof kod !== 'string' || !/^[A-Za-z0-9_.-]{1,80}$/.test(kod)) continue
+    const p = (x as Record<string, unknown>)['path']
+    const s = typeof p === 'string' ? p.trim().replace(/^input\./, '') : ''
+    out.push({ kod, sciezka: /^[A-Za-z][A-Za-z0-9_]*(?:\[\d{1,3}\])?(?:\.[A-Za-z][A-Za-z0-9_]*(?:\[\d{1,3}\])?){0,7}$/.test(s) && s.length <= 120 ? s : null })
+    if (out.length >= 10) break
+  }
+  return out
+}
+
+/** Kod błędu przewoźnika po stronie Allegro (np. `INPOST_TRANSACTION_ERROR`): przesyłka nie powstała u przewoźnika. */
+export const KOD_BLEDU_PRZEWOZNIKA_RE = /^[A-Z0-9]+(?:_[A-Z0-9]+)*_TRANSACTION_ERROR$/
 
 /** Limit czasu jednego żądania (bez `timeoutMs` w opcjach); odczyty stanu komend przesyłek mają krótszy. */
 export const WRITE_TIMEOUT_MS = 60_000

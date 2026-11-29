@@ -222,14 +222,33 @@ Panel słucha tylko na `127.0.0.1`. Żeby pracować z innego komputera, postaw p
 
 ```
 kompletor.twojafirma.pl {
+    # formularze bez logowania (logowanie, reset hasła, zaproszenie, kreator): najwyżej 64 KB
+    @formularze path /logowanie /logowanie/* /start /start/* /zaproszenie /zaproszenie/* /nie-pamietam-hasla /nie-pamietam-hasla/* /nowe-haslo /nowe-haslo/*
+    request_body @formularze {
+        max_size 64KB
+    }
+    # reszta panelu: zdjęcia produktów do 60 MB w jednym żądaniu
+    request_body {
+        max_size 64MB
+    }
     reverse_proxy 127.0.0.1:3000
 }
 ```
 
+Potem w pliku `.env` obok `compose.yaml` ustaw:
+
+```
+KOMPLETOR_COOKIE_SECURE=true
+```
+
+i uruchom panel ponownie (`docker compose up -d`). Bez tego ciasteczko sesji nie ma atrybutu `Secure` (domyślne `false` jest po to, żeby panel otwierany lokalnie po `http://localhost:3000` w ogóle się logował). Gdy panel dostaje żądania po HTTPS, a ta zmienna nie jest ustawiona, log kontenera `web` pokazuje raz ostrzeżenie „Panel działa za HTTPS, a ciasteczko sesji nie ma atrybutu Secure”.
+
 Zasady:
 
-- Panel wymaga HTTPS. Po samym `http://` z innego komputera przeglądarka nie zapisze sesji i logowanie wraca do ekranu logowania.
-- Serwer przed panelem musi dopisywać nagłówek `X-Forwarded-For`. Caddy i typowa konfiguracja nginx robią to same. Na tej podstawie system liczy próby logowania z jednego adresu.
+- Panel otwieraj z innego komputera wyłącznie po HTTPS, z `KOMPLETOR_COOKIE_SECURE=true`. Po ustawieniu tej zmiennej logowanie przez samo `http://` przestaje działać (przeglądarka nie zapisze sesji), i tak ma być.
+- Serwer przed panelem musi dopisywać nagłówek `X-Forwarded-For`. Caddy robi to sam; w nginx dodaj `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Na tej podstawie system liczy próby logowania z jednego adresu i rozpoznaje, z jakiego adresu przyszły złe hasła (blokada konta niżej). Nagłówek `X-Real-IP` jest brany pod uwagę tylko przy `TRUST_X_REAL_IP=1` (w `compose.yaml`: `KOMPLETOR_TRUST_X_REAL_IP=1`), czyli gdy serwer przed panelem ustawia `X-Real-IP`, a `X-Forwarded-For` nie. Bez serwera przed panelem ten nagłówek mógłby podać każdy klient.
+- **Limit wielkości żądań** ustaw na serwerze przed panelem, jak w przykładzie Caddy: 64 KB dla `/logowanie`, `/start`, `/zaproszenie`, `/nie-pamietam-hasla` i `/nowe-haslo` (razem z podścieżkami), 64 MB dla reszty. Panel sam odrzuca za duże żądania do tych formularzy (odpowiedź 413 „Żądanie jest za duże.”), ale serwer aplikacji wczytuje treść żądania do pamięci, zanim zdąży odpowiedzieć, więc kilka dużych żądań naraz potrafi wyczerpać pamięć kontenera. W nginx: `client_max_body_size 64m;` w bloku `server` i `client_max_body_size 64k;` w `location ~ ^/(logowanie|start|zaproszenie|nie-pamietam-hasla|nowe-haslo)(/|$)`. W Traefiku (Coolify): middleware `buffering` z `maxRequestBodyBytes=65536` na osobnym routerze dla tych ścieżek (wyższy priorytet niż router panelu) i `maxRequestBodyBytes=67108864` na routerze panelu.
+- **Blokada konta.** 5 złych haseł z rzędu blokuje konto na 15 minut dla adresów, z których przyszły złe hasła. Osoba, która z innego adresu nie wpisała w tym czasie złego hasła, loguje się dobrym hasłem także w czasie blokady; każdy taki adres ma jedną próbę, a po 10 złych próbach z różnych adresów w czasie jednej blokady konto jest zamknięte dla wszystkich do jej końca. Komunikat na ekranie logowania jest zawsze ten sam. Liczniki adresów są w pamięci procesu panelu (restart je zeruje, blokada zapisana w bazie zostaje).
 - Nie otwieraj portu 3000 na świat bez HTTPS.
 - Panel przyjmuje zapisy (przyciski, formularze, wydruki) tylko z własnych ekranów. Przeglądarka sama podaje, skąd przychodzi żądanie; żądanie z innej strony dostaje odmowę „Żądanie spoza panelu zostało odrzucone”. Za serwerem przed panelem system porównuje adres z nagłówkiem `X-Forwarded-Host` (Caddy, nginx i Traefik w Coolify przekazują go albo zostawiają oryginalny `Host`) i z adresem w `PANEL_URL`. Jeśli po wystawieniu za HTTPS każdy zapis kończy się tą odmową, a przeglądarka jest stara, ustaw `PANEL_URL` na adres, pod którym otwierasz panel. Programy z kluczem API, agent druku, serwer MCP i łączenie sklepu WooCommerce tej odmowy nie dostają, bo logują się kluczem albo podpisem, nie sesją przeglądarki.
 
@@ -246,6 +265,7 @@ Instalacja dla wielu firm (np. w Coolify) używa tego samego obrazu co self-host
 - **Nie ustawiaj `KOMPLETOR_SEED`.** W hostingu firmy zakłada administrator poleceniem `org:create`. Start panelu uruchamia seed w każdym trybie, gdy ta zmienna jest ustawiona, więc założyłby firmę z presetu (przy `demo` z hasłem konta demo w logu kontenera).
 - **Stan instalacji pod `/api/health`:** bez autoryzacji tylko `ok`, `status`, `sha`, `appMode`, `db`, `appRole`, `secretsKey`, liczby migracji (`pending`, `failed`) i `time`. Pełną odpowiedź (wersja, kolejka zadań, liczniki kanałów) daje nagłówek `Authorization: Bearer <HEALTH_TOKEN>`; token ustaw w panelu jako zmienną `HEALTH_TOKEN` (np. `openssl rand -hex 32`). Bez tej zmiennej pełnej odpowiedzi nie ma. Sprawdzanie zdrowia kontenera patrzy na kod HTTP, więc działa bez tokenu.
 - **HSTS:** obraz wysyła `Strict-Transport-Security: max-age=31536000` (bez subdomen). Przeglądarka po pierwszym wejściu przez https przez rok otwiera panel tylko po https.
+- **Limit wielkości żądań w Traefiku:** ustaw go w Coolify jak w sekcji „Wystawienie za HTTPS” (64 KB dla formularzy bez logowania, 64 MB dla reszty). Bez niego wspólny proces panelu przyjmuje do pamięci żądania do 64 MB na każdej ścieżce, także od osób niezalogowanych.
 - **DNS bez proxy CDN.** Limit prób logowania liczy adres z ostatniego wpisu `X-Forwarded-For`. Za dodatkowym proxy (np. Cloudflare z pomarańczową chmurką) wszyscy użytkownicy mieliby adres krawędzi proxy i wspólny limit, więc rekord domeny panelu wskazuje wprost na serwer.
 - **Wydania z osobnej gałęzi** (np. `produkcja`, przesuwanej tylko do przodu po zielonych testach), z wyłączonym automatycznym wdrożeniem po każdym pushu.
 

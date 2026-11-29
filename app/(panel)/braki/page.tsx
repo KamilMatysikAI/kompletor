@@ -4,7 +4,7 @@ import { channelPrefix, money, qty, SHORTAGE_LABEL, shortExternalId, STATUS_LABE
 import { requireSession } from '@/lib/panel/kontekst'
 import { firmaMaWfirme } from '@/lib/kanaly/firma'
 import { ETYKIETA_DECYZJI } from '@/lib/stanowisko/decyzje'
-import { zwrocone } from './akcje'
+import { zwrocone, zwroconeZamowienie } from './akcje'
 import { wyszedlKompletKarta } from '../zamowienia/[id]/akcje-pozycje'
 import { Miniatura } from '../_komponenty/miniatura'
 import { KlikalneWiersze } from '../_komponenty/wiersze'
@@ -12,6 +12,7 @@ import { ListaBrakuje } from './lista-brakuje'
 import { PoprawioneWWfirmie } from './poprawione'
 import { NaglowekStrony, PrzyciskLink, PrzyciskPotwierdz, Zakladki } from '@/app/ui'
 import { liczbaBrakow } from '@/lib/panel/braki'
+import { grupyDoZwrotu } from '@/lib/panel/do-zwrotu'
 import { chwilaAutomatuWz } from '@/lib/dokumenty/ustawienia'
 import { ALERTY_BLEDU_WZ, automatWzObejmie, POWOD_AUTOMAT_WZ } from '@/lib/rdzen/rozchod'
 
@@ -64,6 +65,8 @@ export default async function Braki({ searchParams }: Props) {
     return x ? `${ETYKIETA_DECYZJI[x.action]}${x.dryRun ? ' (próbnie)' : ''}` : 'domyślnie: wyślij resztę'
   }
   const unitOf = (pid: string) => d.titles.get(pid)?.unit ?? 'SZT'
+  // „Do zwrotu” po zamówieniu: suma, faktura i to, przy których wierszach „Wyszedł komplet” ma sens
+  const grupy = list === 'zwroty' ? await grupyDoZwrotu(ctx.db, d.refunds) : []
   return (
     <>
       <NaglowekStrony
@@ -134,36 +137,70 @@ export default async function Braki({ searchParams }: Props) {
           <section className="card" aria-labelledby="h-zw">
             <div className="card-head">
               <h2 id="h-zw">Do zwrotu</h2>
-              <span className="muted small">zwrot robisz w kanale albo bramce, potem „Zwrócone”; gdy faktura objęła brak, także korekta faktury</span>
+              <span className="muted small">po zamówieniu: kwota łącznie do zwrotu; zwrot robisz w kanale albo bramce, potem „Zwrócone”</span>
             </div>
-            <ul className="plain">
-              {d.refunds.map((s) => {
-                const t = d.titles.get(s.productId)
-                return (
-                  <li key={s.id}>
-                    <Link href={`/zamowienia/${s.order.id}`}>{numer(s.order)}</Link> · {t?.title ?? 'produkt'} · {qty(s.qtyBase, unitOf(s.productId))} ·{' '}
-                    {s.kwotaZwrotuGr !== null ? money(s.kwotaZwrotuGr / 100) : 'składnik zestawu: kwotę policz ręcznie'} · {s.order.paymentMethod || 'metoda płatności nieznana'}
-                    {canDecide && s.order.status === 'SPAKOWANE' && (
-                      <form action={wyszedlKompletKarta} style={{ display: 'inline', marginLeft: 8 }}>
-                        <input type="hidden" name="zamowienie" value={s.order.id} />
-                        <input type="hidden" name="pozycja" value={s.orderLineId} />
-                        <PrzyciskPotwierdz rozmiar="sm" tytul="Paczka wyszła w komplecie?" pytanie="Potwierdzasz, że brakujący towar był w paczce (leżał na półce, choć nie był jeszcze przyjęty na stan). Zwrotu nie będzie, faktura obejmie pełną ilość. Wynik zobaczysz na karcie zamówienia." tak="Tak, wyszedł komplet">
-                          Wyszedł komplet
+            {grupy.map((g) => {
+              const o = g.wiersze[0]!.order
+              const suma = `${money(g.sumaGr / 100)}${g.niepelna ? ' + składnik zestawu do policzenia ręcznie' : ''}`
+              return (
+                <div key={g.orderId} className="stack" style={{ borderTop: '1px solid var(--line, #e5e7eb)', paddingTop: 8, marginTop: 8 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ flex: '1 1 260px', minWidth: 0 }}>
+                      <Link className="ord" href={`/zamowienia/${o.id}`}>
+                        {numer(o)}
+                      </Link>{' '}
+                      · {o.paymentMethod || 'metoda płatności nieznana'} · do zwrotu łącznie <strong className="num">{suma}</strong>
+                      {g.faktura && <span className="sub">faktura {g.faktura}</span>}
+                      {g.powodBezKompletu && <span className="sub muted small">„Wyszedł komplet” niedostępne: {g.powodBezKompletu}</span>}
+                    </span>
+                    {canRefund && g.wiersze.length > 1 && (
+                      <form action={zwroconeZamowienie}>
+                        <input type="hidden" name="zamowienie" value={o.id} />
+                        <PrzyciskPotwierdz rozmiar="sm" tytul="Zwrócone za całe zamówienie?" pytanie={`Potwierdzasz, że klient dostał zwrot ${suma} za wszystkie ${g.wiersze.length} pozycje tego zamówienia. Wszystkie znikną z listy „Do zwrotu”.`} tak="Tak, zwrócone">
+                          Zwrócone (całe zamówienie)
                         </PrzyciskPotwierdz>
                       </form>
                     )}
-                    {canRefund && (
-                      <form action={zwrocone} style={{ display: 'inline', marginLeft: 8 }}>
-                        <input type="hidden" name="brak" value={s.id} />
-                        <button type="submit" className="btn small">
-                          Zwrócone
-                        </button>
-                      </form>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
+                  </div>
+                  <ul className="plain">
+                    {g.wiersze.map((s) => {
+                      const t = d.titles.get(s.productId)
+                      return (
+                        <li key={s.id}>
+                          {t?.title ?? 'produkt'} · {qty(s.qtyBase, unitOf(s.productId))} · {s.kwotaZwrotuGr !== null ? money(s.kwotaZwrotuGr / 100) : 'składnik zestawu: kwotę policz ręcznie'}
+                          {canDecide && g.komplet.has(s.id) && (
+                            <form action={wyszedlKompletKarta} style={{ display: 'inline', marginLeft: 8 }}>
+                              <input type="hidden" name="zamowienie" value={s.order.id} />
+                              <input type="hidden" name="pozycja" value={s.orderLineId} />
+                              <PrzyciskPotwierdz
+                                rozmiar="sm"
+                                tytul="Paczka wyszła w komplecie?"
+                                pytanie={
+                                  g.faktura
+                                    ? `Potwierdzasz, że ten towar (cała pozycja, przy zestawie wszystkie składniki) był w paczce. Zwrotu za niego nie będzie, towar zejdzie ze stanu. Faktura ${g.faktura} jest już wystawiona bez niego: dofakturujesz go w wFirmie (korekta „in plus” albo faktura na brakującą część, z WZ) i klikniesz „Poprawione w wFirmie” na liście „Do poprawy w wFirmie”.`
+                                    : 'Potwierdzasz, że brakujący towar był w paczce (leżał na półce, choć nie był jeszcze przyjęty na stan). Zwrotu nie będzie, faktura obejmie pełną ilość. Wynik zobaczysz na karcie zamówienia.'
+                                }
+                                tak="Tak, wyszedł komplet"
+                              >
+                                Wyszedł komplet
+                              </PrzyciskPotwierdz>
+                            </form>
+                          )}
+                          {canRefund && (
+                            <form action={zwrocone} style={{ display: 'inline', marginLeft: 8 }}>
+                              <input type="hidden" name="brak" value={s.id} />
+                              <button type="submit" className="btn small">
+                                Zwrócone
+                              </button>
+                            </form>
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )
+            })}
           </section>
         ))}
 

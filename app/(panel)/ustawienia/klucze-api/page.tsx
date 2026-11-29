@@ -1,6 +1,8 @@
 // Ustawienia → Klucze API: klucze firmy dla systemów zewnętrznych (hurt-demo, EasyTools, BotKlienta).
 // Lista: nazwa, początek klucza, zakresy, ostatnie użycie, „Odwołaj”; pełny klucz widać tylko raz, po utworzeniu.
-// Tylko z uprawnieniem `ustawienia` (inni dostają 404). Bez pozycji w menu: wejście z ekranu Ustawienia.
+// Tylko z uprawnieniem `ustawienia` (inni dostają 404). Klucz nie daje więcej niż uprawnienia osoby, która go zakłada
+// (lib/api/zakresy.ts, UPRAWNIENIA_ZAKRESU): zakresy poza nimi formularz pokazuje wyłączone. Kolumna „Utworzył” oznacza
+// klucze osób bez dostępu do firmy (działają dalej, odwołanie ręczne). Bez pozycji w menu: wejście z ekranu Ustawienia.
 import type { Channel } from '@prisma/client'
 import Link from 'next/link'
 import { requirePermission } from '@/lib/panel/kontekst'
@@ -10,6 +12,7 @@ import { poleKonta } from '@/lib/api/konta-klucza'
 import { accountName, accounts } from '@/lib/panel/dane'
 import { CHANNEL_LABEL } from '@/lib/panel/format'
 import { NowyKlucz, OdwolajKlucz } from './formularz'
+import { Tworca } from './tworca'
 
 export const metadata = { title: 'Klucze API' }
 
@@ -57,7 +60,7 @@ export default async function KluczeApi() {
       </section>
 
       <div style={{ marginTop: 16 }}>
-        <NowyKlucz konta={kontaDoWyboru} />
+        <NowyKlucz konta={kontaDoWyboru} uprawnienia={[...ctx.permissions]} />
       </div>
 
       <section className="card" aria-labelledby="h-lista" style={{ marginTop: 16 }}>
@@ -76,6 +79,7 @@ export default async function KluczeApi() {
                 <th scope="col">Nazwa</th>
                 <th scope="col">Klucz</th>
                 <th scope="col">Zakresy</th>
+                <th scope="col">Utworzył</th>
                 <th scope="col">Ostatnie użycie</th>
                 <th scope="col">
                   <span className="sr">Akcja</span>
@@ -108,6 +112,9 @@ export default async function KluczeApi() {
                             : 'brak (klucz nic nie widzi)'}
                       </div>
                     )}
+                  </td>
+                  <td data-label="Utworzył">
+                    <Tworca tworca={k.tworca} aktywny={!k.revokedAt} />
                   </td>
                   <td data-label="Ostatnie użycie" className="small">
                     {k.lastUsedAt ? atFmt.format(k.lastUsedAt) : <span className="muted">nieużywany</span>}

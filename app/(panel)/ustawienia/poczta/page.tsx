@@ -55,6 +55,7 @@ export default async function Poczta({ searchParams }: Props) {
         akcje={
           <>
             <PrzyciskLink href="/ustawienia/poczta/szablony">Szablony maili</PrzyciskLink>
+            <PrzyciskLink href="/ustawienia/poczta/wiadomosci">Wiadomości do klienta</PrzyciskLink>
             <PrzyciskLink href="/akcje" wariant="cichy">
               Plan akcji
             </PrzyciskLink>

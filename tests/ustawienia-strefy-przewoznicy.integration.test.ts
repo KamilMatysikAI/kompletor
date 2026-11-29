@@ -228,8 +228,8 @@ describe('konta przewoźników z panelu', () => {
     const konta = await kontaPrzewoznikow(a, registry, undefined, { zWysylamZAllegro: true })
     const k = konta.find((x) => x.id === 'allegro')!
     expect(k).toMatchObject({ nazwa: 'Wysyłam z Allegro', bezKluczy: true, sekrety: [], sufiks: null, test: null })
-    // pola konta: tylko zamawianie kuriera (włącznik domyślnie pusty = wyłączony)
-    expect(k!.pola.map((p) => [p.key, p.wartosc])).toEqual([['zamawianieKuriera', ''], ['przewoznikOdbioru', '']])
+    // pola konta: zamawianie kuriera (włącznik domyślnie pusty = wyłączony), przewoźnik odbioru i limity długości pól odbiorcy
+    expect(k!.pola.map((p) => [p.key, p.wartosc])).toEqual([['zamawianieKuriera', ''], ['zamawianieKurieraAutomat', ''], ['zamawianieKurieraAutomatLimit', ''], ['przewoznikOdbioru', ''], ['limityPolOdbiorcy', '']])
     expect(k.reguly).toEqual([
       { id: allegro.id, priority: allegro.priority, carrier: 'ALLEGRO', adapterKey: 'allegro.wysylam.zapis.v1', nadawanie: false },
       { id: podglad.id, priority: 95, carrier: 'ALLEGRO', adapterKey: 'allegro.wysylam.v1', nadawanie: null },

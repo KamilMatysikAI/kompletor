@@ -4,10 +4,14 @@
 import 'server-only'
 import { prismaForOrg } from '@/lib/db'
 import type { Permission } from '@/lib/auth/uprawnienia'
-import { currentSession, type PanelContext } from '@/lib/panel/kontekst'
+import { currentSession, currentSessionBezDotyku, type PanelContext } from '@/lib/panel/kontekst'
 
-export async function requirePermissionApi(p: Permission): Promise<PanelContext | Response> {
-  const s = await currentSession()
+/**
+ * `odpytywanie: true`: trasa wołana automatem karty (liczniki menu) — sesja sprawdzana tak samo, ale
+ * bez przedłużania (`currentSessionBezDotyku`), żeby karta zostawiona na noc nie trzymała sesji bez końca.
+ */
+export async function requirePermissionApi(p: Permission, o: { odpytywanie?: boolean } = {}): Promise<PanelContext | Response> {
+  const s = await (o.odpytywanie ? currentSessionBezDotyku() : currentSession())
   if (!s) return Response.json({ error: 'Wymagane logowanie' }, { status: 401 })
   // hasło startowe najpierw do zmiany w panelu — API nie jest obejściem przekierowania
   if (s.mustChangePassword) return Response.json({ error: 'Najpierw zmień hasło startowe (Ustawienia → Zespół i dostęp → Zmiana hasła)' }, { status: 403 })

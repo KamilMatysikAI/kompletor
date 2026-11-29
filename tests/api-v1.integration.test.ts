@@ -28,6 +28,7 @@ import { applyOrgPreset } from '@/lib/organizacje'
 import { ingestOrder, ValidationError } from '@/lib/rdzen/zamowienia'
 import { ACME_PRESET } from '@/tests/preset-testowy'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
+import { tworcaKlucza } from './klucze-tworca'
 import { testAppDbUrl, testDbUrl } from './global-setup'
 import { bundle, expectInvariants, order, product, seedBase, stockOf } from './rdzen-fixtures'
 
@@ -59,7 +60,7 @@ afterAll(async () => {
 })
 
 const IP = '198.51.100.7' // adres z puli dokumentacyjnej
-const key = async (db: PrismaClient, scopes: ApiScope[] = ALL_API_SCOPES, name = 'Klucz testowy') => (await createApiKey(db, { name, scopes }, 'uzytkownik-testowy')).token
+const key = async (db: PrismaClient, scopes: ApiScope[] = ALL_API_SCOPES, name = 'Klucz testowy') => (await createApiKey(db, { name, scopes }, await tworcaKlucza(db))).token
 
 function req(p: string, token?: string | null, init: { method?: string; body?: BodyInit; headers?: Record<string, string>; ip?: string } = {}): NextRequest {
   const headers: Record<string, string> = { 'x-forwarded-for': init.ip ?? IP, ...(token ? { authorization: `Bearer ${token}` } : {}), ...(init.headers ?? {}) }
@@ -85,10 +86,11 @@ const etOrder = (over: Record<string, unknown> = {}) => ({
 
 describe('klucze API: uwierzytelnianie, zakresy, limity', () => {
   it('w bazie tylko SHA-256 i prefiks; AuditLog bez klucza; lista firmy pokazuje sam początek', async () => {
-    const r = await createApiKey(a, { name: '  BotKlienta  test ', scopes: ['zamowienia:odczyt'] }, 'uzytkownik-testowy')
+    const autor = await tworcaKlucza(a)
+    const r = await createApiKey(a, { name: '  BotKlienta  test ', scopes: ['zamowienia:odczyt'] }, autor)
     expect(r.token).toMatch(/^kmp_[A-Za-z0-9_-]{43}$/)
     const row = await sys.apiKey.findUniqueOrThrow({ where: { id: r.id } })
-    expect(row).toMatchObject({ organizationId: ORG_A, name: 'BotKlienta test', prefix: r.token.slice(0, 12), tokenHash: tokenHash(r.token), scopes: ['zamowienia:odczyt'], createdBy: 'uzytkownik-testowy' })
+    expect(row).toMatchObject({ organizationId: ORG_A, name: 'BotKlienta test', prefix: r.token.slice(0, 12), tokenHash: tokenHash(r.token), scopes: ['zamowienia:odczyt'], createdBy: autor })
     const secret = r.token.slice(12)
     expect(JSON.stringify(row)).not.toContain(secret)
     const audit = await a.auditLog.findMany({ where: { entity: 'ApiKey' } })
@@ -103,7 +105,7 @@ describe('klucze API: uwierzytelnianie, zakresy, limity', () => {
 
   it('brak klucza, zły format, nieznany, odwołany i firma nieaktywna: ten sam 401 JSON', async () => {
     const ok = await key(a)
-    const revoked = await createApiKey(a, { name: 'stary', scopes: ALL_API_SCOPES }, 'u')
+    const revoked = await createApiKey(a, { name: 'stary', scopes: ALL_API_SCOPES }, await tworcaKlucza(a))
     await revokeApiKey(a, revoked.id, 'u')
     const inactive = await key(b)
     await sys.organization.update({ where: { id: ORG_B }, data: { active: false } })
@@ -160,7 +162,7 @@ describe('klucze API: uwierzytelnianie, zakresy, limity', () => {
   })
 
   it('lastUsedAt: podbite przy pierwszym użyciu, potem najwyżej raz na 5 min', async () => {
-    const k = await createApiKey(a, { name: 'x', scopes: ['stany:odczyt'] }, 'u')
+    const k = await createApiKey(a, { name: 'x', scopes: ['stany:odczyt'] }, await tworcaKlucza(a))
     const at = (ms: number) => requireApiKey(req('/api/v1/stany', k.token), 'stany:odczyt', { now: () => ms })
     const t0 = Date.UTC(2026, 10, 2, 9, 0, 0)
     await at(t0)
@@ -172,7 +174,7 @@ describe('klucze API: uwierzytelnianie, zakresy, limity', () => {
   })
 
   it('odwołanie: od razu 401; klucza innej firmy nie da się odwołać (RLS)', async () => {
-    const k = await createApiKey(a, { name: 'x', scopes: ['stany:odczyt'] }, 'u')
+    const k = await createApiKey(a, { name: 'x', scopes: ['stany:odczyt'] }, await tworcaKlucza(a))
     expect((await getStany('?sku=X', k.token)).status).toBe(200)
     await expect(revokeApiKey(b, k.id, 'obcy')).rejects.toThrow(/Nie znaleziono/)
     expect((await getStany('?sku=X', k.token)).status).toBe(200)

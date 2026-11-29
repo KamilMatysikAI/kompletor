@@ -54,7 +54,7 @@ import {
   setMemberActive,
   updateMember,
 } from '@/lib/panel/uzytkownicy'
-import { ALL_PERMISSIONS, uprawnieniaRoli } from '@/lib/auth/uprawnienia'
+import { ALL_PERMISSIONS, can, uprawnieniaRoli } from '@/lib/auth/uprawnienia'
 import { uprawnieniaOsoby } from '@/lib/klienci/odczyt'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
 import { testAppDbUrl, testDbUrl } from './global-setup'
@@ -309,11 +309,30 @@ describe('dokładne uprawnienia: odebrane z zestawu roli', () => {
     // magazynowi stanowiska nie odbierze (sam go nie ma), skrót danych klienta tak
     expect(await updateMember(A('biuroA'), ids.magA!, { role: 'MAGAZYN', permissions: [], denied: ['pakowanie.stanowisko'] }, deps)).toEqual({ ok: false, message: MSG_WIDER })
     expect(await updateMember(A('biuroA'), ids.magA!, { role: 'MAGAZYN', permissions: [], denied: ['klienci.skrot'] }, deps)).toEqual({ ok: true })
-    // zmiana roli na Biuro: biuro ma cały zestaw tej roli, a stanowisko (którego nie ma) zostaje u osoby jako dołożone
-    expect(await updateMember(A('biuroA'), ids.magA!, { role: 'BIURO', permissions: ['pakowanie.stanowisko'], denied: [] }, deps)).toEqual({ ok: true })
-    expect(await membership(ORG_A, 'magA')).toMatchObject({ role: 'BIURO', permissions: ['pakowanie.stanowisko'], deniedPermissions: [] })
+    // zmiana roli na Biuro: biuro ma cały zestaw tej roli, a stanowisko z przejęciem (których nie ma) zostają u osoby
+    // jako dołożone; bez przejęcia w zestawie byłoby to odebranie czegoś, czego biuro samo nie ma
+    expect(await updateMember(A('biuroA'), ids.magA!, { role: 'BIURO', permissions: ['pakowanie.stanowisko'], denied: [] }, deps)).toEqual({ ok: false, message: MSG_WIDER })
+    expect(await updateMember(A('biuroA'), ids.magA!, { role: 'BIURO', permissions: ['pakowanie.stanowisko', 'pakowanie.przejecie'], denied: [] }, deps)).toEqual({ ok: true })
+    const poZmianie = await membership(ORG_A, 'magA')
+    expect(poZmianie).toMatchObject({ role: 'BIURO', deniedPermissions: [] })
+    expect([...(poZmianie?.permissions ?? [])].sort()).toEqual(['pakowanie.przejecie', 'pakowanie.stanowisko'])
     // trybu kanału biuro nie ma, więc go nie nada
-    expect(await updateMember(A('biuroA'), ids.magA!, { role: 'BIURO', permissions: ['pakowanie.stanowisko', 'kanaly.tryb'] }, deps)).toEqual({ ok: false, message: MSG_GRANT })
+    expect(await updateMember(A('biuroA'), ids.magA!, { role: 'BIURO', permissions: ['pakowanie.stanowisko', 'pakowanie.przejecie', 'kanaly.tryb'] }, deps)).toEqual({ ok: false, message: MSG_GRANT })
+  })
+
+  it('„Przejmij zamówienie” zależy od stanowiska: Magazyn bez stanowiska go nie ma, biuro bez stanowiska nie nada go osobno', async () => {
+    const mag = await addMember(A('biuroA'), { email: 'mag-bez-st@firma-a.test', name: 'Bez Stanowiska', role: 'MAGAZYN', permissions: [], denied: ['pakowanie.stanowisko'] }, deps)
+    expect(mag).toMatchObject({ ok: true })
+    const wiersz = await sys.membership.findFirstOrThrow({ where: { organizationId: ORG_A, user: { email: 'mag-bez-st@firma-a.test' } } })
+    expect(can(wiersz, 'pakowanie.stanowisko')).toBe(false)
+    expect(can(wiersz, 'pakowanie.przejecie')).toBe(false)
+    // Magazyn ze stanowiskiem (z roli) ma przejęcie
+    expect(can(await membership(ORG_A, 'magA'), 'pakowanie.przejecie')).toBe(true)
+    // biuro bez stanowiska dokłada przejęcie samo: zapis przechodzi, ale osoba go nie ma (bez stanowiska nic nie daje)
+    expect(await updateMember(A('biuroA'), wiersz.userId, { role: 'MAGAZYN', permissions: ['pakowanie.przejecie'], denied: ['pakowanie.stanowisko'] }, deps)).toEqual({ ok: true })
+    expect(can(await sys.membership.findUniqueOrThrow({ where: { organizationId_userId: { organizationId: ORG_A, userId: wiersz.userId } } }), 'pakowanie.przejecie')).toBe(false)
+    // a stanowiska razem z przejęciem nie nada, bo sam go nie ma
+    expect(await updateMember(A('biuroA'), wiersz.userId, { role: 'MAGAZYN', permissions: [], denied: [] }, deps)).toEqual({ ok: false, message: MSG_GRANT })
   })
 
   it('nie odbierze sobie `uzytkownicy` (odznaczeniem ani rolą); inna osoba może', async () => {

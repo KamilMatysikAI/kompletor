@@ -37,6 +37,7 @@ import {
   WYSTAWIANIE_OFERT_KLUCZ,
   wystawianieOfertWlaczone,
 } from '../adaptery/kontrakt'
+import { WIADOMOSCI_KLUCZ } from '../adaptery/allegro-zapis'
 import { type AdapterRegistry, deriveReference, rodzinaAdaptera } from '../adaptery/rejestr'
 import { executeWrite } from '../adaptery/zapis'
 import { ODLOZENIE_WYLACZONEGO_MS } from '../integracje/oslona'
@@ -831,8 +832,10 @@ export async function zmienRodzajKonta(db: PrismaClient, acc: ChannelAccount, ro
   if (ctx.registry.get(key)!.manifest.channel !== acc.channel) throw new Error(`Wersja ${rodzaj === 'zapis' ? 'z zapisem' : 'tylko do odczytu'} jest dla innego kanału`)
   // przełączenie zawsze zostawia zapis wyłączony (także gdy w konfiguracji było już `zapisWlaczony: true`)
   const before = asObject(row.config)
-  // wystawianie ofert też wraca do wyłączonego (osobny przełącznik, ten sam powód)
-  const config = { ...before, zapisWlaczony: false, [WYSTAWIANIE_OFERT_KLUCZ]: false }
+  // wystawianie ofert też wraca do wyłączonego (osobny przełącznik, ten sam powód); wiadomości do kupujących tylko tam,
+  // gdzie wyłącznik istnieje (ustawienie konta albo pole którejś z dwóch wersji adaptera): kanał bez wiadomości go nie dostaje
+  const maWiadomosci = WIADOMOSCI_KLUCZ in before || [row.adapterKey, key].some((k) => ctx.registry.get(k)?.manifest.config.some((f) => f.key === WIADOMOSCI_KLUCZ))
+  const config = { ...before, zapisWlaczony: false, [WYSTAWIANIE_OFERT_KLUCZ]: false, ...(maWiadomosci ? { [WIADOMOSCI_KLUCZ]: false } : {}) }
   await db.channelConfig.update({
     where: { organizationId_channel_channelAccountId: { organizationId: organizationIdOf(db), channel: acc.channel, channelAccountId: acc.channelAccountId } },
     data: { adapterKey: key, config: config as Prisma.InputJsonValue },

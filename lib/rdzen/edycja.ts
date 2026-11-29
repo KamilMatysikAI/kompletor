@@ -45,7 +45,7 @@ export const KOMUNIKAT_POZYCJA_Z_ZAMIENNIKIEM =
 
 /** Zamówienie po nieudanej płatności online, którego towar wrócił już do sprzedaży. */
 export const KOMUNIKAT_TOWAR_ZWOLNIONY =
-  'Towar tego zamówienia wrócił do sprzedaży, bo płatność online się nie udała. Pozycje zmienisz po wpłacie (wtedy towar zarezerwuje się od nowa) albo gdy klient wybierze przelew tradycyjny.'
+  'Towar tego zamówienia wrócił do sprzedaży, bo płatność online się nie udała albo nie została dokończona. Pozycje zmienisz po wpłacie (wtedy towar zarezerwuje się od nowa), gdy klient wybierze przelew tradycyjny albo gdy bramka płatności zacznie potwierdzać jego wpłatę (wtedy towar wraca do zamówienia).'
 
 const MAX_ILOSC = 1_000_000
 const MAX_CENA_GR = 100_000_000 // 1 mln zł za sztukę: wyżej to pomyłka

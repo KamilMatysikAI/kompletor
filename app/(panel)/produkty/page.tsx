@@ -95,6 +95,9 @@ export default async function Produkty({ searchParams }: Props) {
         {/* drzewo kategorii także dla samego podglądu (ekran wymaga tylko panel.podglad, zmiany tylko produkty.dodawanie) */}
         {!canAdd && (
           <div className="np-head-actions">
+            <Link className="btn" href="/produkty/ceny">
+              Ceny w kanałach
+            </Link>
             <Link className="btn" href="/produkty/kategorie">
               Kategorie
             </Link>
@@ -115,6 +118,10 @@ export default async function Produkty({ searchParams }: Props) {
             </Link>
             <Link className="btn" href="/produkty/csv">
               Import i eksport CSV
+            </Link>
+            {/* cena oczekiwana w każdej ofercie i różnice z kanałem (sam podgląd) */}
+            <Link className="btn" href="/produkty/ceny">
+              Ceny w kanałach
             </Link>
             {/* drzewo kategorii firmy (przycisk, nie pozycja menu) */}
             <Link className="btn" href="/produkty/kategorie">

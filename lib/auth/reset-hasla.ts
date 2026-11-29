@@ -22,7 +22,7 @@ import { enqueue } from '../worker/kolejka'
 import { prismaForOrg } from '../db'
 import { pocztaInstalacji } from '../poczta/instalacja'
 import { encryptionKeysFromEnv, openSecret, sealSecret, type Env } from '../sekrety'
-import { hashPassword, MIN_PASSWORD_LENGTH } from './hasla'
+import { hashPassword, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './hasla'
 import { SlidingLimiter } from './limiter'
 import { isValidEmail, normalizeEmail, tokenHash } from './sesje'
 import { isTokenShape } from './zaproszenia'
@@ -121,9 +121,9 @@ export async function tokenDoWysylki(sys: PrismaClient, p: { id: string; organiz
   return { token, email: r.user.email, expiresAt: r.expiresAt }
 }
 
-/** Po próbie wysyłki token przestaje istnieć w bazie (zostaje tylko skrót do sprawdzenia linku). */
-export async function wyczyscToken(sys: PrismaClient, id: string): Promise<void> {
-  await sys.passwordReset.updateMany({ where: { id }, data: { sealedToken: null, sealedIv: null, sealedTag: null, keyVersion: null } })
+/** Po próbie wysyłki token przestaje istnieć w bazie (zostaje tylko skrót do sprawdzenia linku). Tylko w firmie zadania. */
+export async function wyczyscToken(sys: PrismaClient, id: string, organizationId: string): Promise<void> {
+  await sys.passwordReset.updateMany({ where: { id, organizationId }, data: { sealedToken: null, sealedIv: null, sealedTag: null, keyVersion: null } })
 }
 
 /** Czy link jest ważny (strona /nowe-haslo przed pokazaniem formularza). */
@@ -140,7 +140,7 @@ export async function ustawNoweHaslo(sys: PrismaClient, p: { token: string; next
   const now = deps.now ?? new Date()
   if (!(deps.ipLimiter ?? ustawIpLimiter).hit(p.ip, now.getTime())) return { ok: false, message: MSG_RESET_LIMIT }
   if (!isTokenShape(p.token)) return { ok: false, message: MSG_RESET_ZLY_LINK }
-  if (p.next.length < MIN_PASSWORD_LENGTH || p.next.length > 1024) return { ok: false, message: MSG_RESET_SLABE }
+  if (p.next.length < MIN_PASSWORD_LENGTH || p.next.length > MAX_PASSWORD_LENGTH) return { ok: false, message: MSG_RESET_SLABE }
   if (p.next !== p.repeat) return { ok: false, message: MSG_RESET_ROZNE }
   try {
     const r = await sys.passwordReset.findUnique({ where: { tokenHash: tokenHash(p.token) }, select: { id: true, userId: true, organizationId: true, usedAt: true, expiresAt: true, user: { select: { active: true } } } })

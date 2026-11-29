@@ -172,11 +172,15 @@ export function prestaOrderFromApi(zam: Record<string, unknown>, slowniki: Prest
   const total = readNumber(zam['total_paid_tax_incl'], `kwota zamówienia ${externalId}`)
   const module = str(zam['module'])
   let paymentState: PaymentState = 'UNPAID'
+  let paidAmount: number | undefined
   if (module && COD_RE.test(module)) paymentState = 'COD'
   else if (flags?.paid) paymentState = 'PAID'
   else if (zam['total_paid_real'] !== undefined && zam['total_paid_real'] !== '' && zam['total_paid_real'] !== null) {
     const real = readNumber(zam['total_paid_real'], `wpłata zamówienia ${externalId}`)
-    if (real > 0 && real < total) paymentState = 'PARTIAL'
+    if (real > 0 && real < total) {
+      paymentState = 'PARTIAL'
+      paidAmount = Math.round(real * 100) / 100 // kwota do rdzenia
+    }
   }
 
   const assoc = zam['associations']
@@ -207,6 +211,7 @@ export function prestaOrderFromApi(zam: Record<string, unknown>, slowniki: Prest
     statusRank: lifecycle === 'CANCELLED' ? null : statusRank,
     lifecycle,
     paymentState,
+    ...(paidAmount !== undefined ? { paidAmount } : {}),
     paymentMethod: str(zam['payment']) ?? module ?? '(brak)',
     totalGross: total,
     currency,

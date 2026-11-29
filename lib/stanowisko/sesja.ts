@@ -12,6 +12,8 @@ export interface PozycjaSesji {
   czerwona: boolean
   /** Przy zapisie zostało „na półce nie było”. */
   zBrakiem?: boolean
+  /** blokada „pakuje je inna osoba”, którą ta osoba może przejąć (okno z pytania „Przejąć?”). */
+  przejecie?: { kto: string; od: string; drillId: string }
   /**
    * Otwarte pojedynczym skanem na samodzielnym stanowisku, nie zaplanowane w sesji: po zapisie „Zapisane” z odliczaniem
    * i powrót do skanu, a porzucone (✕) nie otwiera się samo. Skan w trakcie pakowania i zamówienia z kolejki tego nie mają.
@@ -115,6 +117,26 @@ export function poBrakuWPracy<T extends OknoPozycji['pozycje'][number]>(
   const zebrane: Record<string, number> = {}
   for (const p of pozycje) zebrane[p.klucz] = Math.min(okno.zebrane[p.klucz] ?? 0, zostalo.get(p.klucz) ?? 0)
   return { pozycje, zebrane }
+}
+
+/**
+ * Okno po odmowie „Spakowano”, bo zamówienie zmieniło się w trakcie zapisu: pozycje z serwera (w PRACY z dopisanymi
+ * brakami okna jak po „Jednak jest”, w podglądzie wprost, bo braki okna nie zmieniają tam pozycji). Pozycja nowa albo
+ * z inną ilością niż w oknie zaczyna od zera zebranych, żeby pakujący sprawdził ją w paczce i potwierdził jeszcze raz;
+ * niezmienione zostają.
+ */
+export function poZmianieWTrakcie<T extends OknoPozycji['pozycje'][number]>(
+  okno: { tryb: 'CIEN' | 'PRACA'; pozycje: T[]; braki: OknoPozycji['braki']; zebrane: OknoPozycji['zebrane'] },
+  serwer: T[],
+): { pozycje: T[]; zebrane: Record<string, number> } {
+  const stan =
+    okno.tryb === 'PRACA'
+      ? poCofnieciuWPracy(okno, serwer)
+      : { pozycje: serwer, zebrane: Object.fromEntries(serwer.map((p) => [p.klucz, Math.max(0, Math.min(okno.zebrane[p.klucz] ?? 0, p.ilosc - (okno.braki[p.klucz]?.ilosc ?? 0)))])) }
+  const bylo = new Map(okno.pozycje.map((p) => [p.klucz, p.ilosc]))
+  const zebrane: Record<string, number> = {}
+  for (const p of stan.pozycje) zebrane[p.klucz] = bylo.get(p.klucz) === p.ilosc ? (stan.zebrane[p.klucz] ?? 0) : 0
+  return { pozycje: stan.pozycje, zebrane }
 }
 
 /**

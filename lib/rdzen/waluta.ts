@@ -3,7 +3,8 @@
 // bez migracji: walutę czytamy z kopii, zamówienie bez kopii (ręczne, z API ogólnego) = PLN. Paczka dodatkowa
 // („dośle później” `#dosle-n`, podział `#paczka-n`, lib/rdzen/brakuje.ts i edycja.ts) ma ten sam kanał i konto oraz numer
 // zamówienia głównego z dopiskiem `#…`, więc dziedziczy jego walutę: kopię szukamy po kluczu unikalnym (kanał + konto +
-// numer), najpierw pełnym numerem, potem częścią przed `#` (indeks unikalny, bez `orderId`, które bywa puste).
+// numer), najpierw pełnym numerem, potem numerem bez końcowego dopisku paczki (indeks unikalny, bez `orderId`, które
+// bywa puste).
 //
 // Bezpiecznik faktury: dokument sprzedaży z Kompletora (wFirma z rozchodem i bez, KSeF) liczy kwoty jak złote, więc
 // zamówienie w innej walucie nie dostaje go wcale. Faktura idzie ręcznie w programie do faktur; pakowanie, rozchód
@@ -44,17 +45,26 @@ export type ZamowienieDoWaluty = Pick<Order, 'id' | 'channel' | 'channelAccountI
 
 type Klient = Db | Tx
 
-/** Numer zamówienia głównego paczki dodatkowej (część przed `#`); null = numer bez dopisku. */
-function numerGlowny(externalId: string): string | null {
-  const i = externalId.indexOf('#')
-  return i > 0 ? externalId.slice(0, i) : null
+/**
+ * Dopisek paczki dodatkowej na końcu numeru (`#dosle-n` z lib/rdzen/brakuje.ts, `#paczka-n` z lib/rdzen/edycja.ts),
+ * także kilka z rzędu (dosyłka do paczki z podziału). Ten sam wzór w SQL raportu (lib/api/raporty-sprzedaz.ts).
+ */
+export const SUFIKS_PACZKI = /(?:#(?:dosle|paczka)-\d+)+$/
+
+/**
+ * Numer zamówienia głównego paczki dodatkowej: numer bez końcowego dopisku paczki; null = numer bez takiego dopisku.
+ * Numer z kanału, który sam ma `#` („A#1”), zostaje cały: „A#1#dosle-2” → „A#1”, nie „A”.
+ */
+export function numerGlowny(externalId: string): string | null {
+  const g = externalId.replace(SUFIKS_PACZKI, '')
+  return g && g !== externalId ? g : null
 }
 
 /**
  * Waluty wielu zamówień jednym zapytaniem (lista, kolejka pakowania): id zamówienia → kod waluty; zamówienie bez kopii
  * z kanału = PLN. Szukanie po kluczu unikalnym kopii (kanał + konto + numer); paczka dodatkowa (`…#dosle-n`,
- * `…#paczka-n`) najpierw pełnym numerem, potem numerem zamówienia głównego (część przed `#`), na wypadek kanału, którego
- * prawdziwy numer zawiera `#`.
+ * `…#paczka-n`) najpierw pełnym numerem, potem numerem zamówienia głównego (bez końcowego dopisku paczki, więc numer
+ * kanału z własnym `#` zostaje cały).
  */
 export async function walutyZamowien(c: Klient, orders: readonly ZamowienieDoWaluty[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()

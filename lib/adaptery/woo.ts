@@ -115,8 +115,9 @@ const round2 = (n: number) => Math.round(n * 100) / 100
 
 /**
  * Metody płatności rdzenia WooCommerce bez bramki online (identyfikator `payment_method`, nie nazwa ze sklepu):
- * przelew tradycyjny, czek, pobranie. Status `failed` ustawia bramka online; przy tych metodach nie oznacza
- * nieudanej płatności online.
+ * przelew tradycyjny, czek, pobranie. Każdy inny niepusty identyfikator to bramka online (BLIK, PayU, PayPo,
+ * Przelewy24 i kolejne wtyczki), bez listy nazw. Status `failed` ustawia bramka online; przy tych metodach nie
+ * oznacza nieudanej płatności online, a `pending` i `on-hold` to zwykłe czekanie na przelew.
  */
 export const WOO_OFFLINE_PAYMENT_METHODS: ReadonlySet<string> = new Set(['bacs', 'cheque', 'cod'])
 
@@ -288,6 +289,9 @@ export function wooOrderZRabatem(raw: Record<string, unknown>, opts: OpcjeZamowi
   const number = str(raw['number'])
   const metoda = str(raw['payment_method'])
   const offline = metoda !== null && WOO_OFFLINE_PAYMENT_METHODS.has(metoda)
+  // bramka online tylko przy znanym identyfikatorze metody: zamówienie założone ręcznie w panelu sklepu (pusta metoda,
+  // `pending` do zapłaty linkiem) zostaje na zwykłym terminie
+  const online = metoda !== null && !offline
   const order: ChannelOrder = {
     externalId,
     number: number && number !== externalId ? number : null,
@@ -298,7 +302,12 @@ export function wooOrderZRabatem(raw: Record<string, unknown>, opts: OpcjeZamowi
     lifecycle: known?.lifecycle ?? 'OPEN',
     paymentState: paymentOf(raw, status),
     paymentMethod: str(raw['payment_method_title']) ?? str(raw['payment_method']) ?? '(brak)',
-    paymentFailedOnline: status === 'failed' && !offline, // pusta metoda przy `failed` = bramka online (offline zawsze ma identyfikator)
+    // `failed`: bramka odrzuciła płatność (pusta metoda przy `failed` = bramka online, offline zawsze ma identyfikator);
+    // `pending` z bramką: klient nie dokończył płatności w bramce (sklep wciąż czeka na wpłatę)
+    paymentFailedOnline: (status === 'failed' && !offline) || (status === 'pending' && online),
+    paymentOnlineInProgress: status === 'pending' && online,
+    // `on-hold` z bramką: bramka przyjęła płatność do potwierdzenia, wpłata mogła wyjść od klienta (bez skracania)
+    paymentOnlineConfirming: status === 'on-hold' && online,
     paymentOffline: offline,
     totalGross,
     currency: str(raw['currency']) ?? 'PLN',
@@ -539,6 +548,17 @@ export class WooAdapter implements ChannelAdapter, OrderFeed, RecipientReader, O
     return this.includeTax
   }
 
+  private storeCurrency: Promise<string | null> | null = null
+
+  /** waluta sklepu (`woocommerce_currency`, jeden odczyt na adapter); błąd odczytu = nieznana (null). */
+  private currency(): Promise<string | null> {
+    this.storeCurrency ??= this.api
+      .get<{ value?: unknown }>('/settings/general/woocommerce_currency')
+      .then((r) => (typeof r.body?.value === 'string' && /^[A-Za-z]{3}$/.test(r.body.value) ? r.body.value.toUpperCase() : null))
+      .catch(() => null)
+    return this.storeCurrency
+  }
+
   private taxRates: Promise<Map<string, string> | null> | null = null
 
   /** stawki VAT klas podatkowych sklepu (`/taxes`, jeden odczyt na adapter); błąd odczytu = brak stawek. */
@@ -736,6 +756,9 @@ export class WooAdapter implements ChannelAdapter, OrderFeed, RecipientReader, O
       }
     }
     const lastPage = r.totalPages ?? (r.body.length < this.perPage ? page : page + 1)
+    // waluta sklepu dotyczy wszystkich cen ofert (raport cen nie porównuje kwot w różnych walutach)
+    const cur = await this.currency()
+    if (cur) for (const it of items) it.currency = cur
     return { items, nextCursor: page < lastPage && r.body.length > 0 ? String(page + 1) : null, unreadable }
   }
 }
@@ -812,6 +835,7 @@ export function wooOfferFromApi(
     qty,
     active: status === null ? true : status === 'publish',
     ...cenaIVat(raw, parent, pricesIncludeTax, vatByClass),
+    ...promocjaWoo(raw, parent, pricesIncludeTax, vatByClass),
     imageUrls: wooImages(raw, parent),
   }
 }
@@ -823,6 +847,21 @@ function cenaIVat(raw: Record<string, unknown>, parent: Record<string, unknown> 
   if (incl === true) return { priceGross: wooBrutto(v, 0), vatRate }
   if (incl === false && vatRate !== null) return { priceGross: wooBrutto(v, Number(vatRate)), vatRate }
   return { priceGross: null, vatRate }
+}
+
+/**
+ * Trwająca promocja Woo (`on_sale` i `sale_price` niższa od regularnej) → cena promocyjna brutto i koniec promocji
+ * (`date_on_sale_to_gmt`). Tylko odczyt do raportu cen; brak promocji albo nieznana stawka = brak pól.
+ */
+export function promocjaWoo(raw: Record<string, unknown>, parent: Record<string, unknown> | null, incl: boolean | null, vatByClass: Map<string, string> | null): { promoPriceGross?: number; promoUntil?: Date | null } {
+  const sale = raw['sale_price']
+  if (raw['on_sale'] !== true || sale === '' || sale === null || sale === undefined) return {}
+  const regular = cenaIVat(raw, parent, incl, vatByClass)
+  const promo = cenaIVat({ ...raw, regular_price: sale, price: sale }, parent, incl, vatByClass).priceGross
+  if (promo === null || (regular.priceGross !== null && promo >= regular.priceGross)) return {}
+  const doRaw = str(raw['date_on_sale_to_gmt'])
+  const until = doRaw ? new Date(doRaw.endsWith('Z') ? doRaw : `${doRaw}Z`) : null
+  return { promoPriceGross: promo, promoUntil: until && !Number.isNaN(until.getTime()) ? until : null }
 }
 
 /**

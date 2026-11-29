@@ -14,6 +14,8 @@ export interface AllocateResult {
   allocatedUnits: number
   skippedLocked: number
   flagCleared: boolean
+  /** zamówienia, które w tym przydziale dostały towar */
+  orders: string[]
 }
 
 interface Candidate {
@@ -31,6 +33,16 @@ interface Candidate {
   channelAccountId: string
   externalId: string
   lineProductId: string
+}
+
+/** Kolejność przydziału dostawy: „dośle później”, potem opłacone i za pobraniem, potem nieopłacone; w grupie od najstarszego. */
+export function priorytetPrzydzialu(c: { state: string; paymentState: string }): number {
+  return c.state === 'SHIP_LATER' ? 0 : c.paymentState === 'PAID' || c.paymentState === 'COD' ? 1 : 2
+}
+
+/** Porównanie dwóch braków w kolejce przydziału (ujemne = pierwszy dostaje towar pierwsze). */
+export function porownajKolejke(a: { state: string; paymentState: string; createdAtChannel: Date }, b: { state: string; paymentState: string; createdAtChannel: Date }): number {
+  return priorytetPrzydzialu(a) - priorytetPrzydzialu(b) || a.createdAtChannel.getTime() - b.createdAtChannel.getTime()
 }
 
 export async function allocate(
@@ -66,8 +78,7 @@ export async function allocate(
     // grupy = pozycje; priorytet: SHIP_LATER, OPEN opłacone/pobranie, OPEN nieopłacone; w grupie od najstarszego
     const groups = new Map<string, Candidate[]>()
     for (const c of cands) groups.set(c.orderLineId, [...(groups.get(c.orderLineId) ?? []), c])
-    const prio = (c: Candidate) => (c.state === 'SHIP_LATER' ? 0 : c.paymentState === 'PAID' || c.paymentState === 'COD' ? 1 : 2)
-    const ordered = [...groups.values()].sort((a, b) => prio(a[0]!) - prio(b[0]!) || a[0]!.createdAtChannel.getTime() - b[0]!.createdAtChannel.getTime())
+    const ordered = [...groups.values()].sort((a, b) => porownajKolejke(a[0]!, b[0]!))
     let allocatedUnits = 0
     let skippedLocked = 0
     const touchedOrders = new Set<string>()
@@ -143,7 +154,7 @@ export async function allocate(
     const changed = await book.flush(tx, now)
     // wstrzymany wzrost musi zostać przeliczony na kanały, także gdy `available` się nie zmieniło w tej transakcji
     if (flagCleared && !changed.includes(productId)) await outbox(tx, 'AVAILABLE_CHANGED', productId, now)
-    return { allocatedUnits, skippedLocked, flagCleared }
+    return { allocatedUnits, skippedLocked, flagCleared, orders: [...touchedOrders] }
   })
 }
 

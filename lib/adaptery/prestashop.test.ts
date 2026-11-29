@@ -165,6 +165,11 @@ describe('prestashop: mapowanie zamówienia', () => {
     expect(map({ current_state: '2' }).paymentState).toBe('PAID')
     expect(map({ current_state: '1', total_paid_real: '10.00' }).paymentState).toBe('PARTIAL')
     expect(map({ current_state: '1', total_paid_real: '0.000000' }).paymentState).toBe('UNPAID')
+    // kwota częściowej wpłaty idzie do rdzenia (zaokrąglona do groszy); pełna, zerowa i opłacona bez kwoty
+    expect(map({ current_state: '1', total_paid_real: '10.004000' }).paidAmount).toBe(10)
+    expect(map({ current_state: '1', total_paid_real: '7.555000' }).paidAmount).toBe(7.56)
+    expect(map({ current_state: '1', total_paid_real: '0.000000' }).paidAmount).toBeUndefined()
+    expect(map({ current_state: '2' }).paidAmount).toBeUndefined()
     expect(map({ payment: '', module: 'ps_checkpayment' }).paymentMethod).toBe('ps_checkpayment')
     expect(() => map({ current_state: '1', total_paid_real: 'abc' })).toThrow(UnreadableDataError)
   })

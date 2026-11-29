@@ -152,6 +152,7 @@ const EVENT_LABEL: Record<string, string> = {
   EDYCJA_PO_ANULOWANIU: 'Zmiana w kanale po anulowaniu',
   ANULOWANE: 'Anulowane',
   ANULOWANIE_ODLOZONE: 'Anulowanie czeka na fakturę',
+  ANULOWANIE_ODLOZONE_ZDJETE: 'Odłożone anulowanie zdjęte: klient coś wpłacił',
   COFNIETY_STATUS: 'Kanał cofnął status',
   DOSLE_POZNIEJ: 'Dośle później',
   DECYZJA_BRAK: 'Decyzja o braku',
@@ -183,9 +184,13 @@ const EVENT_LABEL: Record<string, string> = {
   ODRZUCONE_PRZY_AKCEPTACJI: 'Pozycje odrzucone przy akceptacji',
   OPLACONE_PO_ANULOWANIU: 'Opłacone po anulowaniu',
   PLATNOSC_PO_ANULOWANIU: 'Płatność po anulowaniu',
+  WPLATA_CZESCIOWA: 'Częściowa wpłata w sklepie', // kwota w danych zdarzenia
+  NIEDOPLATA_PO_TERMINIE: 'Termin płatności minął przy wpłacie klienta: do wyjaśnienia (dopłata albo anulowanie i zwrot)',
   PRZYDZIAL_DOSTAWY: 'Dostało towar z dostawy',
+  TOWAR_UZUPELNIONY: '„Towar uzupełniony”: sprawdzenie braków',
   PRZYPOMNIENIE_WYSLALBYM: 'Przypomnienie o płatności (tylko podgląd, bez wysyłki)',
   SPAKOWANE: 'Spakowane',
+  PAKOWANIE_PRZEJETE: 'Pakowanie przejęte od innej osoby',
   WYJASNIONE: 'Wyjaśnione',
   // przejścia z ekranów (moveOrder zapisuje status docelowy jako rodzaj zdarzenia)
   ZBIERANIE: 'Zbieranie rozpoczęte',
@@ -196,12 +201,15 @@ const EVENT_LABEL: Record<string, string> = {
   WYSLANE: 'Wysłane',
   ODEBRANE: 'Odebrane',
   DO_WYJASNIENIA: 'Do wyjaśnienia',
+  SCIEZKA_ZATRZYMANA: 'Ścieżka zatrzymana',
+  SCIEZKA_WSTRZYMANA: 'Automat wstrzymany',
   PRZYWROCONE_W_KANALE: 'Przywrócone w kanale',
   NIEUDANA_PLATNOSC_OTWARTE: 'Nieudana płatność w sklepie: zamówienie otwarte, czeka na wpłatę',
   NIEUDANA_PLATNOSC_PO_TERMINIE: 'Nieudana płatność w sklepie: anulowane, nieopłacone po terminie',
-  NIEUDANA_PLATNOSC_ONLINE: 'Nieudana płatność online w sklepie: towar wróci do sprzedaży po czasie z zasad rezerwacji',
+  NIEUDANA_PLATNOSC_ONLINE: 'Nieudana albo nieukończona płatność online w sklepie: towar wróci do sprzedaży po czasie z zasad rezerwacji',
   PLATNOSC_OFFLINE: 'Klient wybrał przelew tradycyjny: zamówienie trzyma towar do zwykłego terminu',
-  TOWAR_ZWOLNIONY: 'Towar zwolniony: płatność online nieudana. Zamówienie czeka na płatność',
+  PLATNOSC_ONLINE_W_POTWIERDZENIU: 'Bramka płatności potwierdza wpłatę: zamówienie trzyma towar do zwykłego terminu',
+  TOWAR_ZWOLNIONY: 'Towar zwolniony: płatność online nieudana albo nieukończona. Zamówienie czeka na płatność',
   TOWAR_ZAREZERWOWANY_PONOWNIE: 'Towar zarezerwowany ponownie po zwolnieniu',
   ZWROT: 'Zwrot zgłoszony',
   ZWROT_PRZYJETY: 'Zwrot przyjęty',
@@ -227,6 +235,7 @@ const EVENT_LABEL: Record<string, string> = {
   PLATNOSC_NA_POBRANIE: 'Płatność zmieniona na pobranie na karcie',
   PLATNOSC_POBRANIE_COFNIETE: 'Pobranie zmienione na nieopłacone na karcie',
   ZWROT_ROZNICY: 'Zwrot różnicy zapisany',
+  ZWROT_WPLATY: 'Zwrot wpłaty klienta zapisany',
   // przyjmowanie zamówień Empiku
   EMPIK_ZAAKCEPTOWALBYM: 'Empik: zaakceptowałbym zamówienie (podgląd, nic nie wysłane)',
   EMPIK_PRZYJETE: 'Przyjęte w Empiku',
@@ -235,6 +244,8 @@ const EVENT_LABEL: Record<string, string> = {
   EMPIK_PRZYJECIE_NIEAKTUALNE: 'Empik: zamówienie już anulowane albo odrzucone w Empiku, nie przyjęte',
   // zmiana statusu z listy na karcie (z powodem)
   STATUS_RECZNIE: 'Zmiana statusu ręcznie',
+  // zmiana do przodu z całą ścieżką (i status firmy po jej dokończeniu)
+  STATUS_SCIEZKA: 'Zmiana statusu z całą ścieżką',
   // automatyczne akcje firmy (Ustawienia → Automatyczne akcje)
   AUTOMAT: 'Automatyczna akcja',
   AUTOMAT_POMINIETY: 'Automatyczna akcja pominięta',

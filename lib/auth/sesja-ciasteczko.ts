@@ -12,5 +12,14 @@ export function sessionCookieOpts(expires: Date) {
   return { httpOnly: true, sameSite: 'lax' as const, secure: SESSION_COOKIE.startsWith('__Host-'), path: '/', expires }
 }
 
+/**
+ * Ostrzeżenie do logu, gdy panel stoi za HTTPS (`X-Forwarded-Proto: https` od serwera przed panelem), a ciasteczko sesji
+ * nie ma Secure (compose.yaml domyślnie `COOKIE_SECURE=false`, żeby self-host po http się logował). `null` = w porządku.
+ */
+export function ostrzezenieCiasteczka(forwardedProto: string | null, secure = SESSION_COOKIE.startsWith('__Host-')): string | null {
+  if (secure || !forwardedProto?.split(',').some((p) => p.trim().toLowerCase() === 'https')) return null
+  return '[bezpieczenstwo] Panel działa za HTTPS, a ciasteczko sesji nie ma atrybutu Secure. Ustaw KOMPLETOR_COOKIE_SECURE=true (compose.yaml) albo COOKIE_SECURE=true i uruchom panel ponownie (docs/instalacja.md, „Wystawienie za HTTPS”).'
+}
+
 export const PATH_HEADER = 'x-kompletor-sciezka'
 export const PASSWORD_PATH = '/ustawienia/haslo'

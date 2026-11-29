@@ -13,6 +13,7 @@ import { PRODUCT_DETAIL_FIELDS, PRODUCT_FIELDS } from '@/lib/api/produkty'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { warsawRanges } from '@/lib/panel/dane'
 import { ORG_B, testDb, testSystemDb, truncateAll } from './db'
+import { tworcaKlucza } from './klucze-tworca'
 import { testAppDbUrl, testDbUrl } from './global-setup'
 import { bundle, order, product, seedBase } from './rdzen-fixtures'
 
@@ -43,7 +44,7 @@ afterAll(async () => {
   await b.$disconnect()
 })
 
-const key = async (db: PrismaClient, scopes: ApiScope[] = ALL_API_SCOPES) => (await createApiKey(db, { name: 'test', scopes }, 'u')).token
+const key = async (db: PrismaClient, scopes: ApiScope[] = ALL_API_SCOPES) => (await createApiKey(db, { name: 'test', scopes }, await tworcaKlucza(db))).token
 const req = (p: string, token?: string | null) => new NextRequest(`http://localhost:3100${p}`, { headers: { 'x-forwarded-for': '198.51.100.31', ...(token ? { authorization: `Bearer ${token}` } : {}) } })
 const getSku = (sku: string, token: string, q = '') => produkt.GET(req(`/api/v1/produkty/${encodeURIComponent(sku)}${q}`, token), { params: Promise.resolve({ sku }) })
 

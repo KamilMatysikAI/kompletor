@@ -24,7 +24,7 @@ export async function attemptLogin(
   if (!limiter.hit(p.ip, deps.now?.getTime())) return { ok: false, message: MSG_INVALID }
   let r: LoginResult
   try {
-    r = await (deps.login ?? realLogin)(sys, p.email, p.password, { userAgent: p.userAgent, now: deps.now })
+    r = await (deps.login ?? realLogin)(sys, p.email, p.password, { userAgent: p.userAgent, now: deps.now, ip: p.ip })
   } catch (e) {
     // bez hasła i e-maila w logu; Prisma nie wypisuje argumentów (log: [])
     ;(deps.log ?? ((m: string) => console.error(m)))(`[logowanie] błąd: ${e instanceof Error ? e.message : String(e)}`)

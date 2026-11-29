@@ -1,6 +1,6 @@
 // walidacja akcji masowych bez bazy (wykonanie: tests/lista-zamowien-panel-statusow.integration.test.ts).
 import { describe, expect, it } from 'vitest'
-import { bladParametrow, gabarytDla, idZFormularza, komunikatPrzerwania, MAKS_AKCJI, MAKS_ZAMOWIEN, PROG_TLA } from './masowo'
+import { bladParametrow, gabarytDla, idZFormularza, komunikatPrzerwania, MAKS_AKCJI, MAKS_ZAMOWIEN, maksAkcji, PROG_TLA, progTla } from './masowo'
 import { EKSPORT_ZAZNACZONE_MAKS } from './eksport-csv'
 import { dataCsv, poleCsv } from './eksport-csv'
 
@@ -33,6 +33,13 @@ describe('eksport CSV', () => {
     expect(poleCsv('Kubek "duży"')).toBe('"Kubek ""duży"""')
     expect(poleCsv('=HYPERLINK("x")')).toBe(`"'=HYPERLINK(""x"")"`)
     expect(poleCsv('-12,50')).toBe('-12,50')
+    // spacje i tabulatory przed znakiem formuły oraz pełnoszerokie ＝＋－＠
+    expect(poleCsv(' =1+1')).toBe(`' =1+1`)
+    expect(poleCsv('\t=1+1')).toBe(`'\t=1+1`)
+    expect(poleCsv('  @SUM(A1)')).toBe(`'  @SUM(A1)`)
+    expect(poleCsv('\u3000+1')).toBe(`'\u3000+1`)
+    for (const z of ['＝1+1', '＋1', '－1', '＠A1']) expect(poleCsv(z)).toBe(`'${z}`)
+    expect(poleCsv('Ala = kot')).toBe('Ala = kot')
     expect(poleCsv(null)).toBe('')
     expect(dataCsv(new Date('2026-11-06T13:05:00Z'))).toBe('2026-11-06 14:05')
   })
@@ -51,5 +58,15 @@ describe('akcje masowe: progi', () => {
   })
   it('eksport zaznaczonych: najwyżej jedna strona listy (250)', () => {
     expect(EKSPORT_ZAZNACZONE_MAKS).toBe(250)
+  })
+})
+
+describe('progi zmiany statusu z całą ścieżką', () => {
+  it('w tle od 10 i najwyżej 200 dla S:…, zwykły status bez zmian', () => {
+    expect(progTla('STATUS', 'S:DO_WYSLANIA')).toBe(10)
+    expect(maksAkcji('STATUS', 'S:F:gotowe')).toBe(200)
+    expect(progTla('STATUS', 'DO_WYSLANIA')).toBe(50)
+    expect(maksAkcji('STATUS', null)).toBe(1000)
+    expect(maksAkcji('PRZESYLKI', 'S:WYSLANE')).toBe(200)
   })
 })

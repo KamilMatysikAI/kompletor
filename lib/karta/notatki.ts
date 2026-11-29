@@ -1,7 +1,7 @@
 // Notatki wewnętrzne na karcie zamówienia. Treść ≤ 2000 znaków, autor i czas; poprawić może wyłącznie
 // autor przez 15 minut od dodania, nikt nie kasuje cudzych (kasowania nie ma w ogóle). Notatka nie zmienia zamówienia,
-// więc działa też na koncie w cieniu. Treść nie idzie do AI, alertów, logów ani zdarzeń zamówienia. Pole `showOnCard`
-// zostaje w bazie, ale formularz go nie pokazuje, dopóki wydruk karty nie pokazuje notatek.
+// więc działa też na koncie w cieniu. Treść nie idzie do AI, alertów, logów ani zdarzeń zamówienia. `showOnCard`
+// („Pokaż przy pakowaniu”): notatka idzie jako uwagi biura do okna pakowania i na kartę pakowania (lib/stanowisko).
 // Uprawnienie `zamowienia.notatki`.
 import type { PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'

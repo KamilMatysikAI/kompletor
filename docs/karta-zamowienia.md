@@ -120,6 +120,70 @@ Statusy, które wymagają własnego przycisku, są pod formularzem z powodem: sp
 pakowania, bo zamyka braki), opłacenie („Oznacz jako opłacone”) i wyjście z „Do wyjaśnienia” („Wyjaśnione”).
 Zmiana statusu działa tylko w Kompletorze: nic nie idzie do kanału sprzedaży, wFirmy ani kuriera.
 
+### Zmiana statusu do przodu z całą ścieżką
+
+Gdy firma na to pozwala, na tej samej liście są też statusy dalsze niż następny, oznaczone „(z całą ścieżką)”, np. ze
+„Zbierania” od razu „Do wysłania”. Kompletor nie nadpisuje wtedy statusu, tylko wykonuje po kolei te same kroki co
+zwykła praca:
+
+1. spakowanie tak jak przycisk „Spakuj” (zdjęcie towaru ze stanu, faktura według ustawień dokumentów);
+2. „Do wysłania” albo „Do odbioru” przy odbiorze osobistym (gdy faktura już jest; inaczej status przejdzie dalej sam po
+   jej wystawieniu, także bez utworzonej przesyłki: automat dokończenia sprawdza takie zamówienia co 2 minuty);
+3. dalsze statusy, jeśli wybrany jest dalej („Wysłane”, „Odebrane”).
+
+Po wyborze takiej opcji i kliknięciu „Zmień status” karta pokazuje okno **Zmiana statusu z całą ścieżką** z listą
+kroków dla tego zamówienia: ile pozycji zamówienia spakuje (zestaw to jedna pozycja), przy którym kroku powstanie
+faktura (według momentu z ustawień dokumentów; przy magazynie prowadzonym w wFirmie zawsze po spakowaniu, dla każdego
+zamówienia) i co wyjdzie na zewnątrz. Status „Wysłane” i „Odebrane” trafia też do kanału sprzedaży, gdy konto zapisuje
+tam statusy (tryb pracy konta), do BaseLinkera, gdy firma ma włączone ustawianie statusu w BaseLinkerze, i uruchamia
+reguły planu akcji ustawione na ten status, tak samo jak zwykła zmiana. Powód wpisany na liście wraca do pola okna (nie
+trafia do adresu strony). Kroki wykonują się dopiero po zaznaczeniu „Rozumiem: te kroki wykonają się naprawdę”
+i kliknięciu „Wykonaj”. W historii zostaje wpis z osobą, statusem wyjściowym, celem, wykonanymi krokami i powodem, także
+wtedy, gdy wykonanie przerwie błąd.
+
+Gdy z góry wiadomo, że ścieżka nie ruszy, okno nie pokazuje „Wykonaj”, tylko powód i przycisk, od którego zacząć:
+przy brakach przed spakowaniem „Spakuj” (tam decydujesz o brakach albo czekasz na dostawę z listy „Braki towaru”),
+przy „Do wyjaśnienia” „Wyjaśnione”, przy nieopłaconym „Oznacz jako opłacone”; przy anulowaniu w toku trzeba poczekać na
+jego wynik, a konto poza trybem pracy nie zmienia statusów z karty. Gdy któryś krok odmówi dopiero w trakcie (np. błąd
+faktury), zamówienie zostaje na ostatnim udanym kroku, a komunikat i historia mówią dlaczego i co zrobić (przy błędzie
+faktury „Ponów fakturę”); potem wybierasz ten status na liście „Nowy status” jeszcze raz (zwykłą opcją albo
+„z całą ścieżką”, zależnie od tego, co lista wtedy pokaże).
+
+Gdy zamówienie tylko czeka, status przejdzie dalej sam:
+
+- faktura w drodze: po jej wystawieniu;
+- ktoś ma zamówienie otwarte na stanowisku pakowania: po spakowaniu na stanowisku, a gdy nikt go nie spakuje, automat
+  spakuje je po zamknięciu okna (najpóźniej po 30 minutach). „Nie spakowano” albo przerwane zbieranie wyłącza
+  dokończenie.
+
+Automat czeka najwyżej dobę: potem przestaje i zostawia alert z powodem (np. faktura nie powstała sama, bo faktury idą
+tylko na żądanie albo zamówienie jest w obcej walucie). Gdy od razu wiadomo, że Kompletor sam faktury nie wystawi
+(faktura z innego programu, obca waluta bez faktur w walucie), mówi to już okno potwierdzenia: przy magazynie
+Kompletora krok pisze „Kompletor nie wystawi tu faktury” i status przechodzi dalej bez niej, a gdy wydanie towaru czeka
+na fakturę (magazyn programu do faktur), okno zamiast formularza pokazuje powód i to, że trzeba wystawić fakturę ręcznie. Dokończenie wyłącza każda
+decyzja człowieka, która zamyka albo cofa zamówienie, niezależnie od drogi: anulowanie (z karty, z kanału, automat
+nieopłaconych), „Do wyjaśnienia”, cofnięcie statusu, przerwane zbieranie, „Nie spakowano” na stanowisku i każda inna
+ręczna zmiana z listy „Nowy status”. Wysyłka „bez dokumentu” przy zamówieniu czekającym na fakturę kończy ścieżkę, a cel
+znika przy najbliższym przebiegu automatu (do 2 minut). Wykonanych kroków nic nie cofa samo. Ponowienie tej samej
+zmiany zaczyna od bieżącego statusu: drugi raz nic się nie pakuje i nie powstaje druga faktura, także przy dwóch
+kliknięciach naraz. Tą drogą nie da się cofnąć statusu: cofnięcia pomyłek są wyżej.
+
+Kto i dokąd:
+
+- firma zaznacza dozwolone statusy docelowe w **Ustawienia → Wysyłka i druk → Przewoźnicy**, karta **Zmiana statusu do
+  przodu** (nic nie zaznaczone = funkcja wyłączona);
+- osoba potrzebuje uprawnień „Zmiana statusu na dowolny dozwolony” i „Zmiana statusu do przodu z całą ścieżką”
+  (właściciel ma je domyślnie; innym nadaje się je w Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).
+
+To samo działa w akcji masowej na liście zamówień (**Zamówienia** → zaznacz → **Zmień status**): po wyborze statusu
+„(z całą ścieżką)” okno podaje liczbę zamówień, ile najwyżej faktur powstanie i ogólną listę kroków, i wymaga
+zaznaczenia „Rozumiem”. Najwyżej 200 zamówień w jednym zleceniu (serwer odrzuca więcej), od 10 zamówień akcja idzie
+w tle z postępem nad listą; uprawnienia osoby są sprawdzane przy wykonaniu, więc odebrane po zleceniu zatrzymują je.
+Każde zamówienie przechodzi osobno, a te zatrzymane mają powód w raporcie. Status własny firmy z tym samym etapem (menu
+„Ustaw statusy”) jest na liście karty pod swoją nazwą i zostaje przypisany po dojściu do celu, także wtedy, gdy do celu
+doprowadzi automat dokończenia albo ktoś dokończy ścieżkę ręcznie (przycisk, „Odebrane” ze śledzenia); akcja masowa
+pokazuje statusy rdzenia i statusu firmy nie przypisuje.
+
 ## Dodaj zamówienie (zamówienie ręczne)
 
 **Zamówienia** → przycisk **Dodaj zamówienie** (prawy górny róg listy). Adres: `/zamowienia/nowe`. Przycisk widzi
@@ -243,6 +307,49 @@ w trybie edycji pozycji decyzje zapisuje ten sam przycisk co ilości („Zapisz 
 podgląd” zapisuje się sama decyzja („na sucho” przy decyzji), zamówienie, rezerwacje i stan zostają bez zmian. Uprawnienie: „Braki: decyzje”.
 Zwrot pieniędzy i korekta faktury za brak to zadania obsługi (lista Braki towaru → „Do zwrotu”).
 
+Lista Braki towaru → „Do zwrotu” jest pogrupowana po zamówieniu: w nagłówku numer, metoda płatności, kwota łącznie do
+zwrotu za całe zamówienie i numer faktury, jeśli wyszła. Przy kilku pozycjach przycisk „Zwrócone (całe zamówienie)”
+zamyka je wszystkie naraz (po zwrocie całej kwoty w kanale albo bramce); „Zwrócone” przy wierszu zamyka jedną. „Wyszedł
+komplet” widać tylko przy wierszu, przy którym akcja się uda; gdy nie widać go w całym zamówieniu, pod nagłówkiem jest
+powód (towaru nie ma na stanie, faktura z BaseLinkera, faktura bez rozchodu, faktura w toku).
+
+### Towar uzupełniony
+
+Brakujący towar już jest w magazynie (przyszła dostawa, skończyła się produkcja), a zamówienie dalej ma brak? W ramce
+**Brakuje towaru** na górze karty kliknij **Towar uzupełniony**. Kompletor nie czeka wtedy na następny automatyczny
+odczyt stanów (przy wFirmie pełny odczyt idzie co ok. 10 minut, przy kolejce faktur nawet do 30):
+
+1. odczytuje stan **tylko brakujących produktów tego zamówienia** ze źródła stanów firmy: przy stanie z wFirmy prosto
+   z wFirmy (zwykle kilka sekund; karta sama się odświeży i pokaże wynik w ramce), przy stanie prowadzonym w Kompletorze
+   bierze stan, który już jest w systemie;
+2. przydziela towar tak samo jak po każdej dostawie: najpierw pozycje „Dośle później”, potem zamówienia opłacone i za
+   pobraniem, potem nieopłacone, w każdej grupie od najstarszego. Kliknięcie nie przesuwa zamówienia przed starsze,
+   które czekają na ten sam produkt: gdy towar dostały one, wynik to mówi i podaje, ile zamówień czeka przed tym;
+3. zapisuje wynik w historii zamówienia (kto kliknął, kiedy i co wyszło). Zamówienie bez braków wraca do zwykłej
+   realizacji.
+
+Przycisk **nie tworzy stanu**. Gdy źródło nadal pokazuje za mało, brak zostaje, a wynik mówi, ile brakuje i ile jest
+według wFirmy (albo Kompletora). Wtedy przyjmij towar dokumentem w wFirmie (PZ, produkcja), a przy stanie
+prowadzonym w Kompletorze popraw stan korektą w karcie produktu, i kliknij jeszcze raz. Gdy wFirma chwilowo odmawia
+(limit zapytań), wynik podaje godzinę, po której spróbować ponownie; gdy nie odpowiada, wynik to mówi. Jeśli wFirma
+odmówi dopiero przy drugiej partii produktów (zamówienie z ponad 20 brakującymi produktami), stan pierwszej partii
+zostaje zapisany i wynik to mówi. Produkt, którego stanu nie dało się zapisać (np. wFirma pokazuje stan ujemny),
+wynik wymienia z powodem, a pozostałe produkty sprawdzają się normalnie.
+
+**Odstęp między odczytami.** Stan produktu odczytany z wFirmy mniej niż minutę temu nie jest odczytywany drugi raz:
+kliknięcie od razu przydziela towar według tego odczytu, a wynik podaje godzinę odczytu. Klucz wFirmy ma wspólny limit
+zapytań z fakturami, więc seria kliknięć nie może wstrzymać wystawiania faktur. Towar przyjęty w wFirmie po tej
+godzinie zobaczysz, klikając ponownie po minucie.
+
+Przy zamówieniu, którego brakujące pozycje mają już decyzję „Dośle później”, osoba z uprawnieniem widzi spokojniejszą
+ramkę **Paczka czeka na towar.** z tym samym przyciskiem: drugą paczkę system utworzy, gdy towar zostanie przydzielony.
+
+Przydział działa dla zamówień „Nowe” i „Do realizacji”. Zamówienie już w zbieraniu albo zebrane dostaje tylko
+odświeżony stan: towar dołożysz na stanowisku pakowania przyciskiem „Towar uzupełniony” w ramce „Brakuje, nie pakuj” (albo „Jednak jest w paczce” przy pozycji), a po spakowaniu przyciskiem
+„Wyszedł komplet”. Przycisk widzi osoba z uprawnieniem „Braki: decyzje”; drugie kliknięcie w trakcie sprawdzania nic
+nie dokłada (przycisk pokazuje „Sprawdzam…”). Wynik stoi w ramce pod przyciskiem; osobne powiadomienie pojawia się
+tylko wtedy, gdy ramka po sprawdzeniu znika (braki zamknięte albo nie było już czego sprawdzać).
+
 „Dośle później”: reszta wychodzi od razu, brak idzie drugą paczką; na obu kartach widać „paczka 1 z 2” z linkiem do
 drugiej. „Dośle później” działa dla zamówień opłaconych albo za pobraniem.
 
@@ -272,15 +379,25 @@ Na koncie w trybie „Tylko podgląd” biuro braku nie cofa (cofa go pakujący 
 
 **Spakowaliśmy komplet mimo komunikatu o braku** („Wyszedł komplet”, konto w trybie PRACA): magazyn spakował całość mimo
 ramki „Brakuje, nie pakuj”, bo towar leżał na półce, choć nie był jeszcze przyjęty na stan. Paczka zapisała się wtedy z
-brakiem („do zwrotu pieniędzy” albo pomniejszone pobranie), a faktura stoi z błędem „Treść faktury różni się od
-spakowanego towaru”. Zrób tak: (1) przyjmij towar w programie magazynowym i kliknij Produkty → „Synchronizuj stany”;
-(2) na karcie zamówienia pod tabelą pozycji, w ramce **Spakowane z brakiem**, kliknij „Wyszedł komplet” przy pozycji (ten
-sam przycisk jest na liście Braki towaru → „Do zwrotu”, prowadzi na kartę); (3) kliknij „Ponów fakturę”: wyjdzie na
-całość. Brak zamyka się bez zwrotu pieniędzy, paczka obejmuje pełną ilość, a historia zamówienia zapisuje, kto i ile
-potwierdził. System odmówi, gdy towaru nadal nie ma na stanie, gdy faktura tej paczki jest już wystawiona (wtedy
-dofakturuj albo popraw ręcznie w programie do faktur), gdy faktura jest w toku, gdy zamówienie ma fakturę z BaseLinkera,
-albo gdy paczka za pobraniem ma już etykietę z pomniejszoną kwotą (najpierw anuluj przesyłkę). Kontrola „faktura różna od
-paczki” zostaje: faktura nie wyjdzie, dopóki paczka i zamówienie się nie zgadzają. Uprawnienie: „Braki: decyzje”.
+brakiem („do zwrotu pieniędzy” albo pomniejszone pobranie), a faktura wychodzi od razu na to, co system uważa za
+spakowane (bez brakujących sztuk). Dlatego najlepiej kliknąć „Jednak jest w paczce” na stanowisku, zanim padnie
+„Spakowano”. Gdy faktura jeszcze nie wyszła (albo stoi z błędem „Treść faktury różni się od spakowanego towaru”), zrób
+tak: (1) przyjmij towar w programie magazynowym i kliknij Produkty → „Synchronizuj stany”; (2) na karcie zamówienia pod
+tabelą pozycji, w ramce **Spakowane z brakiem**, kliknij „Wyszedł komplet” przy pozycji (ten sam przycisk jest na liście
+Braki towaru → „Do zwrotu”, prowadzi na kartę); (3) kliknij „Ponów fakturę”: wyjdzie na całość. Brak zamyka się bez zwrotu pieniędzy, paczka obejmuje pełną ilość, a historia zamówienia zapisuje, kto i ile
+potwierdził. System odmówi, gdy towaru nadal nie ma na stanie, gdy faktura jest w toku, gdy zamówienie ma fakturę z
+BaseLinkera, albo gdy paczka za pobraniem ma już etykietę z pomniejszoną kwotą (najpierw anuluj przesyłkę). Kontrola
+„faktura różna od paczki” zostaje: faktura nie wyjdzie, dopóki paczka i zamówienie się nie zgadzają. Uprawnienie: „Braki: decyzje”.
+
+**Faktura już wyszła bez tego towaru, a on pojechał** (też po wysłaniu paczki): „Wyszedł komplet” działa dalej. Brak
+zamyka się bez zwrotu, towar schodzi ze stanu (pozycja „wydane bez dokumentu” na liście Braki towaru → „Do poprawy w
+wFirmie”), a alert i historia zamówienia mówią, co dofakturować i za ile (ta sama kwota, którą lista „Do zwrotu” pokazywała
+do oddania; przy pobraniu pomniejszonym o brak kwota, o którą pobranie było niższe; przy zestawie same składniki i ilości,
+kwotę zestawu policz ręcznie). Na karcie te sztuki stoją jako „wydane (do dofakturowania w wFirmie)”. Przy zestawie przycisk
+jest przy pierwszym składniku i zamyka całą pozycję, więc pojawia się tylko wtedy, gdy na stanie są wszystkie składniki. Dokument wystawiasz sam w wFirmie, z WZ: najlepiej korekta „in plus” tej faktury (dopisana pozycja), może być
+też faktura na brakującą część. Potem kliknij „Poprawione w wFirmie” przy tej pozycji: stan w Kompletorze wraca do stanu z
+wFirmy, towar nie schodzi drugi raz. Kompletor sam tego dokumentu nie wystawia. Przy fakturze bez rozchodu (magazyn
+prowadzi Kompletor) przycisku nie ma: dofakturuj ręcznie, a brak zamknij zwrotem.
 
 ### Pod tabelą
 
@@ -292,7 +409,17 @@ paczki” zostaje: faktura nie wyjdzie, dopóki paczka i zamówienie się nie zg
   Oferty już powiązanej z innym produktem karta nie przepina (zmieniłoby to wszystkie kolejne zamówienia z niej):
   pokazuje SKU powiązanego produktu, a gdy w zamówieniu jest inny towar, usuń pozycję i dodaj produkt. Gdy oferta jest
   powiązana z tym samym produktem (zamówienie przyszło przed powiązaniem albo się nie przeliczyło), przycisk „Dopnij
-  produkt …” dopina produkt i rezerwację tylko w tym zamówieniu, i tylko przed zbieraniem.
+  produkt …” dopina produkt i rezerwację tylko w tym zamówieniu.
+  **Zamówienie już zbierane albo zebrane** („Zbieranie”, „Zebrane”): na karcie do zebrania pozycja stała jako „Pozycja
+  bez powiązania z produktem”, bez zarezerwowanego towaru, więc
+  Kompletor dopina produkt bez rezerwacji, a cała pozycja staje się brakiem (przycisk „Dopnij produkt … jako brak” albo
+  formularz „Powiąż z produktem”, gdy oferta nie ma jeszcze powiązania). Stan magazynu się nie zmienia. Brak widać
+  w kolumnie „Decyzja o braku” i w ramce „Brakuje” na stanowisku, a karta zbierania zostaje ważna (nie trzeba jej
+  drukować od nowa). Dalej jak przy każdym braku: domyślnie „Wyślij resztę”, czyli po spakowaniu kwota pozycji trafia
+  na listę Braki towaru → „Do zwrotu” (przy pobraniu: mniejsze pobranie; przy zestawie lista pokazuje „policz ręcznie”),
+  a faktura wychodzi bez tej pozycji. Produkt bez stanu (np. e-book) braku nie dostaje i zostaje na fakturze. Gdy towar
+  jednak trafił do paczki, po spakowaniu kliknij „Wyszedł komplet” (akapit „Spakowaliśmy komplet mimo komunikatu o braku” wyżej). Po spakowaniu
+  pozycji bez produktu karta już nie dopina (faktura mogła wyjść): wtedy faktura ręcznie, jak przy zamienniku.
 - **Pobierz nazwy z kanału** (nad tabelą, gdy część pozycji nie ma nazwy z kanału, np. zamówienia sprzed 7.11.2026):
   czyta zamówienie z kanału i dopisuje nazwę, SKU i EAN pozycji, numer zamówienia i koszt wysyłki. Nie zmienia statusu
   ani rezerwacji. Uprawnienie jak przy edycji pozycji.
@@ -306,7 +433,8 @@ paczki” zostaje: faktura nie wyjdzie, dopóki paczka i zamówienie się nie zg
   opłaconego albo za pobraniem.
 
 Pozycje zmienia się tylko przed zbieraniem: w statusach „Nowe”, „Do realizacji” i „Do wyjaśnienia”. Później karta
-pisze „Zamówienie jest już zbierane, najpierw przerwij zbieranie”.
+pisze „Zamówienie jest już zbierane, najpierw przerwij zbieranie”. Wyjątek: „Powiąż z produktem” przy pozycji bez
+produktu działa też w „Zbieranie” i „Zebrane” (pozycja staje się brakiem, opis wyżej).
 
 ### Kiedy pozycji nie zmienisz (dodanie, ilość, cena, usunięcie)
 
@@ -441,7 +569,10 @@ zwrotu X zł” (na przykład po dodaniu albo usunięciu pozycji), termin zwolni
 nieopłaconych oraz wpisy płatności. Zamówienie za pobraniem pokazuje „Do zapłaty przy odbiorze X zł” (kwota zamówienia,
 którą pobierze kurier), a nie „Zapłacono”: pobranie nie jest wpłatą, dopóki kurier nie odda pieniędzy.
 
-- **Oznacz jako opłacone**: zamówienie nieopłacone (uprawnienie „Ręczne «Oznacz jako opłacone»”).
+- **Oznacz jako opłacone**: zamówienie nieopłacone (uprawnienie „Ręczne «Oznacz jako opłacone»”). Oznacza, że klient
+  zapłacił całą kwotę zamówienia razem z dopłatami zapisanymi wcześniej na karcie: po dopłacie 30 zł do zamówienia
+  na 50 zł karta pokaże „Zapłacono 50,00 z 50,00”, bez „Do zwrotu”. „Do zwrotu” zostaje tylko przy prawdziwej
+  nadpłacie (dopłata większa niż brakująca kwota albo zamówienie zmniejszone po opłaceniu).
 - **Zapisz dopłatę**: kwota, data i metoda dopłaty klienta (to samo uprawnienie).
 - **Zwrot różnicy**: kwota, data i metoda zwrotu, z potwierdzeniem (uprawnienie „Zwroty pieniędzy”). Zwrot czeka na
   eksport przelewów; sam przelew robisz w banku.
@@ -503,6 +634,10 @@ Sposób wysyłki, przewoźnik i koszt z kanału są w karcie „Wysyłka”, pob
 numer nadania, etykieta, poprawka adresu przed nadaniem i **Anuluj przesyłkę** u przewoźnika, który to umie (dziś
 Wysyłam z Allegro, z pytaniem przed kliknięciem; opis w [Przesyłki](przesylki.md)). Przycisk **Pakuj na
 stanowisku** w nagłówku sekcji otwiera stanowisko pakowania z tym zamówieniem (uprawnienie „Stanowisko pakowania”).
+Układ sekcji: pole „Gabaryt” i „Policz przesyłkę” w jednym wierszu (na telefonie jedno pod drugim, na całą szerokość),
+pod nimi, z odstępem, przyciski „Utwórz przesyłkę: <gabaryt>” w równej siatce (na telefonie jeden pod drugim), a za cienką linią akcje poboczne jako ciche przyciski: „Popraw adres
+albo punkt odbioru przed nadaniem” i „Zmień sposób wysyłki przed nadaniem”. Kliknięcie akcji pobocznej rozwija jej
+formularz na całą szerokość sekcji.
 
 ### Zmień sposób wysyłki
 
@@ -514,9 +649,14 @@ wysyłki** → **Utwórz przesyłkę** jak zwykle, już nową usługą.
   „DPD”, „Odbiór osobisty”. Obecna usługa jest na liście z dopiskiem „(obecny)”.
 - Paczkomat i inne punkty: wymagany punkt nowego przewoźnika (dla InPost jest wyszukiwarka paczkomatów). Kurier pod
   adres: wymagane ulica, kod pocztowy i miasto; punkt odbioru znika. DPD i GLS: adres wymagany zawsze, a do punktu
-  tego przewoźnika dopisujesz jego kod (puste pole = kurier pod adres). Punkt poprzedniego przewoźnika (np. kod
-  paczkomatu przy zmianie na DPD) i kod, który wygląda na punkt innej sieci (paczkomat InPost, punkt Orlen Paczki),
-  nie przechodzą: karta odmówi z wyjaśnieniem.
+  tego przewoźnika dopisujesz jego kod (puste pole = kurier pod adres). Punkt poprzedniego przewoźnika przechodzi
+  tylko w tej samej sieci punktów: paczkomat wybrany przez kupującego w „Allegro Paczkomaty InPost” zostaje w polu
+  przy zmianie na Paczkomaty (Base Courier albo InPost), nie trzeba go przepisywać. Punkt innej sieci (np. kod
+  paczkomatu przy zmianie na DPD, punkt DHL, Orlen albo DPD z Allegro przy zmianie na Paczkomaty) i kod, który wygląda
+  na punkt innej sieci (paczkomat InPost, punkt Orlen Paczki), nie przechodzą: karta odmówi z wyjaśnieniem. Punkt DPD
+  Pickup z Allegro przy zmianie na DPD z umowy firmy też nie przechodzi (formatu kodu nie mamy potwierdzonego), a punkt
+  obsługi InPost (kod `POP-…`) z „Allegro Paczkomaty InPost” nie przechodzi na Paczkomaty: nadaj przez Wysyłam z Allegro
+  albo ustal z kupującym inny punkt albo adres.
 - Odbiór osobisty i powrót na Wysyłam z Allegro nie zmieniają danych odbiorcy. Przy pobraniu i odbiorze osobistym
   kwotę pobierasz od klienta przy wydaniu paczki. Wysyłam z Allegro nada paczkę na dane odbiorcy z zamówienia
   w Allegro: adres poprawiony w Kompletorze do Allegro nie przechodzi.
@@ -564,8 +704,64 @@ Zwroty prowadzi tamten ekran: na karcie nie ma drugiego formularza.
 ## Notatki wewnętrzne
 
 Notatka dla biura i magazynu, do 2000 znaków. Widać autora i czas. Poprawić ją może tylko autor, przez 15 minut od
-dodania („Popraw notatkę”, jeden zapis); nikt jej nie kasuje. Notatka nie trafia na wydruk karty zamówienia. Treść notatki nie trafia do asystenta
+dodania („Popraw notatkę”, jeden zapis); nikt jej nie kasuje. Notatka z zaznaczonym „Pokaż przy pakowaniu” idzie jako „Uwagi biura” do
+okna pakowania i jako „Uwagi dla magazynu” na kartę pakowania, a pakujący odhacza ją przed „Spakowano”; bez zaznaczenia notatka
+nie trafia na stanowisko ani na wydruk. Treść notatki nie trafia do asystenta
 AI, powiadomień ani dziennika. Uprawnienie „Karta zamówienia: notatki wewnętrzne” mają wszystkie role.
+
+## Wiadomości do klienta
+
+Sekcja nad notatkami: wiadomości wysłane do klienta z karty (kto, kiedy, szablon albo „własna treść”, temat, wynik
+i zamaskowany adres) i przycisk **„Napisz do klienta”** (uprawnienie „Karta zamówienia: wiadomość do klienta”; mają je
+domyślnie Właściciel, Biuro i Magazyn, innym osobom nadasz je w Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).
+Ten sam przycisk jest w górnym pasku karty, obok przycisków „Co dalej”: otwiera formularz i przewija do niego.
+
+1. Kliknij **„Napisz do klienta”** (w górnym pasku karty albo w sekcji „Wiadomości do klienta”).
+   Przy zamówieniu z Allegro wybierz kanał w polu **„Wyślij jako”**: „wiadomość Allegro” (domyślna, gdy konto ją
+   wysyła) albo „e-mail”. Kanał, który teraz nie zadziała, ma dopisek „(niedostępna)” i powód nad polem.
+2. Wybierz szablon (np. „Błędny numer telefonu”, „Brak towaru, wysyłamy bez niego”) albo zostaw „Bez szablonu (własna
+   treść)”. Szablon wstawia temat i treść z danymi zamówienia: numer, nazwę sklepu, imię klienta, pozycje, brakujące
+   pozycje z ilościami, kwotę do zwrotu (gdy da się ją policzyć) i numer telefonu.
+   - **„Błędny numer telefonu”** wstawia numer z zamówienia tak, jak podał go klient, i prosi o nowy. Pełny numer
+     widzi tylko osoba z pełnym dostępem do danych klienta; przy widoku skróconym (np. rola Magazyn) numeru w treści nie
+     ma, szablon pisze wtedy „numer telefonu podany w zamówieniu jest niepoprawny albo go brakuje”.
+   - **„Brak towaru, wysyłamy bez niego”** wstawia listę brakujących pozycji, które nie jadą w tej paczce: z decyzją
+     o zwrocie pieniędzy i jeszcze bez decyzji (pozycje „dośle później” nie wchodzą). Gdy każdy brak ma decyzję
+     o zwrocie, wiadomość podaje kwotę zwrotu (albo „zwrócimy pieniądze”, gdy kwoty nie da się policzyć) i prosi
+     o numer konta. Przy zamówieniu z Allegro, które nie jest za pobraniem, zamiast prośby o numer konta pisze, że pieniądze wrócą
+     przez Allegro tą samą drogą (Allegro zwraca przedpłatę tylko przez Allegro Finanse); prośba zostaje przy pobraniu. Gdy któryś brak nie ma jeszcze decyzji, kwoty nie ma: wiadomość mówi, że o dosłaniu albo zwrocie
+     napiszemy osobno, i wychodzi bez poprawiania.
+3. Popraw treść, jeśli trzeba. Gdy w zamówieniu brakuje danej (np. imienia), w treści jest „[uzupełnij: …]” i
+   ostrzeżenie nad polem: wpisz informację albo usuń to miejsce, inaczej wiadomość nie wyjdzie.
+4. **„Podgląd”** pokazuje mail tak, jak zobaczy go klient (nagłówek sklepu, stopka firmy). Przy wiadomości Allegro
+   podgląd to sam tekst (Allegro nie przyjmuje układu maila), a ostrzeżenie pojawia się, gdy w treści jest adres strony
+   albo e-mail.
+5. **„Wyślij do klienta”**. Przycisk blokuje się po pierwszym kliknięciu; drugie kliknięcie tego samego formularza nic
+   nie wysyła.
+
+**Wiadomość Allegro** trafia do kupującego w Centrum wiadomości Allegro, przypięta do zamówienia. Kupujący dostaje
+samą treść (do 2000 znaków); temat zostaje tylko w historii zamówienia w Kompletorze. Allegro sprawdza treść
+i zatrzymuje wiadomości wbrew swoim zasadom: bez faktur i paragonów, statusu wysyłki, przypomnień o płatności, próśb
+o ocenę, kopii powiadomień Allegro i kierowania kupującego poza Allegro (adresy stron, e-maile). Szablony startowe
+(błędny telefon, brak towaru) to sytuacje, w których kontakt jest potrzebny, więc się w tym mieszczą. Odpowiedź
+kupującego zobaczysz na razie w Centrum wiadomości Allegro, nie na karcie. Wiadomość Allegro działa, gdy konto Allegro
+ma włączony zapis, włączone „Wiadomości do kupujących z Kompletora” i połączenie z funkcją „Wiadomości do kupujących”
+([Allegro](integracje/allegro.md#wiadomości-do-kupujących)); inaczej kanał jest niedostępny i formularz mówi dlaczego.
+Gdy Allegro odmówi albo połączenie zerwie się po wysłaniu, karta pokazuje stan („nie wyszła” albo „mogła dojść”)
+i nic nie ponawia samo.
+
+**E-mail** idzie na adres z zamówienia (przy Allegro to adres zastępczy …@allegromail.pl, Allegro przekazuje
+ją klientowi), z poczty firmy i z adresem do odpowiedzi sklepu z Ustawienia → Komunikacja i poczta → Poczta.
+**Odpowiedź klienta przychodzi na skrzynkę firmy, nie do Kompletora.** Wysyłka działa, gdy konto sklepu jest
+w trybie „Aktywny”, poczta firmy jest ustawiona i włączona, a zamówienie ma adres e-mail; inaczej przycisk jest
+nieaktywny i mówi dlaczego. Gdy serwer poczty odrzuci wiadomość, karta pokazuje błąd i nic nie ponawia samo: wyślij
+jeszcze raz po poprawce. Gdy połączenie zerwie się po wysłaniu treści, wiadomość mogła dojść: sprawdź skrzynkę
+nadawczą firmy, zanim wyślesz drugi raz.
+
+Wpis trafia też do historii zmian (bez treści). Treść wysłanej wiadomości otworzysz linkiem **„Pokaż treść”**, jeśli
+masz pełny dostęp do danych klienta (odczyt zostaje w dzienniku podglądów). Treść jest zapisana zaszyfrowana, jak dane
+klienta, i znika razem z nimi po okresie przechowywania (temat też; zostaje autor, czas i zamaskowany adres).
+Szablony zmieniasz w Ustawienia → Komunikacja i poczta → Poczta → **Wiadomości do klienta** ([Poczta](poczta.md)).
 
 ## Historia zmian
 
@@ -582,7 +778,7 @@ klienta (ten jest w **Ustawienia → Zespół i dostęp → Dane klientów**).
 - Nie wystawia faktury przyciskiem: fakturę w wFirmie wystawia kolejka (co 2 minuty, po włączeniu „Wystawiaj faktury
   z Kompletora” w Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży). Sekcja „Dokument sprzedaży” pokazuje stan, numer, „PDF faktury” i „Ponów
   fakturę” po błędzie. Korekty i anulowanie faktury są w wFirmie. Do KSeF nic nie wysyła.
-- Nie wysyła maili, SMS-ów ani wiadomości do klienta (BL ma „Wymiana wiadomości”, Kompletor jeszcze nie).
+- Nie prowadzi jeszcze rozmowy z klientem: „Napisz do klienta” wysyła e-mail albo wiadomość Allegro w jedną stronę; odpowiedź przychodzi na skrzynkę firmy albo do Centrum wiadomości Allegro. Nie wysyła SMS-ów ani załączników.
 - Nie pokazuje wagi produktów, prowizji i opłat kanału, rabatów, pól dodatkowych BL, paragonów ani strony zamówienia dla klienta.
 - Nie wysyła zmienionych pozycji, ilości ani cen do kanału, także po włączeniu zapisu na kanał (zapis na kanał to stany,
   statusy i numery nadania).

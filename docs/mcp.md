@@ -113,6 +113,8 @@ w `tools/list` stała. Firma **zawsze z klucza**: żadne narzędzie nie ma argum
 | `raport_dnia` | brak | `{ dzien, stanNa, sprzedaz, praca, wyslaneDzis }` | `dayReport` = pulpit „Dziś” (`GET /api/v1/raporty/dzien`) |
 | `braki` | `sku[]`, `limit` 1–50 | `{ pozycje: [{ sku, nazwa, brakuje, dostepne, zamowien, zamowienia[] }], wiecej }` | `shortagesReport` (`GET /api/v1/raporty/braki`) |
 | `rezerwacje` | `sku[]`, `limit` 1–50 | `{ pozycje: [{ sku, fizycznie, zarezerwowane, dostepne, zamowienia[] }], wiecej }` | `reservationsReport` (`GET /api/v1/raporty/rezerwacje`) |
+| `raport_sprzedazy` | `od`, `do`, `grupuj`, `konto`, `produktow` 1–50, `porownaj`, `porownaj_od`, `porownaj_do` | kształt raportu sprzedaży | `raportSprzedazy` (`GET /api/v1/raporty/sprzedaz`) |
+| `podpowiedzi_sprzedazowe` | `rodzaj[]` (`spadek`, `szczyt`, `wzrost`, `brak_towaru`), `limit` 1–50 (20), `konto`, `ukryte` (`pokaz`/`bez`) | `{ stanNa, okna, kotwice, uwagi[], konto, wszystkich, ukrytych, podpowiedzi[] }` | `podpowiedziApi` (`GET /api/v1/raporty/podpowiedzi`) |
 
 `Zamowienie` = pola z `ORDER_FIELDS` (`lib/api/zamowienia.ts`): kanał, konto, numer, numer BL, status, przewoźnik,
 sposób dostawy, płatność, metoda płatności, suma brutto, daty, numer nadania, pozycje (SKU, nazwa, ilość, cena) i
@@ -123,6 +125,13 @@ zmienia `zmieniono` zamówienia, więc `zamowienia_lista` oddaje przesyłki z ch
 stan paczki daje `zamowienie_szczegoly` (tak mówi też opis tego narzędzia).
 `Produkt` = `PRODUCT_FIELDS`, `ProduktSzczegoly` = `PRODUCT_DETAIL_FIELDS` (`lib/api/produkty.ts`). Numery zamówień
 w `braki` i `rezerwacje`: najwyżej 20 na produkt.
+
+`podpowiedzi_sprzedazowe` zwraca fakty z liczbami (sprzedaż teraz i rok temu, dni z towarem, stan
+dostępny, przy szczycie prognoza i brakująca liczba), znacznik pewności i odnośnik `raport` do ekranu Raporty. Opis
+narzędzia mówi modelowi, że liczby sprawdzi narzędziem `raport_sprzedazy` z `porownaj=wlasny`, `produktow=1000` i datami
+z odnośnika `raport` (produkt bez sprzedaży w okresie `od`–`do`: okresy zamienione miejscami), że `uwagi` podaje
+użytkownikowi raz, co znaczą znaczniki pewności i że rekomendację (kampania, zatowarowanie) formułuje agent, a decyzję
+podejmuje człowiek. Reguły: [podpowiedzi.md](podpowiedzi.md).
 
 Każdy opis narzędzia mówi, kiedy go użyć, i ma przykładowe pytanie użytkownika. Opisy i instrukcje serwera
 (`SERVER_INSTRUCTIONS` w `lib/mcp/serwer.ts`) mówią modelowi wprost, że danych klientów nie ma.

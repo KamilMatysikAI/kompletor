@@ -44,6 +44,10 @@
 .st-sesja-kom { flex-basis: 100%; font-size: 13px; color: var(--ink-2); }
 .st-sesja-x { border: 0; border-left: 1px solid var(--line); background: transparent; font-size: 18px; cursor: pointer; color: var(--ink-2); min-height: 48px; }
 .st-sesja-x:hover { background: var(--red-bg); color: var(--red-ink); }
+/* „Przejmij zamówienie” przy blokadzie „pakuje je inna osoba” (lista sesji i pasek komunikatu) */
+.st-sesja-przejmij { grid-column: 1 / -1; margin: 0 12px 10px; min-height: 48px; font-weight: 600; }
+.st-pasek-przejmij { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
+.st-btn-przejmij { min-height: 48px; font-weight: 600; }
 
 /* okno pakowania: pełny ekran nad panelem; w nakładce nad kolejką ponad menu panelu */
 .st-nakladka { position: fixed; inset: 0; z-index: 70; min-height: 0; }
@@ -186,3 +190,8 @@ img.st-thumb { object-fit: cover; padding: 0; border-style: solid; background: #
 a.st-sesja-otworz { text-decoration: none; }
 .st-podglad { list-style: none; margin: var(--s3) 0; padding: 0; display: grid; gap: 6px; font-size: 18px; }
 .st-podglad li { padding: 8px 12px; border-radius: 8px; background: var(--grey-bg); }
+/* „Towar uzupełniony” w ramce „Brakuje, nie pakuj”: duży cel dotykowy jak przyciski okna, wynik pod spodem */
+.st-towar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0 0; }
+.st-towar .btn { background: var(--kolor-powierzchnia, #fff); }
+.st-towar .st-small { flex: 1 1 220px; margin: 0; }
+.st-towar-wynik { margin: 8px 0 0; padding: 8px 10px; border-left: 4px solid currentColor; background: var(--kolor-powierzchnia, #fff); font-size: 15px; font-weight: 600; }

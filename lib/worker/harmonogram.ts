@@ -36,6 +36,9 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   // zamawianie kuriera przez automat (konto przewoźnika „Zamawiaj kuriera automatycznie”, domyślnie wyłączone); firma
   // bez włączonego automatu = przebieg z samym odczytem reguł przewoźników, bez sieci
   { kind: KURIER_AUTOMAT_JOB, everyMs: 2 * 60_000 },
+  // dokończenie ścieżek zamówień (trwały cel po CZEKA, etykieta bez domkniętego pakowania); firma bez
+  // procedury i bez celów = dwa odczyty. Nazwa = KONTYNUACJA_SCIEZEK_JOB z lib/wysylka/po-etykiecie.ts (bez importu: lekki moduł).
+  { kind: 'wysylka-kontynuacja-sciezek', everyMs: 2 * 60_000 },
   { kind: 'rdzen-wygasanie', everyMs: 5 * 60_000 },
   { kind: 'rdzen-audyt', everyMs: 3600_000 },
   // nocna pełna synchronizacja kanałów i zlecenie pełnego odczytu wFirmy (handler działa tylko
@@ -84,7 +87,7 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   // przyjmowanie zamówień Empiku (OR21); konto w cieniu tylko zapisuje „zaakceptowałbym”, alert po X godzinach
   { kind: EMPIK_AKCEPTACJA_JOB, everyMs: 60_000, requires: 'empik' },
   // kursy średnie NBP (tabela A) do informacyjnego przeliczenia sum sprzedaży w obcych walutach; pierwszy
-  // przebieg zaraz po starcie workera, potem raz na dobę. Nazwa = KURSY_WALUT_JOB z lib/kursy/nbp.ts.
+  // przebieg zaraz po starcie workera, potem co 6 h. Nazwa = KURSY_WALUT_JOB z lib/kursy/nbp.ts.
   { kind: 'kursy-walut', everyMs: 6 * 3600_000 },
 ]
 

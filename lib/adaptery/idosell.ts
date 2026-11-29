@@ -269,7 +269,7 @@ function paidSum(d: Record<string, unknown>, id: string): number {
 
 const RODZAJ_PLATNOSCI: Record<string, string> = { cash_on_delivery: 'Za pobraniem', prepaid: 'Przedpłata', tradecredit: 'Kredyt kupiecki' }
 
-function paymentOf(d: Record<string, unknown>, total: number, id: string): { state: PaymentState; method: string } {
+function paymentOf(d: Record<string, unknown>, total: number, id: string): { state: PaymentState; method: string; paid?: number } {
   const p = obj(d['payments'])
   const type = str(p['orderPaymentType'])
   const payform = arr(d['prepaids']).map((x) => optText(x['payformName'], 100)).find((x) => !!x) ?? null
@@ -277,7 +277,7 @@ function paymentOf(d: Record<string, unknown>, total: number, id: string): { sta
   if (type === 'cash_on_delivery') return { state: 'COD', method }
   const paid = paidSum(d, id)
   if (paid > 0 && paid + 0.01 >= total) return { state: 'PAID', method }
-  if (paid > 0) return { state: 'PARTIAL', method }
+  if (paid > 0) return { state: 'PARTIAL', method, paid } // kwota do rdzenia
   return { state: 'UNPAID', method }
 }
 
@@ -355,6 +355,7 @@ export function idosellOrderFromApi(row: Record<string, unknown>, cfg: IdoSellMa
     lifecycle: known?.lifecycle ?? 'OPEN',
     paymentState: p.state,
     paymentMethod: p.method,
+    ...(p.paid !== undefined ? { paidAmount: p.paid } : {}),
     totalGross: total,
     currency,
     deliveryMethod: optText(obj(d['dispatch'])['courierName'], 200),

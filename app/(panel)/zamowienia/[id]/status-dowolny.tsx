@@ -52,7 +52,12 @@ export async function ZmianaStatusu({ orderId }: { orderId: string }) {
             ))}
           </ul>
         )}
-        <p className="small muted">Zmienia tylko status w Kompletorze: nic nie idzie do kanału sprzedaży, wFirmy ani kuriera.</p>
+        <p className="small muted">Zwykła zmiana nie pakuje, nie wystawia faktury i nie zamawia kuriera. Sam status może trafić do kanału sprzedaży według ustawień konta (tryb pracy i mapa statusów), jak przy każdej zmianie.</p>
+        {dostepne.some((x) => x.droga === 'SCIEZKA') && (
+          <p className="small muted">
+            Opcja „z całą ścieżką” wykonuje kroki pośrednie tak jak zwykła praca (spakowanie z fakturą i zdjęciem ze stanu według ustawień firmy). Najpierw zobaczysz listę kroków do potwierdzenia.
+          </p>
+        )}
       </RozwinWMenu>
     </GrupaMenu>
   )

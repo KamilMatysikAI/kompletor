@@ -17,6 +17,7 @@ import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { wartoscCzesciGr } from '../rdzen/zamiana'
 import { przelicznikiZZamowienia } from './przelicznik-zamowienia'
 import { RODZAJ_ZWROTU } from './statusy'
+import { NA_FAKTURZE } from '../rdzen/komplet-po-fakturze'
 
 /**
  * Wiersz korekty jednej pozycji zamówienia (czysta funkcja). Ilość i jednostka jak na fakturze
@@ -94,7 +95,7 @@ export async function szkicKorektyKsef(db: PrismaClient, returnId: string, opts:
   // zwrócone jednostki bazowe per pozycja zamówienia (składniki zestawu sumują się; proporcja liczy się od pozycji)
   const zwrot = new Map<string, number>()
   for (const l of r.lines) zwrot.set(l.orderLineId, (zwrot.get(l.orderLineId) ?? 0) + l.qty)
-  const consumed = await db.reservation.groupBy({ by: ['orderLineId'], where: { orderId: o.id, state: 'CONSUMED' }, _sum: { qtyBase: true } })
+  const consumed = await db.reservation.groupBy({ by: ['orderLineId'], where: { orderId: o.id, state: 'CONSUMED', ...NA_FAKTURZE }, _sum: { qtyBase: true } })
   const wydane = new Map(consumed.map((c) => [c.orderLineId, c._sum.qtyBase ?? 0]))
   // przelicznik pozycji pierwotnej dla zamienników. Przelicznik z proporcji
   // zapisanej w zamówieniu (`qty / qtyChannel`), aktualna oferta tylko bez niej, bo przelicznik oferty wolno zmienić po wysyłce

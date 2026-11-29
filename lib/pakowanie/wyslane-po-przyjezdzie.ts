@@ -44,7 +44,7 @@ import {
   trescAlertuDrogi,
   wszystkieDoreczone,
 } from '../wysylka/reguly-drogi'
-import { czasPrzewoznika, jestKoncowy, odstepSledzenia, OPIS_STANU_DROGI, poPrzekazaniu, SLEDZENIE_DO_KONCA_DNI, STANY_DROGI, stanDrogiZeStanu, type StanDrogi } from '../wysylka/stany-przesylki'
+import { czasPrzewoznika, jestKoncowy, odstepSledzenia, OPIS_STANU_DROGI, potwierdzaPrzekazanie, SLEDZENIE_DO_KONCA_DNI, STANY_DROGI, stanDrogiZeStanu, type StanDrogi } from '../wysylka/stany-przesylki'
 
 /** strojenie klienta DPD w przebiegu śledzenia (testy: adres atrapy, bez czekania między próbami). */
 type OpcjeSledzeniaDpd = ConstructorParameters<typeof SledzenieDpdPrzebiegu>[2]
@@ -548,7 +548,8 @@ export async function sledzeniePrzesylek(db: Db, deps: DepsNadania & { env?: Env
       const nieznanyOd = t.stan === 'NIEZNANY' ? (s.trackingUnknownSince ?? now) : null
       const anulowana = t.stan === 'ANULOWANA' && !(doKonca && s.handedOverAt)
       const koniec = anulowana || (s.doWyslania && nieznanyOd !== null && now.getTime() - nieznanyOd.getTime() >= SLEDZENIE_NIEZNANY_MS)
-      const dane = { trackedAt: now, carrierStatus: nowyStatus, trackingUnknownSince: nieznanyOd, ...(koniec ? { trackingStoppedAt: now } : {}) }
+      // trackOkAt: tylko udany odczyt (automat kuriera po przesyłkach bierze z niego dowód, że przesyłka dalej czeka)
+      const dane = { trackedAt: now, trackOkAt: now, carrierStatus: nowyStatus, trackingUnknownSince: nieznanyOd, ...(koniec ? { trackingStoppedAt: now } : {}) }
       if (doKonca) {
         const ostrzezenie = await zapiszOs(db, s, t, nowyStatus, dane, now)
         if (ostrzezenie) wynik.bledy.push(ostrzezenie)
@@ -788,9 +789,11 @@ async function zapiszOs(db: Db, s: Shipment, t: OdczytPrzesylki, nowyStatus: str
   const zmianaStanu = stan !== s.trackState
   const odstep = odstepSledzenia(stan)
   // data przekazania: pierwsze zdarzenie po przekazaniu u przewoźnika (DPD, Allegro, Poczta), inaczej czas zdarzenia,
-  // inaczej chwila odczytu (InPost); czas sprzed utworzenia przesyłki nie jest datą przekazania tej przesyłki
+  // inaczej chwila odczytu (InPost); czas sprzed utworzenia przesyłki nie jest datą przekazania tej przesyłki.
+  // Problem i nieudane doręczenie same nie są dowodem (przewoźnik podaje je też, gdy paczka stoi w magazynie, a data
+  // przekazania wyjmuje paczkę z odbioru kuriera): przy nich liczy się tylko stan kontraktu „przekazana” albo „doręczona”
   const poUtworzeniu = (d: Date | null) => (d && d.getTime() >= s.createdAt.getTime() ? d : null)
-  const przekazana = poPrzekazaniu(stan) || t.stan === 'PRZEKAZANA'
+  const przekazana = potwierdzaPrzekazanie(stan) || t.stan === 'PRZEKAZANA' || t.stan === 'DORECZONA'
   const przekazanaO = poUtworzeniu(czasPrzewoznika(t.przekazanaO, now)) ?? poUtworzeniu(czasZdarzenia) ?? now
   await db.$transaction(async (tx) => {
     // nowy wiersz historii = reguły firmy do obsłużenia (znacznik w tej samej transakcji co wiersz)

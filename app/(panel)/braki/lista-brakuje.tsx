@@ -10,6 +10,11 @@ import { adresZ, sortZ, stronaZ } from '@/lib/panel/tabela'
 import { ETYKIETA_DECYZJI } from '@/lib/stanowisko/decyzje'
 import { zdecydujWWierszu, zdecydujZaznaczone } from './akcje'
 import { Miniatura } from '../_komponenty/miniatura'
+import { OdswiezajFakture } from '../zamowienia/[id]/odswiezaj-fakture'
+import { TowarUzupelnionyProdukt } from './towar-uzupelniony'
+import { stanSprawdzeniaProduktow } from '@/lib/karta/towar-uzupelniony'
+import { ZLECENIE_WAZNE_MS } from '@/lib/rdzen/towar-uzupelniony'
+import { zrodloStanu } from '@/lib/rdzen/zrodlo-stanu'
 
 type Parametry = Record<string, string | string[] | undefined>
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)
@@ -39,9 +44,11 @@ export async function ListaBrakuje({ db, sp, accs, canDecide }: { db: Parameters
   const { strona, ile, pomin } = stronaZ(sp, 50)
   const now = new Date()
   const parametry = { ...sp, lista: 'brakuje' }
-  const powrot = adresZ('/braki', parametry, { wynik: undefined, blad: undefined })
+  const powrot = adresZ('/braki', parametry, { wynik: undefined, blad: undefined, ton: undefined })
   const wynik = one(sp.wynik)?.slice(0, 400)
   const blad = one(sp.blad)?.slice(0, 400)
+  // ton wyniku z akcji: bez parametru zielony (zapisano), „ostrzezenie”/„info” dla wyniku bez zmiany
+  const tonWyniku = one(sp.ton) === 'ostrzezenie' ? 'ostrzezenie' : one(sp.ton) === 'info' ? 'info' : 'sukces'
   const numer = (o: (typeof poz)[number]['order']) => `${channelPrefix(o.channel, accountName(accs, o.channel, o.channelAccountId))} ${shortExternalId(o.externalId)}`
 
   const filtry = (
@@ -73,7 +80,7 @@ export async function ListaBrakuje({ db, sp, accs, canDecide }: { db: Parameters
       {ukryte > 0 && (
         <Baner ton="info" rola="note">
           Ukryte: {ukryte} {ukryte === 1 ? 'brak' : 'braki'} przy zamówieniach wysłanych albo anulowanych.{' '}
-          <Link href={adresZ('/braki', parametry, { zamkniete: 'tak', strona: undefined, wynik: undefined, blad: undefined })}>Pokaż także te</Link>
+          <Link href={adresZ('/braki', parametry, { zamkniete: 'tak', strona: undefined, wynik: undefined, blad: undefined, ton: undefined })}>Pokaż także te</Link>
         </Baner>
       )}
       {wszystkich > poz.length && (
@@ -82,7 +89,7 @@ export async function ListaBrakuje({ db, sp, accs, canDecide }: { db: Parameters
         </Baner>
       )}
       {wynik && (
-        <Baner ton="sukces" rola="status">
+        <Baner ton={tonWyniku} rola="status">
           {wynik}
         </Baner>
       )}
@@ -115,10 +122,17 @@ export async function ListaBrakuje({ db, sp, accs, canDecide }: { db: Parameters
   if (widok === 'produkty') {
     const sort = sortZ(sp, ['produkt', 'brakuje', 'zamowien', 'od'], { klucz: 'zamowien', kierunek: 'malejaco' })
     const grupy = sortujGrupy(grupujPoProdukcie(poz), sort)
+    const widoczne = grupy.slice(pomin, pomin + ile)
+    // „Towar uzupełniony”: ostatnie sprawdzenie widocznych produktów (wynik albo „sprawdzam” do odświeżenia)
+    const sprawdzenia = canDecide ? await stanSprawdzeniaProduktow(db, widoczne.map((g) => g.productId), now) : new Map()
+    const zWfirmy = canDecide && (await zrodloStanu(db)) === 'WFIRMA'
+    const czeka = [...sprawdzenia.values()].some((x) => x.trwa)
+    const godz = (d: Date) => d.toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit' })
     return (
       <>
         {filtry}
         {komunikaty}
+        {czeka && <OdswiezajFakture najdluzejMs={ZLECENIE_WAZNE_MS} />}
         <Tabela
           id="braki-produkty"
           etykieta="Braki po produkcie"
@@ -127,9 +141,10 @@ export async function ListaBrakuje({ db, sp, accs, canDecide }: { db: Parameters
             { klucz: 'brakuje', etykieta: 'Brakuje razem', wyrownanie: 'prawo', sortowalna: true },
             { klucz: 'zamowien', etykieta: 'Zamówień', wyrownanie: 'prawo', sortowalna: true },
             { klucz: 'decyzje', etykieta: 'Decyzje' },
+            ...(canDecide ? [{ klucz: 'towar', etykieta: 'Towar wrócił?' }] : []),
             { klucz: 'od', etykieta: 'Najstarszy', sortowalna: true, ukrywalna: true },
           ]}
-          wiersze={grupy.slice(pomin, pomin + ile).map((g) => ({
+          wiersze={widoczne.map((g) => ({
             id: g.productId,
             etykieta: g.title,
             href: `/braki?${new URLSearchParams({ lista: 'brakuje', widok: 'zamowienia', q: g.sku || g.title, ...(zamkniete ? { zamkniete: 'tak' } : {}) })}`,
@@ -152,6 +167,28 @@ export async function ListaBrakuje({ db, sp, accs, canDecide }: { db: Parameters
                     .join(', ')}
                 </span>
               ),
+              ...(canDecide
+                ? {
+                    towar: (() => {
+                      const st = sprawdzenia.get(g.productId)
+                      return (
+                        <span className="braki-towar-kom">
+                          <TowarUzupelnionyProdukt productId={g.productId} nazwa={g.title} powrot={powrot} trwa={!!st?.trwa} zWfirmy={zWfirmy} />
+                          {st?.trwa && (
+                            <span className="small muted" role="status">
+                              Sprawdzam stan w wFirmie…
+                            </span>
+                          )}
+                          {st && !st.trwa && st.wnioski.length > 0 && (
+                            <span className="small" role="status">
+                              <b>{godz(st.kiedy)}:</b> {st.wnioski.join(' ')}
+                            </span>
+                          )}
+                        </span>
+                      )
+                    })(),
+                  }
+                : {}),
               od: when(g.najstarszy, now),
             },
           }))}

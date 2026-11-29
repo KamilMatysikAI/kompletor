@@ -84,12 +84,10 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
     const l1 = await linia(id)
     expect(await db.shortage.findMany({ where: { orderId: id }, select: { state: true, qtyBase: true } })).toEqual([{ state: 'REFUND_PENDING', qtyBase: 2 }])
 
-    // bezpiecznik zostaje (pkt 4): przed akcją faktura 6 ≠ paczka 4, nic nie idzie do programu do faktur
-    const przed = await wystaw(2)
-    expect(przed).toHaveLength(0)
-    expect((await db.order.findUniqueOrThrow({ where: { id } })).flags).toMatchObject({ fakturaBlad: true })
-    const blad = await db.invoiceAttempt.findFirstOrThrow({ where: { orderId: id, state: 'FAILED' } })
-    expect(blad.lastError).toMatch(/różni się od spakowanego towaru \(LIZAK-T: faktura 6, paczka 4\)/)
+    // Kolejka faktur przed akcją wystawiłaby już fakturę na 4 (brak „do zwrotu” zdjęty z treści), a po
+    // wystawionej fakturze akcja odmawia; dlatego „Wyszedł komplet” przed pierwszym przebiegiem kolejki. Faktura
+    // zatrzymana na „faktura ≠ paczka” (stan sprzed zdejmowania braków z treści) też dopuszcza akcję i „Ponów fakturę”.
+    await db.invoiceAttempt.create({ data: { orderId: id, packageNo: 1, attemptNo: 1, idExternal: `${id}/1/1`, state: 'FAILED', lastError: 'Treść faktury różni się od spakowanego towaru (LIZAK-T: faktura 6, paczka 4)', payload: [] } })
 
     await dostawa(lizak, 250)
     const r = await wyszedlKomplet(db, { orderLineId: l1.id, userId: UZYTKOWNIK }, min(3))
@@ -139,7 +137,7 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
     await expectInvariants(db)
   })
 
-  it('(d) prawdziwy brak na innej pozycji zostaje do zwrotu, a faktura dalej się nie wystawia', async () => {
+  it('(d) prawdziwy brak na innej pozycji zostaje do zwrotu, a faktura obejmuje to, co wyszło w paczce', async () => {
     const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
     const kubek = await product(db, 'KUBEK-T', 1, { wfirmaGoodId: '9202' })
     await offer(db, 'WOO_SD', 'OL', lizak)
@@ -160,11 +158,20 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
     // alert „zwróć pieniądze” zostaje, bo kubek nadal czeka na zwrot
     expect(await db.alert.count({ where: { kind: 'BRAK_PRZY_PAKOWANIU', ref: id, closedAt: null } })).toBe(1)
     expect((await shortagesData(db)).refunds.filter((z) => z.orderId === id)).toHaveLength(1)
-    expect(await wystaw(4)).toHaveLength(0) // faktura 2 kubki ≠ paczka 1: bezpiecznik
+    // Brak „do zwrotu” zdjęty z treści: 6 lizaków (komplet) + 1 kubek z paczki + wysyłka 10 zł,
+    // 110 − 20 zł za brakujący kubek
+    const faktury = await wystaw(4)
+    expect(faktury).toHaveLength(1)
+    expect(faktury[0]!.pozycje.map((p) => [p.goodId, p.count, p.price])).toEqual([
+      [9201, 6, '10.00'],
+      [9202, 1, '20.00'],
+      [0, 1, '10.00'],
+    ])
+    expect(faktury[0]!.alreadypaidInitial).toBe('90.00')
     await expectInvariants(db)
   })
 
-  it('faktura w toku albo wystawiona: odmowa bez zmian', async () => {
+  it('faktura w toku: odmowa bez zmian; faktura wystawiona: tor „dofakturuj” (bez rezerwacji, test pełny w A-468)', async () => {
     const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
     await offer(db, 'WOO_SD', 'OL', lizak)
     const id = await spakowaneZBrakiem([{ offerExternalId: 'OL', qty: 6, unitPriceGross: 10 }], 70)
@@ -172,9 +179,14 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
     await dostawa(lizak, 10)
     await db.invoiceAttempt.create({ data: { orderId: id, packageNo: 1, attemptNo: 1, idExternal: `${id}/1/1`, state: 'SENDING', payload: [] } })
     await expect(wyszedlKomplet(db, { orderLineId: l1.id, userId: UZYTKOWNIK }, min(3))).rejects.toThrow(/Faktura jest w toku/)
-    await db.invoiceAttempt.updateMany({ where: { orderId: id }, data: { state: 'ISSUED' } })
-    await expect(wyszedlKomplet(db, { orderLineId: l1.id, userId: UZYTKOWNIK }, min(3))).rejects.toThrow(/już wystawiona na mniejszą ilość/)
     expect(await db.shortage.count({ where: { orderId: id, state: 'REFUND_PENDING' } })).toBe(1)
+    await db.invoiceAttempt.updateMany({ where: { orderId: id }, data: { state: 'ISSUED' } })
+    const w = await wyszedlKomplet(db, { orderLineId: l1.id, userId: UZYTKOWNIK }, min(3))
+    expect(w.poFakturze?.doFaktury).toEqual([{ sku: 'LIZAK-T', qty: 2, kwotaGr: 2000 }])
+    expect(await db.shortage.count({ where: { orderId: id, state: 'REFUND_PENDING' } })).toBe(0)
+    // brak nie dostaje rezerwacji (faktura już jest): rezerwacje paczki bez zmian, rozchód ruchem do dofakturowania
+    expect((await db.reservation.findMany({ where: { orderId: id, state: 'ACTIVE' } })).reduce((s, r) => s + r.qtyBase, 0)).toBe(4)
+    expect(await db.pendingMovement.findMany({ where: { orderId: id, type: 'ISSUED_WITHOUT_DOCUMENT' }, select: { delta: true, state: true } })).toEqual([{ delta: -2, state: 'MANUAL' }])
   })
 
   it('pobranie: bez etykiety zamyka pomniejszenie pobrania, z etykietą odmawia', async () => {

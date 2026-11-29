@@ -123,6 +123,7 @@ const ETYKIETY: Record<string, string> = {
   holdStockMinutes: 'Trzymanie stanu w sklepie (min)',
   zapisWlaczony: 'Zapis do sklepu',
   wystawianieOfertWlaczone: 'Wystawianie ofert',
+  wiadomosciWlaczone: 'Wiadomości do kupujących z Kompletora',
   cennikDostawId: 'Cennik dostaw (Allegro)',
   zwrotyId: 'Warunki zwrotów (Allegro)',
   reklamacjeId: 'Warunki reklamacji (Allegro)',

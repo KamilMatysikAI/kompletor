@@ -1,5 +1,5 @@
 // kursy średnie NBP (tabela A) do informacyjnego przeliczenia sum sprzedaży w obcych walutach na złote
-// (pulpit, Raporty, API, XLSX). Pobiera je wyłącznie worker (zadanie `kursy-walut`: przy starcie i raz na dobę), nigdy
+// (pulpit, Raporty, API, XLSX). Pobiera je wyłącznie worker (zadanie `kursy-walut`: przy starcie i co 6 h), nigdy
 // ścieżka renderu strony. Zapis bez nowej tabeli: każda tabela w bazie należy do firmy (RLS), więc kursy leżą w
 // `Organization.settings.kursyWalut` każdej firmy (`{ zrodlo, tabela, data, pobrano, kursy: { CZK: 0.1712 } }`).
 // Brak tabeli w dniu (weekend, święto) obsługuje samo NBP: `tables/a/` zwraca ostatnią opublikowaną. Nowszy zapis nigdy

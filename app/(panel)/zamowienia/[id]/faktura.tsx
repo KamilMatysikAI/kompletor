@@ -3,6 +3,7 @@
 // błędzie, faktura na firmę i w środku podgląd KSeF dla firm bez wFirmy. Wystawia kolejka wFirmy (worker),
 // nie ten ekran — i tylko przy włączonym „Wystawiaj faktury z Kompletora” (Ustawienia → Dokumenty sprzedaży).
 import Link from 'next/link'
+import { BEZ_KOMPLETU_PO_FAKTURZE } from '@/lib/rdzen/komplet-po-fakturze'
 import { Baner, ListaOpisowa, Odznaka, PrzyciskLink, Sekcja } from '@/app/ui'
 import { ustawieniaDokumentowFirmy } from '@/lib/dokumenty/firma'
 import { chwilaAutomatuWz, ETYKIETA_MOMENTU, momentDlaZrodla, type UstawieniaDokumentow, walutaZamowieniaWlaczona } from '@/lib/dokumenty/ustawienia'
@@ -72,8 +73,9 @@ export async function Faktura({ d, ctx }: { d: DaneKarty; ctx: PanelContext }) {
   const wylacznik = opisWylacznika(u)
   const mozeFaktury = ctx.permissions.has('zamowienia.faktury')
   const pdf = s.wystawiona && u.program === 'wfirma' && ost?.wfirmaDocId
-  // wysłane bez dokumentu (lustro wFirmy) — biuro potwierdza ręcznie wystawiony dokument
-  const ruchyBez = await ctx.db.pendingMovement.findMany({ where: { orderId: d.o.id, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL' }, select: { sentAt: true, idempotencyKey: true } })
+  // wysłane bez dokumentu (lustro wFirmy) — biuro potwierdza ręcznie wystawiony dokument; „Wyszedł komplet” po fakturze
+  // ma własną drogę (dofakturowanie i „Poprawione w wFirmie”), więc tu go nie ma
+  const ruchyBez = await ctx.db.pendingMovement.findMany({ where: { orderId: d.o.id, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', ...BEZ_KOMPLETU_PO_FAKTURZE }, select: { sentAt: true, idempotencyKey: true } })
   const bezDokumentu = ruchyBez.length
   // WZ wystawi Kompletor sam (przełączniki włączone, wysyłka po chwili włączenia): biuro nie wystawia równolegle
   const wzOd = bezDokumentu ? chwilaAutomatuWz(settings) : null

@@ -17,10 +17,19 @@ export type Flags = {
   fakturaBezWz?: boolean
   wydaneBezDokumentu?: boolean
   niedoplata?: boolean
+  /** Kwota częściowej wpłaty podana przez kanał („12.34”); brak = kanał nie podał albo wpłaty nie ma. */
+  wplataKanalu?: string
   /**
-   * Kanał zgłosił nieudaną płatność online (bramka odrzuciła BLIK albo kartę): nieopłacone trzyma towar tylko przez
-   * krótki czas z zasad rezerwacji. Zostaje przy kolejnych odczytach (ponowna próba bramki), schodzi przy metodzie
-   * offline (przelew tradycyjny) i przy wpłacie.
+   * Automat wygaszania zobaczył wpłatę klienta po terminie płatności i przeniósł zamówienie do „Do wyjaśnienia”
+   * zamiast anulować (termin płatności zdjęty); chwila (ISO). „Wyjaśnione” bez dopłaty daje nowy termin od teraz i zdejmuje
+   * znacznik; schodzi też przy pełnej wpłacie i przy każdym nowym terminie płatności (reaktywacja, cofnięcie pobrania).
+   */
+  niedoplataPoTerminie?: string
+  /**
+   * Kanał zgłosił nieudaną albo nieukończoną płatność online (bramka odrzuciła BLIK albo kartę, albo klient nie
+   * dokończył płatności w bramce): nieopłacone trzyma towar tylko przez krótki czas z zasad rezerwacji. Zostaje przy
+   * kolejnych odczytach (ponowna próba bramki), schodzi przy metodzie offline (przelew tradycyjny), przy wpłacie i gdy
+   * bramka potwierdza wpłatę.
    */
   nieudanaPlatnoscOnline?: boolean
   /** Pozycje zmieniły się w kanale po wydruku karty (3.7): zebrać i spakować tylko z nowej karty; zdejmuje nowy wydruk. */
@@ -37,6 +46,10 @@ export type Flags = {
    * z kanału porównuje się z `pozycjeKanalu` (stan kanału sprzed pierwszej edycji), nie z pozycjami w Kompletorze.
    */
   edytowaneLokalnie?: boolean
+  /** trwały cel ścieżki zamówienia (lib/rdzen/sciezka.ts `CelSciezkiZapisany`); null = zdjęty. */
+  celSciezki?: { aktywny: boolean; cel: string; zlecil: string; zrodlo: string; od: string; statusOd?: string; kod?: string; zBrakami?: boolean; trackingNo?: string } | null
+  /** Status firmy czekający na dokończenie ścieżki (ręczna zmiana statusu z całą ścieżką); zdejmowany razem z celem. */
+  statusFirmySciezki?: { aktywny: boolean; klucz: string; cel: string } | null
   /** Pozycje kanału sprzed pierwszej edycji z karty: externalLineId → [productId, ilość w jednostce bazowej]. */
   pozycjeKanalu?: Record<string, [string | null, number]>
   /**

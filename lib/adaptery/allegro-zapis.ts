@@ -37,6 +37,9 @@ import {
   type ChannelBehavior,
   type FailedWriteItem,
   type FailureKind,
+  type OrderMessageRequest,
+  type OrderMessageResult,
+  type OrderMessageSender,
   type OrderStatusWriter,
   type ReferenceFinder,
   type ReferenceLookup,
@@ -58,6 +61,12 @@ export const ZAPIS_WYLACZONY = 'zapis wyłączony na tym koncie Allegro'
 /** Nazwy funkcji z autoryzacji konta (FUNKCJE_ALLEGRO) do komunikatów o brakującym zakresie. */
 export const FUNKCJA_STANY = etykietaFunkcji('zapisStanow')
 export const FUNKCJA_ZAMOWIENIA = etykietaFunkcji('zapisZamowien')
+export const FUNKCJA_WIADOMOSCI = etykietaFunkcji('wiadomosci')
+/** Najdłuższa treść wiadomości w Centrum wiadomości Allegro (SPEC, NewMessage.text). */
+export const MAKS_WIADOMOSCI_ALLEGRO = 2000
+export const WIADOMOSCI_KLUCZ = 'wiadomosciWlaczone'
+export const WIADOMOSCI_WYLACZONE = 'wiadomości do kupujących wyłączone na tym koncie Allegro (ustawienie konta „Wiadomości do kupujących z Kompletora”)'
+export const wiadomosciWlaczone = (config: Readonly<Record<string, unknown>>) => config[WIADOMOSCI_KLUCZ] === true
 const PONOW_AUTORYZACJE = 'połącz konto z Allegro ponownie z zaznaczoną funkcją'
 
 /** Statusy realizacji Allegro, które Kompletor ustawia (RETURNED ustawia Allegro po zwrocie). */
@@ -103,9 +112,10 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
   adapterKey: ALLEGRO_ZAPIS_KEY,
   version: '1.0.0',
   displayName: 'Allegro (REST, z zapisem stanów, statusów i numerów nadania za wyłącznikiem)',
-  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'returns.read', 'offers.prepare', 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish'],
-  // wystawianie ofert z osobnym limitem (jedna oferta naraz), żeby masowe wystawienie nie zjadło limitu stanów
-  rateLimit: { ...ALLEGRO_MANIFEST.rateLimit, perCapability: { 'offers.publish': { requestsPerMinute: 60, maxConcurrent: 1 } } },
+  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'returns.read', 'offers.prepare', 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish', 'order.message'],
+  // wystawianie ofert z osobnym limitem (jedna oferta naraz), żeby masowe wystawienie nie zjadło limitu stanów;
+  // wiadomości: Allegro przyjmuje 1 wiadomość na sekundę na użytkownika, więc kubełek bez zapasu na szczyt (pojemność 1)
+  rateLimit: { ...ALLEGRO_MANIFEST.rateLimit, perCapability: { 'offers.publish': { requestsPerMinute: 60, maxConcurrent: 1 }, 'order.message': { requestsPerMinute: 60, maxConcurrent: 1, pojemnosc: 1 } } },
   config: [
     ...ALLEGRO_MANIFEST.config,
     { key: 'zapisWlaczony', type: 'boolean', required: false, description: 'wyłącznik: tak = Kompletor wysyła do Allegro stany ofert, status realizacji i numery nadania; brak = nic nie wysyła' },
@@ -121,6 +131,12 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
     // stan 0 = zakończenie oferty (Allegro nie przyjmuje ilości 0 na aktywnej ofercie), dobowy bezpiecznik
     POLE_STANU_ZEROWEGO,
     POLE_LIMITU_ZAKONCZEN,
+    {
+      key: WIADOMOSCI_KLUCZ,
+      type: 'boolean',
+      required: false,
+      description: 'wyłącznik „Wiadomości do kupujących z Kompletora”: tak = z karty zamówienia można napisać do kupującego w Centrum wiadomości Allegro (wymaga włączonego zapisu i funkcji „Wiadomości do kupujących” w połączeniu z Allegro); brak = nic nie wysyła',
+    },
     { key: 'cennikDostawId', type: 'string', required: false, description: 'cennik dostaw z konta Allegro (Moje Allegro → Sprzedaż → Cenniki dostawy), wymagany przy wystawianiu ofert', pattern: ID_WARUNKOW_RE },
     { key: 'zwrotyId', type: 'string', required: false, description: 'warunki zwrotów z konta Allegro (Warunki oferty → Zwroty)', pattern: ID_WARUNKOW_RE },
     { key: 'reklamacjeId', type: 'string', required: false, description: 'warunki reklamacji z konta Allegro (Warunki oferty → Reklamacje)', pattern: ID_WARUNKOW_RE },
@@ -244,7 +260,7 @@ export function stockCommands(items: readonly StockWriteItem[], reference: strin
 
 type CommandState = { kind: 'DONE'; failed: Map<string, string> } | { kind: 'PENDING' } | { kind: 'MISSING' }
 
-export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder {
+export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder, OrderMessageSender {
   private writerInstance: AllegroWriter | null = null
   /** Komendy stanów wysłane pod referencją (odszukanie po referencji tego samego przebiegu). */
   // pamięć jednego przebiegu (instancji adaptera). Wyjątek poza adapterem (`executeWrite` →
@@ -682,6 +698,43 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
     } catch (e) {
       return asOutcome(e, reference, what)
     }
+  }
+
+  // ─── Wiadomość do kupującego ────────────────────────────────────
+
+  /**
+   * `POST /messaging/messages` z `recipient.login`, `order.id` (formularz zakupu) i `text` (SPEC, schemat NewMessage).
+   * Tylko przy `zapisWlaczony` i `wiadomosciWlaczone`; bez nich odmowa bez żądania. Login wyłącznie od hosta (dane
+   * kupującego czyta host przez bramkę odbiorcy); bez loginu odmowa bez żądania. Jedno żądanie, bez ponowień: brak odpowiedzi i 5xx = mogła wyjść
+   * (NIEJEDNOZNACZNY), 429 = nic nie wyszło (PRZEJSCIOWY). Komunikaty bez treści i bez loginu.
+   */
+  async sendOrderMessage(req: OrderMessageRequest): Promise<OrderMessageResult> {
+    const what = 'Allegro, wiadomość do kupującego'
+    if (!this.enabled) return { kind: 'TRWALY', message: ZAPIS_WYLACZONY }
+    if (!wiadomosciWlaczone(this.ctx.config)) return { kind: 'TRWALY', message: WIADOMOSCI_WYLACZONE }
+    if (!FORM_RE.test(req.externalId)) return { kind: 'TRWALY', message: `${what}: zły numer formularza Allegro` }
+    const text = req.text.trim()
+    if (!text || text.length > MAKS_WIADOMOSCI_ALLEGRO) return { kind: 'TRWALY', message: `${what}: treść od 1 do ${MAKS_WIADOMOSCI_ALLEGRO} znaków` }
+    const login = req.login?.trim() || null
+    if (!login) return { kind: 'TRWALY', message: `${what}: brak loginu kupującego (host go nie podał)` }
+    let r: AllegroWriteResult
+    try {
+      r = await this.write('POST', '/messaging/messages', { recipient: { login }, order: { id: req.externalId }, text })
+    } catch (e) {
+      if (e instanceof AllegroAccountError) return { kind: 'TRWALY', message: `${what}: ${e.message}` }
+      if (e instanceof ReadOnlyViolation) return { kind: 'TRWALY', message: `${what}: ${e.message}` }
+      return { kind: 'NIEJEDNOZNACZNY', message: `${what}: brak odpowiedzi Allegro, wiadomość mogła wyjść` }
+    }
+    if (r.status >= 200 && r.status < 300) {
+      const thread = r.body?.['thread']
+      return { kind: 'OK', messageId: str(r.body?.['id']) ?? null, threadId: (thread && typeof thread === 'object' ? str((thread as Record<string, unknown>)['id']) : null) ?? null }
+    }
+    if (r.status >= 500) return { kind: 'NIEJEDNOZNACZNY', message: `${what}: HTTP ${r.status}, wiadomość mogła wyjść` }
+    const f = allegroWriteFailure(r, req.externalId, what, FUNKCJA_WIADOMOSCI)
+    const kind = f.kind === 'OK' ? 'TRWALY' : f.kind
+    const message = 'message' in f ? f.message : `${what}: HTTP ${r.status}`
+    // zdrowia konta wynik wiadomości nie zmienia (osłona, `bezZdrowia`): 403 bez zakresu wiadomości nie wyłącza konta
+    return { kind, message, ...(r.retryAfterMs && r.status === 429 ? { retryAfterMs: r.retryAfterMs } : {}) }
   }
 }
 

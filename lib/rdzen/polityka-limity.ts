@@ -4,6 +4,13 @@
 /** Najdłużej trzymany towar zamówienia z nieudaną płatnością online (godziny zegarowe). */
 export const MAX_FAILED_ONLINE_HOLD_HOURS = 72
 
+/**
+ * Nieukończona płatność online (klient wciąż płaci w bramce, np. Woo `pending` z metodą online): towar czeka co
+ * najmniej tyle godzin od złożenia, także gdy firma ustawiła krótszy termin (również 0). Płatność odrzuconą przez
+ * bramkę ta granica nie obejmuje.
+ */
+export const MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS = 1
+
 /** Pytanie o płatność z danymi do przelewu po nieudanej płatności online: od 1 (następny dzień) do 7 dni kalendarzowych. */
 export const MIN_FAILED_ONLINE_REMINDER_DAYS = 1
 export const MAX_FAILED_ONLINE_REMINDER_DAYS = 7

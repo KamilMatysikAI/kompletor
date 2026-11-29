@@ -12,6 +12,7 @@ import { NonRetryableError } from '../bledy'
 import { organizationIdOf } from '../db'
 import { keyRingFromEnv, type Env, type KeyRing } from '../sekrety'
 import { parseRekord, type RekordKlienta } from './rekord'
+import { nazwaDoSzukania } from './nazwa-szukania'
 import { kluczSkrotowZEnv, krajDostawy, skrotyRekordu, BrakKluczaSkrotow } from './skroty'
 
 /** Błąd szyfru danych klienta: komunikat bez danych i bez materiału klucza; ponowienie nic nie zmieni. */
@@ -145,7 +146,7 @@ export async function reencryptCustomers(
       try {
         const rekord = odszyfrujKlienta(ring, organizationId, r.orderId, r)
         const nowy = r.keyVersion === ring.current ? null : zaszyfrujKlienta(ring, organizationId, r.orderId, rekord)
-        const sk = opts.skroty && key ? (r.purgedAt ? { emailHash: null, phoneHash: null, nipHash: null, country: null } : { ...skrotyRekordu(key, organizationId, rekord), country: krajDostawy(rekord) }) : null
+        const sk = opts.skroty && key ? (r.purgedAt ? { emailHash: null, phoneHash: null, nipHash: null, country: null, searchName: null } : { ...skrotyRekordu(key, organizationId, rekord), country: krajDostawy(rekord), searchName: nazwaDoSzukania(rekord) }) : null
         if (!nowy && !sk) continue
         const u = await db.orderCustomer.updateMany({ where: { id: r.id, keyVersion: r.keyVersion, updatedAt: r.updatedAt }, data: { ...(nowy ?? {}), ...(sk ?? {}) } })
         if (!u.count) {

@@ -92,6 +92,39 @@ describe('sprawdzDaneDlaSposobu', () => {
   })
   it('ten sam przewoźnik (inny moduł): punkt zostaje', () => {
     expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...ADRES, punkt: 'POZ08M' }, stary)).toEqual({ dane: { ...ADRES, punkt: 'POZ08M' } })
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...ADRES, punkt: 'poz08m' }, stary)).toEqual({ dane: { ...ADRES, punkt: 'POZ08M' } })
+  })
+  it('Wysyłam z Allegro „Allegro Paczkomaty InPost” → Paczkomaty: ten sam paczkomat przechodzi (ta sama sieć)', () => {
+    const allegro = { carrier: 'ALLEGRO' as const, metodaDostawy: 'Allegro Paczkomaty InPost', punkt: 'POZ08M' }
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'POZ08M' }, allegro)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'POZ08M' } })
+    // wpisany inną wielkością liter albo ze spacjami: do zapisu idzie kod z zamówienia (poprawka nie widzi nowego punktu)
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: ' poz08m ' }, allegro)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'POZ08M' } })
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'poz08m' }, allegro)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'POZ08M' } })
+    // ten sam paczkomat na DPD dalej nie (inna sieć)
+    expect(sprawdzDaneDlaSposobu('DPD', { ...ADRES, punkt: 'POZ08M' }, allegro)).toEqual({ blad: expect.stringMatching(/poprzedniego przewoźnika/) })
+  })
+  it('Wysyłam z Allegro z punktem innej sieci → Paczkomaty: odmowa', () => {
+    for (const metodaDostawy of ['Allegro Automat DHL BOX 24/7', 'Allegro One Box', 'Allegro Odbiór w Punkcie DPD Pickup', 'Allegro Automat Pocztex', null]) {
+      expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'POZ08M' }, { carrier: 'ALLEGRO', metodaDostawy, punkt: 'POZ08M' })).toEqual({ blad: expect.stringMatching(/poprzedniego przewoźnika/) })
+    }
+    // Orlen z Allegro: na Orlen Paczkę przechodzi, na Paczkomaty nie
+    const orlen = { carrier: 'ALLEGRO' as const, metodaDostawy: 'Allegro Automat ORLEN Paczka', punkt: 'WS-116263-C3-01' }
+    expect(sprawdzDaneDlaSposobu('ORLEN_PACZKA', { ...BEZ_ADRESU, punkt: 'WS-116263-C3-01' }, orlen)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'WS-116263-C3-01' } })
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'WS-116263-C3-01' }, orlen)).toEqual({ blad: expect.stringMatching(/poprzedniego przewoźnika/) })
+  })
+  it('metoda paczkomatowa, ale kod nie w formacie paczkomatu: odmowa', () => {
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'PL11033' }, { carrier: 'ALLEGRO', metodaDostawy: 'Allegro Paczkomaty InPost', punkt: 'PL11033' })).toEqual({ blad: expect.stringMatching(/poprzedniego przewoźnika/) })
+  })
+  it('punkt obsługi InPost (PaczkoPunkt) z „Allegro Paczkomaty InPost” → Paczkomaty: odmowa z prawdziwym powodem', () => {
+    const allegro = { carrier: 'ALLEGRO' as const, metodaDostawy: 'Allegro Paczkomaty InPost', punkt: 'POP-TST1' }
+    for (const wpis of ['POP-TST1', 'pop-tst1']) {
+      const w = sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: wpis }, allegro)
+      expect(w).toEqual({ blad: expect.stringMatching(/punkt obsługi InPost, a nie paczkomat/) })
+      expect('blad' in w ? w.blad : '').toMatch(/Wysyłam z Allegro albo ustal z kupującym inny punkt albo adres/)
+    }
+    // na DPD to po prostu inna sieć; inny punkt wpisany ręcznie przechodzi
+    expect(sprawdzDaneDlaSposobu('DPD', { ...ADRES, punkt: 'POP-TST1' }, allegro)).toEqual({ blad: expect.stringMatching(/poprzedniego przewoźnika/) })
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'TST01M' }, allegro)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'TST01M' } })
   })
   it('odbiór osobisty i Wysyłam z Allegro: bez wymagań, danych odbiorcy nie zmieniamy', () => {
     expect(sprawdzDaneDlaSposobu('OSOBISTY', ADRES, stary)).toEqual({ dane: null })

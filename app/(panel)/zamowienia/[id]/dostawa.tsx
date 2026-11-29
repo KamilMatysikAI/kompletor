@@ -9,7 +9,8 @@ import { BlokDrogiPaczek } from './droga-paczki'
 import { BlokPrzesylki } from './przesylka'
 
 /** `podzialAdresu`: linia adresu do podziału przez asystenta AI, liczone z odczytu danych klienta w page.tsx. */
-export function Dostawa({ d, ctx, podzialAdresu = false }: { d: DaneKarty; ctx: PanelContext; podzialAdresu?: boolean }) {
+/** `telefonOdbiorcy`: telefon i kraj z tego samego odczytu (tylko pełny rekord), do ostrzeżenia o telefonie wymaganym przez przewoźnika. */
+export function Dostawa({ d, ctx, podzialAdresu = false, telefonOdbiorcy }: { d: DaneKarty; ctx: PanelContext; podzialAdresu?: boolean; telefonOdbiorcy?: { telefon: string | null; kraj: string | null } }) {
   const { o } = d
   const pakuj = d.coDalej?.stanowisko && ctx.permissions.has('pakowanie.stanowisko')
   return (
@@ -24,7 +25,7 @@ export function Dostawa({ d, ctx, podzialAdresu = false }: { d: DaneKarty; ctx: 
         ) : null
       }
     >
-      <BlokPrzesylki ctx={ctx} orderId={o.id} przewoznikKanalu={o.carrier} powodPodgladu={d.podglad?.powody.status ?? null} podzialAdresu={podzialAdresu} />
+      <BlokPrzesylki ctx={ctx} orderId={o.id} przewoznikKanalu={o.carrier} powodPodgladu={d.podglad?.powody.status ?? null} podzialAdresu={podzialAdresu} telefonOdbiorcy={telefonOdbiorcy} />
       {/* droga paczki u przewoźnika: numer, link śledzenia, stan i historia (tylko odczyt, dla każdego z dostępem do karty) */}
       <BlokDrogiPaczek ctx={ctx} orderId={o.id} />
     </Sekcja>

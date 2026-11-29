@@ -1,4 +1,5 @@
-// Nieudana płatność online (bramka odrzuciła BLIK albo kartę, Woo `failed`): towar trzymany tylko przez krótki czas
+// Nieudana albo nieukończona płatność online (bramka odrzuciła BLIK albo kartę, Woo `failed`; klient nie dokończył
+// płatności w bramce, Woo `pending` z metodą online): towar trzymany tylko przez krótki czas
 // z zasad rezerwacji firmy (godziny zegarowe od złożenia, domyślnie 2), potem wraca do sprzedaży, a zamówienie zostaje
 // „Nowe, nieopłacone” i czeka na płatność do zwykłego terminu (wtedy anulowanie jak każde nieopłacone). Po wpłacie albo
 // po zmianie na przelew tradycyjny rezerwacja wraca na to, co jest. Przelew tradycyjny, pobranie i inne kanały: bez
@@ -66,13 +67,24 @@ function woo(id: string, status: string, modified: Date, opts: { metoda?: string
 const zamowienie = (externalId: string, d = db) => d.order.findFirstOrThrow({ where: { channel: 'WOO', channelAccountId: 'sd', externalId } })
 const flags = (o: { flags: unknown }) => o.flags as Record<string, unknown>
 
-describe('mapa adaptera Woo: nieudana płatność online po identyfikatorze metody', () => {
-  it('failed przy bramce online = nieudana online; failed przy bacs/cheque/cod nie; pusta metoda = online; inne statusy nie', () => {
-    expect(woo('1', 'failed', min(1))).toMatchObject({ paymentFailedOnline: true, paymentOffline: false })
+describe('mapa adaptera Woo: nieudana albo nieukończona płatność online po identyfikatorze metody', () => {
+  it('failed przy bramce online = nieudana online; failed przy bacs/cheque/cod nie; pusta metoda = online', () => {
+    expect(woo('1', 'failed', min(1))).toMatchObject({ paymentFailedOnline: true, paymentOffline: false, paymentOnlineConfirming: false })
     for (const m of ['bacs', 'cheque', 'cod']) expect(woo('1', 'failed', min(1), { metoda: m })).toMatchObject({ paymentFailedOnline: false, paymentOffline: true })
     expect(woo('1', 'failed', min(1), { metoda: '' })).toMatchObject({ paymentFailedOnline: true, paymentOffline: false })
-    expect(woo('1', 'pending', min(1))).toMatchObject({ paymentFailedOnline: false, paymentOffline: false })
-    expect(woo('1', 'on-hold', min(1), { metoda: 'bacs' })).toMatchObject({ paymentFailedOnline: false, paymentOffline: true })
+  })
+
+  it('pending przy każdej bramce online (bez listy nazw) = nieukończona; pending przy bacs/cheque/cod i bez metody nie', () => {
+    for (const m of ['payu', 'paypo', 'blik', 'przelewy24', 'nowa_bramka_xyz']) expect(woo('1', 'pending', min(1), { metoda: m })).toMatchObject({ paymentFailedOnline: true, paymentOffline: false, paymentOnlineConfirming: false })
+    for (const m of ['bacs', 'cheque', 'cod']) expect(woo('1', 'pending', min(1), { metoda: m })).toMatchObject({ paymentFailedOnline: false, paymentOffline: true })
+    expect(woo('1', 'pending', min(1), { metoda: '' })).toMatchObject({ paymentFailedOnline: false, paymentOffline: false, paymentOnlineConfirming: false })
+  })
+
+  it('on-hold przy bramce online = bramka potwierdza wpłatę (bez skracania); on-hold przy bacs = przelew; processing bez znaczników', () => {
+    expect(woo('1', 'on-hold', min(1), { metoda: 'payu' })).toMatchObject({ paymentFailedOnline: false, paymentOffline: false, paymentOnlineConfirming: true })
+    expect(woo('1', 'on-hold', min(1), { metoda: 'bacs' })).toMatchObject({ paymentFailedOnline: false, paymentOffline: true, paymentOnlineConfirming: false })
+    expect(woo('1', 'on-hold', min(1), { metoda: '' })).toMatchObject({ paymentFailedOnline: false, paymentOnlineConfirming: false })
+    expect(woo('1', 'processing', min(1), { paid: min(1) })).toMatchObject({ paymentFailedOnline: false, paymentOnlineConfirming: false })
   })
 })
 
@@ -120,8 +132,8 @@ describe('zwolnienie towaru po nieudanej płatności online', () => {
     await expectInvariants(db)
   })
 
-  it('pending → failed: termin zwolnienia od złożenia (zdarzenie w historii), termin anulowania bez zmian, pytanie o płatność następnego dnia; ponowna próba tej samej bramki (pending) go zostawia', async () => {
-    await handleChannelOrder(db, acc, woo('102', 'pending', min(1)), min(2))
+  it('bez metody (pending) → failed: termin zwolnienia od złożenia (zdarzenie w historii), termin anulowania bez zmian, pytanie o płatność następnego dnia; ponowna próba tej samej bramki (pending) go zostawia', async () => {
+    await handleChannelOrder(db, acc, woo('102', 'pending', min(1), { metoda: '' }), min(2))
     const przed = await zamowienie('102')
     expect(przed.stockReleaseAt).toBeNull()
 
@@ -139,8 +151,8 @@ describe('zwolnienie towaru po nieudanej płatności online', () => {
     await expectInvariants(db)
   })
 
-  it('pending przez 3 h, potem failed: termin od złożenia już minął, towar zwolniony od razu przy odczycie', async () => {
-    await handleChannelOrder(db, acc, woo('111', 'pending', min(1)), min(2))
+  it('bez metody przez 3 h, potem failed: termin od złożenia już minął, towar zwolniony od razu przy odczycie', async () => {
+    await handleChannelOrder(db, acc, woo('111', 'pending', min(1), { metoda: '' }), min(2))
     await handleChannelOrder(db, acc, woo('111', 'failed', min(180)), min(181))
     expect(await zamowienie('111')).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID', stockReleaseAt: null, stockReleasedAt: min(181) })
     expect((await stockOf(db, a)).reserved).toBe(0)
@@ -160,16 +172,18 @@ describe('zwolnienie towaru po nieudanej płatności online', () => {
     expect((await stockOf(db, a)).reserved).toBe(2)
   })
 
-  it('przelew tradycyjny (failed przy bacs, on-hold), zwykłe nieopłacone online (pending) i pobranie: bez terminu zwolnienia', async () => {
+  it('przelew tradycyjny (failed i pending przy bacs, on-hold), bramka potwierdza wpłatę (on-hold online), zamówienie bez metody (pending) i pobranie: bez terminu zwolnienia', async () => {
     const b = await product(db, 'B', 5)
     await offer(db, 'WOO_SD', '88', b)
     const zB = (o: ChannelOrder): ChannelOrder => ({ ...o, lines: o.lines.map((l) => ({ ...l, offerExternalId: '88' })) })
     await handleChannelOrder(db, acc, woo('104', 'failed', min(5), { metoda: 'bacs' }), min(6))
     await handleChannelOrder(db, acc, woo('105', 'on-hold', min(5), { metoda: 'bacs' }), min(6))
-    await handleChannelOrder(db, acc, zB(woo('106', 'pending', min(5))), min(6))
+    await handleChannelOrder(db, acc, zB(woo('106', 'pending', min(5), { metoda: '' })), min(6))
     await handleChannelOrder(db, acc, zB(woo('112', 'processing', min(5), { metoda: 'cod' })), min(6))
+    await handleChannelOrder(db, acc, woo('115', 'pending', min(5), { metoda: 'bacs', qty: 1 }), min(6))
+    await handleChannelOrder(db, acc, zB(woo('116', 'on-hold', min(5), { metoda: 'payu', qty: 1 })), min(6))
     const zwykle = termsFor(T0, await getPolicy(db))
-    for (const id of ['104', '105', '106']) {
+    for (const id of ['104', '105', '106', '115', '116']) {
       const o = await zamowienie(id)
       expect(o.reservationDeadline!.toISOString()).toBe(zwykle.reservationDeadline.toISOString())
       expect(o.remindAt!.toISOString()).toBe(zwykle.remindAt.toISOString())
@@ -178,8 +192,8 @@ describe('zwolnienie towaru po nieudanej płatności online', () => {
     }
     expect(await zamowienie('112')).toMatchObject({ paymentState: 'COD', stockReleaseAt: null, reservationDeadline: null })
     expect(await runReservationExpiry(db, { now: min(24 * 60) })).toMatchObject({ released: 0, stockReleased: 0 })
-    expect((await stockOf(db, a)).reserved).toBe(4)
-    expect((await stockOf(db, b)).reserved).toBe(4)
+    expect((await stockOf(db, a)).reserved).toBe(5)
+    expect((await stockOf(db, b)).reserved).toBe(5)
   })
 
   it('inny kanał (Allegro) nieopłacony: bez znacznika i bez terminu zwolnienia, zwykłe terminy', async () => {
@@ -661,6 +675,164 @@ describe('zwolniony towar: anulowanie, ostatnia sztuka, wyjaśnienie, zestaw, r�
     await Promise.all([runReservationExpiry(db, { now: min(122) }), markPaid(db, o2.id, 'PAID', { now: min(122), actorId: 'panel:obsluga' })])
     expect(await zamowienie('842')).toMatchObject({ status: 'DO_REALIZACJI', paymentState: 'PAID', stockReleaseAt: null, stockReleasedAt: null })
     expect(await db.reservation.aggregate({ where: { orderId: o2.id, state: 'ACTIVE' }, _sum: { qtyBase: true } })).toMatchObject({ _sum: { qtyBase: 2 } })
+    await expectInvariants(db)
+  })
+})
+
+describe('nieukończona płatność online (pending z bramką): krótki termin jak przy nieudanej', () => {
+  it('pending przy bramce online: termin zwolnienia od złożenia przy przyjęciu, po 2 h towar wraca, zamówienie Nowe i nieopłacone do zwykłego terminu', async () => {
+    expect(await handleChannelOrder(db, acc, woo('301', 'pending', min(1), { metoda: 'paypo' }), min(2))).toBe('NOWE')
+    const o = await zamowienie('301')
+    const zwykle = termsFor(T0, await getPolicy(db))
+    expect(o).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID', stockReleasedAt: null })
+    expect(o.stockReleaseAt!.toISOString()).toBe(min(120).toISOString())
+    expect(o.reservationDeadline!.toISOString()).toBe(zwykle.reservationDeadline.toISOString())
+    expect(o.remindAt!.toISOString()).toBe(NASTEPNY_DZIEN_9)
+    expect(flags(o).nieudanaPlatnoscOnline).toBe(true)
+    expect((await stockOf(db, a)).reserved).toBe(2)
+    // ten sam stan sklepu przy kolejnym odczycie: bez zmian, bez drugiego zdarzenia
+    await handleChannelOrder(db, acc, woo('301', 'pending', min(20), { metoda: 'paypo' }), min(21))
+    expect((await zamowienie('301')).stockReleaseAt!.toISOString()).toBe(min(120).toISOString())
+    expect(await runReservationExpiry(db, { now: min(121) })).toMatchObject({ released: 0, stockReleased: 1 })
+    expect(await zamowienie('301')).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID', cancelReason: null, stockReleasedAt: min(121) })
+    expect((await stockOf(db, a)).reserved).toBe(0)
+    await expectInvariants(db)
+  })
+
+  it('pending → on-hold przy bramce online przed terminem (bramka potwierdza wpłatę): znacznik zdjęty, towar czeka do zwykłego terminu, wpis w historii', async () => {
+    await handleChannelOrder(db, acc, woo('302', 'pending', min(1)), min(2))
+    await handleChannelOrder(db, acc, woo('302', 'on-hold', min(30)), min(31))
+    const o = await zamowienie('302')
+    const zwykle = termsFor(T0, await getPolicy(db))
+    expect(o).toMatchObject({ status: 'NOWE', stockReleaseAt: null, stockReleasedAt: null })
+    expect(flags(o).nieudanaPlatnoscOnline).toBeUndefined()
+    expect(o.remindAt!.toISOString()).toBe(zwykle.remindAt.toISOString())
+    expect(await db.orderEvent.count({ where: { orderId: o.id, kind: 'PLATNOSC_ONLINE_W_POTWIERDZENIU' } })).toBe(1)
+    expect(await db.orderEvent.count({ where: { orderId: o.id, kind: 'PLATNOSC_OFFLINE' } })).toBe(0)
+    expect(await runReservationExpiry(db, { now: min(180) })).toMatchObject({ released: 0, stockReleased: 0 })
+    expect((await stockOf(db, a)).reserved).toBe(2)
+    await expectInvariants(db)
+  })
+
+  it('pending → towar zwolniony → on-hold przy bramce online: towar wraca do zamówienia (wpłata mogła wyjść od klienta)', async () => {
+    await handleChannelOrder(db, acc, woo('303', 'pending', min(1)), min(2))
+    await runReservationExpiry(db, { now: min(121) })
+    expect((await stockOf(db, a)).reserved).toBe(0)
+    await handleChannelOrder(db, acc, woo('303', 'on-hold', min(200)), min(201))
+    const o = await zamowienie('303')
+    expect(o).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID', stockReleaseAt: null, stockReleasedAt: null })
+    expect((await stockOf(db, a)).reserved).toBe(2)
+    expect(await db.orderEvent.findFirstOrThrow({ where: { orderId: o.id, kind: 'PLATNOSC_ONLINE_W_POTWIERDZENIU' } })).toMatchObject({ data: { towarZwolniony: true } })
+    expect(await db.orderEvent.count({ where: { orderId: o.id, kind: 'TOWAR_ZAREZERWOWANY_PONOWNIE' } })).toBe(1)
+    await expectInvariants(db)
+  })
+
+  it('failed → on-hold przy bramce online: wariant ostrożny, skrócenie zdjęte', async () => {
+    await handleChannelOrder(db, acc, woo('304', 'failed', min(5)), min(6))
+    await handleChannelOrder(db, acc, woo('304', 'on-hold', min(40)), min(41))
+    const o = await zamowienie('304')
+    expect(o).toMatchObject({ stockReleaseAt: null, stockReleasedAt: null })
+    expect(flags(o).nieudanaPlatnoscOnline).toBeUndefined()
+    expect(await runReservationExpiry(db, { now: min(180) })).toMatchObject({ stockReleased: 0 })
+    expect((await stockOf(db, a)).reserved).toBe(2)
+  })
+
+  it('on-hold przy bramce online od początku, potem pending (klient wrócił do bramki): krótki termin od złożenia', async () => {
+    await handleChannelOrder(db, acc, woo('305', 'on-hold', min(1)), min(2))
+    expect((await zamowienie('305')).stockReleaseAt).toBeNull()
+    await handleChannelOrder(db, acc, woo('305', 'pending', min(60)), min(61))
+    expect((await zamowienie('305')).stockReleaseAt!.toISOString()).toBe(min(120).toISOString())
+  })
+
+  it('pending → wpłata po zwolnieniu: Do realizacji, rezerwacja od nowa', async () => {
+    await handleChannelOrder(db, acc, woo('306', 'pending', min(1), { metoda: 'paypo' }), min(2))
+    await runReservationExpiry(db, { now: min(121) })
+    await handleChannelOrder(db, acc, woo('306', 'processing', min(300), { metoda: 'paypo', paid: min(299) }), min(301))
+    const o = await zamowienie('306')
+    expect(o).toMatchObject({ status: 'DO_REALIZACJI', paymentState: 'PAID', stockReleaseAt: null, stockReleasedAt: null, reservationDeadline: null })
+    expect(flags(o).nieudanaPlatnoscOnline).toBeUndefined()
+    expect((await stockOf(db, a)).reserved).toBe(2)
+    await expectInvariants(db)
+  })
+
+  it('pending przy bramce → klient zmienia metodę na przelew tradycyjny (on-hold, bacs) po zwolnieniu: towar wraca, zwykły termin', async () => {
+    await handleChannelOrder(db, acc, woo('307', 'pending', min(1)), min(2))
+    await runReservationExpiry(db, { now: min(121) })
+    await handleChannelOrder(db, acc, woo('307', 'on-hold', min(200), { metoda: 'bacs' }), min(201))
+    const o = await zamowienie('307')
+    expect(o).toMatchObject({ status: 'NOWE', stockReleaseAt: null, stockReleasedAt: null })
+    expect(o.reservationDeadline!.toISOString()).toBe(termsFor(T0, await getPolicy(db)).reservationDeadline.toISOString())
+    expect(await db.orderEvent.count({ where: { orderId: o.id, kind: 'PLATNOSC_OFFLINE' } })).toBe(1)
+    expect((await stockOf(db, a)).reserved).toBe(2)
+    await expectInvariants(db)
+  })
+
+  it('termin firmy 0 h: pending z bramką trzyma towar co najmniej 1 h od złożenia; wpłata po minucie bez braków, bez zwolnienia', async () => {
+    await savePolicy(db, { failedOnlinePaymentHoldHours: 0 }, 'test')
+    await handleChannelOrder(db, acc, woo('308', 'pending', min(1), { metoda: 'paypo' }), min(2))
+    const o = await zamowienie('308')
+    expect(o).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID', stockReleasedAt: null })
+    expect(o.stockReleaseAt!.toISOString()).toBe(min(60).toISOString())
+    expect((await stockOf(db, a)).reserved).toBe(2)
+    expect(await db.orderEvent.findFirstOrThrow({ where: { orderId: o.id, kind: 'PRZYJETE' } })).toMatchObject({ data: { reserved: 2, short: 0 } })
+    // w tym czasie ktoś inny kupuje resztę stanu: trzymany towar nie wraca do sprzedaży
+    await handleChannelOrder(db, acc, woo('309', 'processing', min(2), { metoda: 'bacs', qty: 3, paid: min(2) }), min(3))
+    expect(await runReservationExpiry(db, { now: min(3) })).toMatchObject({ stockReleased: 0 })
+    await handleChannelOrder(db, acc, woo('308', 'processing', min(3), { metoda: 'paypo', paid: min(3) }), min(4))
+    const po = await zamowienie('308')
+    expect(po).toMatchObject({ status: 'DO_REALIZACJI', paymentState: 'PAID', stockReleaseAt: null, stockReleasedAt: null })
+    expect(flags(po).brakuje).toBeUndefined()
+    expect(await db.shortage.count({ where: { orderId: po.id } })).toBe(0)
+    expect(await db.orderEvent.count({ where: { orderId: po.id, kind: { in: ['TOWAR_ZWOLNIONY', 'TOWAR_ZAREZERWOWANY_PONOWNIE'] } } })).toBe(0)
+    expect((await stockOf(db, a)).reserved).toBe(5)
+    await expectInvariants(db)
+  })
+
+  it('termin firmy 0 h: pending z bramką bez wpłaty zwalnia towar po 1 h; odrzucona płatność (failed) bez tej granicy, od razu', async () => {
+    await savePolicy(db, { failedOnlinePaymentHoldHours: 0 }, 'test')
+    await handleChannelOrder(db, acc, woo('310', 'pending', min(1)), min(2))
+    expect(await runReservationExpiry(db, { now: min(59) })).toMatchObject({ stockReleased: 0 })
+    expect(await runReservationExpiry(db, { now: min(61) })).toMatchObject({ stockReleased: 1 })
+    expect(await zamowienie('310')).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID', stockReleasedAt: min(61) })
+    await handleChannelOrder(db, acc, woo('311', 'failed', min(5), { qty: 1 }), min(6))
+    expect(await zamowienie('311')).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID', stockReleaseAt: null, stockReleasedAt: min(6) })
+    expect((await stockOf(db, a)).reserved).toBe(0)
+    await expectInvariants(db)
+  })
+
+  it('termin firmy dłuższy niż granica: pending z bramką liczy termin firmy, nie 1 h', async () => {
+    await savePolicy(db, { failedOnlinePaymentHoldHours: 3 }, 'test')
+    await handleChannelOrder(db, acc, woo('312', 'pending', min(1)), min(2))
+    expect((await zamowienie('312')).stockReleaseAt!.toISOString()).toBe(min(180).toISOString())
+  })
+
+  it('pending → towar zwolniony i sprzedany → on-hold przy bramce online: zamówienie na liście braków, stan nie schodzi poniżej zera', async () => {
+    await handleChannelOrder(db, acc, woo('313', 'pending', min(1), { qty: 2 }), min(2))
+    await runReservationExpiry(db, { now: min(121) })
+    // cały stan (5 sztuk) kupiony po zwolnieniu
+    await handleChannelOrder(db, acc, woo('314', 'processing', min(130), { metoda: 'bacs', qty: 5, paid: min(130) }), min(131))
+    expect((await stockOf(db, a)).reserved).toBe(5)
+    await handleChannelOrder(db, acc, woo('313', 'on-hold', min(200), { qty: 2 }), min(201))
+    const o = await zamowienie('313')
+    expect(o).toMatchObject({ paymentState: 'UNPAID', stockReleaseAt: null, stockReleasedAt: null })
+    expect(flags(o)).toMatchObject({ brakuje: true })
+    const braki = await db.shortage.findMany({ where: { orderId: o.id, state: 'OPEN' } })
+    expect(braki.reduce((n, x) => n + x.qtyBase, 0)).toBe(2)
+    expect((await stockOf(db, a)).reserved).toBe(5)
+    expect(await db.orderEvent.findFirstOrThrow({ where: { orderId: o.id, kind: 'TOWAR_ZAREZERWOWANY_PONOWNIE' } })).toMatchObject({ data: { reserved: 0, short: 2 } })
+    await expectInvariants(db)
+  })
+
+  it('on-hold przy bramce online odczytany dwa razy (także z nową rewizją): jedno zdarzenie potwierdzania, jedna ponowna rezerwacja', async () => {
+    await handleChannelOrder(db, acc, woo('315', 'pending', min(1)), min(2))
+    await runReservationExpiry(db, { now: min(121) })
+    await handleChannelOrder(db, acc, woo('315', 'on-hold', min(200)), min(201))
+    await handleChannelOrder(db, acc, woo('315', 'on-hold', min(200)), min(202))
+    await handleChannelOrder(db, acc, woo('315', 'on-hold', min(250)), min(251))
+    const o = await zamowienie('315')
+    expect(await db.orderEvent.count({ where: { orderId: o.id, kind: 'PLATNOSC_ONLINE_W_POTWIERDZENIU' } })).toBe(1)
+    expect(await db.orderEvent.count({ where: { orderId: o.id, kind: 'TOWAR_ZAREZERWOWANY_PONOWNIE' } })).toBe(1)
+    expect((await stockOf(db, a)).reserved).toBe(2)
     await expectInvariants(db)
   })
 })

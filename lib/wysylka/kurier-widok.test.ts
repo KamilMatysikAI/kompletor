@@ -328,3 +328,19 @@ describe('tryb okna „Zamów kuriera” dla dnia w oknie (trybOknaKuriera)', ()
     expect(powodPoLudzku(nw.powod)).toMatchObject({ znany: true, niewyslane: true, szczegoly: null })
   })
 })
+
+describe('powodPoLudzku: odmowa Allegro wskazująca przesyłkę (pole shipmentIds)', () => {
+  const powod = 'zamówienie kuriera Wysyłam z Allegro: Allegro nie przyjęło zamówienia odbioru: pole shipmentIds ma wartość, której Allegro nie przyjmuje: sprawdź dane przesyłki. Potem zamów odbiór ponownie. (OPENNET_ERROR shipmentIds)'
+  it('mówi, że przesyłka jest już u przewoźnika albo anulowana, bez rady o zamawianiu w Allegro', () => {
+    const p = powodPoLudzku(powod, { podjazd: true })
+    expect(p).toMatchObject({ znany: true, niewyslane: false, szczegoly: powod })
+    expect(p?.tekst).toBe('Allegro nie przyjęło przesyłki do odbioru, najczęściej dlatego, że jest już u przewoźnika, w innym zamówionym odbiorze albo została anulowana. Sprawdź stan paczki na karcie zamówienia.')
+    expect(p?.tekst).not.toContain('Zamów odbiór')
+  })
+  it('OPENNET_ERROR bez wskazania przesyłki zostaje przy radzie o zamawianiu w Allegro', () => {
+    expect(powodPoLudzku('Allegro odrzuciło zamówienie odbioru (OPENNET_ERROR)')?.tekst).toContain('Zamów odbiór tej paczki w Allegro')
+  })
+  it('osobne odbiory wygrywają z polem shipmentIds', () => {
+    expect(powodPoLudzku('Allegro odrzuciło zamówienie odbioru (HTTP 422 REQUIRES_SEPARATE_PICKUPS shipmentIds)')?.tekst).toContain('Allegro chce osobnych odbiorów')
+  })
+})

@@ -10,6 +10,7 @@ import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { listChangedOrders, ordersByNumber } from '@/lib/api/zamowienia'
 import { automatyWysylki, parseAutomatyWysylki, zapiszAutomatyWysylki, zapiszSledzeniePrzewoznikow } from '@/lib/wysylka/automaty'
 import { DPD_ZAPIS_KEY } from '@/lib/adaptery/dpd'
+import { czekaNaKuriera } from '@/lib/wysylka/stany-przesylki'
 import { INPOST_SHIPX_ZAPIS_MANIFEST } from '@/lib/adaptery/inpost-zapis'
 import type { FetchLike } from '@/lib/zrodla/http'
 import { PRZYKLADOWE_ODBIORY } from './pakowanie-fixtures'
@@ -324,6 +325,28 @@ describe('oś po przeglądzie: stan, daty i historia', () => {
     const s = await przesylka(p.sid)
     expect(s.trackState).toBe('NIEZNANY')
     expect(s.handedOverAt?.toISOString()).toBe('2026-11-12T14:00:00.000Z')
+  })
+
+  it('nieudane doręczenie albo problem bez dowodu przekazania nie dają daty przekazania: paczka dalej czeka na kuriera; z dowodem nie czeka', async () => {
+    await wlaczDoKonca()
+    await regulaDpd()
+    const bez = await paczka('DPD', { createdAt: new Date('2026-11-12T06:00:00Z') })
+    const z = await paczka('DPD', { createdAt: new Date('2026-11-12T06:00:00Z') })
+    const at = dpdSledzenieAtrapa()
+    // kod z przedrostkiem 20 spoza listy kodów „u DPD”: oś = nieudane doręczenie, kontrakt = nieznany (bez przekazania)
+    at.zdarzenia.set(bez.ref, [{ kod: '209999', opis: 'Kod testowy', czas: '2026-11-12T15:00:00' }])
+    // brak w oddziale: oś = problem, kod jest na liście „u DPD”, więc kontrakt = przekazana
+    at.zdarzenia.set(z.ref, [{ kod: '230309', opis: 'Brak w oddziale', czas: '2026-11-12T15:00:00' }])
+    const t = new Date('2026-11-13T07:00:00Z')
+    expect((await sledzeniePrzesylek(db, deps(at.fetchImpl, () => t))).sprawdzone).toBe(2)
+    const sBez = await przesylka(bez.sid)
+    expect(sBez.trackState).toBe('NIEUDANE_DORECZENIE')
+    expect(sBez.handedOverAt).toBeNull()
+    expect(czekaNaKuriera(sBez)).toBe(true)
+    const sZ = await przesylka(z.sid)
+    expect(sZ.trackState).toBe('PROBLEM')
+    expect(sZ.handedOverAt?.toISOString()).toBe('2026-11-12T14:00:00.000Z')
+    expect(czekaNaKuriera(sZ)).toBe(false)
   })
 
   it('DPD odczytana pierwszy raz jako doręczona: data przekazania = odbiór przez kuriera, nie doręczenie', async () => {

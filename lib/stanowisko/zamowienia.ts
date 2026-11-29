@@ -1,9 +1,11 @@
 // Zamówienia na stanowisku pakowania i na karcie: pozycje do zebrania (zestaw rozbity na składniki,
 // po lokalizacji), numer i kod karty, tryb konta kanału. Tylko odczyt. Klient bazy firmy z sesji (RLS) —
 // klienta systemowego funkcje odmawiają (`organizationIdOf` rzuca błąd).
-// Danych osobowych nie ma: Order ich nie trzyma, więc komentarza klienta i odbiorcy też nie — ekran i karta
-// mówią „brak w danych cienia” zamiast dokładać je do bazy.
-import type { Carrier, Channel, ChannelMode, OrderStatus, PrismaClient, ShippingModule, Unit } from '@prisma/client'
+// Danych osobowych nie ma: Order ich nie trzyma. Komentarz klienta (sam tekst uwag z zaszyfrowanych danych klienta)
+// dokłada `zKomentarzemKlienta` dopiero tam, gdzie pakujący go zobaczy (okno, karta, sprawdzenie „Spakowano”), przez
+// bramkę lib/klienci/odczyt.ts ze śladem w dzienniku podglądów; uwagi biura to notatki zamówienia oznaczone „Pokaż przy pakowaniu”.
+import type { Carrier, Channel, ChannelMode, OrderStatus, Prisma, PrismaClient, ShippingModule, Unit } from '@prisma/client'
+import { uwagiKlientaDoPakowania, type MiejsceUwag } from '../klienci/odczyt'
 import { koszykiZamowien } from '../koszyki/koszyki'
 import { glowneZdjecia } from '../produkty/zdjecia'
 import { organizationIdOf } from '@/lib/db'
@@ -70,6 +72,9 @@ export interface BrakujacaPozycja {
   sku: string | null
   ilosc: number
   jednostka: 'szt' | 'g'
+  /** produkt i półka tej pozycji (tylko do wydruku: magazyn ma gdzie sprawdzić brak); pozycje bez stanu ich nie mają. */
+  productId?: string | null
+  lokalizacja?: string | null
 }
 
 export interface ZamowienieStanowiska {
@@ -93,7 +98,10 @@ export interface ZamowienieStanowiska {
   /** Sposób wysyłki zmieniony na karcie (flaga zamówienia): reguła przewoźnika jak przy wyborze wprost. */
   przewoznikRecznie: boolean
   dataZamowienia: Date
-  /** Komentarz klienta i uwagi biura: tylko gdy system je ma (w cieniu nie ma — null). */
+  /**
+   * Komentarz klienta: tekst uwag z danych klienta, tylko po `zKomentarzemKlienta` (inaczej null). Uwagi
+   * biura: notatki zamówienia z „Pokaż przy pakowaniu” (OrderNote.showOnCard), od najstarszej. W cieniu i w pracy tak samo.
+   */
   komentarzKlienta: string | null
   uwagiBiura: string | null
   doWyjasnienia: string | null
@@ -146,6 +154,39 @@ export function takaSamaMigawka(a: unknown, b: MigawkaPozycji[]): boolean {
   return s.every((x, i) => x && x.l === b[i]!.l && (x.p ?? null) === b[i]!.p && x.q === b[i]!.q && (x.b ?? 0) === (b[i]!.b ?? 0))
 }
 
+/** Ilości per klucz pozycji (pozycje do zebrania albo ramka „Brakuje”). */
+const iloscKluczy = (lista: { klucz: string; ilosc: number }[]) => {
+  const m = new Map<string, number>()
+  for (const p of lista) m.set(p.klucz, (m.get(p.klucz) ?? 0) + p.ilosc)
+  return m
+}
+
+const takieSame = (a: Map<string, number>, b: Map<string, number>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v)
+
+/**
+ * Czy zamówienie zmieniło się w trakcie zapisu wyniku pakowania. `przed` = odczyt sprzed blokady pakowania, `teraz` =
+ * odczyt pod nią, `zebrane` = to, co okno wysłało jako zebrane. Zmiana, gdy:
+ * - pozycje do zebrania albo ramka „Brakuje” pod blokadą różnią się od odczytu sprzed niej (doszła albo zniknęła pozycja,
+ *   zmieniła się ilość, brak otwarty albo zamknięty): ktoś zapisał w tych milisekundach, pakujący tego nie widział;
+ * - okno wysyła zebrane (więcej niż 0) dla pozycji, której pod blokadą nie ma, albo więcej, niż jest do zebrania: okno
+ *   pokazywało starszy stan. Okno samo przycina zebrane do ilości z serwera po każdej swojej akcji, więc przy zwykłym
+ *   pakowaniu ten warunek nie zachodzi.
+ * Nie porównujemy listy pozycji z okna: w PRACY okno dolicza do pozycji własne braki, więc jego lista z założenia różni
+ * się od serwera. Pozycja, która doszła, zanim padł odczyt sprzed blokady, zatrzymuje zwykły bilans („Nie wszystko zebrane”).
+ */
+export function zmianaWTrakcie(
+  przed: Pick<ZamowienieStanowiska, 'pozycje' | 'brakujace'>,
+  teraz: Pick<ZamowienieStanowiska, 'pozycje' | 'brakujace'>,
+  zebrane: Record<string, number>,
+): boolean {
+  const poz = iloscKluczy(teraz.pozycje)
+  if (!takieSame(iloscKluczy(przed.pozycje), poz) || !takieSame(iloscKluczy(przed.brakujace), iloscKluczy(teraz.brakujace))) return true
+  return Object.entries(zebrane ?? {}).some(([k, v]) => {
+    const n = Number(v)
+    return Number.isFinite(n) && n > 0 && n > (poz.get(k) ?? 0)
+  })
+}
+
 /**
  * Czy różnica między kartą a zamówieniem to tylko skutek braku, czyli karta nadal mówi prawdę o tym, co zebrać (
  * integracja). Tak, gdy na żadnej pozycji do zebrania nie przybyło, nie doszła nowa pozycja ani inny produkt, a
@@ -160,6 +201,9 @@ export function tylkoSkutkiBraku(wydruk: unknown, teraz: MigawkaPozycji[], zglos
   const naKarcie = new Map(karta.map((m) => [m.l, m]))
   for (const t of teraz) {
     const k = naKarcie.get(t.l)
+    // pozycja bez produktu na karcie, potem „Powiąż z produktem” po zbieraniu: produkt dopięty w całości jako brak
+    // (`dopnijPoZbieraniu`), do zebrania nic nie doszło
+    if (k && (k.p ?? null) === null && t.p !== null && reszta(t) <= 0) continue
     if (!k || (k.p ?? null) !== t.p) return false
     // brak zamknięty „Jednak jest w paczce” przybliża resztę do ilości z karty (karta ma pełną ilość zamówioną)
     const wrocilDoKarty = dolozone.has(t.l) && t.q === k.q && reszta(t) <= k.q
@@ -175,13 +219,30 @@ const numerEkranowy = (id: string) => (id.length > 24 ? shortExternalId(id) : id
 const jednostka = (u: Unit): 'szt' | 'g' => (u === 'KG' ? 'g' : 'szt')
 
 /**
+ * Komentarz klienta dla zamówień, które pakujący zobaczy: bramka danych klienta wg uprawnień `actorId` (osoba z sesji,
+ * `pakowanie.stanowisko`), sam tekst uwag, ślad w dzienniku podglądów z miejscem odczytu. Tylko zapisane dane (bez
+ * kanału); błąd jednego rekordu zostawia jego komentarz pusty, reszta bez zmian.
+ */
+export async function zKomentarzemKlienta(db: Db, zam: ZamowienieStanowiska[], kto: { actorId: string; miejsce: MiejsceUwag }): Promise<ZamowienieStanowiska[]> {
+  if (!zam.length) return zam
+  const rodzice = await db.order.findMany({ where: { id: { in: zam.map((z) => z.id) } }, select: { id: true, parentOrderId: true } })
+  const komentarze = await uwagiKlientaDoPakowania(db, rodzice, kto)
+  return zam.map((z) => ({ ...z, komentarzKlienta: komentarze.get(z.id) ?? null }))
+}
+
+/**
  * Zamówienia o podanych id w kolejności wejścia (brakujące — innej firmy albo nieistniejące — pominięte, bez
  * informacji, że istnieją).
+ *
+ * `opcje.tx` = transakcja otwarta na tym samym kliencie firmy: odczyt pod blokadą, którą ta transakcja trzyma (zapis
+ * „Spakowano” porównuje pozycje sprzed blokady z pozycjami pod nią). Klient firmy i tak jest wymagany: transakcja
+ * dziedziczy jego firmę (RLS), a sprawdzenie klienta zostaje tym samym zabezpieczeniem co bez transakcji.
  */
-export async function wczytajZamowienia(db: Db, ids: string[]): Promise<ZamowienieStanowiska[]> {
+export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Prisma.TransactionClient } = {}): Promise<ZamowienieStanowiska[]> {
   organizationIdOf(db)
   if (!ids.length) return []
-  const orders = await db.order.findMany({
+  const q: Prisma.TransactionClient = opcje.tx ?? db
+  const orders = await q.order.findMany({
     where: { id: { in: ids.slice(0, MAX_ZAMOWIEN) } },
     include: {
       lines: { orderBy: { createdAt: 'asc' } },
@@ -192,12 +253,12 @@ export async function wczytajZamowienia(db: Db, ids: string[]): Promise<Zamowien
   if (!orders.length) return []
   const parentIds = [...new Set(orders.map((o) => o.parentOrderId).filter((x): x is string => !!x))]
   const parents = parentIds.length
-    ? await db.order.findMany({ where: { id: { in: parentIds } }, select: { id: true, externalId: true, blOrderId: true, channel: true, channelAccountId: true } })
+    ? await q.order.findMany({ where: { id: { in: parentIds } }, select: { id: true, externalId: true, blOrderId: true, channel: true, channelAccountId: true } })
     : []
   const numberSource = [...orders, ...parents]
   const [configs, snaps] = await Promise.all([
-    db.channelConfig.findMany({ select: { channel: true, channelAccountId: true, name: true, config: true, statusMode: true } }),
-    db.channelOrderSnapshot.findMany({
+    q.channelConfig.findMany({ select: { channel: true, channelAccountId: true, name: true, config: true, statusMode: true } }),
+    q.channelOrderSnapshot.findMany({
       where: { OR: numberSource.map((o) => ({ channel: o.channel, channelAccountId: o.channelAccountId, externalId: o.externalId })) },
       select: { channel: true, channelAccountId: true, externalId: true, channelNumber: true, blOrderId: true },
     }),
@@ -209,19 +270,23 @@ export async function wczytajZamowienia(db: Db, ids: string[]): Promise<Zamowien
 
   // produkty pozycji i składniki zestawów
   const lineProductIds = [...new Set(orders.flatMap((o) => o.lines.map((l) => l.productId).filter((x): x is string => !!x)))]
-  const prods = await db.product.findMany({
+  const prods = await q.product.findMany({
     where: { id: { in: lineProductIds } },
     select: { id: true, kind: true, title: true, sku: true, unit: true, ...POLA_PACZKI, bundleComponents: { select: { componentId: true, qtyBase: true } } },
   })
   const compIds = [...new Set(prods.flatMap((p) => (p.kind === 'BUNDLE' ? p.bundleComponents.map((c) => c.componentId) : [])))]
-  const comps = compIds.length ? await db.product.findMany({ where: { id: { in: compIds } }, select: { id: true, kind: true, title: true, sku: true, unit: true, ...POLA_PACZKI } }) : []
+  const comps = compIds.length ? await q.product.findMany({ where: { id: { in: compIds } }, select: { id: true, kind: true, title: true, sku: true, unit: true, ...POLA_PACZKI } }) : []
   const lineProd = new Map(prods.map((p) => [p.id, p]))
   const prod = new Map([...prods, ...comps].map((p) => [p.id, p]))
-  const stocks = await db.stock.findMany({ where: { productId: { in: [...prod.keys()] }, location: { not: null } }, select: { productId: true, location: true } })
+  const stocks = await q.stock.findMany({ where: { productId: { in: [...prod.keys()] }, location: { not: null } }, select: { productId: true, location: true } })
   const loc = new Map<string, string>()
   for (const s of stocks) if (s.location?.trim() && !loc.has(s.productId)) loc.set(s.productId, s.location.trim())
-  const zdj = await glowneZdjecia(db, [...prod.keys()]) // miniatury na stanowisku i karcie zbierania
-  const koszyki = await koszykiZamowien(db, orders.map((o) => o.id))
+  const zdj = await glowneZdjecia(q, [...prod.keys()]) // miniatury na stanowisku i karcie zbierania
+  const koszyki = await koszykiZamowien(q, orders.map((o) => o.id))
+  // notatki biura dla pakującego; treść tylko do ekranu i karty (nie do logów)
+  const notatki = await q.orderNote.findMany({ where: { orderId: { in: orders.map((o) => o.id) }, showOnCard: true }, orderBy: { createdAt: 'asc' }, select: { orderId: true, body: true } })
+  const uwagiBiura = new Map<string, string[]>()
+  for (const n of notatki) if (n.body.trim()) uwagiBiura.set(n.orderId, [...(uwagiBiura.get(n.orderId) ?? []), n.body.trim()])
 
   const byId = new Map(orders.map((o) => [o.id, o]))
   const out: ZamowienieStanowiska[] = []
@@ -262,7 +327,7 @@ export async function wczytajZamowienia(db: Db, ids: string[]): Promise<Zamowien
     /** Pozycja podzielona: reszta do zebrania i brakująca część osobno. */
     const dodaj = (p: PozycjaZbierania) => {
       const brak = Math.min(brakPoz.get(p.klucz) ?? 0, p.ilosc)
-      if (brak) brakujace.push({ klucz: p.klucz, orderLineId: p.orderLineId, nazwa: p.nazwa, dopisek: p.dopisek, sku: p.sku, ilosc: brak, jednostka: p.jednostka })
+      if (brak) brakujace.push({ klucz: p.klucz, orderLineId: p.orderLineId, nazwa: p.nazwa, dopisek: p.dopisek, sku: p.sku, ilosc: brak, jednostka: p.jednostka, productId: p.productId, lokalizacja: p.lokalizacja })
       if (p.ilosc > brak) pozycje.push({ ...p, ilosc: p.ilosc - brak })
     }
     const pozycjeBezStanu: BrakujacaPozycja[] = []
@@ -317,8 +382,8 @@ export async function wczytajZamowienia(db: Db, ids: string[]): Promise<Zamowien
       shippingModule: o.shippingModule ?? null,
       przewoznikRecznie: flagsOf(o).przewoznikRecznie === true,
       dataZamowienia: o.createdAtChannel,
-      komentarzKlienta: null,
-      uwagiBiura: null,
+      komentarzKlienta: null, // zKomentarzemKlienta
+      uwagiBiura: uwagiBiura.get(o.id)?.join('\n') ?? null,
       doWyjasnienia: flagsOf(o).doWyjasnienia ?? null,
       kartaNieaktualna: flagsOf(o).kartaNieaktualna === true,
       maBrak: o.shortages.length > 0 || flagsOf(o).brakuje === true,

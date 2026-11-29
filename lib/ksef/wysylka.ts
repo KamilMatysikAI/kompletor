@@ -31,7 +31,7 @@ import { organizationIdOf } from '../db'
 import { parseUstawieniaDokumentow, programFaktur, statusyMomentu } from '../dokumenty/ustawienia'
 import { toWarsaw } from '../rdzen/kalendarz'
 import { advisoryLock, runTx } from '../rdzen/stan'
-import { blokadaFakturyWaluta } from '../rdzen/waluta'
+import { blokadaFakturyWaluta, obcaWaluta, walutyZamowien, zamowieniaZatrzymaneWaluta } from '../rdzen/waluta'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import type { FetchLike } from '../zrodla/http'
@@ -527,6 +527,54 @@ export async function wyslijFaktureKsef(db: Db, orderId: string, deps: Zaleznosc
   return wyslijDoKsef(db, w.id, deps)
 }
 
+/**
+ * Faktury automatu KSeF na ten przebieg: zamówienia, które doszły do momentu wystawienia po włączeniu (zdarzenie statusu
+ * po chwili włączenia, jak tor dokumentów wFirmy), bez faktury KSeF z numerem i bez szkicu, który sam nie przejdzie
+ * (poza KSeF, problemy danych), najstarsze zmiany najpierw, najwyżej `limit`.
+ *
+ * Zamówienie w obcej walucie nie dostaje faktury KSeF (lib/rdzen/waluta.ts), więc
+ * nie może zajmować miejsca w partii. Zamówienie zatrzymane już bezpiecznikiem (najnowszy ślad `FAKTURA_OBCA_WALUTA`)
+ * odpada w zapytaniu, jak w kolejce faktur wFirmy (`pendingInvoices`); nowe dostaje ślad i alert raz (waluty całej
+ * listy kandydatów jednym zapytaniem) i też odpada, zanim policzymy limit. Błąd oznaczenia jednego zamówienia nie
+ * zatrzymuje reszty: zamówienie i tak wypada z partii (faktura bez waluty nie wyjdzie), oznaczenie ponowi następny
+ * przebieg.
+ */
+export async function kandydaciKsef(db: Db, u: ReturnType<typeof parseUstawieniaDokumentow>, limit: number, actorId: string): Promise<{ id: string; packageNo: number }[]> {
+  const od = u.fakturyWlaczoneOd ? new Date(u.fakturyWlaczoneOd) : null
+  if (!od) return []
+  const statusy = statusyMomentu(u.wystawiajPrzy)
+  const zatrzymane = await zamowieniaZatrzymaneWaluta(db)
+  const kandydaci = await db.order.findMany({
+    where: {
+      status: { in: statusy },
+      events: { some: { kind: { in: statusy }, createdAt: { gte: od } } },
+      ...(u.tylkoNaZadanie ? { wantInvoiceNip: true } : {}),
+      ...(zatrzymane.length ? { id: { notIn: zatrzymane } } : {}),
+    },
+    select: { id: true, packageNo: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true },
+    orderBy: { updatedAt: 'asc' },
+    take: 500,
+  })
+  const zajete = new Set(
+    (await db.ksefInvoiceDraft.findMany({ where: { orderId: { in: kandydaci.map((k) => k.id) }, returnId: '', OR: [{ numer: { not: null } }, { status: { in: ['POZA_KSEF', 'BLAD_WALIDACJI'] } }] }, select: { orderId: true, packageNo: true } })).map((x) => `${x.orderId}|${x.packageNo}`),
+  )
+  const wolne = kandydaci.filter((k) => !zajete.has(`${k.id}|${k.packageNo}`))
+  const waluty = await walutyZamowien(db, wolne)
+  const out: { id: string; packageNo: number }[] = []
+  for (const k of wolne) {
+    if (obcaWaluta(waluty.get(k.id))) {
+      try {
+        await blokadaFakturyWaluta(db, k, { oznacz: { actorId } })
+      } catch {
+        // ślad i alert ponowi następny przebieg; zamówienie i tak nie idzie do KSeF
+      }
+      continue
+    }
+    if (out.length < limit) out.push({ id: k.id, packageNo: k.packageNo })
+  }
+  return out
+}
+
 export interface StatystykiKsef {
   wyslane: number
   przyjete: number
@@ -658,19 +706,7 @@ export async function przebiegKsef(db: Db, deps: ZaleznosciWysylki & { limit?: n
   }
   // automat: zamówienia, które doszły do momentu wystawienia po włączeniu (zdarzenie statusu po chwili włączenia, jak
   // tor dokumentów wFirmy), bez faktury KSeF z numerem i bez szkicu, który sam nie przejdzie (poza KSeF, problemy danych)
-  const od = u.fakturyWlaczoneOd ? new Date(u.fakturyWlaczoneOd) : null
-  if (!od) return koniec()
-  const statusy = statusyMomentu(u.wystawiajPrzy)
-  const kandydaci = await db.order.findMany({
-    where: { status: { in: statusy }, events: { some: { kind: { in: statusy }, createdAt: { gte: od } } }, ...(u.tylkoNaZadanie ? { wantInvoiceNip: true } : {}) },
-    select: { id: true, packageNo: true },
-    orderBy: { updatedAt: 'asc' },
-    take: 500,
-  })
-  const zajete = new Set(
-    (await db.ksefInvoiceDraft.findMany({ where: { orderId: { in: kandydaci.map((k) => k.id) }, returnId: '', OR: [{ numer: { not: null } }, { status: { in: ['POZA_KSEF', 'BLAD_WALIDACJI'] } }] }, select: { orderId: true, packageNo: true } })).map((x) => `${x.orderId}|${x.packageNo}`),
-  )
-  const doWyslania = kandydaci.filter((k) => !zajete.has(`${k.id}|${k.packageNo}`)).slice(0, deps.limit ?? 20)
+  const doWyslania = await kandydaciKsef(db, u, deps.limit ?? 20, d.actorId ?? 'system:worker')
   if (!doWyslania.length || przerwac()) return koniec()
   // logowanie PRZED nadaniem numeru pierwszemu nowemu dokumentowi. Przy nieudanym logowaniu nowe dokumenty nie
   // dostają numerów, o ile błąd logowania już widać na liście faktur (wiersz BLAD_WYSYLKI z LOGOWANIE/KONFIGURACJA);

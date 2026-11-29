@@ -1,7 +1,8 @@
 // Skróty do wyszukiwania klienta: HMAC-SHA256 kluczem CUSTOMER_LOOKUP_KEY (osobny sekret z env, poza
 // bazą). Zwykły SHA bez klucza dałby się odwrócić słownikiem wszystkich numerów telefonów w Polsce; z kluczem bez
 // niego nie. Do HMAC wchodzi też firma, więc ten sam telefon w dwóch firmach ma różne skróty (bez korelacji między
-// firmami nawet przy wycieku bazy). Wyszukiwanie tylko po pełnej wartości: e-mail, telefon, NIP — nigdy po nazwisku.
+// firmami nawet przy wycieku bazy). Skróty służą wyszukiwaniu po pełnej wartości: e-mail, telefon, NIP. Imię,
+// nazwisko i firmę szukamy fragmentem po osobnym jawnym polu (lib/klienci/nazwa-szukania.ts), nie po skrótach.
 import { createHmac } from 'node:crypto'
 import { NonRetryableError } from '../bledy'
 import type { Env } from '../sekrety'

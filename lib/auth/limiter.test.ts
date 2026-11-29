@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clientIp, Semaphore, SlidingLimiter } from './limiter'
+import { clientIp, Semaphore, SemaphoreFullError, SlidingLimiter } from './limiter'
 
 describe('limit prób logowania per IP', () => {
   it('20 prób w 60 s przechodzi, 21. nie; po oknie znowu wolno; inne IP osobno', () => {
@@ -19,7 +19,10 @@ describe('limit prób logowania per IP', () => {
   it('IP klienta: ostatni wpis X-Forwarded-For (dopisany przez nasze proxy), potem X-Real-IP', () => {
     const h = (o: Record<string, string>) => ({ get: (k: string) => o[k] ?? null })
     expect(clientIp(h({ 'x-forwarded-for': '6.6.6.6, 10.0.0.1, 203.0.113.7' }))).toBe('203.0.113.7')
-    expect(clientIp(h({ 'x-real-ip': ' 198.51.100.2 ' }))).toBe('198.51.100.2')
+    // X-Real-IP tylko przy jawnie zaufanym proxy; bez tego klient wybierałby sobie kubełek limitu
+    expect(clientIp(h({ 'x-real-ip': ' 198.51.100.2 ' }), {})).toBe('nieznany')
+    expect(clientIp(h({ 'x-real-ip': ' 198.51.100.2 ' }), { TRUST_X_REAL_IP: '1' })).toBe('198.51.100.2')
+    expect(clientIp(h({ 'x-forwarded-for': '203.0.113.7', 'x-real-ip': '198.51.100.2' }), { TRUST_X_REAL_IP: '1' })).toBe('203.0.113.7')
     expect(clientIp(h({}))).toBe('nieznany')
   })
 })
@@ -59,5 +62,56 @@ describe('semafor argon2', () => {
     const s = new Semaphore(1)
     await expect(s.run(async () => { throw new Error('x') })).rejects.toThrow('x')
     await expect(s.run(async () => 2)).resolves.toBe(2)
+  })
+})
+
+describe('semafor z limitem kolejki', () => {
+  it('ponad limit czekających odmawia od razu (SemaphoreFullError), po zwolnieniu znowu przyjmuje', async () => {
+    const s = new Semaphore(1, 2)
+    let release!: () => void
+    const held = s.run(() => new Promise<void>((r) => (release = r)))
+    const w1 = s.run(async () => 1)
+    const w2 = s.run(async () => 2)
+    expect(s.waiting).toBe(2)
+    await expect(s.run(async () => 3)).rejects.toBeInstanceOf(SemaphoreFullError)
+    release()
+    await held
+    await expect(Promise.all([w1, w2])).resolves.toEqual([1, 2])
+    await expect(s.run(async () => 4)).resolves.toBe(4)
+    expect(s.running).toBe(0)
+  })
+})
+
+describe('licznik zdarzeń w oknie', () => {
+  it('record bez limitu, count bez zapisu, po oknie zero; nadmiar kluczy wypada od najdawniej używanych', () => {
+    const l = new SlidingLimiter(1, 1000, 2)
+    l.record('a', 0)
+    l.record('a', 10)
+    expect(l.count('a', 20)).toBe(2)
+    expect(l.count('a', 1011)).toBe(0)
+    l.record('b', 30)
+    l.record('a', 40) // „a” świeżo użyty
+    l.record('c', 50) // przepełnienie: wypada „b”
+    expect(l.count('b', 60)).toBe(0)
+    expect(l.count('a', 60)).toBeGreaterThan(0)
+    l.clear()
+    expect(l.count('a', 60)).toBe(0)
+  })
+})
+
+describe('zwrot zapisu (undo)', () => {
+  it('cofa jeden zapis o danym czasie, inne zostają; brak zapisu = bez zmian', () => {
+    const l = new SlidingLimiter(Number.MAX_SAFE_INTEGER, 60_000)
+    l.record('k', 1000)
+    l.record('k', 1000)
+    l.record('k', 2000)
+    l.undo('k', 1000)
+    expect(l.count('k', 2500)).toBe(2)
+    l.undo('k', 3000)
+    l.undo('inny', 1000)
+    expect(l.count('k', 2500)).toBe(2)
+    l.undo('k', 1000)
+    l.undo('k', 2000)
+    expect(l.count('k', 2500)).toBe(0)
   })
 })

@@ -26,6 +26,7 @@ import { lockOrder, moveOrderInTx } from '@/lib/rdzen/przejscia'
 import { hintAllocate, mergeFlags } from '@/lib/rdzen/rezerwacja'
 import { LIMIT_ERROR_PREFIX, ponowFaktureRecznie } from '@/lib/rdzen/rozchod'
 import { runTx } from '@/lib/rdzen/stan'
+import { zdejmijCelSciezkiTx } from '@/lib/rdzen/sciezka-cel'
 import { canTransition, TransitionError } from '@/lib/rdzen/statusy'
 import { cancelOrder, clarifyOrder } from '@/lib/rdzen/zamowienia'
 import { zwolnijKoszykPoStatusie } from '@/lib/koszyki/zwolnienie'
@@ -119,6 +120,7 @@ export async function ustawStatusAutomatem(db: Db, orderId: string, klucz: strin
             if (!canTransition(cur.status, to)) throw new TransitionError(`Niedozwolone przejście ${cur.status} → ${to}`)
             await tx.order.update({ where: { id: orderId }, data: { status: to } })
             await zwolnijKoszykPoStatusie(tx, orderId, to)
+            await zdejmijCelSciezkiTx(tx, orderId) // reklamacja kończy automatyczne dokończenie ścieżki
           } else await moveOrderInTx(tx, orderId, to, { actorId, now: k.now })
         })
         break
@@ -127,6 +129,7 @@ export async function ustawStatusAutomatem(db: Db, orderId: string, klucz: strin
           const cur = await lockOrder(tx, orderId)
           if (cur.status !== z || cur.pendingAction) throw new TransitionError('zamówienie zmieniło etap w trakcie')
           await tx.order.update({ where: { id: orderId }, data: { status: to, ...(to === 'DO_REALIZACJI' ? { flags: mergeFlags(cur, { kartaNieaktualna: undefined }) } : {}) } })
+          await zdejmijCelSciezkiTx(tx, orderId, { wstrzymaj: { actorId, powod: `Cofnięcie statusu przez akcję automatyczną: ${k.regulaNazwa}`, now: k.now } })
           if (to === 'DO_REALIZACJI') await hintAllocate(tx, orderId, k.now)
         })
         break

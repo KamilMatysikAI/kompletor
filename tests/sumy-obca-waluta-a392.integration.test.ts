@@ -206,3 +206,31 @@ describe('raport sprzedaży: kwoty z przeliczeniem, marża tym samym kursem', ()
     expect(rozbicieWalut(r.razem)[1]).toMatchObject({ waluta: 'CZK', bruttoPln: null, udzial: null })
   })
 })
+
+describe('raport sprzedaży: anulowane w obcej walucie i paczka numeru z `#`', () => {
+  it('anulowane w CZK: liczba i kwota przeliczona kursem; bez kursu kwota osobno, nigdy 1:1', async () => {
+    await zam('a1', 'ALLEGRO', 'TEST-A1', 100, 'PLN')
+    await zam('x1', 'ALLEGRO', 'TEST-X1', 20, 'PLN')
+    await zam('x2', 'ALLEGRO', 'TEST-X2', 957, 'CZK')
+    await db.order.updateMany({ where: { id: { in: ['x1', 'x2'] } }, data: { status: 'ANULOWANE' } })
+    const bez = await raportSprzedazy(db, zapytanieSprzedazy({ od: DZIEN, do: DZIEN }, NOW), NOW)
+    expect(bez.razem).toMatchObject({ zamowien: 1, wartoscBrutto: 100, anulowanych: 2, anulowaneBrutto: 20, anulowaneInneWaluty: [{ waluta: 'CZK', zamowien: 1, brutto: 957, kurs: null, bruttoPln: null }] })
+    await kursy()
+    const r = await raportSprzedazy(db, zapytanieSprzedazy({ od: DZIEN, do: DZIEN }, NOW), NOW)
+    // 20 zł + 957 CZK × 0,1712 (163,84 zł)
+    expect(r.razem).toMatchObject({ anulowanych: 2, anulowaneBrutto: 183.84, anulowaneInneWaluty: [{ ...CZK, zamowien: 1, brutto: 957, bruttoPln: 163.84 }], inneWaluty: [] })
+    expect(r.konta.find((k) => k.konto === 'ALLEGRO:allegro')).toMatchObject({ anulowanych: 2, anulowaneBrutto: 183.84 })
+  })
+
+  it('paczka numeru z własnym `#` („TEST-A#1#dosle-2”) liczy się w walucie zamówienia „TEST-A#1”, nie jak PLN', async () => {
+    await kursy()
+    await zam('g', 'ALLEGRO', 'TEST-A#1', 957, 'CZK')
+    // kopia innego zamówienia o numerze „TEST-A” w PLN: stara reguła (część przed pierwszym `#`) wzięłaby ją
+    await kopia('ALLEGRO', 'TEST-A', 'PLN', 10, null)
+    await zam('gp', 'ALLEGRO', 'TEST-A#1#dosle-2', 50, null, { parentOrderId: 'g', packageNo: 2 })
+    const r = await raportSprzedazy(db, zapytanieSprzedazy({ od: DZIEN, do: DZIEN }, NOW), NOW)
+    // pozycje: (957 + 50) CZK × 0,1712 = 172,40 zł; nic z paczki w złotych 1:1
+    expect(r.razem.produktyBrutto).toBe(172.4)
+    expect(r.razem.sztuk).toBe(2)
+  })
+})

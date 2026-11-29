@@ -1,7 +1,8 @@
 // wybór okresu porównania raportu sprzedaży (czyste funkcje, bez bazy).
 import { describe, expect, it } from 'vitest'
 import { ApiInputError } from './odpowiedzi'
-import { kluczePorownania, opisZakresu, przesunMiesiace, trybPasuje, zakresPorownania, zapytaniePorownania } from './raporty-porownanie'
+import { addDays } from '@/lib/rdzen/kalendarz'
+import { dniPary, dniSlownie, opisZakresu, paryOkresow, przesunMiesiace, type TrybPorownania, trybPasuje, zakresPorownania, zapytaniePorownania } from './raporty-porownanie'
 
 describe('przesunMiesiace', () => {
   it('ten sam dzień miesiąca, koniec miesiąca przycięty, ostatni dzień zostaje ostatnim', () => {
@@ -84,14 +85,103 @@ describe('zapytaniePorownania (biała lista)', () => {
   })
 })
 
-describe('kluczePorownania: który okres porównania stoi przy którym wierszu', () => {
-  it('rok wcześniej po dniach: ta sama data, 29.02 bez pary', () => {
-    const m = kluczePorownania(['2028-02-28', '2028-02-29', '2028-03-01'], ['2027-02-28', '2027-03-01'], 'rok', 'dzien')
-    expect(m).toEqual(['2027-02-28', null, '2027-03-01'])
+type G = 'dzien' | 'tydzien' | 'miesiac'
+const pocz = (d: string, g: G) => (g === 'dzien' ? d : g === 'miesiac' ? `${d.slice(0, 8)}01` : addDays(d, -((new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7)))
+const kon = (k: string, g: G) => (g === 'dzien' ? k : g === 'tydzien' ? addDays(k, 6) : addDays(pocz(addDays(k, 31), 'miesiac'), -1))
+/** wiersze raportu z parą, liczbą dni okresu i pary; sprawdza, że nic z porównania nie wypada */
+function pary(od: string, doDnia: string, tryb: TrybPorownania, g: G, wlasny?: { od: string; do: string }) {
+  const prev = wlasny ?? zakresPorownania({ od, do: doDnia, tryb })!
+  const { pary: p, mapa } = paryOkresow({ od, do: doDnia, porownanie: prev, tryb, grupuj: g })
+  const wiersze: { okres: string; okresDo: string; para: { od: string; do: string } | null; dni: [number, number] | null; porownywalna: boolean | null }[] = []
+  for (let k = pocz(od, g); k <= doDnia; k = addDays(kon(k, g), 1)) {
+    const para = p.get(k) ?? null
+    const d = para ? dniPary({ okres: k, okresDo: kon(k, g) }, { od, do: doDnia }, para, g) : null
+    wiersze.push({ okres: k, okresDo: kon(k, g), para, dni: d ? [d.teraz, d.wczesniej] : null, porownywalna: d?.porownywalna ?? null })
+  }
+  // każdy dzień porównania trafia do okresu raportu (nic nie wypada), suma dni par = dni porównania
+  const kluczeOkresow = new Set(wiersze.map((w) => w.okres))
+  expect(Object.values(mapa).every((k) => kluczeOkresow.has(k))).toBe(true)
+  expect(Object.keys(mapa)).toHaveLength(Math.round((Date.parse(prev.do) - Date.parse(prev.od)) / 86_400_000) + 1)
+  expect(wiersze.reduce((s, w) => s + (w.dni?.[1] ?? 0), 0)).toBe(Object.keys(mapa).length)
+  return wiersze
+}
+
+describe('paryOkresow: te same dni przesunięte o różnicę zakresów', () => {
+  it('1–25.11.2026, rok wcześniej, tygodnie: ucięte tygodnie z tymi samymi datami rok wcześniej', () => {
+    const w = pary('2026-11-01', '2026-11-25', 'rok', 'tydzien')
+    expect(w.map((x) => [x.para!.od, x.para!.do, ...x.dni!])).toEqual([
+      ['2025-11-01', '2025-11-01', 1, 1],
+      ['2025-11-02', '2025-11-08', 7, 7],
+      ['2025-11-09', '2025-11-15', 7, 7],
+      ['2025-11-16', '2025-11-22', 7, 7],
+      ['2025-11-23', '2025-11-25', 3, 3],
+    ])
   })
-  it('rok wcześniej po miesiącach i inne tryby: kolejno, nadmiarowe wiersze bez pary', () => {
-    expect(kluczePorownania(['2026-01-01', '2026-02-01'], ['2025-01-01', '2025-02-01'], 'rok', 'miesiac')).toEqual(['2025-01-01', '2025-02-01'])
-    expect(kluczePorownania(['2026-10-01', '2026-10-02', '2026-10-03'], ['2026-09-01', '2026-09-02'], 'miesiac', 'dzien')).toEqual(['2026-09-01', '2026-09-02', null])
+  it('2–29.11.2026 (pełne tygodnie), rok wcześniej, tygodnie: 2–8.11.2026 z 2–8.11.2025, nic nie wypada', () => {
+    const w = pary('2026-11-02', '2026-11-29', 'rok', 'tydzien')
+    expect(w.map((x) => [x.okres, x.para!.od, x.para!.do, ...x.dni!])).toEqual([
+      ['2026-11-02', '2025-11-02', '2025-11-08', 7, 7],
+      ['2026-11-09', '2025-11-09', '2025-11-15', 7, 7],
+      ['2026-11-16', '2025-11-16', '2025-11-22', 7, 7],
+      ['2026-11-23', '2025-11-23', '2025-11-29', 7, 7],
+    ])
+  })
+  it('1–25.11.2026, poprzedni okres, tygodnie: ten sam numer dnia od początku, ostatni tydzień też ma parę', () => {
+    const w = pary('2026-11-01', '2026-11-25', 'poprzedni', 'tydzien')
+    expect(w.map((x) => [x.para!.od, x.para!.do, ...x.dni!])).toEqual([
+      ['2026-10-07', '2026-10-07', 1, 1],
+      ['2026-10-08', '2026-10-14', 7, 7],
+      ['2026-10-15', '2026-10-21', 7, 7],
+      ['2026-10-22', '2026-10-28', 7, 7],
+      ['2026-10-29', '2026-10-31', 3, 3],
+    ])
+    expect(w.every((x) => x.porownywalna)).toBe(true)
+  })
+  it('1.08–25.11.2026, poprzedni okres, miesiące: każdy miesiąc z tyloma samymi dniami', () => {
+    const w = pary('2026-08-01', '2026-11-25', 'poprzedni', 'miesiac')
+    expect(w.map((x) => [x.okres, x.para!.od, x.para!.do, ...x.dni!])).toEqual([
+      ['2026-08-01', '2026-04-06', '2026-05-06', 31, 31],
+      ['2026-09-01', '2026-05-07', '2026-06-05', 30, 30],
+      ['2026-10-01', '2026-06-06', '2026-07-06', 31, 31],
+      ['2026-11-01', '2026-07-07', '2026-07-31', 25, 25],
+    ])
+  })
+  it('rok wcześniej po dniach: ta sama data; 29.02 bez pary; 29.02 roku porównania doliczony do 28.02 (inna liczba dni)', () => {
+    const a = pary('2028-02-27', '2028-03-01', 'rok', 'dzien')
+    expect(a.map((x) => x.para && x.para.od)).toEqual(['2027-02-27', '2027-02-28', null, '2027-03-01'])
+    const b = pary('2025-02-01', '2025-02-28', 'rok', 'dzien')
+    const ost = b.at(-1)!
+    expect([ost.para, ost.dni, ost.porownywalna]).toEqual([{ od: '2024-02-28', do: '2024-02-29' }, [1, 2], false])
+    expect(b.slice(0, -1).every((x) => x.porownywalna)).toBe(true)
+  })
+  it('rok wcześniej po miesiącach: cały luty z całym lutym (28 wobec 29 porównywalne)', () => {
+    const w = pary('2025-01-01', '2025-03-31', 'rok', 'miesiac')
+    expect(w.map((x) => [x.para!.od, x.para!.do, x.porownywalna])).toEqual([
+      ['2024-01-01', '2024-01-31', true],
+      ['2024-02-01', '2024-02-29', true],
+      ['2024-03-01', '2024-03-31', true],
+    ])
+  })
+  it('miesiąc wcześniej: 1–31.10 po dniach (31.10 bez pary), 1–30.11 po miesiącach (cały październik)', () => {
+    const d = pary('2026-10-01', '2026-10-31', 'miesiac', 'dzien')
+    expect(d.at(-1)!.para).toBeNull()
+    expect(d.at(-2)!.para).toEqual({ od: '2026-09-30', do: '2026-09-30' })
+    const m = pary('2026-11-01', '2026-11-30', 'miesiac', 'miesiac')
+    expect(m.map((x) => [x.para, x.porownywalna])).toEqual([[{ od: '2026-10-01', do: '2026-10-31' }, true]])
+  })
+  it('własny zakres dłuższy: nadmiar dni do ostatniego okresu (inna liczba dni), krótszy: późniejsze okresy bez pary', () => {
+    const dl = pary('2026-11-01', '2026-11-03', 'wlasny', 'dzien', { od: '2025-11-01', do: '2025-11-05' })
+    expect(dl.map((x) => x.dni)).toEqual([[1, 1], [1, 1], [1, 3]])
+    expect(dl.at(-1)!.porownywalna).toBe(false)
+    const kr = pary('2026-11-01', '2026-11-03', 'wlasny', 'dzien', { od: '2025-11-01', do: '2025-11-02' })
+    expect(kr.map((x) => x.para && x.para.od)).toEqual(['2025-11-01', '2025-11-02', null])
+  })
+  it('tydzień wcześniej i rok od 29.02: nic z porównania nie wypada', () => {
+    expect(pary('2026-11-23', '2026-11-25', 'tydzien', 'dzien').map((x) => x.para!.od)).toEqual(['2026-11-16', '2026-11-17', '2026-11-18'])
+    expect(pary('2028-02-29', '2028-03-02', 'rok', 'dzien').map((x) => x.para!.od)).toEqual(['2027-02-28', '2027-03-01', '2027-03-02'])
+  })
+  it('dniSlownie', () => {
+    expect([dniSlownie(1), dniSlownie(2), dniSlownie(31)]).toEqual(['1 dzień', '2 dni', '31 dni'])
   })
 })
 

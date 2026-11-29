@@ -12,7 +12,8 @@ import type { PoprzedniaPrzesylka } from '@/lib/wysylka/poprzednia'
 import { DrukujNaStanowisku, useStanowiskaDruku } from './druk'
 import { NumerNadania } from './numer-nadania'
 import { PodzialAdresuAi } from './podzial-adresu-ai'
-import { naPoprawkeAdresu } from './poprawka-adresu-zdarzenie'
+import { poleFormularzaZKomunikatu } from '@/lib/wysylka/allegro-pola'
+import { idFormularzaPoprawki, naPoprawkeAdresu, otworzPoprawkeAdresu } from './poprawka-adresu-zdarzenie'
 import { naPrzeliczeniePrzesylki } from './przeliczenie-przesylki-zdarzenie'
 
 const KLUCZ_STANOWISKA = 'kompletor-druk-stanowisko'
@@ -26,6 +27,28 @@ const STAN: Record<string, { tekst: string; ton: 'info' | 'sukces' | 'ostrzezeni
   NIEJEDNOZNACZNA: { tekst: 'Do sprawdzenia u przewoźnika', ton: 'ostrzezenie' },
   BLAD: { tekst: 'Nie utworzono', ton: 'blad' },
   ANULOWANA: { tekst: 'Anulowana', ton: 'neutralny' },
+}
+
+/** etykieta pola formularza poprawki do przycisku („Popraw pole Firma”). */
+const ETYKIETA_POLA: Record<string, string> = { imie: 'Imię i nazwisko', firma: 'Firma', ulica: 'Ulica', dom: 'Numer domu', kod: 'Kod pocztowy', miasto: 'Miasto', telefon: 'Telefon', punkt: 'Punkt odbioru' }
+
+/**
+ * pole formularza „Popraw adres…”, do którego prowadzi przycisk przy tekście; null = tekst nie wskazuje pola
+ * odbiorcy albo na tym ekranie formularza nie ma (stanowisko pakowania, brak prawa do danych klientów, tryb podglądu).
+ */
+export function poleDoPrzycisku(tekst: string | null | undefined, formularzJest: boolean): string | null {
+  if (!formularzJest) return null
+  const pole = poleFormularzaZKomunikatu(tekst)
+  return pole && ETYKIETA_POLA[pole] ? pole : null
+}
+
+/** przycisk otwierający formularz poprawki odbiorcy na polu wskazanym w komunikacie. */
+function PrzyciskPoprawPola({ orderId, pole }: { orderId: string; pole: string }) {
+  return (
+    <Przycisk rozmiar="sm" onClick={() => otworzPoprawkeAdresu(orderId, pole)}>
+      Popraw pole {ETYKIETA_POLA[pole]}
+    </Przycisk>
+  )
 }
 
 /** linia o poprzedniej przesyłce paczki (anulowanej albo oznaczonej jako niepowstała). */
@@ -93,6 +116,18 @@ export function NadaniePrzesylki({
     startTransition(f)
   }, [onStart])
   const stanowiska = useStanowiskaDruku()
+  // formularz „Popraw adres…” jest tylko na karcie zamówienia (z prawem do danych klientów, poza trybem
+  // podglądu); przycisk do pola pokazujemy, gdy on naprawdę jest na stronie. Formularz bywa dorenderowany
+  // później niż ten blok, więc obserwator drzewa strony sprawdza go przy każdej zmianie (jedno `getElementById`)
+  const [formularzJest, setFormularzJest] = useState(false)
+  useEffect(() => {
+    const sprawdz = () => setFormularzJest(!!document.getElementById(idFormularzaPoprawki(orderId)))
+    sprawdz()
+    if (typeof MutationObserver === 'undefined') return
+    const obserwator = new MutationObserver(sprawdz)
+    obserwator.observe(document.body, { childList: true, subtree: true })
+    return () => obserwator.disconnect()
+  }, [orderId])
 
   const odswiez = useCallback(() => startTransition(async () => setStan(await stanNadania(orderId))), [orderId])
   useEffect(() => {
@@ -121,6 +156,8 @@ export function NadaniePrzesylki({
   )
 
   if (!stan || stan.nieDotyczy) return null
+  const polePowodu = poleDoPrzycisku(stan.przesylka?.stan === 'BLAD' ? stan.przesylka.blad : null, formularzJest)
+  const poleWyniku = poleDoPrzycisku(wynik?.blad, formularzJest)
   const p = stan.przesylka
   const aktywna = p && p.stan !== 'BLAD' && p.stan !== 'ANULOWANA'
   const gabaryty = gabarytZPakowania ? stan.gabaryty.filter((g) => g.kod === gabarytZPakowania) : stan.gabaryty
@@ -186,7 +223,25 @@ export function NadaniePrzesylki({
               ? [{ klucz: 'kurier', etykieta: 'U przewoźnika', wartosc: <span>{p.uKuriera.nazwa} <span className="small muted">· {new Date(p.uKuriera.kiedy).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Warsaw' })}</span></span> }]
               : []),
             { klucz: 'etykieta', etykieta: 'Etykieta', wartosc: p.etykieta ? 'pobrana od przewoźnika' : p.stan === 'UTWORZONA' ? (p.etykietaBlad ?? 'jeszcze niepobrana') : '—' },
-            ...(p.blad && p.stan !== 'UTWORZONA' ? [{ klucz: 'powod', etykieta: 'Powód', wartosc: <span className="small">{p.blad}</span> }] : []),
+            ...(p.blad && p.stan !== 'UTWORZONA'
+              ? [
+                {
+                  klucz: 'powod',
+                  etykieta: 'Powód',
+                  wartosc: (
+                    <>
+                      <span className="small">{p.blad}</span>
+                      {/* odmowa wskazała pole odbiorcy: przycisk otwiera formularz poprawki na tym polu */}
+                      {polePowodu && !poleWyniku && (
+                        <div className="kz-odstep-gora">
+                          <PrzyciskPoprawPola orderId={orderId} pole={polePowodu} />
+                        </div>
+                      )}
+                    </>
+                  ),
+                },
+              ]
+            : []),
             ...(p.uwaga && p.stan === 'UTWORZONA' ? [{ klucz: 'uwaga', etykieta: 'Uwaga przewoźnika', wartosc: <span className="small">{p.uwaga}</span> }] : []),
           ]}
         />
@@ -211,12 +266,18 @@ export function NadaniePrzesylki({
               <span>{o.tekst}</span>
             </label>
           ))}
+          {/* ostrzeżenie o za długim polu odbiorcy: poprawka zamiast potwierdzania */}
+          {[...new Set(doPotwierdzenia.map((o) => poleDoPrzycisku(o.tekst, formularzJest)).filter((x): x is string => !!x))].map((pole) => (
+            <div key={pole}>
+              <PrzyciskPoprawPola orderId={orderId} pole={pole} />
+            </div>
+          ))}
         </fieldset>
       )}
 
       {!aktywna && (
         <>
-          <div className="ui-akcje-lista">
+          <div className="ui-akcje-lista np-utworz">
             {lista.map((g) => (
               <Przycisk key={g.kod || 'jeden'} wariant="glowny" ladowanie={pending} powodWylaczenia={stan.powod ?? (brakZaznaczen ? 'Najpierw zaznacz pola w „Sprawdź przed nadaniem”.' : null)} onClick={() => utworz(g.kod)}>
                 {doPotwierdzenia.length ? `Potwierdzam i tworzę przesyłkę: ${g.nazwa}` : `Utwórz przesyłkę: ${g.nazwa}`}
@@ -293,6 +354,11 @@ export function NadaniePrzesylki({
       {wynik?.blad && !wynik.doPotwierdzenia?.length && (
         <Baner ton="blad" rola="alert">
           {wynik.blad}
+          {poleWyniku && (
+            <div className="kz-odstep-gora">
+              <PrzyciskPoprawPola orderId={orderId} pole={poleWyniku} />
+            </div>
+          )}
         </Baner>
       )}
       {wynik?.info && (

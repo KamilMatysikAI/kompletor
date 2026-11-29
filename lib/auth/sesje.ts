@@ -6,12 +6,14 @@
 // Ekrany dostają od `requireSession` (lib/panel/kontekst.ts) tylko klienta firmy z sesji.
 //
 // Sesja: losowy token 32 bajty w ciasteczku httpOnly; w bazie leży wyłącznie jego SHA-256 (wyciek bazy nie daje
-// sesji). Wygasa po 12 h bezczynności albo 7 dniach od logowania. 5 błędnych haseł z rzędu = blokada konta 15 min.
+// sesji). Wygasa po 12 h bezczynności albo 7 dniach od logowania. 5 błędnych haseł z rzędu = blokada konta 15 min;
+// w czasie blokady adres bez złej próby na to konto ma jedno sprawdzenie hasła (lib/auth/blokada.ts).
 // ostatnia aktywność per firma (`Membership.lastSeenAt`) dotykana razem z sesją; hasło startowe
 // do zmiany przy pierwszym logowaniu (`User.mustChangePassword`); „Zakończ pozostałe sesje” bez hasła.
 import { createHash, randomBytes } from 'node:crypto'
 import type { MemberRole, Prisma, PrismaClient } from '@prisma/client'
-import { dummyHash, generatePassword, hashPassword, MIN_PASSWORD_LENGTH, verifyPassword } from './hasla'
+import { ArgonBusyError, dummyHash, generatePassword, hashPassword, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, verifyPassword } from './hasla'
+import { cleanIp, LOCK_MS, recordFailure, releaseLockedAttempt, releaseOpenCheck, reserveLockedAttempt, reserveOpenCheck, UNKNOWN_IP } from './blokada'
 import { permissionsOf, type Permission } from './uprawnienia'
 
 export { SESSION_COOKIE } from './sesja-ciasteczko'
@@ -19,7 +21,7 @@ export const IDLE_MS = 12 * 3600_000
 export const ABSOLUTE_MS = 7 * 24 * 3600_000
 export const TOUCH_EVERY_MS = 5 * 60_000
 export const MAX_FAILED = 5
-export const LOCK_MS = 15 * 60_000
+export { LOCK_MS }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -91,16 +93,32 @@ async function registerFailedPassword(sys: PrismaClient, userId: string, now: Da
   return true
 }
 
-export type CredentialsResult = { ok: true; userId: string; email: string } | { ok: false; reason: 'invalid' | 'locked' }
+/**
+ * `cleanIp`: adres klienta nie miał złej próby na to konto w ostatnim oknie blokady, więc dobre hasło z niego przechodzi
+ * także wtedy, gdy konto zablokowano w międzyczasie (przekazać do `confirmLogin`).
+ */
+export type CredentialsResult = { ok: true; userId: string; email: string; cleanIp: boolean } | { ok: false; reason: 'invalid' | 'locked' }
 
 /**
  * Sprawdzenie e-maila i hasła z licznikiem błędów i blokadą konta (logowanie i przyjęcie zaproszenia).
  * Nie zmienia stanu przy dobrym haśle — to robi `confirmLogin`, gdy logowanie naprawdę dochodzi do skutku. Czas
- * odpowiedzi nie zdradza, czy konto istnieje (porównanie ze skrótem-wabikiem).
+ * odpowiedzi nie zdradza, czy konto istnieje ani czy jest zablokowane (porównanie ze skrótem-wabikiem w każdej gałęzi).
+ * `ip`: adres klienta z `clientIp`; bez niego (albo „nieznany”) w czasie blokady nie ma przepustki (lib/auth/blokada.ts).
+ * Pełna kolejka argon2 = 'invalid' bez liczenia złej próby.
  */
-export async function checkCredentials(sys: PrismaClient, emailRaw: string, password: string, now: Date): Promise<CredentialsResult> {
+export async function checkCredentials(sys: PrismaClient, emailRaw: string, password: string, now: Date, ip?: string | null): Promise<CredentialsResult> {
+  try {
+    return await checkCredentialsInner(sys, emailRaw, password, now, ip ?? UNKNOWN_IP)
+  } catch (e) {
+    if (e instanceof ArgonBusyError) return { ok: false, reason: 'invalid' }
+    throw e
+  }
+}
+
+async function checkCredentialsInner(sys: PrismaClient, emailRaw: string, password: string, now: Date, ip: string): Promise<CredentialsResult> {
   const email = normalizeEmail(emailRaw)
-  if (!isValidEmail(email) || !password || password.length > 1024) {
+  if (!isValidEmail(email) || !password || password.length > MAX_PASSWORD_LENGTH) {
+    // verifyPassword zamienia hasło spoza limitu na stały krótki tekst
     await verifyPassword(await dummyHash(), password || 'x')
     return { ok: false, reason: 'invalid' }
   }
@@ -109,21 +127,56 @@ export async function checkCredentials(sys: PrismaClient, emailRaw: string, pass
     await verifyPassword(await dummyHash(), password)
     return { ok: false, reason: 'invalid' }
   }
-  if (user.lockedUntil && user.lockedUntil > now) return { ok: false, reason: 'locked' }
-  const ok = await verifyPassword(user.passwordHash, password)
-  if (!ok) {
-    return { ok: false, reason: (await registerFailedPassword(sys, user.id, now)) ? 'locked' : 'invalid' }
+  if (user.lockedUntil && user.lockedUntil > now) {
+    if (!reserveLockedAttempt(user.id, ip, now)) {
+      await verifyPassword(await dummyHash(), password)
+      return { ok: false, reason: 'locked' }
+    }
+    // przepustka w czasie blokady, zarezerwowana przed porównaniem hasła: złe hasło zostawia rezerwację (adres
+    // zapamiętany), dobre i przeciążenie argon2 ją oddają; licznik konta w bazie bez zmian
+    let good: boolean
+    try {
+      good = await verifyPassword(user.passwordHash, password)
+    } catch (e) {
+      releaseLockedAttempt(user.id, ip, now)
+      throw e
+    }
+    if (!good) return { ok: false, reason: 'locked' }
+    releaseLockedAttempt(user.id, ip, now)
+    return { ok: true, userId: user.id, email: user.email, cleanIp: true }
   }
-  return { ok: true, userId: user.id, email: user.email }
+  // złe próby z bazy (po wygaśnięciu blokady licznik startuje od nowa) plus porównania w toku najwyżej MAX_FAILED
+  const failedInDb = user.lockedUntil ? 0 : user.failedLogins
+  if (!reserveOpenCheck(user.id, failedInDb, MAX_FAILED)) {
+    await verifyPassword(await dummyHash(), password)
+    return { ok: false, reason: 'invalid' }
+  }
+  try {
+    const ok = await verifyPassword(user.passwordHash, password)
+    if (!ok) {
+      recordFailure(user.id, ip, now)
+      return { ok: false, reason: (await registerFailedPassword(sys, user.id, now)) ? 'locked' : 'invalid' }
+    }
+  } finally {
+    releaseOpenCheck(user.id)
+  }
+  return { ok: true, userId: user.id, email: user.email, cleanIp: cleanIp(user.id, ip, now) }
 }
 
-/** Dobre hasło liczy się tylko, gdy konto nie zostało zablokowane w międzyczasie (równoległe błędne próby). */
-export async function confirmLogin(sys: Db, userId: string, now: Date): Promise<boolean> {
+/**
+ * Dobre hasło liczy się tylko, gdy konto nie zostało zablokowane w międzyczasie (równoległe błędne próby), chyba że
+ * adres klienta jest czysty (`evenIfLocked` = `cleanIp` z `checkCredentials`). Wtedy logowanie przechodzi, a blokada
+ * zostaje dla pozostałych adresów: ani zdjęta, ani przedłużona.
+ */
+export async function confirmLogin(sys: Db, userId: string, now: Date, opts: { evenIfLocked?: boolean } = {}): Promise<boolean> {
   const unlocked = await sys.user.updateMany({
     where: { id: userId, OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }] },
     data: { failedLogins: 0, lockedUntil: null, lastLoginAt: now },
   })
-  return unlocked.count > 0
+  if (unlocked.count > 0) return true
+  if (!opts.evenIfLocked) return false
+  const r = await sys.user.updateMany({ where: { id: userId, active: true }, data: { lastLoginAt: now } })
+  return r.count > 0
 }
 
 /** Nowa sesja w podanej firmie (osoba musi do niej należeć — sprawdza wywołujący). Token wraca raz, do ciasteczka. */
@@ -143,13 +196,13 @@ async function touchMembership(sys: Db, userId: string, organizationId: string, 
 }
 
 /** Logowanie e-mailem i hasłem. Ten sam komunikat dla złego e-maila i złego hasła. */
-export async function login(sys: PrismaClient, emailRaw: string, password: string, ctx: { now?: Date; userAgent?: string | null } = {}): Promise<LoginResult> {
+export async function login(sys: PrismaClient, emailRaw: string, password: string, ctx: { now?: Date; userAgent?: string | null; ip?: string | null } = {}): Promise<LoginResult> {
   const now = ctx.now ?? new Date()
-  const cred = await checkCredentials(sys, emailRaw, password, now)
+  const cred = await checkCredentials(sys, emailRaw, password, now, ctx.ip)
   if (!cred.ok) return cred
   const orgs = await activeMemberships(sys, cred.userId)
   if (!orgs.length) return { ok: false, reason: 'no_org' }
-  if (!(await confirmLogin(sys, cred.userId, now))) return { ok: false, reason: 'locked' }
+  if (!(await confirmLogin(sys, cred.userId, now, { evenIfLocked: cred.cleanIp }))) return { ok: false, reason: 'locked' }
   const s = await startSession(sys, { userId: cred.userId, organizationId: orgs[0]!.organizationId, now, userAgent: ctx.userAgent })
   return { ok: true, ...s }
 }
@@ -158,8 +211,14 @@ export async function login(sys: PrismaClient, emailRaw: string, password: strin
  * Sesja z tokenu ciasteczka. `null`, gdy token nie istnieje, wygasł (bezczynność albo limit), konto jest wyłączone
  * albo użytkownik nie należy już do żadnej aktywnej firmy. Firma sesji, z której go usunięto, przechodzi na pierwszą
  * aktywną — nigdy na firmę spoza jego przynależności.
+ *
+ * `touch: false`: żądanie wysłane przez automat karty, nie przez osobę (odpytywanie
+ * liczników menu co 60 s), nie przedłuża sesji: `Session.lastSeenAt` i `Membership.lastSeenAt` zostają, więc 12 h
+ * bezczynności nadal wylogowuje kartę zostawioną na noc. Wszystkie kontrole bez zmian (wygaśnięcie, konto wyłączone,
+ * brak firmy — sesja kasowana jak zwykle); przeniesienie sesji z firmy, z której osobę usunięto, też się zapisuje,
+ * tylko bez dotknięcia czasu aktywności.
  */
-export async function resolveSession(sys: PrismaClient, token: string | undefined | null, ctx: { now?: Date } = {}): Promise<SessionContext | null> {
+export async function resolveSession(sys: PrismaClient, token: string | undefined | null, ctx: { now?: Date; touch?: boolean } = {}): Promise<SessionContext | null> {
   if (!token || token.length > 200) return null
   const now = ctx.now ?? new Date()
   const id = tokenHash(token)
@@ -175,7 +234,9 @@ export async function resolveSession(sys: PrismaClient, token: string | undefine
     await sys.session.deleteMany({ where: { id } })
     return null
   }
-  if (org.organizationId !== s.organizationId || now.getTime() - s.lastSeenAt.getTime() > TOUCH_EVERY_MS) {
+  if (ctx.touch === false) {
+    if (org.organizationId !== s.organizationId) await sys.session.update({ where: { id }, data: { organizationId: org.organizationId } })
+  } else if (org.organizationId !== s.organizationId || now.getTime() - s.lastSeenAt.getTime() > TOUCH_EVERY_MS) {
     await sys.session.update({ where: { id }, data: { organizationId: org.organizationId, lastSeenAt: now } })
     await touchMembership(sys, s.userId, org.organizationId, now)
   }
@@ -324,13 +385,13 @@ export async function changeOwnPassword(
 ): Promise<ChangePasswordResult> {
   const now = p.now ?? new Date()
   const user = await sys.user.findUnique({ where: { id: p.userId } })
-  if (!user || !user.active || !p.current || p.current.length > 1024) {
+  if (!user || !user.active || !p.current || p.current.length > MAX_PASSWORD_LENGTH) {
     await verifyPassword(await dummyHash(), p.current || 'x')
     return { ok: false, reason: 'invalid_current' }
   }
   if (user.lockedUntil && user.lockedUntil > now) return { ok: false, reason: 'locked' }
   if (!(await verifyPassword(user.passwordHash, p.current))) return { ok: false, reason: (await registerFailedPassword(sys, user.id, now)) ? 'locked' : 'invalid_current' }
-  if (p.next.length < MIN_PASSWORD_LENGTH || p.next.length > 1024) return { ok: false, reason: 'weak' }
+  if (p.next.length < MIN_PASSWORD_LENGTH || p.next.length > MAX_PASSWORD_LENGTH) return { ok: false, reason: 'weak' }
   if (p.next === p.current) return { ok: false, reason: 'same' }
   const passwordHash = await hashPassword(p.next)
   // tylko gdy hasło nie zmieniło się w międzyczasie (równoległa zmiana z innej sesji albo CLI)
@@ -345,8 +406,8 @@ export async function changeOwnPassword(
 }
 
 /**
- * „Zakończ pozostałe sesje” (przegląd 2): bez hasła, więc działa także w czasie blokady konta, którą
- * atakujący znający tylko e-mail może podtrzymywać złymi logowaniami. Tylko z żywej sesji tej osoby (`keepSessionId`
+ * „Zakończ pozostałe sesje” (przegląd 2): bez hasła, więc działa także w czasie blokady konta (np. gdy
+ * blokadę wywołały złe hasła z obcego adresu, lib/auth/blokada.ts). Tylko z żywej sesji tej osoby (`keepSessionId`
  * musi należeć do niej) — ona zostaje, wszystkie inne sesje osoby (we wszystkich firmach) znikają. Bez limitu: akcja
  * niczego nie zgaduje. Ślad w AuditLog firmy z bieżącej sesji w tej samej transakcji. `null` = sesji już nie ma.
  */

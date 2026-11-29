@@ -14,7 +14,7 @@ import { ODBIORCA_AUDIT_ENTITY } from '../odbiorca/pobierz'
 import type { Env } from '../sekrety'
 import { KLIENT_ZAPIS_JOB, zapisKlientaWlaczony } from './kolejka'
 import { klientNaLiscie, skrotRekordu, type RekordKlienta, type SkrotKlienta } from './rekord'
-import { kluczSkrotowZEnv, odczytaniaFrazy, rozpoznajFraze, skrot } from './skroty'
+import { kluczSkrotowZEnv, rozpoznajFraze, skrot } from './skroty'
 import { BladSzyfruKlienta, BrakKluczaKlientow, kluczeKlientowZEnv, odszyfrujKlienta } from './szyfr'
 import { ZAPIS_AUDIT } from './zapis'
 
@@ -22,7 +22,9 @@ export const PODGLAD_AUDIT = 'KLIENT_PODGLAD'
 
 // POPRAWKA: odczyt do poprawy adresu i punktu odbioru przed nadaniem (osobny wpis w dzienniku podglądów)
 // MAIL: automat poczty (adres e-mail i imię do maila z planu akcji, lib/klienci/wejscia.ts kontaktDoMaila)
-export const CELE_ODCZYTU = ['PODGLAD', 'KOPIA', 'WYDRUK', 'PRZESYLKA', 'FAKTURA', 'MAIL', 'WYSZUKIWANIE', 'EKSPORT', 'POPRAWKA'] as const
+// PAKOWANIE: sam tekst uwag klienta do okna pakowania i karty pakowania (`uwagiKlientaDoPakowania`); `daneKlienta` z tym
+// celem zawsze odmawia, bo ten cel nie daje rekordu, tylko jedno pole
+export const CELE_ODCZYTU = ['PODGLAD', 'KOPIA', 'WYDRUK', 'PRZESYLKA', 'FAKTURA', 'MAIL', 'WYSZUKIWANIE', 'EKSPORT', 'POPRAWKA', 'PAKOWANIE'] as const
 export type CelOdczytu = (typeof CELE_ODCZYTU)[number]
 export type ZakresOdczytu = 'PELNY' | 'SKROT'
 
@@ -55,6 +57,7 @@ export async function uprawnieniaOsoby(db: PrismaClient, userId: string): Promis
 /** Zakres, który osoba faktycznie dostanie (null = żaden). */
 export async function zakresDla(db: PrismaClient, actorId: string, zakres: ZakresOdczytu, cel: CelOdczytu): Promise<ZakresOdczytu | null> {
   if (actorId.startsWith('system:')) return CELE_SYSTEMU.has(cel) ? zakres : null
+  if (cel === 'PAKOWANIE') return null // tylko przez uwagiKlientaDoPakowania (jedno pole, nie rekord)
   const p = await uprawnieniaOsoby(db, actorId)
   if (zakres === 'PELNY' && p.has('klienci.dane')) return 'PELNY'
   if (p.has('klienci.skrot') || p.has('klienci.dane')) return cel === 'PODGLAD' || cel === 'WYDRUK' ? 'SKROT' : null
@@ -147,6 +150,73 @@ export async function klienciNaLiscie(db: PrismaClient, zamowienia: readonly { i
     if (n) out.set(z.id, n)
   }
   await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'lista', actorId: o.actorId, after: { cel: 'PODGLAD', zakres: 'PELNY', lista: true, trafienia: out.size, zamowienia: [...out.keys()] } } })
+  return out
+}
+
+/** Miejsce odczytu uwag przy pakowaniu (do śladu w dzienniku podglądów). */
+export type MiejsceUwag = 'OKNO' | 'KARTA' | 'ZAPIS'
+
+/**
+ * Uwagi klienta do zamówienia (Allegro „wiadomość do sprzedającego”, Woo „uwagi do zamówienia”) dla okna pakowania,
+ * karty pakowania i sprawdzenia „Spakowano”. Tylko osoba z `pakowanie.stanowisko` (sprawdzane tutaj), także bez
+ * `klienci.skrot`/`klienci.dane`: z rekordu wychodzi wyłącznie tekst uwag, żadne inne pole. Odczyt tylko z zapisanych
+ * danych (jedno zapytanie, bez kanału). Paczka dodatkowa bez własnych danych bierze uwagi zamówienia głównego.
+ * Ślad: jeden wiersz KLIENT_PODGLAD na zamówienie, którego rekord odszyfrowano (`after: { cel: 'PAKOWANIE', zakres:
+ * 'UWAGI', miejsce, wynik? }`), bez treści, zapisany przed zwrotem danych; bez uprawnienia jeden wiersz `ODMOWA` na
+ * zamówienie. Uszkodzony rekord albo brak klucza pomija jedno zamówienie (`wynik: BLAD_SZYFRU` / `BRAK_KLUCZA`).
+ */
+export async function uwagiKlientaDoPakowania(
+  db: PrismaClient,
+  zamowienia: readonly { id: string; parentOrderId?: string | null }[],
+  o: { actorId: string; miejsce: MiejsceUwag; env?: Env },
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const lista = zamowienia.slice(0, LISTA_KLIENTOW_MAX)
+  if (!lista.length || typeof o.actorId !== 'string' || !o.actorId.trim() || o.actorId.startsWith('system:')) return out
+  const slad = async (wiersze: { orderId: string; wynik?: string }[]) => {
+    if (!wiersze.length) return
+    await db.auditLog.createMany({
+      data: wiersze.map((w) => ({ entity: PODGLAD_AUDIT, entityId: w.orderId, actorId: o.actorId, after: { cel: 'PAKOWANIE', zakres: 'UWAGI', miejsce: o.miejsce, ...(w.wynik ? { wynik: w.wynik } : {}) } })),
+    })
+  }
+  if (!(await uprawnieniaOsoby(db, o.actorId)).has('pakowanie.stanowisko')) {
+    await slad(lista.map((z) => ({ orderId: z.id, wynik: 'ODMOWA' })))
+    return out
+  }
+  const ids = [...new Set(lista.flatMap((z) => (z.parentOrderId ? [z.id, z.parentOrderId] : [z.id])))]
+  const rows = await db.orderCustomer.findMany({
+    where: { orderId: { in: ids }, purgedAt: null },
+    select: { orderId: true, ciphertext: true, iv: true, authTag: true, keyVersion: true },
+  })
+  if (!rows.length) return out
+  let ring: ReturnType<typeof kluczeKlientowZEnv> | null = null
+  try {
+    ring = kluczeKlientowZEnv(o.env ?? process.env)
+  } catch (e) {
+    if (!(e instanceof BrakKluczaKlientow)) throw e
+  }
+  const organizationId = organizationIdOf(db)
+  const uwagi = new Map<string, string>()
+  const wyniki = new Map<string, string | undefined>()
+  for (const r of rows) {
+    if (!ring) {
+      wyniki.set(r.orderId, 'BRAK_KLUCZA')
+      continue
+    }
+    try {
+      const t = odszyfrujKlienta(ring, organizationId, r.orderId, r).uwagiKlienta?.trim()
+      if (t) uwagi.set(r.orderId, t)
+      wyniki.set(r.orderId, undefined)
+    } catch {
+      wyniki.set(r.orderId, 'BLAD_SZYFRU') // uszkodzony rekord albo stary klucz: bez uwag w tym jednym zamówieniu
+    }
+  }
+  await slad([...wyniki].map(([orderId, wynik]) => ({ orderId, wynik })))
+  for (const z of lista) {
+    // paczka dodatkowa z własnym rekordem ma własne uwagi; bez rekordu bierze uwagi zamówienia głównego
+    const t = uwagi.get(z.id) ?? (z.parentOrderId && !wyniki.has(z.id) ? uwagi.get(z.parentOrderId) : undefined)
+    if (t) out.set(z.id, t)
+  }
   return out
 }
 
@@ -275,29 +345,4 @@ export async function dziennikPodgladow(db: PrismaClient, f: { actorId?: string;
       wynik: typeof a.wynik === 'string' ? a.wynik : null,
     }
   })
-}
-
-export type WynikFrazy = { stan: 'OK'; orderIds: string[]; rodzaje: ('email' | 'telefon' | 'nip')[] } | { stan: 'INNA_FRAZA' } | { stan: 'BEZ_UPRAWNIEN' } | { stan: 'BRAK_KLUCZA' }
-
-/**
- * (jedno pole szukania listy zamówień): zamówienia klientów o e-mailu, telefonie albo NIP-ie z frazy, po
- * skrótach HMAC (indeksy `emailHash`/`phoneHash`/`nipHash`), bez odszyfrowywania. Fraza, która nie jest pełną wartością
- * (nazwisko, numer zamówienia), daje INNA_FRAZA. Wymaga `klienci.dane`; jeden ślad w dzienniku podglądów, bez frazy.
- */
-export async function szukajKlientaPoFrazie(db: PrismaClient, fraza: string, o: { actorId: string; env?: Env; limit?: number }): Promise<WynikFrazy> {
-  const p = await uprawnieniaOsoby(db, o.actorId)
-  if (!p.has('klienci.dane')) return { stan: 'BEZ_UPRAWNIEN' }
-  const odczytania = odczytaniaFrazy(fraza)
-  if (!odczytania.length) return { stan: 'INNA_FRAZA' }
-  const key = kluczSkrotowZEnv(o.env ?? process.env)
-  if (!key) return { stan: 'BRAK_KLUCZA' }
-  const org = organizationIdOf(db)
-  const pole = { email: 'emailHash', telefon: 'phoneHash', nip: 'nipHash' } as const
-  const rows = await db.orderCustomer.findMany({
-    where: { purgedAt: null, OR: odczytania.map((x) => ({ [pole[x.rodzaj]]: skrot(key, org, x.rodzaj, x.wartosc)! })) },
-    select: { orderId: true },
-    take: Math.min(o.limit ?? 200, 500),
-  })
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', trafienia: rows.length } } })
-  return { stan: 'OK', orderIds: rows.map((r) => r.orderId), rodzaje: odczytania.map((x) => x.rodzaj) }
 }

@@ -43,7 +43,9 @@ nie powstaje.**
     w regule przewoźnika;
   - pobranie jak w Base Courier (`kwotaPobrania`), przy kwocie ostrzeżenie `pobranie_konto` (Allegro może wymagać
     właściciela i numeru konta do wypłaty);
-  - kod kuriera i punkt odbioru puste bez problemu: metodę dostawy i punkt Allegro bierze z zamówienia.
+  - kod kuriera i punkt odbioru puste bez problemu: metodę dostawy i punkt Allegro bierze z zamówienia. Dlatego
+    poprawka adresu na karcie nie zmienia punktu przy tym module: pole jest tylko do odczytu, a `poprawDostawe`
+    odmawia zmiany punktu (`punktWybieraKanal`, reguła jak przy nadaniu); wyjściem jest zmiana sposobu wysyłki.
 - **Test zakresu przesyłek**: `npm run cien -- allegro-wysylam-test [--konto <id>]`: jedno
   `GET /shipment-management/shipments/00000000-0000-4000-8000-000000000000`; 404 albo 200 = zakres działa,
   403 = brak zakresu (komunikat podaje, którego). Wynik bez tokenów.
@@ -74,12 +76,67 @@ nie powstaje.**
 - **Zamawianie kuriera** (`allegro.wysylam.zapis.v1`, zdolność `shipment.pickup`, włącznik „Zamawianie kuriera
   z Kompletora” na karcie „Wysyłam z Allegro”, domyślnie wyłączony): przycisk „Zamów kuriera” w kolejce pakowania
   zamawia odbiór przesyłek z numerem nadania na koncie Allegro tych przesyłek. Adapter czyta przewoźnika każdej
-  przesyłki (`GET /shipment-management/shipments/{id}`) i bierze tylko przesyłki przewoźnika z pola „Przewoźnik odbioru”
-  (puste = `ALLEGRO`, Allegro One), potem terminy z `POST /shipment-management/pickup-proposals` (tylko podpowiedź),
+  przesyłki (`GET /shipment-management/shipments/{id}`) i bierze tylko przesyłki przewoźników z pola „Przewoźnik odbioru”
+  (identyfikatory przewoźników w Allegro po przecinku, np. `ALLEGRO, INPOST`, albo `*` = paczki wszystkich przewoźników,
+  także do automatów i punktów; puste albo z błędnym wpisem = `ALLEGRO`, Allegro One; odczyt i porównanie w jednym
+  miejscu: `przewoznicyOdbioruZKonfiguracji` i `obejmujePrzewoznika` w `lib/adaptery/allegro-wysylam-zapis.ts`).
+  Przy kilku przewoźnikach przesyłka bez danych o transporcie trafia do grupy swojego przewoźnika w Allegro (klucz
+  `x_<przewoźnik>`), więc paczki różnych przewoźników idą w osobnych odbiorach. Potem terminy z `POST /shipment-management/pickup-proposals` (tylko podpowiedź),
   komendę `POST /shipment-management/pickups/create-commands` z deterministycznym `commandId` i odczyt wyniku
   `GET .../create-commands/{commandId}`. Brak wyniku po wysłaniu = „nie wiadomo, sprawdź w Allegro”, bez ponawiania.
   Adres odbioru z danych nadawcy firmy. Anulowania odbioru w API Allegro nie ma. Przesyłki na kilku kontach Allegro
-  naraz: odmowa z powodem. Zakresy: te same co nadawanie (`shipments:read`, `shipments:write`).
+  naraz: odmowa z powodem. Zakresy: te same co nadawanie (`shipments:read`, `shipments:write`). Przesyłki, które wg
+  śledzenia przewoźnik już ma (chwila przekazania albo stan drogi dowodzący przekazania: przekazana, w drodze, w
+  doręczeniu, w punkcie, doręczona, zwrot; także anulowana), nie idą do komendy ani do licznika przy pasku (tylko z
+  włączonym „Śledź paczki aż do doręczenia”, [Pakowanie](pakowanie.md)); „problem” i „awizo” bez chwili przekazania
+  idą. Allegro odrzuca odbiór przesyłki u przewoźnika (`OPENNET_ERROR` ze wskazaniem `shipmentIds`), a ekran tłumaczy
+  tę odmowę jako „przesyłka jest już u przewoźnika, w innym zamówionym odbiorze albo została anulowana”.
+- **Automat odbioru** (pole „Zamawiaj kuriera automatycznie” na karcie „Wysyłam z Allegro”, domyślnie wyłączone, obok
+  limit zamówień dziennie, domyślnie 3): zadanie workera co 2 minuty zamawia odbiór tą samą drogą co przycisk, jako
+  „automat Kompletora”. Reguła (`ocenAutomatuPoPrzesylkach` w `lib/wysylka/kurier-regula.ts`):
+  1. dzień = pierwszy dzień odbioru z harmonogramu z oknem, które da się jeszcze zamówić; godzina graniczna dziś =
+     `zamkniecieDnia` („wyślemy dziś do” albo koniec okna minus 60 minut, co wcześniej); „Przyjechał” zamyka dzień;
+  2. przesyłki = te spoza przyjętych odbiorów od wczoraj, po liście przesyłek zlecenia (`CourierPickupOrder.shipmentRefs`;
+     zlecenia sprzed tej kolumny po czasie utworzenia), czekające wg `czekaNaKuriera`; przesyłka sprzed dzisiejszej
+     północy tylko z udanym odczytem śledzenia (`Shipment.trackOkAt`) z ostatnich 2 h. Wczorajsze zlecenia bierze tylko
+     automat i tylko z bazy: identyfikator wczorajszego odbioru nie idzie do Allegro (bez `GET /pickups/{id}`). Ręczne
+     „Zamów kuriera”, „Zamów drugi raz”, okno i licznik paska liczą jak dotąd odbiory od dziś. Przesyłka z odbioru z
+     dnia D, której kurier nie zabrał, w dniu D+1 jest poza automatem (ręcznie można ją zamówić), a w D+2 wraca do
+     automatu: od 07:00, o ile śledzenie z ostatnich 2 h potwierdza, że czeka (okno „wczoraj” to dzień kalendarzowy, więc
+     po piątkowym odbiorze wraca już w poniedziałek);
+  3. od 07:00, gdy najstarsza czeka godzinę, najpóźniej pół godziny przed godziną graniczną, najwcześniej 5 minut po
+     przesyłce; kolejne zamówienie dnia obejmuje przesyłki spoza przyjętych odbiorów (jak „Zamów drugi raz”);
+  4. limit przyjętych zamówień automatu na dzień (pole `zamawianieKurieraAutomatLimit`), ostatnie miejsce na ostatnie
+     zamówienie dnia;
+  5. błąd przejściowy (sieć, 429, 5xx, długa odpowiedź, także w trakcie podziału na odbiory) = ponowienie po 5/10/20/30
+     minutach, bez liczenia do limitu odmów; stan dnia w zamkniętym wierszu `Alert` rodzaju `KURIER_AUTOMAT_STAN`;
+  6. pewna odmowa przesyłki (wskazana w powodzie albo druga odmowa z jej udziałem) = przesyłka wyłączona z automatu do
+     zmiany stanu drogi albo ręcznego zamówienia, jeden alert na przesyłkę; jedna odmowa kilku przesyłek bez wskazania =
+     przy kolejnej próbie każda osobno;
+  7. automat zatrzymany dziś z alertem: dwie odmowy dnia bez wyjaśnienia (także odmowy bez wysłania; ta sama lista nie
+     wraca do Allegro bez nowej przesyłki), niewiadoma na koncie, ręczne „nie przyjął”.
+  Grupy po przewoźniku transportu i podział po odmowie „osobne odbiory” bez zmian; odmowa jednej grupy nie zatrzymuje
+  pozostałych. Przy „Przewoźnik odbioru” z kilkoma przewoźnikami (lista albo `*`): gdy zlecenia automatu z samymi
+  paczkami jednego przewoźnika dostały pewną odmowę w dwóch kliknięciach dnia (`przewoznicyBezOdbioruNaDzien`), paczki
+  tego przewoźnika wypadają z automatu do końca dnia, ich odmowy nie liczą się do punktu 7, a przychodzi jeden alert
+  (i zdanie pod paskiem) „Allegro nie zamawia kuriera dla paczek X, nadaj je w punkcie albo automacie przewoźnika”.
+  Paczki pozostałych przewoźników automat zamawia dalej; ręczny przycisk zostaje.
+- **Przesyłki bez odbioru** (przewoźnik w Allegro spoza „Przewoźnik odbioru”, np. paczka nadawana w automacie
+  paczkowym albo w punkcie, gdy pole nie ma `*`): Kompletor zapisuje przy przesyłce sam fakt, czyli przewoźnika przesyłki w Allegro
+  (`Shipment.pickupCarrierKey`), a o tym, czy przesyłka czeka na kuriera z Kompletora, decyduje przy każdym wyborze
+  przesyłek (pasek, okno, zamówienie ręczne i automat) porównanie tego przewoźnika z bieżącym „Przewoźnik odbioru”
+  (wielkość liter bez znaczenia). Przesyłka z innym przewoźnikiem nie liczy się na pasku, nie pokazuje w oknie i nie
+  idzie do zamówienia odbioru; pod paskiem jest zdanie, ile takich przesyłek jest i u jakich przewoźników, więc
+  zniknięcie z licznika nie jest ciche. Zmiana „Przewoźnik odbioru” od razu przywraca albo ukrywa te przesyłki, bez
+  poprawiania danych. Przewoźnik trafia do przesyłki przy jej utworzeniu (z tego samego odczytu co numer nadania, bez
+  dodatkowego żądania; adapter nadania dostaje „Przewoźnik odbioru” z karty, tak jak zamawianie) albo przy zamawianiu
+  odbioru albo oknie, w którym Allegro podało przewoźnika przesyłki (po zapisie wyniku zlecenia, poza jego transakcją:
+  błąd tego zapisu nie cofa wyniku). Przesyłka bez zapisanego przewoźnika (utworzona przed tą zmianą, albo gdy Allegro
+  przy utworzeniu go nie podało) liczy się na pasku jak dotąd. Zamówienie, w którym wszystkie przesyłki z listy okazały
+  się innego przewoźnika, kończy się bez żądania do Allegro i bez wiersza zlecenia; automat nie liczy go do odmów dnia
+  i nie wysyła alertu, a kolejny przebieg już tych przesyłek nie widzi. Anulowana albo nieznana w Allegro przesyłka
+  przewoźnika nie dostaje (to sprawa dla człowieka, zostaje zwykła odmowa). Każde kolejne zamówienie to kolejny odbiór
+  w Allegro: czy przewoźnik liczy za nie opłaty, zależy od umowy firmy.
 
 ## Czego nie robi
 

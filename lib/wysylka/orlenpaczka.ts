@@ -6,6 +6,7 @@
 import type { PreparedParcel, ShipmentInput, ShipmentProblem } from '../adaptery/kontrakt'
 import { GABARYTY, isGabaryt, type Gabaryt } from '../stanowisko/gabaryty'
 import { kwotaPobrania, ustawieniaPrzesylki, waga, type UstawieniaPrzesylki } from './przesylka'
+import { KOD_PUNKTU_ORLEN_RE } from './siec-punktow'
 
 export type RozmiarOrlen = 'S' | 'M' | 'L'
 
@@ -18,11 +19,8 @@ export const ROZMIAR_ORLEN: Partial<Record<Gabaryt, { box: RozmiarOrlen; sides: 
 
 export const LIMIT_WAGI_ORLEN_G = 20_000
 
-/**
- * Kod punktu (`DestinationCode`): pełny z listy punktów, np. `WS-116263-C3-01`, albo uniwersalny `XX-116263-00-00`
- * (pkt 3.5.2). Litery i cyfry w członach, 6 cyfr numeru punktu.
- */
-export const KOD_PUNKTU_ORLEN_RE = /^[A-Z0-9]{2}-\d{6}-[A-Z0-9]{2}-[A-Z0-9]{2}$/
+/** Kod punktu (`DestinationCode`), np. `WS-116263-C3-01`: wzorzec w siec-punktow.ts (wspólny z formularzem karty). */
+export { KOD_PUNKTU_ORLEN_RE }
 
 export interface UstawieniaOrlen extends UstawieniaPrzesylki {}
 

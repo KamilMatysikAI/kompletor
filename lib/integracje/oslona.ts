@@ -9,7 +9,8 @@
 //      kubełka; odczyt spoza panelu (worker, automaty) zostawia w kubełku konta rezerwę dla zapisów;
 //   3. zdrowie konta (lib/integracje/zdrowie.ts): test połączenia nie OK albo wynik TRWALY klasy uwierzytelnienia lub
 //      konfiguracji = porażka; udane wywołanie = sukces (licznik do zera). Po progu konto jest wyłączane i ta sama
-//      osłona od razu przestaje je wołać (zero kolejnych wywołań w tym przebiegu).
+//      osłona od razu przestaje je wołać (zero kolejnych wywołań w tym przebiegu). Metody oznaczone `bezZdrowia`
+//      (wiadomość do kupującego) przechodzą przez wyłączenie i limity, ale ich wynik nie rusza licznika w żadną stronę.
 // Wzorce z Open Integration Platform `platform/core/connector_rate_limiter.py` i `connector_health.py` (commit ae43d1e,
 // Apache-2.0, THIRD_PARTY_NOTICES.md), własna implementacja. Osłona niczego nie dodaje: tylko ogranicza wywołania.
 // Metody bez sieci (`prepareShipment`, `prepareInvoice`) i pola (`manifest`) przechodzą bez zmian.
@@ -65,7 +66,10 @@ export function kluczKonta(a: unknown): string | null {
 export const jestOdlozone = (e: unknown): e is OdlozoneError => e instanceof OdlozoneError
 
 /** Metoda adaptera → zdolność i czy to zapis (zapis po odmowie limitu jest odkładany, odczyt czeka). */
-const METODY: Readonly<Record<string, { cap: Capability | null; zapis: boolean; http?: true }>> = {
+// `bezZdrowia`: wynik (sukces, odmowa, wyjątek) nie zmienia licznika zdrowia konta. Wiadomość do kupującego to sprawa
+// jednej rozmowy: odmowa (brak zakresu wiadomości, zły login, limit) nie mówi nic o połączeniu, którym idą zamówienia,
+// a udana wysyłka nie może zerować licznika błędów, które zbiera odczyt zamówień.
+const METODY: Readonly<Record<string, { cap: Capability | null; zapis: boolean; http?: true; bezZdrowia?: true }>> = {
   listOrderChanges: { cap: 'orders.feed', zapis: false },
   getOrder: { cap: 'orders.feed', zapis: false },
   getOrderZRabatem: { cap: 'orders.feed', zapis: false }, // Woo, odczyt do przeliczenia rabatu
@@ -92,6 +96,7 @@ const METODY: Readonly<Record<string, { cap: Capability | null; zapis: boolean; 
   // więc 401/403 liczy się do licznika błędów po statusie (`http`), a 2xx zeruje go jak każdy sukces.
   odczytDoOfert: { cap: 'offers.prepare', zapis: false, http: true },
   zapisOfert: { cap: 'offers.publish', zapis: true, http: true },
+  sendOrderMessage: { cap: 'order.message', zapis: true, bezZdrowia: true },
 }
 
 /** Status surowej odpowiedzi HTTP ofertowania (null = to nie jest taka odpowiedź, np. Mirakl oddaje samo body). */
@@ -246,6 +251,7 @@ export async function oslonAdapter<A extends ChannelAdapter>(db: PrismaClient, a
         } catch (e) {
           // odmowa usługi śledzenia z własnymi danymi logowania nie mówi nic o koncie nadawania: nie liczy się
           if (e instanceof BladKontaSledzenia && e.osobneDane) throw e
+          if (meta.bezZdrowia) throw e
           if (e instanceof AdapterConfigError || (e instanceof AdapterError && e.kind === 'TRWALY' && klasaBledu(e))) {
             if (liczySie(meta.zapis, klasaBledu(e as Error))) await porazka(`${prop}: ${krotko(e)}`)
           }
@@ -253,6 +259,7 @@ export async function oslonAdapter<A extends ChannelAdapter>(db: PrismaClient, a
         } finally {
           if (meta.cap) zwolnijMiejsce(konto.klucz, meta.cap, max)
         }
+        if (meta.bezZdrowia) return out
         const st = meta.http ? statusHttp(out) : null
         if (st !== null) {
           // odrzucone poświadczenia albo brak zgody konta: liczy się do wyłączenia; inne kody (walidacja oferty, 429,

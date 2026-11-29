@@ -136,8 +136,8 @@ describe('proxy: zaproszenia i ścieżka żądania', () => {
     noBasic()
     for (const h of [{}, { cookie: 'kompletor_sesja=cos' }] as Record<string, string>[]) {
       for (const method of ['GET', 'POST']) {
-        // POST akcji z przeglądarki niesie Sec-Fetch-Site: same-origin (bez niego reguła CSRF daje 403)
-        const hh = method === 'POST' ? { ...h, 'sec-fetch-site': 'same-origin' } : h
+        // POST akcji z przeglądarki niesie Sec-Fetch-Site: same-origin (bez niego reguła CSRF daje 403) i Content-Length
+        const hh = method === 'POST' ? { ...h, 'sec-fetch-site': 'same-origin', 'content-length': '300' } : h
         const r = proxy(new NextRequest(new URL('/nowe-haslo?t=abcdefghijklmnopqrstuvwxyz', 'http://localhost'), { headers: hh, method }))
         expect(r.headers.get('Referrer-Policy'), `${method} ${JSON.stringify(h)}`).toBe('no-referrer')
         expect(r.headers.get('Cache-Control')).toBe('no-store')
@@ -248,8 +248,32 @@ describe('proxy: CSRF dla żądań zmieniających stan', () => {
     noBasic()
     for (const p of ['/logowanie', '/nowe-haslo?t=abc', '/nie-pamietam-hasla', '/zaproszenie?t=abc', '/start']) {
       expect(req(p, 'POST', { 'sec-fetch-site': 'cross-site' }).status, p).toBe(403)
-      expect(req(p, 'POST', { 'sec-fetch-site': 'same-origin' }).headers.get('x-middleware-next'), p).toBe('1')
+      expect(req(p, 'POST', { 'sec-fetch-site': 'same-origin', 'content-length': '512' }).headers.get('x-middleware-next'), p).toBe('1')
     }
+  })
+
+  it('publiczne formularze: treść ponad 64 KB albo bez Content-Length = 413 (bez parsowania akcji); panel i API bez zmian', async () => {
+    noBasic()
+    const z = { 'sec-fetch-site': 'same-origin' }
+    for (const p of ['/logowanie', '/nowe-haslo?t=abc', '/nie-pamietam-hasla', '/zaproszenie?t=abc', '/start']) {
+      const duze = req(p, 'POST', { ...z, 'content-length': String(64 * 1024 + 1) })
+      expect(duze.status, p).toBe(413)
+      expect(await duze.text()).toBe('Żądanie jest za duże.')
+      expect(req(p, 'POST', z).status, p).toBe(413) // bez Content-Length (strumień)
+      expect(req(p, 'POST', { ...z, 'content-length': String(64 * 1024) }).headers.get('x-middleware-next'), p).toBe('1')
+      expect(req(p, 'GET').headers.get('x-middleware-next'), p).toBe('1')
+    }
+    // końcowy ukośnik i podścieżki też (Next buforuje treść, zanim odpowie 404)
+    for (const p of ['/start/', '/zaproszenie/', '/nie-pamietam-hasla/', '/nowe-haslo/', '/logowanie/', '/logowanie/x']) {
+      expect(req(p, 'POST', { ...z, 'content-length': String(64 * 1024 + 1) }).status, p).toBe(413)
+    }
+    // inna ścieżka o tym samym początku nazwy: bez tego limitu
+    expect(req('/startowy', 'POST', { ...sesja, ...z, 'content-length': String(64 * 1024 + 1) }).status).not.toBe(413)
+    // CSRF dalej pierwszy: obca strona dostaje 403, nie 413
+    expect(req('/logowanie', 'POST', { 'sec-fetch-site': 'cross-site', 'content-length': '99999999' }).status).toBe(403)
+    // upload w panelu i API: bez tego limitu (limit uploadu: lib/files/upload-guard.ts i next.config.ts)
+    expect(req('/produkty/abc', 'POST', { ...sesja, ...z, 'content-length': String(50 * 1024 * 1024) }).headers.get('x-middleware-next')).toBe('1')
+    expect(req('/api/v1/zamowienia', 'POST', { 'content-length': String(5 * 1024 * 1024), authorization: 'Bearer x' }).headers.get('x-middleware-next')).toBe('1')
   })
 
   it('za proxy Coolify/Traefik (stara przeglądarka bez Sec-Fetch-Site): Origin = X-Forwarded-Host albo PANEL_URL', () => {

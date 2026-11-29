@@ -3,7 +3,8 @@
 // z potwierdzeniem. Walidacja wyłącznie po stronie serwera (lib/api/zarzadzanie.ts).
 import { useActionState, useState } from 'react'
 import type { ApiKeyFormState } from '@/lib/api/zarzadzanie'
-import { API_SCOPES, OBSLUGA_SCOPE, type ApiScope } from '@/lib/api/zakresy'
+import { API_SCOPES, brakujaceDoZakresu, nazwaUprawnienia, OBSLUGA_SCOPE, type ApiScope } from '@/lib/api/zakresy'
+import type { Permission } from '@/lib/auth/uprawnienia'
 import { odwolajKlucz, utworzKlucz } from './akcje'
 import { PrzyciskPotwierdz } from '@/app/ui'
 
@@ -15,7 +16,12 @@ export interface KontoDoWyboru {
   nazwa: string
 }
 
-export function NowyKlucz({ konta }: { konta: KontoDoWyboru[] }) {
+/**
+ * `uprawnienia`: uprawnienia zalogowanej osoby. Zakres, którego nie może nadać (klucz nie daje więcej niż jej
+ * uprawnienia), jest wyłączony z podanym brakiem; serwer i tak odrzuca taki zakres (lib/api/zarzadzanie.ts).
+ */
+export function NowyKlucz({ konta, uprawnienia }: { konta: KontoDoWyboru[]; uprawnienia: Permission[] }) {
+  const moje = new Set(uprawnienia)
   const [state, action, pending] = useActionState(utworzKlucz, INITIAL)
   const [copied, setCopied] = useState(false)
   // Pola sterowane: po odmowie serwera formularz nie gubi nazwy ani zaznaczeń. Klucz obsługi klienta nie łączy się
@@ -71,11 +77,21 @@ export function NowyKlucz({ konta }: { konta: KontoDoWyboru[] }) {
         </div>
         <fieldset className="field" style={{ border: 0, padding: 0, margin: '12px 0' }}>
           <legend className="small">Zakresy</legend>
-          {(Object.keys(API_SCOPES) as ApiScope[]).map((s) => (
-            <label className="checkrow" key={s}>
-              <input type="checkbox" name="zakres" value={s} checked={zakresy.includes(s)} onChange={(e) => przelacz(s, e.target.checked)} /><span className="mono small">{s}</span> <span className="muted small">{API_SCOPES[s]}</span>
-            </label>
-          ))}
+          {(Object.keys(API_SCOPES) as ApiScope[]).map((s) => {
+            const brak = brakujaceDoZakresu(s, moje)
+            return (
+              <label className="checkrow" key={s}>
+                <input type="checkbox" name="zakres" value={s} disabled={brak.length > 0} checked={!brak.length && zakresy.includes(s)} onChange={(e) => przelacz(s, e.target.checked)} />
+                <span className="mono small">{s}</span> <span className="muted small">{API_SCOPES[s]}</span>
+                {brak.length > 0 && (
+                  <span className="small" data-brak-zakresu={s}>
+                    {' '}
+                    (niedostępne: wymaga uprawnienia {brak.map((p) => `„${nazwaUprawnienia(p)}”`).join(', ')}, którego nie masz)
+                  </span>
+                )}
+              </label>
+            )
+          })}
         </fieldset>
         {obsluga && (
         <fieldset className="field" style={{ border: 0, padding: 0, margin: '12px 0' }} aria-describedby="konta-opis">

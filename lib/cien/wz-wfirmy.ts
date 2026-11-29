@@ -23,6 +23,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { fromWarsaw, type IsoDay } from '../rdzen/kalendarz'
 import { flagsOf, mergeFlags } from '../rdzen/rezerwacja'
+import { BEZ_KOMPLETU_PO_FAKTURZE } from '../rdzen/komplet-po-fakturze'
 import { applyBlInvoice } from '../rdzen/rozchod'
 import { advisoryLock, alert, DEFAULT_WAREHOUSE, orderLockKey, outbox, runTx } from '../rdzen/stan'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
@@ -505,7 +506,7 @@ async function settleOne(db: PrismaClient, d: WzDokument, invoiceNumber: string 
   const issued = await shortagesAsIssued(db, orderId, per, now, d.numer)
   const [active, withoutDoc] = await Promise.all([
     db.reservation.count({ where: { orderId, state: 'ACTIVE' } }),
-    db.pendingMovement.count({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL' } }),
+    db.pendingMovement.count({ where: { orderId, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', ...BEZ_KOMPLETU_PO_FAKTURZE } }),
   ])
   if (!active && !withoutDoc && !issued) {
     stats.nothingToSettle++

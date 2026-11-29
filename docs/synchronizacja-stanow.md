@@ -11,6 +11,8 @@ Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → konto sklepu → s
 - Przycisk **„Wyślij stany ponownie”**: Kompletor zapomina, co sklep już ma, i wysyła stany wszystkich ofert konta od nowa (także bez zmian). Statusów zamówień i numerów nadania to nie dotyczy. Ekran konta i oba elementy wymagają uprawnienia „Ustawienia”, tak samo jak „Wypchnij teraz”.
 - Pole **„Wysyłaj wszystkie stany co (godzin)”**: siatka bezpieczeństwa, domyślnie 24 h (od 1 do 168). Po tym czasie stan oferty idzie do sklepu przy najbliższej zmianie, nawet jeśli jest taki sam. Nocna pełna synchronizacja i tak wysyła wszystkie stany raz na dobę, więc wartość powyżej 24 h nie wydłuża realnego okna, w którym sklep może mieć inny stan niż Kompletor; 1 h to praktycznie wyłączenie pomijania (powtórkę tego samego stanu w ciągu godziny Kompletor i tak pomija od dawna).
 
+„Wypchnij teraz”, „Wyślij stany ponownie” i „Przełącz na wersję z zapisem” widzi i używa osoba z uprawnieniami „Ustawienia firmy” i „Zmiana trybu kanału” (jak włączenie trybu pracy na Pulpicie); bez drugiego przyciski są ukryte z wyjaśnieniem.
+
 Na tym ekranie nie wyłączysz samego zapamiętywania. Wyłączenie zapisu do sklepu w ogóle: przełącznik „Zapis do sklepu” w tej samej sekcji.
 
 ## Kiedy stan idzie mimo braku zmian

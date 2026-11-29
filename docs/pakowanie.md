@@ -29,7 +29,12 @@ Na kolejce (`/pakowanie`) i na liście zbierania nie trzeba klikać „Pakuj”:
 
 ## Zamów kuriera
 
-Gdzie: menu **Pakowanie** → pasek kuriera DPD → przycisk **„Zamów kuriera DPD”** (pod paskiem). Pokazuje się tylko,
+Gdzie: menu **Pakowanie** → pasek kuriera DPD → przycisk **„Zamów kuriera DPD”** (po prawej, w grupie przycisków
+paska). Pasek każdego przewoźnika ma ten sam układ: u góry nazwa z „Rozwiń”, odbiór i liczniki, a po prawej przyciski
+zawsze w tej samej kolejności: „Zamów kuriera”, „Pakuj”, „Przyjechał”. Pod spodem, za cienką linią, stoją komunikaty,
+każdy w osobnej linii: zamówiony podjazd (zielona kreska), odmowa przewoźnika (czerwona), niewiadoma do rozstrzygnięcia
+(pomarańczowa), zdanie automatu i informacje (szara), przyjazd kuriera z raportem wysyłki. Na telefonie przyciski
+stoją pod nagłówkiem na całą szerokość, po dwa w rzędzie. Przycisk „Zamów kuriera” pokazuje się tylko,
 gdy konto przewoźnika ma włączone „Zamawianie kuriera z Kompletora” (Ustawienia → Wysyłka i druk → Przewoźnicy →
 „Konta przewoźników” → konto → „Zaawansowane”), i tylko osobom z uprawnieniem „kurier”. Dziś umie to DPD bezpośrednio
 i Wysyłam z Allegro (karta „Wysyłam z Allegro” → „Zaawansowane”, opis niżej); Base Courier zamawia podjazd razem z każdą
@@ -37,11 +42,28 @@ przesyłką (ustawienie „Zamawiaj podjazd kuriera”), więc przycisku nie ma.
 
 - Okno: dzień odbioru, godziny od–do, liczba paczek i waga łączna. Podpowiedź z harmonogramu odbiorów i paczek z
   numerem nadania, które czekają na kuriera.
+- Paczka „czeka na kuriera”, dopóki przewoźnik jej nie ma. Działa to tylko z włączonym „Śledź paczki aż do doręczenia”
+  (karta „Automatyczne statusy wysyłki”, domyślnie wyłączone); bez niego Kompletor nie zapisuje stanu drogi paczki ani
+  daty przekazania i liczą się wszystkie spakowane paczki z numerem nadania, jak dotąd (samo „Sprawdzaj u przewoźnika,
+  czy paczka pojechała” nie wystarcza). Z włączonym przełącznikiem paczka nie liczy się na pasku kuriera, w podpowiedzi
+  okna ani w automacie i nie wchodzi do zamówienia odbioru, gdy przewoźnik podał datę przekazania albo stan: przekazana
+  przewoźnikowi, w drodze, wydana do doręczenia, czeka w punkcie, doręczona, zwrot do nadawcy albo anulowana u
+  przewoźnika; także wtedy, gdy jej zamówienie stoi jeszcze na „Spakowane”. Paczka ze stanem „problem z przesyłką” albo
+  „nieudane doręczenie” bez daty przekazania (np. przewoźnik odmówił przyjęcia, paczka stoi w magazynie) dalej czeka na
+  kuriera i wchodzi do odbioru; z datą przekazania nie. Utworzona i nieznany stan też czekają. Dotyczy każdego
+  przewoźnika (DPD, Wysyłam z Allegro i kolejnych).
 - Po zamówieniu pod paskiem: „DPD zamówiony na 2026-11-23 13:00–15:00, zlecenie nr …”. Drugie kliknięcie tego dnia nic
   nie zamawia; drugi podjazd tylko przez „Zamów drugi raz” z ostrzeżeniem.
-- Odmowa przewoźnika pokazuje powód i nic nie zamawia. Gdy przewoźnik nie odpowie, pasek mówi „nie wiadomo, czy
-  zamówienie dotarło”: sprawdź w panelu przewoźnika albo telefonicznie, zanim zamówisz drugi raz.
+- Odmowa przewoźnika pokazuje powód i nic nie zamawia. Powód stoi w otwartym oknie, nad przyciskami (czytnik ekranu
+  dostaje go od razu), a okno zostaje z wpisanymi wartościami, żeby poprawić i kliknąć jeszcze raz. Najpierw treść po
+  ludzku, kod przewoźnika na końcu („Kod przewoźnika: …”). Gdy przewoźnik w odmowie podał wolne terminy (np. Allegro:
+  „pon. 30.11 08:00–16:00”), są w oknie przyciskami: kliknięcie wpisuje dzień i godziny, potem „Zamów kuriera”. Nic
+  nie zamawia się samo ani nie ponawia bez kliknięcia. Ta sama odmowa zostaje linią pod paskiem (z terminami w zdaniu,
+  kod w „szczegóły”). Gdy przewoźnik nie odpowie, pasek mówi „nie wiadomo, czy zamówienie dotarło”: sprawdź w panelu
+  przewoźnika albo telefonicznie, zanim zamówisz drugi raz.
 - Godziny wpisujesz w pola „od” i „do”; przedziały od przewoźnika to tylko podpowiedź (kliknięcie wpisuje godziny).
+  Gdy na wybrany dzień przewoźnik nie podał przedziałów, a zna inny dzień, okno pisze, który dzień jest najbliższy, i ma
+  przycisk „Wybierz <dzień>” (wpisuje dzień i godziny z jego przedziałów).
   Okno nie podpowiada dziś, gdy kurier już był („Przyjechał”) albo dziś nie ma odbiorów w harmonogramie.
 - Kurier DPD może zamawiać się sam: w koncie przewoźnika „Zaawansowane” → „Zamawiaj kuriera automatycznie”. Wtedy
   Kompletor zamawia jeden podjazd na dzień odbioru kilka minut po pierwszej paczce, która czeka na kuriera, a pod
@@ -50,7 +72,8 @@ przesyłką (ustawienie „Zamawiaj podjazd kuriera”), więc przycisku nie ma.
   magazyn klika „Przyjechał”: bez takiego śladu paczek sprzed dzisiejszego dnia nie liczy. Szczegóły:
   `docs/integracje/dpd.md`, „Kurier zamawia się sam”.
 - Czego okno nie robi: nie odwołuje zamówionego kuriera (panel przewoźnika albo telefon; Allegro nie ma odwołania
-  odbioru w API). Automat „Zamawiaj kuriera automatycznie” dotyczy tylko DPD; kuriera Allegro zamawiasz przyciskiem.
+  odbioru w API). Automat „Zamawiaj kuriera automatycznie” działa dla DPD (podjazd na dzień) i Wysyłam z Allegro
+  (odbiór przesyłek, opis niżej); pozostali przewoźnicy zamawiają kuriera razem z przesyłką albo przyciskiem.
 
 ### Wysyłam z Allegro (Allegro One Kurier)
 
@@ -66,10 +89,40 @@ z Kompletora” (domyślnie wyłączone).
 - Jedno zamówienie na dzień i konto Allegro. Przesyłki z już zamówionego odbioru nie wchodzą do kolejnego: „Zamów drugi
   raz” obejmuje tylko przesyłki nadane po pierwszym zamówieniu.
 - Osobne odbiory: Allegro bywa, że odbiera przesyłki różnych przewoźników (np. One Kurier i Orlen Paczka) osobnymi
-  podjazdami. Okno pisze wtedy jednym zdaniem, ile będzie odbiorów i ilu przesyłek dotyczy każdy. Po kliknięciu okno
-  się zamyka, a nad przyciskiem zostaje jedno podsumowanie (do kliknięcia „Zamknij”): co zamówione (przewoźnik, termin,
-  liczba przesyłek, numer zlecenia) i co się nie udało, z tym, co zrobić. Pod paskiem Allegro jest jedna linia na
+  podjazdami. Okno pisze wtedy jednym zdaniem, ile będzie odbiorów i ilu przesyłek dotyczy każdy. Gdy przewoźnicy
+  przyjęli choć jeden odbiór, okno się zamyka, a nad przyciskiem zostaje jedno podsumowanie (do kliknięcia „Zamknij”):
+  co zamówione (przewoźnik, termin, liczba przesyłek, numer zlecenia) i co się nie udało, z tym, co zrobić. Gdy nie
+  przyjęli żadnego, okno zostaje otwarte z błędem nad przyciskami i terminami, które podali (jak przy każdej odmowie). Pod paskiem Allegro jest jedna linia na
   przewoźnika; przesyłki, które przewoźnik dopiął do tego samego zlecenia, są w jednej linii z sumą.
+- Kurier Allegro może zamawiać się sam: karta „Wysyłam z Allegro” → „Zaawansowane” → „Zamawiaj kuriera automatycznie”
+  (domyślnie wyłączone, działa razem z „Zamawianie kuriera z Kompletora” i harmonogramem odbiorów Allegro). Kompletor
+  zbiera przesyłki, które nie są w żadnym przyjętym odbiorze (także wczorajszym; ręczne „Zamów kuriera” i licznik na
+  pasku liczą tylko odbiory od dziś), i od 07:00 w dniu odbioru zamawia
+  odbiór, gdy najstarsza z nich czeka godzinę, a najpóźniej pół godziny przed godziną graniczną dnia: „wyślemy dziś do”
+  albo koniec okna odbioru minus godzina, co wcześniej (ta sama zasada, co harmonogram; po „Przyjechał” dzień jest
+  zamknięty). Przesyłki z wieczora poprzedniego dnia idą w pierwszym zamówieniu dnia o 07:00, o ile śledzenie Allegro w
+  ostatnich 2 godzinach potwierdziło, że dalej czekają. Najwyżej 3 zamówienia automatu dziennie na konto (pole „limit” obok
+  włącznika); ostatnie miejsce czeka na ostatnie zamówienie dnia. Pod paskiem jest zdanie, co automat zrobi: „N przesyłek
+  powstało po zamówieniu odbioru: automat zamówi je o 13:30”, „automat zamówi odbiór w dniu odbioru od 07:00”, „limit
+  konta” albo „Automat zatrzymany dziś: <powód>; zamów ręcznie”. Chwilowy błąd Allegro (sieć, limit zapytań, awaria)
+  automat ponawia po 5, 10, 20, potem co 30 minut; po trzech z rzędu przychodzi alert. Odmowa Allegro = alert; automat
+  ponawia te przesyłki (kilka odrzuconych razem wysyła potem osobno), a przesyłkę odrzuconą drugi raz albo wskazaną w
+  powodzie wyłącza z automatu z jednym alertem (numer zamówienia) i linią „wymaga ręcznej decyzji”; reszta jedzie dalej.
+  Dwie odmowy dnia bez takiego wyjaśnienia, niejasny wynik albo ręczne „nie przyjął” zatrzymują automat do końca dnia z
+  alertem. Przycisk ręczny zostaje. Z wyłączonym automatem pasek pisze, ile przesyłek powstało po zamówieniu odbioru i
+  czeka na „Zamów drugi raz”.
+- Po które paczki Wysyłam z Allegro przyjeżdża kurier, ustawiasz polem „Przewoźnik odbioru” w karcie Wysyłam z Allegro
+  (Ustawienia → Wysyłka i druk → Przewoźnicy): puste = tylko Allegro One (także automaty Allegro One Box), lista
+  przewoźników po przecinku (np. „ALLEGRO, INPOST”) albo „*” = paczki wszystkich przewoźników, także te do automatów
+  paczkowych i punktów. Paczki każdego przewoźnika idą w osobnym odbiorze. Gdy Allegro nie zamawia kuriera dla paczek
+  jednego przewoźnika (dwie odmowy dnia), automat przestaje je zamawiać do końca dnia i pisze „Allegro nie zamawia
+  kuriera dla paczek X, nadaj je w punkcie albo automacie przewoźnika”; paczki pozostałych przewoźników jadą dalej.
+- Paczki Wysyłam z Allegro przewoźnika spoza „Przewoźnik odbioru” (np. nadawane w automacie paczkowym albo w punkcie)
+  nie czekają na kuriera z Kompletora: nie liczą się na pasku, nie trafiają do zamówienia odbioru i nie zatrzymują
+  automatu; pod paskiem jest zdanie, ile ich jest i u jakiego przewoźnika. Kompletor zapamiętuje przewoźnika przesyłki
+  przy jej utworzeniu albo przy pierwszym zamawianiu odbioru (przesyłki sprzed tej zmiany do tego czasu liczą się na
+  pasku jak wcześniej), a porównuje go z bieżącym ustawieniem „Przewoźnik odbioru” w karcie Wysyłam z Allegro: zmiana
+  ustawienia od razu przywraca albo ukrywa te paczki.
 - Gdy Allegro odrzuci połączony odbiór przesyłek jednego przewoźnika („osobne odbiory”), Kompletor w tym samym kliknięciu
   dzieli je drobniej (tak, jak podaje Allegro przy terminach) i zamawia każdą część osobno. Inna odmowa niczego nie dzieli.
 - Część odbiorów przyjęta, część odrzucona: przy pasku są dwa przyciski. „Ponów nieudany odbiór (N przesyłek)” zamawia
@@ -82,6 +135,10 @@ z Kompletora” (domyślnie wyłączone).
   Powód odmowy jest w linii pod paskiem, kod przewoźnika w „szczegóły”. Przy odrzuceniu zapisany jest termin, który
   faktycznie poszedł do Allegro (nie godziny wpisane w oknie). „Nie zostało wysłane do przewoźnika” znaczy, że Kompletor
   nie wysłał zamówienia (przewoźnik nic nie dostał), a nie że przewoźnik je odrzucił.
+- Odmowa, w której Allegro wskazuje przesyłkę (kod w „szczegóły” z `shipmentIds`), znaczy zwykle, że przesyłka jest już
+  u przewoźnika albo została anulowana: linia pod paskiem mówi „Allegro nie przyjęło przesyłki do odbioru, najczęściej
+  dlatego, że jest już u przewoźnika albo została anulowana. Sprawdź stan paczki na karcie zamówienia.” Rada „Zamów
+  odbiór tej paczki w Allegro” zostaje tylko przy odmowie bez wskazania przesyłki.
 - Przesyłki na kilku kontach Allegro naraz: przycisk jest wyłączony z powodem (Kompletor zamawia odbiór dla jednego konta,
   a okno nie ma wyboru konta); zamów wtedy odbiór w Allegro.
 
@@ -109,6 +166,29 @@ Gdzie: menu **Pakowanie** → pasek kuriera (np. „DPD · odbiór dziś 13:00�
 - Zaległe: reguły działają dla zmian stanu zapisanych w historii przesyłki, gdy śledzenie aż do doręczenia jest włączone. Pierwsze włączenie śledzenia aż do doręczenia sięga po paczki z ostatnich 30 dni (partiami przy kolejnych przebiegach), więc jeśli „Doręczona paczka = Odebrane” i powiadomienia są już włączone, zamówienia „Wysłane” z paczką doręczoną w tych 30 dniach przejdą w „Odebrane” (z zapisem statusu do sklepu i automatami firmy na „Odebrane”), a zwroty z tego okresu dadzą powiadomienia. Gdy reguła się nie wykona (awaria w trakcie), następny przebieg śledzenia ją ponawia, raz na wpis historii przesyłki; po 8 nieudanych próbach z rzędu (ok. 2 godziny) reguły tej paczki czekają na jej następną zmianę stanu, a w wyniku przebiegu zostaje jedna linia „pominięte”. Zamówienie przeniesione do „Wysłane” po tym, jak paczka była już doręczona (np. ręcznie, gdy wcześniej „Wysłane” nie przeszło), dostaje reguły przy najbliższym przebiegu.
 - Zalecana kolejność włączania: najpierw samo „Śledź paczki aż do doręczenia”; gdy zaległe paczki z 30 dni zostaną odczytane (po ok. 100 paczek na 15 minut; historia zamówień dostaje wpisy „Przesyłka: …”), włącz „Doręczona paczka = Odebrane” i „Powiadamiaj o zwrocie i problemie z paczką”. Wtedy reguły zadziałają tylko dla nowych zmian stanu, bez przenoszenia starych zamówień do „Odebrane” i bez powiadomień o dawno załatwionych zwrotach.
 - Powiadomienie o zwrocie nie powstaje, gdy zwrot tego zamówienia jest już przyjęty w magazynie.
+
+## Po utworzeniu etykiety: czy to znaczy „spakowane”
+
+Gdzie: Ustawienia → Wysyłka i druk → Przewoźnicy → karta **„Po utworzeniu etykiety”** (adres `/ustawienia/przewoznicy`, uprawnienie „Ustawienia firmy”). Firma sama wybiera, co oznacza utworzenie etykiety (przyciskiem na karcie zamówienia, na stanowisku albo automatyczną akcją):
+
+- **Nic nie zmieniaj** (ustawienie domyślne, tak działało dotąd): etykieta nie zmienia statusu. Spakowanie zapisuje stanowisko pakowania albo przycisk „Spakuj” na karcie. Zamówienie już spakowane przechodzi do „Do wysłania”, gdy ma fakturę.
+- **Oznacz jako spakowane** („domknij pakowanie, dalej jak dotąd”): etykieta na zamówieniu przed „Spakowane” pakuje je dokładnie tak jak „Spakuj”. Kompletor wystawia fakturę według ustawień dokumentów (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży) i zdejmuje towar ze stanu. Dalej wszystko jak przy „Nic nie zmieniaj”: zamówienie z fakturą przechodzi do „Do wysłania” samo, a etykieta na zamówieniu, które było już spakowane, przenosi je do „Do wysłania” tak jak dotąd. W firmie bez faktur zamówienie spakowane przez etykietę zostaje w „Spakowane”.
+- **Spakowane i od razu „Do wysłania”** („domknij pakowanie i doprowadź do Do wysłania”): jak wyżej, a potem „Do wysłania” (odbiór osobisty: „Do odbioru”), także w firmie bez faktur. Gdy firma wymaga faktury przed wysyłką, zamówienie czeka w „Spakowane” i przechodzi do „Do wysłania” samo, zwykle w ciągu kilku minut po wystawieniu faktury.
+
+Co zatrzymuje pakowanie po etykiecie. Etykieta zostaje. Gdy potrzebny jest człowiek, zamówienie dostaje powód w historii na karcie i powiadomienie dla zespołu (grupa Magazyn) z prośbą o otwarcie karty zamówienia. Gdy wystarczy poczekać (faktura w drodze, ktoś pakuje na stanowisku), osoba tworząca etykietę widzi komunikat, a w historii nie ma dodatkowego wpisu: automat dokończy zamówienie sam (sprawdza co kilka minut). Automat czeka najwyżej dobę: gdy w tym czasie faktura nie powstanie (np. faktury tylko na prośbę klienta, obca waluta, faktura z innego programu) albo zamówienie nie zejdzie ze stanowiska, przestaje czekać i zgłasza powiadomienie z powodem. Gdy z góry wiadomo, że faktura sama nie powstanie (faktura z BaseLinkera, obca waluta), powiadomienie przychodzi od razu. Powiadomienie zamyka się samo, gdy zamówienie zostanie spakowane albo przejdzie dalej, niezależnie od tego, kto to zrobił (przycisk „Spakuj”, stanowisko, automat).
+
+- brak towaru (pozycja „brakuje” albo „dośle później”): spakuj ręcznie przyciskiem „Spakuj” albo na stanowisku i zdecyduj o brakach; paczka wychodzi wtedy bez brakujących pozycji (zwrot pieniędzy albo mniejsze pobranie),
+- zamówienie otwarte na stanowisku pakowania (ktoś je właśnie pakuje): spakowanie zapisze stanowisko. Gdy osoba porzuci okno (po 30 minutach bez wyniku), automat domknie zamówienie według ustawienia (przy brakach zatrzyma się i poprosi człowieka). Gdy osoba kliknie „Nie spakowano” albo przerwie zbieranie, decyzja osoby ma pierwszeństwo: automat tego zamówienia już sam nie spakuje, dopóki nie powstanie nowa etykieta (wpis „Automat wstrzymany” w historii karty; nowa etykieta utworzona później pakuje jak każda inna), a spakować można ręcznie („Spakuj” na karcie, stanowisko) albo przyciskiem „Domknij” na liście niżej,
+- „Do wyjaśnienia”, nieopłacone, anulowanie w toku, karta nieaktualna, faktura z BaseLinkera,
+- błąd faktury: popraw ją na karcie („Ponów fakturę”), potem status pójdzie dalej.
+
+Druga etykieta, „Sprawdź” przy przesyłce, paczka dodatkowa czy ponowienie nie pakują drugi raz: zamówienie już spakowane zostaje, jak było. Gdy dwie osoby (albo automat i człowiek) zrobią to naraz, spakowanie zapisuje się raz.
+
+**Lista „Etykieta jest, pakowanie niedomknięte”** na tej samej karcie: zamówienia z utworzoną przesyłką, które są jeszcze przed „Spakowane” (np. etykieta zrobiona przed włączeniem ustawienia albo zatrzymana brakiem), najstarsza przesyłka pierwsza. Przy ustawieniu innym niż „Nic nie zmieniaj” automat próbuje sam domknąć te z etykietą z ostatnich 3 dni (bez tych, przy których po utworzeniu etykiety osoba wybrała „Nie spakowano” albo przerwała zbieranie); na liście zostają starsze i te, przy których coś stoi. **Włączenie ustawienia** (z „Nic nie zmieniaj” na inne) najpierw pokazuje, ile zamówień automat domknie od razu (także te z etykietą sprzed chwili) (faktura i zdjęcie ze stanu), i zapisuje dopiero po zaznaczeniu „Rozumiem, domknij N zam. od razu”. Powrót do „Nic nie zmieniaj” wyłącza też czekające dokończenia z etykiety (wpis w historii karty); zmiany statusu z całą ścieżką zlecone ręcznie zostają. Przycisk **„Domknij”** przy zamówieniu przeprowadza je według ustawienia (przy „Nic nie zmieniaj”: do „Spakowane”), z tymi samymi warunkami co wyżej; przed wykonaniem pyta, bo wystawia fakturę i zdejmuje towar ze stanu. Działa pojedynczo, dla sklepów w trybie pracy, i wymaga oprócz dostępu do ustawień tego samego uprawnienia co „Spakuj” na karcie zamówienia („Karta zamówienia: zmiana statusu”). Osoby z magazynu bez dostępu do ustawień domykają zamówienie z karty zamówienia przyciskiem „Spakuj”.
+
+Automat dokończenia przestaje działać przy zamówieniu, gdy ktoś je anuluje, da „Do wyjaśnienia”, reklamację, cofnie status albo przerwie zbieranie: zmiana i zatrzymanie automatu zapisują się razem (gdy zmiana się nie uda, automat zostaje).
+
+Czego tu nie ma: zmiany statusu „do przodu” dowolnego zamówienia (bez etykiety) i cofania statusów: to karta zamówienia, „Zmień status”.
 
 ## Lista zbierania
 
@@ -140,9 +220,35 @@ Skan karty innego zamówienia (albo jego koszyka) przy otwartym oknie przełącz
 
 W oknie zamówienia przy każdej pozycji: zdjęcie, półka, nazwa i SKU, przyciski −, +, ✓ i „Nie ma w koszyku”. W nagłówku numer zamówienia, koszyk (jeśli jest) i plakietka „PRÓBNE” przy pakowaniu próbnym.
 
+**Komentarz klienta i uwagi biura.** Nad przyciskami okno pokazuje to, co klient napisał do zamówienia (Allegro: wiadomość do sprzedającego, WooCommerce: uwagi do zamówienia), i notatki biura oznaczone na karcie zamówienia „Pokaż przy pakowaniu”. Gdy jest którekolwiek z nich, „Spakowano” odblokowuje się dopiero po zaznaczeniu „Przeczytane i zrobione”; zamówienia bez uwag pakujesz jak dotąd. Te same uwagi są na karcie pakowania do druku („Uwagi klienta”, „Uwagi dla magazynu”). Komentarz klienta widzi każdy z dostępem do stanowiska, także rola Magazyn, ale tylko sam tekst uwag: imienia, adresu i kontaktu ten odczyt nie pokazuje. Każde otwarcie okna, wydruk karty i zapis „Spakowano” zostawia wpis w dzienniku podglądów danych klienta (cel „pakowanie (tylko uwagi klienta)”, bez treści uwag; [Dane klienta](dane-klienta.md)). Uwagi pochodzą z danych klienta zapisanych w Kompletorze: gdy zamówienie nie ma jeszcze zapisanych danych (np. kanał ich nie podaje), komentarza nie ma. Jeśli uwagi doszły po otwarciu okna, „Spakowano” o tym powie: zamknij okno i otwórz zamówienie jeszcze raz.
+
 „Na półce nie było” na koncie w trybie PRACA zapisuje brak w zamówieniu od razu. Przycisk „Jednak jest” przy tej pozycji cofa go, dopóki okno jest otwarte: towar wraca do paczki i trzeba go zebrać. „Cofnij” i „Wyczyść” braku nie cofają. Brak z wcześniejszego okna cofa biuro na karcie zamówienia (Pozycje → „Jednak jest na półce”).
 
-**Towar w ręku, a ramka mówi „Brakuje, nie pakuj”** (konto w trybie PRACA): tak bywa, gdy towar leży na półce, ale nie jest jeszcze przyjęty na stan (np. bieżąca produkcja) albo przyjęto go, gdy zamówienie było już w zbieraniu. Przy pozycji w ramce kliknij „Jednak jest w paczce”. Gdy stan w systemie na to pozwala, towar wraca do listy do zebrania (pełna ilość), zbierasz go i klikasz „Spakowano” jak zwykle. Gdy system odpowie, że towaru nie ma na stanie, najpierw przyjmij go w programie magazynowym, potem w panelu Produkty → „Synchronizuj stany”, i kliknij jeszcze raz. Nie pakuj całości bez tego kliknięcia: paczka zapisze się z brakiem, a biuro będzie musiało to prostować („Wyszedł komplet” na karcie zamówienia).
+**Stanowisko mówi „biuro czeka na towar”**: biuro wybrało przy braku decyzję „Poczekaj na towar”, więc stanowisko nie pozwala spakować zamówienia. Odłóż koszyk i daj znać biuru. Decyzję zmienia biuro na karcie zamówienia: Zamówienia → to zamówienie → sekcja „Pozycje” → kolumna „Decyzja o braku” (np. „Wyślij resztę”) i „Zapisz decyzje”. Po zmianie zeskanuj kartę jeszcze raz: ta sama karta zostaje ważna.
+
+**Pozycja bez produktu na karcie** („Pozycja bez powiązania z produktem”): oferta kanału nie była powiązana z produktem, gdy zamówienie przyszło. Gdy biuro powiąże ją z produktem już w trakcie zbierania (karta zamówienia → „Powiąż z produktem”), pozycja przechodzi do ramki „Brakuje”: nie zbierasz jej, reszta wychodzi, a ta sama karta zostaje ważna.
+
+**Towar w ręku, a ramka mówi „Brakuje, nie pakuj”** (konto w trybie PRACA): tak bywa, gdy towar leży na półce, ale nie jest jeszcze przyjęty na stan (np. bieżąca produkcja) albo przyjęto go, gdy zamówienie było już w zbieraniu. Przy pozycji w ramce kliknij „Jednak jest w paczce”. Gdy stan w systemie na to pozwala, towar wraca do listy do zebrania (pełna ilość), zbierasz go i klikasz „Spakowano” jak zwykle. Gdy system odpowie, że towaru nie ma na stanie, najpierw przyjmij go w programie magazynowym i kliknij „Towar uzupełniony” pod listą w ramce (niżej). Nie pakuj całości bez tego kliknięcia: paczka zapisze się z brakiem, a biuro będzie musiało to prostować („Wyszedł komplet” na karcie zamówienia).
+
+**„Towar uzupełniony” w ramce „Brakuje, nie pakuj”** (konto w trybie PRACA): towar przyszedł albo został zrobiony i jest już przyjęty w programie magazynowym, a ramka dalej każe nie pakować? Kliknij duży przycisk „Towar uzupełniony” pod listą brakujących pozycji. System od razu odczytuje stan brakujących pozycji tego zamówienia (przy stanie z wFirmy: prosto z wFirmy, zwykle kilka sekund, przycisk pokazuje „Sprawdzam…”) i robi to samo co „Jednak jest w paczce” przy każdej pozycji, na którą stan pozwala: towar wraca do listy do zebrania w pełnej ilości. Gdy stanu nadal brakuje, pozycja zostaje w ramce, a pod przyciskiem widać, ile brakuje i ile jest według wFirmy (albo Kompletora). Przycisk nie tworzy stanu: towaru nieprzyjętego w programie magazynowym nie dołoży. Stan odczytany z wFirmy mniej niż minutę temu nie jest czytany drugi raz (wynik podaje godzinę odczytu). Pełny odczyt wszystkich stanów to dalej Produkty → „Synchronizuj stany”. Na stanowisku przycisk dokłada towar do pakowanego zamówienia od razu, przed starszymi zamówieniami czekającymi na ten sam produkt (tak samo jak „Jednak jest w paczce”): paczka leży otwarta na stole, a towar jest w ręku. Kolejkę zachowuje przycisk „Towar uzupełniony” na karcie zamówienia i na liście Braki towaru. Przy zajętej kolejce wFirmy „Sprawdzam…” może potrwać do kilku minut; w tym czasie zablokowany jest tylko ten przycisk, a „Nie spakowano”, „Spakowano” i skan kolejnej karty działają normalnie. Wynik, który przyjdzie po przejściu do innego zamówienia, nie pokazuje się przy nim; po ponownym otwarciu zamówienia widać już odświeżony stan. Przycisk widzi każdy z dostępem do stanowiska pakowania, jak „Jednak jest w paczce”; wynik trafia do historii zamówienia.
+
+**„Zamówienie zmieniło się w trakcie pakowania: sprawdź pozycje i potwierdź jeszcze raz”** po kliknięciu „Spakowano”: w chwili zapisu zamówienie było już inne niż na Twoim ekranie. Najczęściej w tle zadziałał „Towar uzupełniony” albo biuro cofnęło brak i do paczki doszła pozycja (albo większa ilość), rzadziej pozycja zniknęła (brak zgłoszony w drugiej karcie, zmiana z biura). Nic się nie zapisało: bez rozchodu, faktury i zmiany statusu. Okno od razu pokazuje aktualne pozycje i ramkę „Brakuje”, a pozycje, które się zmieniły, mają wyzerowane odhaczenia. Sprawdź je w paczce (dołóż albo wyjmij towar), odhacz jeszcze raz i kliknij „Spakowano”. Pozycje bez zmian zostają odhaczone. „Nie spakowano” w tej samej sytuacji zapisuje się normalnie, bo niczego nie wydaje ani nie fakturuje.
+
+### Zamówienie pakuje inna osoba: „Przejmij zamówienie”
+
+Na koncie w trybie PRACA jedno zamówienie pakuje naraz jedna osoba. Gdy otwierasz zamówienie, które ktoś inny ma otwarte w oknie pakowania, zobaczysz komunikat „SD 48213: pakuje je Anna od 15:28” (imię osoby i godzina otwarcia jej okna) i przycisk **„Przejmij zamówienie”** przy komunikacie i przy tym zamówieniu na liście z lewej. Nie trzeba czekać 30 minut.
+
+1. Kliknij „Przejmij zamówienie”. Kompletor zapyta: „Pakuje je Anna od 15:28. Przejąć?”.
+2. Przejmij tylko wtedy, gdy ta osoba już go nie pakuje (zostawiła okno otwarte, poszła do innej paczki, zmieniła stanowisko). Jeśli pakuje, kliknij „Nie, zostaw” i odłóż kartę.
+3. Po „Tak, przejmij” zamówienie otwiera się u Ciebie. Odhaczenia pozycji i gabaryt zaczynasz od nowa (były tylko na ekranie tamtej osoby), a braki „Na półce nie było” zgłoszone wcześniej zostają w zamówieniu, w ramce „Brakuje”.
+
+Okno osoby, od której przejęto zamówienie, nic już nie zapisze: „Spakowano”, „Nie spakowano” i „Na półce nie było” pokażą komunikat „przejęte przez Bartek o 15:41 … Zamknij okno”. Dzięki temu zamówienie nie spakuje się dwa razy (jeden rozchód, jedna faktura). Gdy dwie osoby klikną „Przejmij” w tej samej chwili, przejmuje jedna, a druga dostaje nowe pytanie o tę osobę.
+
+Przejęcie zostaje w historii zamówienia (karta zamówienia → Historia): „Pakowanie przejęte od: Anna (pakowanie od 15:28)”, autor wpisu to osoba, która przejęła, a czas wpisu to godzina przejęcia. Okno otwarte ponad 30 minut przejmuje się nadal samo, bez pytania; w historii jest wtedy „Pakowanie przejęte z porzuconego okna”.
+
+Ta sama osoba w drugiej karcie przeglądarki albo na drugim komputerze nie jest blokowana: wraca do swojego okna. Komunikat „pakuje je” oznacza więc zawsze inne konto. Na koncie w trybie podglądu (pakowanie próbne) blokady nie ma wcale.
+
+**Kto może przejąć:** osoba z uprawnieniem „Stanowisko pakowania: »Przejmij zamówienie«, które pakuje inna osoba” (`pakowanie.przejecie`). Mają je role Magazyn i Właściciel. Właściciel zmienia to w Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia → „Szczegóły” przy osobie, grupa „Magazyn i pakowanie”. Osoba bez tego uprawnienia widzi sam komunikat („Przejąć je może osoba z uprawnieniem do przejmowania zamówień”) i czeka, aż okno zwolni się po 30 minutach od otwarcia. Osobie, której dokładasz „Stanowisko pakowania” poza rolą Magazyn, zaznacz też przejmowanie, jeśli ma je mieć.
 
 ## Czego ten ekran nie robi
 

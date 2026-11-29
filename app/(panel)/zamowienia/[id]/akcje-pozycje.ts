@@ -12,6 +12,7 @@ import { naKarte } from '@/lib/karta/komunikaty-serwer'
 import { zapiszPozycje, zmianyZFormularza } from '@/lib/karta/zapis-pozycji'
 import { BladStanowiska } from '@/lib/stanowisko/cwiczenie'
 import { jednakJestZBiura, wyszedlKomplet } from '@/lib/stanowisko/decyzje'
+import { zlecTowarUzupelniony } from '@/lib/karta/towar-uzupelniony'
 
 async function wroc(id: string, w: WynikKarty): Promise<never> {
   if (!ID_RE.test(id)) redirect('/zamowienia')
@@ -84,10 +85,28 @@ export async function wyszedlKompletKarta(form: FormData): Promise<void> {
   let w: WynikKarty
   try {
     const r = await wyszedlKomplet(ctx.db, { orderLineId: String(form.get('pozycja') ?? ''), userId: ctx.user.id })
-    w = r.units > 0 ? { zmiana: true, blad: null, info: 'brak.komplet' } : { zmiana: false, blad: null, info: 'brak.komplet-juz' }
+    w = r.units > 0 ? { zmiana: true, blad: null, info: r.poFakturze ? 'brak.komplet-faktura' : 'brak.komplet' } : { zmiana: false, blad: null, info: 'brak.komplet-juz' }
   } catch (e) {
     if (!(e instanceof BladStanowiska)) throw e
     w = { zmiana: false, blad: e.message }
   }
+  await wroc(id, w)
+}
+
+// Powiadomienie tylko wtedy, gdy ramki „Brakuje towaru” po wyniku już nie ma (wszystko zamknięte, nic do sprawdzenia).
+// Pozostałe wyniki i „Sprawdzam…” stoją w ramce przy przycisku; pływające powiadomienie zasłaniałoby je na telefonie.
+const INFO_WYNIKU = { ZAMKNIETY: 'towar.zamkniety', BEZ_BRAKOW: 'towar.bez-brakow' } as const
+
+/**
+ * „Towar uzupełniony” w ramce „Brakuje towaru”: stan brakujących produktów odświeżony ze źródła stanów firmy i zwykły
+ * przydział (lib/karta/towar-uzupelniony.ts). Stanu nie tworzy. Uprawnienie jak decyzje o brakach.
+ */
+export async function towarUzupelnionyKarta(form: FormData): Promise<void> {
+  const ctx = await requirePermission('braki.decyzje')
+  const id = String(form.get('zamowienie') ?? '')
+  const r = await zlecTowarUzupelniony(ctx.db, { orderId: id, userId: ctx.user.id })
+  const rodzaj = r.typ === 'bez-brakow' ? 'BEZ_BRAKOW' : r.typ === 'wynik' ? r.wynik.wynik : null
+  const info = rodzaj === 'ZAMKNIETY' || rodzaj === 'BEZ_BRAKOW' ? INFO_WYNIKU[rodzaj] : undefined
+  const w: WynikKarty = r.typ === 'blad' ? { zmiana: false, blad: r.komunikat } : info ? { zmiana: info === INFO_WYNIKU.ZAMKNIETY, blad: null, info } : { zmiana: false, blad: null }
   await wroc(id, w)
 }

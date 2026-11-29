@@ -65,13 +65,15 @@ async function firma(d: PrismaClient, org: string, konto: Record<string, unknown
 }
 
 /** Spakowane zamówienie z przesyłką DPD z numerem listu, utworzoną o `kiedy`. */
-async function paczka(kiedy: Date, o2: { wagaKg?: number; status?: string | null; sprawdzona?: Date | null; d?: PrismaClient } = {}): Promise<string> {
+async function paczka(kiedy: Date, o2: { wagaKg?: number; status?: 'UTWORZONA' | 'PRZEKAZANA' | 'NIEZNANY' | null; sprawdzona?: Date | null; d?: PrismaClient } = {}): Promise<string> {
   const d = o2.d ?? db
   const pid = await product(d, `HERB-${Math.random().toString(36).slice(2, 8)}`, 50)
   const r = await ingestOrder(d, order([{ productId: pid, qty: 1, unitPriceGross: 30 }], { deliveryMethod: 'Kurier DPD', paymentState: 'PAID', totalGross: 30 }), { now: kiedy })
   await d.order.update({ where: { id: r.orderId! }, data: { status: 'SPAKOWANE' } })
   const s = await d.shipment.create({
-    data: { orderId: r.orderId!, packageNo: 1, reference: `ref-${r.orderId}`, state: 'UTWORZONA', adapterKey: 'dpd.services.zapis.v1', carrier: 'DPD', weightKg: o2.wagaKg ?? 1.5, externalRef: `000${Math.floor(Math.random() * 1e9)}U`, createdAt: kiedy, carrierStatus: o2.status ?? null, trackedAt: o2.sprawdzona ?? null },
+    data: { orderId: r.orderId!, packageNo: 1, reference: `ref-${r.orderId}`, state: 'UTWORZONA', adapterKey: 'dpd.services.zapis.v1', carrier: 'DPD', weightKg: o2.wagaKg ?? 1.5, externalRef: `000${Math.floor(Math.random() * 1e9)}U`, createdAt: kiedy,
+      // jak w bazie po odczycie śledzenia: stan drogi, a obok surowy kod DPD (automat bierze stan drogi, nie kod)
+      trackState: o2.status ?? null, carrierStatus: o2.status ? '030103' : null, handedOverAt: o2.status === 'PRZEKAZANA' ? (o2.sprawdzona ?? kiedy) : null, trackedAt: o2.sprawdzona ?? null },
   })
   return s.id
 }
@@ -255,7 +257,7 @@ describe('automat: które paczki czekają na kuriera', () => {
     expect(z.packagesForCollection.packagesParams.parcel.count).toBe(1)
   })
 
-  it('odebrane wg śledzenia i anulowane nie liczą się; same paczki z nierozpoznanym statusem = bez zamówienia, alert raz', async () => {
+  it('odebrane wg śledzenia i anulowane nie liczą się; stan nieznany liczy się jak na pasku (to samo kryterium)', async () => {
     await paczka(o(DZIS, '09:00'), { status: 'PRZEKAZANA', sprawdzona: o(DZIS, '09:20') })
     const anul = await paczka(o(DZIS, '09:00'))
     await db.shipment.update({ where: { id: anul }, data: { state: 'ANULOWANA' } })
@@ -263,10 +265,15 @@ describe('automat: które paczki czekają na kuriera', () => {
     expect(zamowienia()).toEqual([])
     expect(await alerty()).toEqual([])
     await paczka(o(DZIS, '09:00'), { status: 'NIEZNANY', sprawdzona: o(DZIS, '09:20') })
-    expect(await automat()).toMatchObject([{ decyzja: 'STOP', powod: expect.stringContaining('nie wiadomo') }])
-    await automat()
-    expect(zamowienia()).toEqual([])
-    expect(await alerty()).toHaveLength(1)
+    expect(await automat()).toMatchObject([{ decyzja: 'ZAMOW', wynik: 'ZAMOWIONY' }])
+    expect(zamowienia()).toHaveLength(1)
+  })
+
+  it('paczka sprawdzona przez śledzenie (stan „utworzona”, surowy kod DPD liczbowy) liczy się do zamówienia', async () => {
+    await paczka(o(DZIS, '09:00'), { status: 'UTWORZONA', sprawdzona: o(DZIS, '09:20') })
+    expect(await automat()).toMatchObject([{ decyzja: 'ZAMOW', wynik: 'ZAMOWIONY' }])
+    expect(zamowienia()).toHaveLength(1)
+    expect(await alerty()).toEqual([])
   })
 })
 

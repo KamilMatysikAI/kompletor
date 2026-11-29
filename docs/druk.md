@@ -176,7 +176,9 @@ samo `GET /api/wydruki/lista-wysylkowa`. Kod: `lib/panel/blad-wydruku.ts`.
 1. Rezerwacja `PrintJob` ze statusem `PRZYGOTOWANIE` i kluczem kliknięcia (unikalny w firmie). Istnieje = zwracamy
    istniejące zlecenie **bez drugiego `drukujKarty`**: nowy numer wydruku unieważniłby kartę w koszyku.
 2. `drukujKarty` (`lib/stanowisko/karty.ts`): `OrderCardPrint`, NA SUCHO, pomijanie zamówień bez stanu i wysłanych.
-   Pominięte wracają w odpowiedzi. Z listy zamówień i karty zamówienia (`informacyjne: true` w treści)
+   Pominięte wracają w odpowiedzi. Zamówienie z samymi brakami nie jest pomijane: także z kolejki pakowania dostaje
+   wydruk informacyjny („brakuje całego towaru”, pole `informacyjne`). Każda strona ma wszystkie pozycje: braki
+   (`pozycjeWydruku`) w tej samej tabeli z oznaczeniem „BRAK NA STANIE, sprawdź na półce”. Z listy zamówień i karty zamówienia (`informacyjne: true` w treści)
    nic nie jest pomijane: takie zamówienia (i bez numeru do kodu karty) dostają wydruk informacyjny bez kodu i bez
    wiersza w rejestrze, a ich numery wracają w polu `informacyjne`.
 3. Bajty i `OCZEKUJE` w jednej transakcji, dopiero po narysowaniu. Błąd rysowania = `BLAD` z komunikatem, agent

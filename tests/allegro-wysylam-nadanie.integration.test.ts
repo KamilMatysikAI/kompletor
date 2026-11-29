@@ -4,7 +4,7 @@
 // i zgubionej odpowiedzi, numer nadania i etykieta, anulowanie z nową referencją dla następnej przesyłki.
 // Dane fikcyjne, zero połączeń z prawdziwym Allegro.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import type { OrderRecipient } from '@/lib/adaptery/kontrakt'
+import type { OrderRecipient, PickupApplicability } from '@/lib/adaptery/kontrakt'
 import { ALLEGRO_SECRETS as S } from '@/lib/adaptery/allegro'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import type { AdapterRegistry } from '@/lib/adaptery/rejestr'
@@ -15,17 +15,19 @@ import { zapiszRekordKlienta } from '@/lib/klienci/zapis'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { setSecret } from '@/lib/sekrety'
 import { ALLEGRO_WYSYLAM_ZAPIS_KEY, commandIdUtworzenia, NAJDLUZSZE_UTWORZENIE_MS } from '@/lib/adaptery/allegro-wysylam-zapis'
-import { ANULOWANIE_AUDIT, anulujPrzesylke, bramkaNadania, ROZSTRZYGNIECIE_AUDIT, rozstrzygnijRecznie, progZawieszenia, TWORZENIE_ZAWIESZONE_MS, utworzPrzesylke, widokPrzesylki, type DepsNadania, type ZlecenieNadania } from '@/lib/wysylka/nadanie'
+import { adapterNadania, ANULOWANIE_AUDIT, anulujPrzesylke, bramkaNadania, regulaPoId, ROZSTRZYGNIECIE_AUDIT, rozstrzygnijRecznie, progZawieszenia, TWORZENIE_ZAWIESZONE_MS, utworzPrzesylke, widokPrzesylki, type DepsNadania, type ZlecenieNadania } from '@/lib/wysylka/nadanie'
 import { NUMER_NADANIA_GOTOWY } from '@/lib/wysylka/zdarzenia'
 import { sledzeniePrzesylek } from '@/lib/pakowanie/wyslane-po-przyjezdzie'
 import { zapiszSledzeniePrzewoznikow } from '@/lib/wysylka/automaty'
 import { API, AUTH, deliveryProposal, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeAllegroZapis, UA } from './allegro-zapis-atrapa'
-import { testDb, truncateAll } from './db'
+import { ORG_A, testDb, testSystemDb, truncateAll } from './db'
 import { order, product, seedBase, T0 } from './rdzen-fixtures'
 
 const db = testDb()
+const sys = testSystemDb()
 afterAll(async () => {
   await db.$disconnect()
+  await sys.$disconnect()
 })
 
 const FORM = '29a8e3c0-7f1b-11ef-9d6f-0d1c5b7a1e01'
@@ -111,6 +113,36 @@ describe('nadanie przez Wysyłam z Allegro', () => {
     expect(await utworz(id)).toMatchObject({ wynik: 'UTWORZONA', istniala: true })
     expect(fake.created).toHaveLength(1)
     expect((await widokPrzesylki(db, id))!).toMatchObject({ stan: 'UTWORZONA', moznaAnulowac: true })
+  })
+
+  it('przewoźnik przesyłki w Allegro zapisany przy utworzeniu jako fakt (Allegro One i inny przewoźnik); ten sam odczyt co numer', async () => {
+    await regula()
+    const id = await zamowienie()
+    expect(await utworz(id)).toMatchObject({ wynik: 'UTWORZONA' })
+    expect(await db.shipment.findFirstOrThrow({ where: { orderId: id } })).toMatchObject({ pickupCarrierKey: 'ALLEGRO' })
+    fake.carrierForNew = 'INPOST'
+    const F2 = '29a8e3c0-7f1b-11ef-9d6f-0d1c5b7a1e02'
+    fake.wys.proposals.set(F2, deliveryProposal(F2))
+    const id2 = await zamowienie(F2)
+    expect(await utworz(id2)).toMatchObject({ wynik: 'UTWORZONA' })
+    const s2 = await db.shipment.findFirstOrThrow({ where: { orderId: id2 } })
+    expect(s2).toMatchObject({ state: 'UTWORZONA', trackingNumber: 'AL000111222PL', pickupCarrierKey: 'INPOST' })
+    // numer nadania i przewoźnik z jednego odczytu przesyłki
+    expect(fake.requests.filter((r) => r.startsWith('GET') && r.includes(`/shipment-management/shipments/${s2.externalRef}`))).toHaveLength(1)
+  })
+
+  it('niedomyślny „Przewoźnik odbioru” w karcie Wysyłam z Allegro: adapter nadania dostaje go z ustawień firmy, przy przesyłce sam przewoźnik', async () => {
+    await sys.organization.update({ where: { id: ORG_A }, data: { settings: { przewoznicy: { ustawienia: { allegro: { przewoznikOdbioru: 'INPOST' } } } } } })
+    await regula()
+    fake.carrierForNew = 'INPOST'
+    const id = await zamowienie()
+    expect(await utworz(id)).toMatchObject({ wynik: 'UTWORZONA' })
+    const s = await db.shipment.findFirstOrThrow({ where: { orderId: id } })
+    expect(s).toMatchObject({ state: 'UTWORZONA', pickupCarrierKey: 'INPOST' })
+    const r = await regulaPoId(db, (await db.carrierRule.findFirstOrThrow({ where: { carrier: 'ALLEGRO' } })).id)
+    const a = (await adapterNadania(db, r!, id, defaultRegistry(), deps())) as unknown as PickupApplicability
+    // z ustawieniem INPOST przesyłka InPost jest przesyłką przewoźnika odbioru (bez ustawienia byłaby „inny przewoźnik”)
+    expect(await a.odbiorPrzesylki(s.externalRef!)).toEqual({ dotyczy: true, grupa: 'INPOST' })
   })
 
   it('zgubiona odpowiedź na komendę: wynik komendy rozstrzyga, jedna przesyłka', async () => {

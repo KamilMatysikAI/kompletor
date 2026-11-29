@@ -11,13 +11,15 @@ import { BladPoprawki, daneDoPoprawki, poprawDostawe, poprawkaZFormularza, type 
 import { bramkaKarty } from '@/lib/karta/bramka'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { RODZAJE_DODATKOWEJ } from '@/lib/wysylka/dodatkowa'
+import { powodBlokadyEtykiety } from '@/lib/wysylka/etykiety-zbiorcze'
+import { powodEtykietyPrzesylki } from '@/lib/wysylka/masowo-progi'
 import { anulujPrzesylke, bramkaDodatkowej, utworzDodatkowa, bramkaNadania, moznaPoprawicAdres, pobierzEtykiete, przesylkaZamowienia, rozstrzygnijRecznie, sprawdzPrzesylke, utworzPrzesylke, widokPrzesylki, type RozstrzygniecieReczne, type WidokPrzesylki } from '@/lib/wysylka/nadanie'
-import { ostrzezeniaDoPotwierdzenia } from '@/lib/wysylka/podglad'
+import { ostrzezeniaDoPotwierdzenia, przeliczPodgladPoPoprawceOdbiorcy } from '@/lib/wysylka/podglad'
 import { poprzedniaPrzesylka, type PoprzedniaPrzesylka } from '@/lib/wysylka/poprzednia'
 import { szukajPunktow, wolnoSzukacPunktow, type PunktZWyszukiwarki } from '@/lib/wysylka/punkt-inpost'
 import { InpostPunktyError, pobierzPunkty } from '@/lib/zrodla/inpost-punkty'
-import { rodzajDostawy, zmienSposobWysylki } from '@/lib/wysylka/zmiana-sposobu'
-import type { Carrier } from '@prisma/client'
+import { rodzajOpcji, zmienSposobWysylki } from '@/lib/wysylka/zmiana-sposobu'
+import type { Carrier, ShippingModule } from '@prisma/client'
 
 const ID_RE = /^[a-z0-9]{1,40}$/i
 const KOD_RE = /^[a-z0-9_]{1,40}$/
@@ -66,6 +68,11 @@ export interface WynikPrzyciskuPrzesylki {
   doPotwierdzenia?: { kod: string; tekst: string }[]
   /** Zlecenie druku etykiety, gdy podano stanowisko. */
   druk?: { id: string; stanowisko: string } | null
+  /**
+   * Utworzona dodatkowa przesyłka („Dodaj przesyłkę”): okno pokazuje przy komunikacie „Drukuj etykietę” tej przesyłki
+   * (nie głównej). `powod` = przycisk nieaktywny (np. etykieta jeszcze niepobrana).
+   */
+  dodatkowa?: { id: string; powod: string | null }
   /** poprawka adresu — pole formularza, przy którym stoi błąd (`blad`); null = błąd całego formularza. */
   pole?: string | null
   /** poprawka adresu — wartości po udanym zapisie (formularz pokazuje je bez odświeżania karty). */
@@ -195,6 +202,8 @@ export async function poprawAdresAkcja(orderId: string, form: FormData): Promise
   try {
     const p = poprawkaZFormularza(form)
     const w = await poprawDostawe(ctx.db, id, p, { actorId: ctx.user.id, zrodloPunktu: form.get('punkt_z_wyszukiwarki') === 'tak' ? 'WYSZUKIWARKA' : 'FORMULARZ' })
+    // po skróceniu pola ostrzeżenie „pole … za długie” w „Sprawdź przed nadaniem” nie może zostać ze starego podglądu
+    if (w.wynik === 'ZAPISANO') await przeliczPodgladPoPoprawceOdbiorcy(ctx.db, id)
     revalidatePath(`/zamowienia/${id}`)
     if (w.wynik === 'ODMOWA') return { blad: w.powod, info: null }
     // formularz po zapisie pokazuje zapisane wartości (bez drugiego odczytu = bez drugiego wpisu w dzienniku podglądów)
@@ -307,7 +316,8 @@ export async function zmienSposobAkcja(orderId: string, form: FormData): Promise
   if (!ctx.permissions.has('pakowanie.stanowisko')) return { blad: 'Sposób wysyłki zmienia osoba z uprawnieniem do pakowania i nadawania przesyłek.', info: null }
   const klucz = String(form.get('sposob') ?? '')
   if (!KLUCZ_SPOSOBU_RE.test(klucz)) return { blad: 'Wybierz nowy sposób wysyłki.', info: null }
-  const rodzaj = rodzajDostawy(klucz.split(':')[0] as Carrier)
+  const [przewoznik, modul] = klucz.split(':') as [Carrier, ShippingModule]
+  const rodzaj = rodzajOpcji(przewoznik, modul)
   try {
     const dostawa = rodzaj === 'ODBIOR' || rodzaj === 'Z_KANALU' || rodzaj === null ? null : poprawkaZFormularza(form)
     const w = await zmienSposobWysylki(ctx.db, id, { klucz, dostawa, zrodloPunktu: form.get('punkt_z_wyszukiwarki') === 'tak' ? 'WYSZUKIWARKA' : 'FORMULARZ' }, { actorId: ctx.user.id })
@@ -378,5 +388,8 @@ export async function dodajPrzesylkeAkcja(
   if (w.wynik === 'NIEJEDNOZNACZNA') return { blad: 'Nie wiadomo, czy przesyłka powstała u przewoźnika. Nie dodawaj jej drugi raz: kliknij „Sprawdź u przewoźnika” w tym oknie.', info: null }
   let info = w.istniala ? 'Ta przesyłka już była utworzona: nic nie wysłano drugi raz.' : `Dodatkowa przesyłka utworzona${w.przesylka.trackingNumber ? `, numer ${w.przesylka.trackingNumber}` : ''}. Status zamówienia i numer w sklepie bez zmian.`
   if (w.info) info += ` ${w.info}`
-  return { blad: null, info }
+  // stan i plik z bazy po utworzeniu (etykieta zapisuje się po odpowiedzi przewoźnika); status zamówienia nie blokuje
+  const zapisana = await ctx.db.shipment.findUnique({ where: { id: w.przesylka.id }, select: { state: true, labelFetchedAt: true } })
+  const powod = zapisana ? (await powodBlokadyEtykiety(ctx.db, w.przesylka.id)) ?? powodEtykietyPrzesylki({ mozeMagazyn: true, wylaczone: null, stan: zapisana.state, etykieta: !!zapisana.labelFetchedAt, dodatkowa: true }) : 'Odśwież kartę zamówienia.'
+  return { blad: null, info, dodatkowa: { id: w.przesylka.id, powod } }
 }

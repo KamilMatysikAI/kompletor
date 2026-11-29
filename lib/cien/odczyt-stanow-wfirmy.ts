@@ -118,7 +118,7 @@ export class WfirmaStockReader implements OdczytStanowWfirma {
         this.stats.unreadable++
         continue
       }
-      out.push({ wfirmaGoodId: g.id, count: g.count })
+      out.push({ wfirmaGoodId: g.id, count: g.count, ...(g.prices?.length ? { prices: g.prices } : {}) })
     }
     return out
   }
