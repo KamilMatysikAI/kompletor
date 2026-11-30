@@ -1,0 +1,149 @@
+# Dziennik zmian
+
+Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
+
+## 2026.11.30.2
+
+Zmiany od wydania 2026.11.30. To wydanie zbiera poprawki po niezależnym przeglądzie kodu i po uwagach z komentarzy pod poprzednim wydaniem. Zalecam aktualizację.
+
+### Historia repozytorium została przepisana
+
+W poprzednich commitach tego repozytorium był test, który pilnuje, żeby do publicznego kodu nie trafiły nazwy z mojej firmy. Żeby to sprawdzać, test trzymał pełną listę tych nazw: nazwy sklepów, imiona i nazwiska oraz numery kont. Lista nie powinna była być publiczna. Od tego wydania leży poza repozytorium, a test dostaje ją tylko w moim środowisku.
+
+Samo usunięcie pliku nie wystarczy, bo lista zostałaby w starych commitach. Dlatego przepisałem historię: gałąź `main` zaczyna się od nowa od tego wydania, stare tagi i wydania zniknęły, a poprzednie wersje opisuje dalej ten dziennik zmian. Kod wydań 2026.11.25 i 2026.11.30 jest w całości zawarty w tym wydaniu.
+
+Jeśli masz klon albo fork sprzed przepisania:
+
+- najprościej zrób nowy klon,
+- albo w istniejącym klonie: `git fetch origin` i `git reset --hard origin/main` (lokalne zmiany zapisz wcześniej w osobnej gałęzi). Starych tagów nie da się pobrać na nowo; usuń je u siebie poleceniem `git tag -d v2026.11.25 v2026.11.30`.
+
+Jeśli w forku masz własne zmiany na starej historii, przenieś je na nową poleceniem `git rebase --onto origin/main <stary-commit-wydania> <twoja-gałąź>` albo zgłoś się przez Issues, pomogę.
+
+### Aktualizacja
+
+- 3 nowe migracje bazy (waluta zamówienia, magazyn plików, konto kupującego w kanale). Kontener wykonuje je sam przy starcie (`prisma migrate deploy`).
+- Po aktualizacji sprawdź walutę zamówień przyjętych w trakcie restartu: `docker compose exec web kompletor uzupelnij-walute --wszystkie-firmy` pokazuje listę, z `--zapisz` poprawia. Szczegóły w `docs/instalacja.md`.
+- Nowa zmienna `TRUST_PROXY`: liczba serwerów przed panelem, które dopisują adres klienta do `X-Forwarded-For`. Puste oznacza 1 (Traefik albo Caddy z instalacji). Ustaw `0`, gdy panel stoi bez serwera przed nim, i `2`, gdy przed Traefikiem jest np. Cloudflare.
+- Jeśli aktualizujesz z wydania 2026.11.30: po aktualizacji sprawdź, że kolejka zadań pracuje (w panelu albo w logu workera). Worker z tamtego wydania mógł przy zatrzymaniu przechwycić import katalogu i zatrzymać kolejkę firmy nawet na godzinę; nowy worker już tego nie robi.
+- Worker potrzebuje teraz co najmniej 60 s na zatrzymanie. `compose.yaml` ma `stop_grace_period: 60s`; przy instalacji poza compose daj kontenerowi workera co najmniej 60 s (przy samym Dockerze `docker stop -t 60`, na innych platformach odpowiednie ustawienie aplikacji).
+- Nowe, opcjonalne zmienne: `MAGAZYN_PLIKOW` i `S3_*` (zdjęcia produktów w zasobniku S3 zamiast w bazie, domyślnie dalej baza), `WORKER_CONCURRENCY`, `WORKER_HEARTBEAT_S`, `WORKER_STALE_MIN`, `WORKER_STOP_LIMIT_S`, `JOB_RETENCJA_DNI`, `DB_ORG_CLIENTS_MAX`, `DB_ORG_CLIENT_IDLE_MS`. Opis w `.env.example` i `docs/instalacja.md`.
+- Nowa migracja bazy w Twoim forku: `CONTRIBUTING.md` opisuje teraz, jak ją dodać bezpiecznie (`--create-only`, przegląd pliku, blok RLS dla nowej tabeli).
+
+### Poprawki po przeglądzie kodu
+
+- **Korekty KSeF ze stawką 0%** miały zaniżone netto, bo kwoty były czytane z gotowego XML-a wyrażeniem, które nie łapało pól tej stawki. Kwoty biorą się teraz wprost z sum dokumentu.
+- **Wysyłka stanów do sklepów**: wzrosty stanu czekające na nowszy odczyt zamówień nie blokują już partii, więc spadek do zera wychodzi od razu.
+- **Stany przy kilku magazynach**: każde zapytanie o stan podaje magazyn jawnie, a test pilnuje, żeby nowe zapytanie bez magazynu nie przeszło.
+- **Flagi zamówienia** zapisują się pod blokadą zamówienia (koniec ryzyka zakleszczenia i nadpisania). Dwa zwroty do tej samej faktury nie kończą się już oba błędem, drugi czeka w kolejce.
+- **Adres sklepu w hostingu** jest przypięty do połączenia, więc druga odpowiedź DNS nie przekieruje żądania do sieci wewnętrznej.
+- **Odpowiedzi przewoźników (SOAP)** czyta jeden parser XML zamiast kilku ręcznych, z obsługą encji i sekcji CDATA. Feed produktowy i dokumenty PrestaShop korzystają z tego samego modułu.
+- **Poczta**: odbicia dekodują polskie znaki poprawnie, a szukanie nieprzeczytanych idzie oknami zamiast pobierania całej listy.
+- **Limit czasu zapytań HTTP** obejmuje teraz czytanie treści odpowiedzi; treść ma górny limit rozmiaru (domyślnie 32 MB).
+- **Nadanie GLS i Poczty Polskiej** dzieje się w tle zamiast w żądaniu panelu.
+- **Obraz Dockera**: etap migracji instaluje zależności z zamrożonego drzewa, bez skryptów instalacyjnych. CI ma audyt zależności produkcyjnych.
+- **Agent druku na Windows**: instalacja przerywa się, gdy nie da się zawęzić uprawnień do katalogu; pomocnik druku kompiluje się raz, nie przy każdej etykiecie.
+- **Zdjęcia produktów i logo firmy** znów korzystają z pamięci podręcznej przeglądarki: nagłówek trasy nie jest już nadpisywany przez `no-store` z konfiguracji.
+- Arkusz XLSX zachowuje poprawny XML przy nietypowych znakach w nazwach. Ustawienia firmy zapisują się pod blokadą i są sprawdzane schematem.
+
+### Wydajność i hosting wielu firm
+
+- **Worker** wykonuje kilka zadań naraz, z torami na firmę i sprawiedliwą kolejką; długi import jednej firmy nie zatrzymuje faktur i stanów pozostałych. Zadania mają sygnał życia, a stare wpisy kolejki są sprzątane.
+- **Zatrzymanie workera**: po sygnale zatrzymania worker nie pobiera już nowych zadań, na zadania w toku czeka najwyżej `WORKER_STOP_LIMIT_S` (domyślnie 45 s) i oddaje je kolejce, więc nowy worker bierze je od razu. Zadanie wykonawcy, który przestał dawać sygnał życia, blokuje kolejkę firmy najwyżej 3 minuty. Import katalogu i zdjęcia z feedu startują 5 minut po uruchomieniu workera, żeby przy wdrożeniu nie wziął ich kontener, który właśnie odchodzi.
+- **Połączenia z bazą**: proces trzyma ograniczoną liczbę klientów firm i zamyka nieaktywnych.
+- **Magazyn plików**: zdjęcia produktów w bazie albo w zasobniku S3, z limitem miejsca na firmę w hostingu.
+- **Waluta zamówienia** jest kolumną zamówienia, a nie wartością wyliczaną przy każdym raporcie.
+- Import katalogu, pobieranie ofert, reguły automatów i ścieżki kategorii robią odczyty i zapisy zbiorczo zamiast zapytania na wiersz.
+
+### Nowe
+
+- **README: tabela stanu integracji**, która mówi wprost, co pracuje na produkcji, a co sprawdziłem tylko na atrapach. Test pilnuje, żeby tabela obejmowała każdą integrację. Statusy i numery nadania do Allegro i Empiku są w kolumnie „na produkcji”.
+- **Przesyłka nadana poza Kompletorem**: numer nadania zapisuje się jako przesyłka zamówienia i trafia do kanału sprzedaży; mail do klienta linkuje do wybranego przewoźnika.
+- **Klienci Allegro**: szukanie zamówień po loginie kupującego i link „zamówienia tego kupującego” na karcie.
+- **DPD za granicę**: nadanie do krajów Unii pod adres, z kontrolą terytoriów poza obszarem celnym i telefonu bez prefiksu kraju.
+- **Wysyłam z Allegro**: pobranie w walucie zamówienia i czytelna treść odmowy.
+- **Płatności WooCommerce**: zamówienie „Wstrzymane” z płatnością online bez wpłaty po 2 godzinach liczy się jako nieudana płatność (zwalnia towar, przypomnienie dla klienta).
+- Dosyłka i paczka z podziału: wybór przewoźnika przy tworzeniu.
+
+## 2026.11.30
+
+Zmiany od wydania 2026.11.25. Wydanie zawiera poprawki bezpieczeństwa zgłoszone w zewnętrznym przeglądzie kodu, zalecamy aktualizację.
+
+### Aktualizacja
+
+- 4 nowe migracje bazy. Kontener wykonuje je sam przy starcie (`prisma migrate deploy`), bez ręcznych kroków.
+- Nowa zmienna `KOMPLETOR_TRUST_X_REAL_IP` (domyślnie pusta). Ustaw `1` tylko wtedy, gdy serwer przed panelem podaje adres klienta w `X-Real-IP`, a nie w `X-Forwarded-For`. Bez tego panel nie ufa już nagłówkowi `X-Real-IP`.
+- Panel wystawiony po HTTPS: ustaw `KOMPLETOR_COOKIE_SECURE=true`. Bez tego ciasteczko sesji nie ma atrybutu `Secure`; panel wypisuje teraz ostrzeżenie w logu, gdy to wykryje.
+- Zalecany limit rozmiaru żądań na serwerze przed panelem: 64 KB dla stron logowania, zaproszenia, resetu hasła i pierwszego uruchomienia, 64 MB dla reszty. Przykłady dla Caddy, nginx i Traefika są w `docs/instalacja.md`.
+
+### Bezpieczeństwo
+
+- **Blokada konta nie odcina właściciela.** Dotąd każdy, kto znał adres e-mail użytkownika, mógł złymi hasłami utrzymywać jego konto zablokowane. Teraz w czasie blokady adres, z którego nie padło złe hasło, ma jedną próbę i z poprawnym hasłem się loguje. Liczba haseł, które można sprawdzić na jednym koncie, ma górną granicę niezależną od liczby adresów.
+- **Limit treści żądań na stronach publicznych.** Formularze logowania, zaproszenia, resetu hasła i pierwszego uruchomienia odrzucają treść powyżej 64 KB. Hasło dłuższe niż 1024 znaki nie trafia do liczenia skrótu, a kolejka liczenia skrótów ma limit długości.
+- **Klucz API nie szerszy niż uprawnienia twórcy.** Klucz z danym zakresem założy tylko osoba, która ma w panelu uprawnienia do tych samych danych (np. raport sprzedaży, dodawanie zamówień, dane klienta). Lista kluczy pokazuje, kto utworzył klucz. Istniejące klucze działają bez zmian.
+- **Cena zakupu na karcie produktu** jest widoczna tylko dla osób z uprawnieniem do edycji produktów albo do raportów sprzedaży, razem z jej historią zmian.
+- **Zapis do sklepu**: „Wypchnij teraz”, „Wyślij stany ponownie” i przełączenie konta na wersję z zapisem wymagają także uprawnienia do zmiany trybu kanału.
+- **Token stanowiska druku** założy tylko osoba z uprawnieniem do stanowiska pakowania.
+- Zdjęcie zwrotu nie zostaje w pamięci przeglądarki. Eksport CSV zamówień lepiej chroni przed formułami arkusza. Nazwa pliku faktury z polskimi znakami pobiera się poprawnie.
+
+### Nowe
+
+- **Ceny w kanałach**: cenniki, źródło ceny dla konta sprzedaży, cena ręczna dla oferty i raport różnic między ceną w Kompletorze a ceną w sklepie.
+- **Wiadomość do klienta z karty zamówienia**: e-mail z szablonu albo z własną treścią, szablony z polami, które same się uzupełniają (m.in. telefon, braki), oraz wiadomość Allegro do kupującego, także z karty paczki dodatkowej i dosyłki.
+- **Zmiana statusu do przodu z całą ścieżką**: jedno kliknięcie wykonuje kroki pośrednie (spakowanie, faktura, zdjęcie ze stanu). Na karcie i jako akcja masowa, z osobnym uprawnieniem i ustawieniem firmy.
+- **Po utworzeniu etykiety**: ustawienie firmy, które domyka pakowanie po wydrukowaniu etykiety, z listą zamówień do dokończenia.
+- **Pakowanie**: „Przejmij zamówienie”, które pakuje inna osoba (osobne uprawnienie), uwagi klienta i biura w oknie pakowania, błąd zamówienia kuriera i terminy przewoźnika do wyboru w oknie.
+- **Braki**: przycisk „Towar uzupełniony” na karcie, na stanowisku i na liście Braki. Faktura paczki z brakiem obejmuje tylko to, co wyszło. Lista „Do zwrotu” ma sumę na zamówienie, „Zwrócone” dla całego zamówienia i „Wyszedł komplet” po fakturze. Wydruk zamówienia z brakami pokazuje całe zamówienie.
+- **Raporty**: podpowiedzi sprzedażowe rok do roku (ekran Raporty, API v1 i MCP), kafle sprzedaży na Pulpicie z porównaniem okresów, okres porównania zaznaczony na wykresie.
+- **Klienci**: szukanie po imieniu, nazwisku i firmie na listach zamówień i faktur. Lista faktur ma filtry, strony i szukanie nabywcy po NIP-ie.
+- **Automat kuriera dla Wysyłam z Allegro**: okno zbierania, godzina graniczna, start dnia, limit zamówień, ponowienia po błędzie przejściowym. „Przewoźnik odbioru” przyjmuje listę przewoźników albo wszystkich.
+- **Płatności**: krótka rezerwacja towaru dla nieukończonej płatności online, wpłata po terminie nie ginie przy automacie wygaszania.
+- **Karta zamówienia**: druk i pobranie etykiety przesyłki dodatkowej, „Pobierz etykietę od przewoźnika”, „Powiąż z produktem” dla pozycji bez produktu.
+- Liczniki menu odświeżają się w otwartej karcie bez przeładowania strony.
+
+### Poprawki
+
+- Telefon wymagany przez przewoźnika jest sprawdzany przed nadaniem, z czytelnym komunikatem zamiast ogólnej odmowy walidacji.
+- Wysyłam z Allegro: punkt odbioru tylko do odczytu, odmowa z nazwą pola i limity długości pól odbiorcy, czytelny opis odmowy przy niedostępnym punkcie.
+- Zmiana sposobu wysyłki: punkt tej samej sieci przechodzi bez ponownego wyboru.
+- Odbiór kuriera nie liczy paczek, które przewoźnik już ma; paczki z problemem doręczenia bez przekazania zostają w odbiorze.
+- Pakowanie: „Spakowano” odmawia, gdy zamówienie zmieniło się w trakcie pakowania.
+- „Oznacz jako opłacone” po dopłacie z karty nie dubluje dopłaty. „Wymaga działania” nie pokazuje nieopłaconych zamówień czekających na wpłatę.
+- Raport sprzedaży: rozbicie walut bez pustych wierszy, braki po spakowaniu odejmowane tak jak na fakturze. Podgląd KSeF pokazuje fakturę z numerem także przy obcej walucie. Waluta w mailach i na wydrukach.
+
+## 2026.11.25
+
+Zmiany od pierwszego publicznego wydania (2026.11.20).
+
+### Aktualizacja
+
+- 6 nowych migracji bazy. Kontener wykonuje je sam przy starcie (`prisma migrate deploy`), bez ręcznych kroków.
+- Bez nowych zmiennych środowiskowych i bez zmian w `compose.yaml`.
+- Next.js 16.4.3 → 16.4.5 (poprawki bezpieczeństwa).
+
+### Nowe
+
+- **Zamów kuriera** w Pakowaniu: okno z dniem, godzinami, liczbą paczek i wagą. Działa dla DPD (bezpośrednio i przez Base Courier) oraz Wysyłam z Allegro, z numerem zlecenia przy pasku przewoźnika. Opcjonalny automat zamawia podjazd sam, liczy tylko paczki czekające na odbiór i zatrzymuje się z alertem, gdy czegoś nie jest pewien.
+- **Wysyłam z Allegro**: osobne odbiory dla przesyłek, których Allegro nie łączy (podział, wynik częściowy, ponowienie nieudanej części), śledzenie przesyłek i link do Allegro przy numerze nadania, wymiary paczki dopasowane do limitu metody dostawy, wyłącznik nadawania na karcie konta.
+- **Śledzenie paczek DPD** bezpośrednio z DPD, także dla paczek nadanych przez Base Courier.
+- **Raporty**: wybór okresu porównania (rok do roku, miesiąc, tydzień, własny albo bez porównania). Do raportu sprzedaży można zaimportować archiwum zamówień ze sklepu WooCommerce i z faktur BaseLinkera (`npm run archiwum`, opis w `docs/raporty.md`).
+- **Obce waluty**: sumy sprzedaży liczą złotówki osobno, a obce waluty przeliczają średnim kursem NBP (odświeżanym co 6 godzin). Waluta jest widoczna na karcie, na liście i w Pakowaniu. Wyłącznik firmy pozwala wystawiać faktury w wFirmie w walucie zamówienia.
+- **Kategorie produktów**: drzewo kategorii, ekran Kategorie, pole na karcie i na liście, kolumna w CSV, filtr w API v1 i w MCP.
+- **Produkty**: wyłączanie i włączanie produktu (przycisk na karcie, akcja masowa, kolumna „Aktywny” w CSV) oraz sortowanie listy kliknięciem w nagłówek kolumny.
+- **API obsługi klienta** (zakres `obsluga:odczyt`): zamówienia klienta po e-mailu albo telefonie, zamówienie po numerze ze stanem przesyłek, dziennik podglądów.
+- **Asystent AI adresu**: „Podpowiedz podział adresu” dla niejednoznacznej linii adresu, na karcie i na stanowisku.
+- **Karta zamówienia**: zmiana płatności na pobranie i z powrotem, etykieta odbioru osobistego do naklejenia na paczkę, „Odśwież z kanału”, gdy brakuje sposobu dostawy.
+- **Empik**: punkt odbioru, odbiorca i dane do faktury przy dostawie do paczkomatu i salonu.
+- **Allegro**: stan 0 kończy ofertę, a stan dodatni wznawia ofertę zakończoną przez Kompletor.
+- **BaseLinker**: status „Kompletor” dla zamówień wysłanych w Kompletorze.
+- **Konto tylko przez API** (bez sklepu do odczytu stanów): praca bez testu połączenia, Pulpit włącza pracę bez stanów.
+
+### Poprawki
+
+- DPD: czytelny powód odmowy (pole, kod, opis) zamiast samego kodu HTTP, bez danych odbiorcy w powodzie. Środowisko konta (demo albo produkcja) do wyboru w panelu. Waga paczki zaokrąglana w górę do 10 g.
+- Punkt odbioru (paczkomat, punkt DPD) nie wymaga adresu domowego.
+- Faktura opłaconego zamówienia trafia do wFirmy jako opłacona.
+- Ceny pozycji aktualizują się po zmianie w sklepie. Zamówienie już wysłane nie wraca do „Do wyjaśnienia”.
+- Konta przewoźników: ustawienia zapisują się bez reguły, a po zapisie pola pokazują zapisane wartości. Przeniesienie reguły nie gubi wymiarów.
+- Pakowanie: zwijane sekcje kurierów i zaznaczanie per kurier. Lista zamówień ma numer z kanału i kolumnę Klient.
+- Menu statusów bez licznika przy „Wszystkie”. Blok Przesyłka nie pokazuje mylących komunikatów przed nadaniem.
+- Limit tempa zapytań: zapis z panelu czeka krótko na wolne miejsce, a odczyty w tle zostawiają rezerwę konta.

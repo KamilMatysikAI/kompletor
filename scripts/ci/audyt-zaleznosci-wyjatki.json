@@ -1,0 +1,15 @@
+{
+  "_opis": "Wyjątki audytu zależności w CI (scripts/ci/audyt-zaleznosci.mts). Każdy wpis: zgłoszenie (GHSA), pakiet z poradą, katalogi (opcjonalnie; bez pola = wszystkie), powód i data przeglądu RRRR-MM-DD. Przegląd starszy niż 30 dni czerwieni CI: sprawdź, czy jest poprawka, i podbij zależność albo datę z nowym powodem.",
+  "wyjatki": [
+    {
+      "zgloszenie": "GHSA-7589-6fvf-x4pw",
+      "pakiet": "effect",
+      "katalogi": [
+        ".",
+        "docker/migrator"
+      ],
+      "powod": "Łańcuch prisma -> @prisma/config -> effect (konfiguracja CLI Prismy: generowanie klienta i migracje; prisma przychodzi też jako zależność @prisma/client). Kod panelu, workera i skryptów nie importuje effect. Poprawiona wersja effect wejdzie z wydaniem Prismy; nadpisanie wersji pod Prismą (overrides) bez jej wsparcia grozi zepsuciem generowania klienta i migracji.",
+      "przeglad": "2026-11-30"
+    }
+  ]
+}
