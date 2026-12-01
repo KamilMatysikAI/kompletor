@@ -231,7 +231,13 @@ tylko odczyt sklepu): produkt bez żadnego zdjęcia, powiązany z ofertą, dosta
 ofert tego konta, najwyżej 200 produktów na jedno pobranie (reszta przy następnym; liczba w wierszu
 „Zdjęcia produktów do pobrania” w Ustawieniach konta). Produkt, który ma choć jedno zdjęcie, zostaje bez zmian.
 
-Pod tabelą jest podsumowanie: **Razem netto**, **VAT** i **Razem brutto** pozycji (bez wysyłki i opłat z kanału).
+Pod tabelą jest podsumowanie: **Towary netto**, **VAT towarów** i **Towary brutto**, potem **Dostawa** (sposób
+wysyłki i koszt) i na końcu **Razem do zapłaty**. „Razem do zapłaty” to kwota zamówienia, ta sama co w nagłówku karty
+i w sekcji „Płatność”: tę kwotę podajesz klientowi. Gdy kwota zamówienia różni się od towarów z dostawą (rabat na całe
+zamówienie albo opłata z kanału), między nimi jest wiersz **Różnica do kwoty zamówienia** ze znakiem „+” albo „−”;
+Kompletor nie zgaduje jej składników. Gdy kanał nie podał kosztu wysyłki, przy dostawie stoi „kanał nie podał”, a
+wysyłka i opłaty są jednym wierszem **Wysyłka i opłaty bez rozbicia**. Paczka dodatkowa (podział, dosyłka) pokazuje
+same **Towary tej paczki**: wysyłka i płatność są w pierwszej paczce.
 Netto liczy się z sumy brutto każdej stawki, tak jak na dokumencie sprzedaży (zw. i np. bez VAT), więc kwoty zgadzają
 się z fakturą co do grosza. Gdy któraś pozycja nie ma jednej stawki (np. zestaw ze składnikami w różnych stawkach), karta pokazuje samo brutto i pisze, że netto i VAT policzy dokument sprzedaży.
 
@@ -284,6 +290,32 @@ Puste pole ceny znaczy „bez zmiany”.
   zmienisz. Ta sama reguła dotyczy ilości, dodania i usunięcia pozycji (opis niżej, „Kiedy pozycji nie zmienisz”).
 - Ceny nie zmienisz, gdy część pozycji jest już dosłana albo zamieniona (zwrot za te sztuki liczył się po starej cenie),
   po rozpoczęciu zbierania, w drugiej paczce i na koncie w trybie „Tylko podgląd”.
+
+### Koszt dostawy (wysyłki)
+
+Ta sama osoba, która zmienia ceny pozycji (uprawnienie **„Karta zamówienia: zmiana ceny i stawki VAT pozycji”**), po
+**Edytuj** w „Pozycje” widzi koszt dostawy pod tabelą jako pole. Wpisz koszt uzgodniony z klientem, np. **0**, gdy
+klient nie płaci za dostawę (wyzeruj koszt, usuń opłatę za wysyłkę), i kliknij **Zapisz pozycje** (ten sam zapis co ilości i ceny).
+
+- **Kwota zamówienia** zmienia się o różnicę kosztu (np. z 24,60 na 0 zł = −24,60 zł). Rabat na całe zamówienie albo
+  opłata z kanału zostają, jak były. „Razem do zapłaty” pod pozycjami, nagłówek i „Płatność” od razu pokazują nową kwotę.
+- **Płatność**: wpłaty zapisane na karcie i wpłata częściowa ze sklepu liczą się do nowej kwoty, więc klient, który
+  zapłacił 201,62 zł, przy kwocie 201,62 zł ma „rozliczone”. Zamówienie oznaczone jako opłacone w całości liczy
+  „zapłacono” od kwoty sprzed pierwszej zmiany z karty (jak przy cenie pozycji): obniżenie kosztu da wtedy
+  „Do zwrotu”, podwyższenie „Do dopłaty”. Jeśli klient faktycznie zapłacił już niższą kwotę, zwrotu nie zapisuj:
+  „Zapisz zwrot różnicy” trafia do listy przelewów do wykonania.
+- **Puste pole**: gdy koszt był ustawiony, a pole zostanie wyczyszczone, zapis jest odrzucany z prośbą o wpisanie 0
+  (usunięcie opłaty) albo zostawienie kwoty. Pustego pola nie liczymy jako zera.
+- **Dokument sprzedaży**, który powstanie później, dzieli kwotę na towar i wysyłkę: przy koszcie 0 nie ma pozycji
+  wysyłki. Po wystawieniu albo w trakcie wystawiania dokumentu kosztu nie zmienisz (korekta w programie do faktur).
+- **Historia** ma wpis „Zmiana kosztu dostawy w Kompletorze: 24,60 → 0,00 zł (kwota zamówienia 226,22 → 201,62 zł)”
+  z osobą, a dziennik zmian zapisuje koszt i kwotę zamówienia przed i po.
+- Te same blokady co przy pozycjach: po rozpoczęciu zbierania, w drugiej paczce, przy przesyłce z pobraniem już
+  utworzonej u przewoźnika, na koncie w trybie „Tylko podgląd”. Gdy ktoś w międzyczasie zmienił koszt, zapis jest
+  odrzucany z prośbą o odświeżenie karty.
+- **Zamówienie z kanału**: koszt zmienisz tak samo, a kolejny odczyt z kanału go nie nadpisze (zamówienie jest już
+  zmienione w Kompletorze). Gdy kanał nie podał kosztu wysyłki, pola nie ma: kwota z kanału zawiera wysyłkę bez
+  rozbicia, więc różnicę rozliczasz ceną pozycji albo dopłatą lub zwrotem w „Płatność”. Do kanału koszt nie idzie.
 
 **Kanał zostaje bez zmian, także po włączeniu zapisu na kanał.** Włączony zapis na kanał (Ustawienia → Sprzedaż i kanały → Kanały sprzedaży
 → konto → sekcja „Zapis do sklepu”) wysyła do sklepu, Allegro i Empiku tylko stany magazynowe, statusy i numery
@@ -681,7 +713,8 @@ wysyłki** → **Utwórz przesyłkę** jak zwykle, już nową usługą.
   numerów nadania.
 - Tylko przed utworzeniem przesyłki. Gdy przesyłka już jest, przycisk jest nieaktywny z powodem: najpierw anuluj
   przesyłkę (u przewoźnika, który to umie, albo w jego panelu i „Rozstrzygnij ręcznie → nie powstała”).
-- Koszt wysyłki zapłacony przez klienta się nie zmienia: dopłatę albo zwrot różnicy ustalasz z klientem.
+- Koszt wysyłki zapłacony przez klienta się nie zmienia: dopłatę albo zwrot różnicy ustalasz z klientem. Koszt
+  uzgodniony z klientem wpiszesz w „Pozycje” → **Edytuj** (opis wyżej, „Koszt dostawy (wysyłki)”).
 - Zmiana dotyczy tej paczki. Paczki wydzielone wcześniej (podział, dosłanie) zostają przy swoim przewoźniku i karta to
   mówi; paczka wydzielona po zmianie dziedziczy nową usługę. Przewoźnika nowej paczki wybierasz też od razu przy
   „Dośle później” i „Podziel zamówienie”.

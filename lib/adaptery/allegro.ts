@@ -108,7 +108,7 @@ export const ALLEGRO_MANIFEST: AdapterManifest = {
   displayName: 'Allegro (REST, dziennik zdarzeń zamówień)',
   kind: 'channel',
   channel: 'ALLEGRO',
-  // `returns.read` = GET /order/customer-returns (zwroty klientów), ten sam zakres co zamówienia [NIEPEWNE]
+  // `returns.read` = GET /order/customer-returns (zwroty klientów, zasób beta z własnym Accept), zakres allegro:api:orders:read jak zamówienia
   capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'returns.read', 'offers.prepare'],
   // limit Allegro ok. 9000 zapytań/min na Client ID (wspólny z innymi narzędziami firmy) — bierzemy mały ułamek
   rateLimit: { requestsPerMinute: 300, maxConcurrent: 1, minPollIntervalMs: 60_000 },
@@ -568,7 +568,7 @@ export class AllegroAdapter implements ChannelAdapter, OrderFeed, RecipientReade
     if (r.status === 429) throw new AdapterError(`Allegro ${path}: HTTP 429 (limit zapytań)`, 'PRZEJSCIOWY', r.retryAfterMs ?? 60_000)
     if (r.status === 403) {
       // lista ofert wymaga osobnego zakresu — komunikat mówi, jak go dodać (autoryzacja z --z-ofertami)
-      const scope = path.startsWith('/sale/') ? `${ALLEGRO_OFFERS_READ_SCOPE}; „Połącz ponownie z Allegro” z zaznaczonym „Odczyt ofert” na ekranie konta` : ALLEGRO_ORDERS_READ_SCOPE
+      const scope = path.startsWith('/sale/') ? `${ALLEGRO_OFFERS_READ_SCOPE}; „Połącz ponownie z Allegro” z zaznaczonym „Odczyt ofert” na ekranie konta` : `${ALLEGRO_ORDERS_READ_SCOPE}; „Połącz ponownie z Allegro” na ekranie konta`
       throw new AllegroAccountError(`Allegro ${path}: HTTP 403 — token bez wymaganego zakresu (${scope}) albo bez dostępu do zasobu`)
     }
     return r
@@ -584,6 +584,8 @@ export class AllegroAdapter implements ChannelAdapter, OrderFeed, RecipientReade
   }
 
   protected expectBody<T>(r: AllegroResponse<T>, path: string): T {
+    // 406 = Allegro nie obsługuje wysłanego typu treści (Accept) dla zasobu; powtórka nic nie zmieni, trzeba poprawki w Kompletorze
+    if (r.status === 406) throw new AdapterError(`Allegro ${path}: HTTP 406 — Allegro nie przyjmuje typu treści, o który prosi Kompletor (wymaga aktualizacji Kompletora)`, 'TRWALY')
     if (r.status < 200 || r.status >= 300) throw new AdapterError(`Allegro ${path}: HTTP ${r.status}`, 'TRWALY')
     if (r.body === null || typeof r.body !== 'object') throw new AdapterError(`Allegro ${path}: pusta odpowiedź`, 'PRZEJSCIOWY')
     return r.body
@@ -681,7 +683,8 @@ export class AllegroAdapter implements ChannelAdapter, OrderFeed, RecipientReade
     return out({ v: 1, p: 'E', e: cur.e, t: cur.t }, true)
   }
 
-  // zwroty klientów `GET /order/customer-returns` (filtr `createdAt.gte`, limit 100, offset). Tylko id zwrotu,
+  // zwroty klientów `GET /order/customer-returns` (zasób beta: Accept `application/vnd.allegro.beta.v1+json`, zakres
+  // allegro:api:orders:read; filtr `createdAt.gte` w ISO 8601, limit 100 z dozwolonych 1–1000, offset). Tylko id zwrotu,
   // numer zamówienia, status i pozycje (oferta, ilość, typ powodu): dane kupującego, komentarz i numery paczek pomijamy.
   async listCustomerReturns(from: Date, cursor: string | null): Promise<ReturnPage> {
     const offset = cursor === null ? 0 : Number(cursor)

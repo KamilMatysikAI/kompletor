@@ -1,16 +1,17 @@
 'use client'
 // Formularz „Stwórz zwrot”: pozycje zamówienia z ilością do zwrotu (najwyżej to, co wydane i jeszcze
 // niezwrócone), rodzaj (zwrot albo reklamacja), powód, notatka i zdjęcie (opcjonalne, przez osłonę uploadu na serwerze).
-import { useActionState, useState } from 'react'
+import { useState } from 'react'
+import { useWgrywanie } from '@/lib/files/wgrywanie-klient'
 import { Baner, Przycisk, Wybor } from '@/app/ui'
 import type { PozycjaDoZwrotu } from '@/lib/zwroty/karta'
 import { POWODY_REKLAMACJI, POWODY_ZWROTU } from '@/lib/zwroty/statusy'
-import { stworzZwrot, type WynikAkcjiZwrotu } from '../akcje'
+import type { WynikAkcjiZwrotu } from '../akcje'
 
 const START: WynikAkcjiZwrotu = { blad: null }
 
 export function FormularzZwrotu({ orderId, pozycje, typ: typStart }: { orderId: string; pozycje: PozycjaDoZwrotu[]; typ: 'zwrot' | 'reklamacja' }) {
-  const [state, action, pending] = useActionState(stworzZwrot, START)
+  const [state, action, pending] = useWgrywanie<WynikAkcjiZwrotu>('zwrot-nowy', START, (blad) => ({ blad }))
   const [typ, setTyp] = useState(typStart)
   const powody = typ === 'reklamacja' ? POWODY_REKLAMACJI : POWODY_ZWROTU
   return (

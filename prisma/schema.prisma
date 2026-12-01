@@ -653,6 +653,10 @@ model Order {
   parentOrderId       String? // podzamówienie „dośle później”
   packageNo           Int             @default(1) // numer paczki w id_external faktury
   blOrderId           Int?
+  // numer karty zamówienia nadany przez Kompletor (kolejny w firmie) dla zamówienia bez numeru liczbowego z kanału
+  // i bez numeru BL (Empik „…-A”, UUID Allegro). Nadawany raz, przy pierwszym wydruku karty (lib/stanowisko/numer-karty.ts),
+  // tylko do kodu kreskowego karty; numer na ekranie i wydruku zostaje numerem z kanału.
+  cardNo              Int?
   // numer zamówienia widoczny w kanale, gdy inny niż externalId (Woo z numeracją wtyczki), i koszt wysyłki
   // brutto z kanału (null = kanał nie podał albo zamówienie sprzed zmiany). Numer opisowy. Koszt wysyłki ma skutek
   // księgowy: dzieli kwotę faktury na towar i wysyłkę (`kosztWysylkiZamowienia`, lib/dokumenty/pozycje.ts); aktualizacja
@@ -690,6 +694,7 @@ model Order {
   automationRuns    AutomationRun[]
 
   @@unique([organizationId, channel, channelAccountId, externalId])
+  @@unique([organizationId, cardNo])
   @@index([organizationId, status, reservationDeadline])
   @@index([parentOrderId])
   @@index([organizationId, createdAtChannel]) // sprzedaż dnia/miesiąca na pulpicie

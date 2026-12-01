@@ -1,6 +1,12 @@
 // adres sklepu z formularza (SSRF). Lista złych adresów, także IPv6 i postacie liczbowe IPv4.
 import { describe, expect, it, vi } from 'vitest'
-import { AdresError, assertShopUrl, checkShopUrlShape, guardedFetch, isBlockedIp } from './adres'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { defaultAccountFetch } from '../adaptery/konta'
+import { ADRES_KOMUNIKATY, AdresError, assertShopUrl, checkShopUrlShape, guardedFetch, isBlockedIp } from './adres'
+// importy statyczne (także konta i zadania): drzewo modułów ładuje się przy zbieraniu pliku, nie w limicie 5 s testu
+// (`await import` w ciele testu trwał 0,7–1,1 s osobno i przekraczał 5 s w pełnym przebiegu pod obciążeniem)
+import { komunikatTekstu } from './zadania'
 
 const HOSTED = { APP_MODE: 'hosted' }
 const SELF = { APP_MODE: 'self-host' }
@@ -100,7 +106,6 @@ describe('adres sklepu: hosting', () => {
 
 describe('domyślny fetch adaptera konta', () => {
   it('hosting: adres z DNS w sieci prywatnej = odmowa bez żądania; publiczny = połączenie przypiętym fetch, nie globalnym; self-host bez zmian', async () => {
-    const { defaultAccountFetch } = await import('../adaptery/konta')
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]', { status: 200 }))
     try {
       await expect(defaultAccountFetch(HOSTED, async () => ['10.0.0.5'])('https://sklep.example/wp-json/wc/v3/orders', {})).rejects.toBeInstanceOf(AdresError)
@@ -121,11 +126,7 @@ describe('domyślny fetch adaptera konta', () => {
 })
 
 describe('komunikaty adresu', () => {
-  it('każdy komunikat AdresError z adres.ts jest na liście; tekst kanału z „https://” albo „DNS” nie przechodzi', async () => {
-    const { readFileSync } = await import('node:fs')
-    const path = await import('node:path')
-    const { ADRES_KOMUNIKATY } = await import('./adres')
-    const { komunikatTekstu } = await import('./zadania')
+  it('każdy komunikat AdresError z adres.ts jest na liście; tekst kanału z „https://” albo „DNS” nie przechodzi', () => {
     const src = readFileSync(path.join(__dirname, 'adres.ts'), 'utf8')
     const literal = [...src.matchAll(/new AdresError\('([^']*)'\)/g)].map((m) => m[1]!)
     expect(literal.length).toBeGreaterThan(5)

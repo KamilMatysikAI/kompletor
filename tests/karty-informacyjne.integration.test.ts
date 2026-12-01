@@ -217,16 +217,18 @@ describe('karty z listy zamówień: wydruk informacyjny', () => {
     expect(s!.match(/BRAK NA STANIE/g)).toHaveLength(2)
   })
 
-  it('zamówienie bez numeru do kodu karty: z listy wydruk informacyjny, z kolejki pakowania 422 jak dotąd', async () => {
+  it('zamówienie bez numeru liczbowego z kanału i bez BL (UUID Allegro): karta z numerem Kompletora, z listy i z kolejki', async () => {
     const jest = await product(db, 'E', 5)
     const id = await zamowienie([{ productId: jest, qty: 1 }], { channel: 'ALLEGRO', externalId: '3f1c2b7a-9d4e-4c11-8a55-0b6f0e7d9a21' })
     const w = await drukujKarty(db, [id], KTO, at(M), { informacyjne: true })
-    expect(w.informacyjne.map((i) => i.powod)).toEqual(['zamówienie nie ma jeszcze numeru do kodu karty'])
-    expect(await db.orderCardPrint.count()).toBe(0)
-    const e = (await drukujKarty(db, [id], KTO, at(M)).catch((x: unknown) => x)) as BladKart
-    expect(e.status).toBe(422)
-    expect(e.message).toMatch(/nie mają jeszcze numeru, z którego powstaje kod karty/)
-    expect(e.message).not.toMatch(/BaseLinker/)
+    expect(w.informacyjne).toEqual([])
+    expect(w.wydruki.map((x) => x.kod)).toEqual([expect.stringMatching(/^[A-Z]+1\/1$/)])
+    const [s] = await tekstStron(w.pdf)
+    expect(s).toContain('3f1c2b7a-…')
+    // z kolejki pakowania ten sam numer karty (nadany raz), kolejny numer wydruku
+    const k = await drukujKarty(db, [id], KTO, at(2 * M))
+    expect(k.wydruki[0]!.kod).toBe(w.wydruki[0]!.kod.replace(/\/1$/, '/2'))
+    expect((await db.order.findUniqueOrThrow({ where: { id } })).cardNo).toBe(1)
   })
 })
 

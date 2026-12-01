@@ -4,8 +4,9 @@
 // wysyłka, zestaw, opis i zdjęcia. `FormularzDodania`: ścieżka wFirmy (pola z wFirmy tylko do odczytu, reszta jak wyżej).
 // Walidacja po stronie serwera (lib/produkty/karta.ts, lib/produkty/walidacja.ts); tu tylko wygoda (netto na żywo).
 import Link from 'next/link'
-import { useActionState, useState, useTransition } from 'react'
-import { dodajProdukt, podpowiedzOpisu, zapiszNowyProdukt } from './akcje'
+import { useState, useTransition } from 'react'
+import { useWgrywanie } from '@/lib/files/wgrywanie-klient'
+import { podpowiedzOpisu } from './akcje'
 import type { StanDodania } from './stan'
 
 const START: StanDodania = { error: null, field: null }
@@ -130,7 +131,7 @@ function PolaWlasne(props: { state: StanDodania; stan: boolean; opis?: string; n
 }
 
 export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boolean; ai: boolean; skladniki: OpcjaSkladnika[]; zrodlo: { typ: 'KANAL' | 'BL'; ref: string; opis: string } | null }) {
-  const [state, action, pending] = useActionState(zapiszNowyProdukt, START)
+  const [state, action, pending] = useWgrywanie<StanDodania>('produkt-nowy', START, (error) => ({ error, field: 'zdjecia' }))
   const [rodzaj, setRodzaj] = useState<'zwykly' | 'bez-stanu' | 'zestaw'>(props.d.rodzaj ?? (props.hasWfirma ? 'bez-stanu' : 'zwykly'))
   const [cena, setCena] = useState(props.d.cena ?? '')
   const [vat, setVat] = useState(props.d.vat ?? '')
@@ -309,7 +310,7 @@ export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boole
 
 /** Ścieżka wFirmy: SKU sprawdzone wcześniej, nazwa i EAN do poprawienia, pola własne jak w formularzu produktu. */
 export function FormularzDodania(props: { sku: string; rodzaj: 'wfirma' | 'bez-stanu'; nazwa: string; ean: string; nazwaWymagana: boolean; przycisk: string; stan?: boolean; ai?: boolean }) {
-  const [state, action, pending] = useActionState(dodajProdukt, START)
+  const [state, action, pending] = useWgrywanie<StanDodania>('produkt-z-wfirmy', START, (error) => ({ error, field: 'zdjecia' }))
   const [nazwa, setNazwa] = useState(props.nazwa)
   return (
     <form action={action} noValidate aria-label="Dodaj produkt" className="stack">

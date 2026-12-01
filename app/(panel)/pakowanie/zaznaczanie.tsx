@@ -7,6 +7,7 @@
 // zaznaczanie od nowa (jak dotąd).
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DrukujNaStanowisku, useStanowiskaDruku } from '../_komponenty/druk'
+import { FormularzKartPdf } from '../_komponenty/pytanie-kart'
 import { Przycisk, PrzyciskLink, PrzyciskPotwierdz } from '@/app/ui'
 import { MAX_ZAMOWIEN } from '@/lib/stanowisko/stale'
 import { rozbicieZaznaczenia, zaznaczonePoKurierach } from '@/lib/pakowanie/zaznaczenie'
@@ -172,17 +173,11 @@ export function Zaznaczanie({ children, naStronie, canPack, tuKolejka, idsKurier
                 ) : (
                   <Przycisk powodWylaczenia={zaDuzo(LIMIT_ZBIERANIA, 'Lista zbierania')}>Lista zbierania</Przycisk>
                 )}
-                {/* POST, nie link: każdy wydruk nadaje nowy numer kart, więc F5 w karcie z PDF-em nie może drukować
-                    ponownie */}
+                {/* zamówienia z wydrukowaną kartą: najpierw pytanie „tylko nowe / wszystkie” (pytanie-kart.tsx) */}
                 {ids.length <= MAX_ZAMOWIEN ? (
                   <>
                     <DrukujNaStanowisku typ="karta" ids={ids} etykieta="Drukuj karty" stanowiska={stanowiska} />
-                    <form className="inline" method="post" action="/api/wydruki/karty" target="_blank">
-                      <input type="hidden" name="z" value={ids.join(',')} />
-                      <button className="btn" type="submit">
-                        {pdf}karty zamówień
-                      </button>
-                    </form>
+                    <FormularzKartPdf ids={ids}>{pdf}karty zamówień</FormularzKartPdf>
                   </>
                 ) : (
                   <Przycisk powodWylaczenia={zaDuzo(MAX_ZAMOWIEN, 'Karty zamówień')}>{pdf}karty zamówień</Przycisk>

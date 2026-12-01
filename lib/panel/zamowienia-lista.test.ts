@@ -34,6 +34,12 @@ describe('filtryZ', () => {
     expect(z).toMatchObject({ widok: 'wszystkie', status: undefined, przewoznik: undefined, platnosc: undefined, od: undefined, faktura: undefined, kraj: undefined })
     expect(ileFiltrow(z)).toBe(0)
   })
+  it('„Kwota od – do” z adresu: normalizacja, śmieci odrzucone, liczy się do „Filtry (n)”', () => {
+    const f = filtryZ({ kwota_od: '100', kwota_do: '201,62 zł' })
+    expect(f).toMatchObject({ kwotaOd: '100.00', kwotaDo: '201.62' })
+    expect(ileFiltrow(f)).toBe(2)
+    expect(filtryZ({ kwota_od: '-5', kwota_do: 'abc' })).toMatchObject({ kwotaOd: undefined, kwotaDo: undefined })
+  })
   it('stare widoki z pulpitu dalej działają', () => {
     expect(widokZ('do_spakowania')).toBe('do_spakowania')
     expect(nazwaWidoku('nieoplacone')).toBe('Nieopłacone z rezerwacją')

@@ -114,6 +114,8 @@ describe('szukajWPomocy', () => {
     // „jak zmienić NIP / dane do faktury” i „zmiana telefonu klienta” prowadzą do sekcji o edycji danych klienta
     const sekcja = 'Edytuj kupującego i dane do faktury (zamówienie ze sklepu, Allegro, Empiku)'
     for (const fraza of ['zmień NIP na fakturze', 'edytuj dane do faktury', 'zmiana telefonu kupującego']) expect(szukajWPomocy(fraza).some((x) => x.slug === 'karta-zamowienia' && x.sekcja === sekcja), fraza).toBe(true)
+    // „usuń koszt wysyłki” i „zmień koszt dostawy” prowadzą do sekcji o koszcie dostawy na karcie
+    for (const fraza of ['usuń koszt wysyłki', 'zmień koszt dostawy', 'wyzeruj koszt dostawy']) expect(szukajWPomocy(fraza).some((x) => x.slug === 'karta-zamowienia' && x.sekcja === 'Koszt dostawy (wysyłki)'), fraza).toBe(true)
     // asystent Pomocy odpowiada, skąd SKU i EAN oferty Allegro i co z ofertą bez sygnatury
     const allegro = 'Skąd Kompletor bierze SKU i EAN oferty Allegro'
     for (const fraza of ['oferta Allegro bez sygnatury', 'skąd EAN oferty Allegro', 'oferty Allegro bez SKU'])

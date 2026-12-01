@@ -4,7 +4,7 @@
 // sprawdza status jeszcze raz. Nic nie idzie do kanału: zmiana jest tylko w Kompletorze.
 import type { PrismaClient } from '@prisma/client'
 import type { Permission } from '@/lib/auth/uprawnienia'
-import { addOrderLine, cenaZTekstu, changeLinePrice, changeLineQty, EdycjaError, type NowaCena, normalizujStawke, removeOrderLine, splitOrder, STAWKI_VAT_POZYCJI } from '@/lib/rdzen/edycja'
+import { addOrderLine, cenaZTekstu, changeLinePrice, changeLineQty, changeShippingCost, EdycjaError, type NowaCena, normalizujStawke, removeOrderLine, splitOrder, STAWKI_VAT_POZYCJI } from '@/lib/rdzen/edycja'
 import { BLEDY_KARTY, type KluczKomunikatu } from './komunikaty'
 import { bramkaKarty, ID_RE, ustawieniaKarty } from './bramka'
 import { type SposobNowejPaczki, sprawdzSposobNowejPaczki, ustawSposobNowejPaczki } from '@/lib/wysylka/zmiana-sposobu'
@@ -126,6 +126,21 @@ export async function zmienCenePoBramce(db: Db, orderId: string, lineId: string,
   if (n.priceGrossGr === undefined && n.vatRate === undefined) return { blad: null, zmiana: false }
   try {
     return { blad: null, ...(await changeLinePrice(db, orderId, lineId, { ...n, ...(bylo ? { bylo } : {}) }, ctxOsoby(userId))) }
+  } catch (e) {
+    if (e instanceof EdycjaError) return { blad: e.message, zmiana: false }
+    throw e
+  }
+}
+
+/**
+ * zmiana kosztu dostawy po bramce (zapis sekcji „Pozycje”, to samo uprawnienie do cen co cena pozycji). `koszt` to
+ * tekst z pola (0 = bez opłaty za dostawę), `byloGr` koszt widziany na karcie: rdzeń pod blokadą odmówi przy cudzej zmianie.
+ */
+export async function zmienKosztPoBramce(db: Db, orderId: string, koszt: unknown, userId: string, byloGr?: number | null): Promise<WynikKarty> {
+  const gr = cenaZTekstu(koszt)
+  if (gr === null) return { blad: 'Koszt dostawy: kwota nieujemna, najwyżej 2 miejsca po przecinku, 0 = bez opłaty za dostawę', zmiana: false }
+  try {
+    return { blad: null, ...(await changeShippingCost(db, orderId, { kosztGr: gr, ...(byloGr !== undefined ? { byloGr } : {}) }, ctxOsoby(userId))) }
   } catch (e) {
     if (e instanceof EdycjaError) return { blad: e.message, zmiana: false }
     throw e

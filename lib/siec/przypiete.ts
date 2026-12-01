@@ -44,5 +44,22 @@ export function bladPrzypiecia(e: unknown): boolean {
   return false
 }
 
+type PrzypietyInit = RequestInit & { dispatcher?: Agent }
+
+/**
+ * `FormData` z wbudowanego fetch Node to inna klasa niż `FormData` pakietu undici: fetch undici jej nie rozpoznaje
+ * i wysyła `String(body)` („[object FormData]”) jako text/plain, a Mirakl/Empik odpowiada 415. Serializujemy ją
+ * wbudowanym `Response` (ten sam algorytm co wbudowany fetch): bajty multipart i typ treści z granicą zgodną z treścią.
+ * Jawny `Content-Type` wywołującego zostaje, jak w fetch.
+ */
+async function trescDlaUndici(init: PrzypietyInit | undefined): Promise<PrzypietyInit | undefined> {
+  if (!init || !(init.body instanceof FormData)) return init
+  const zserializowana = new Response(init.body)
+  const naglowki = new Headers(init.headers)
+  if (!naglowki.has('content-type')) naglowki.set('content-type', zserializowana.headers.get('content-type')!)
+  return { ...init, headers: naglowki, body: new Uint8Array(await zserializowana.arrayBuffer()) }
+}
+
 /** fetch undici (zgodny z dyspozytorem z tej samej wersji pakietu, niezależnie od wersji Node). */
-export const przypietyFetch = undiciFetch as unknown as (url: string, init?: RequestInit & { dispatcher?: Agent }) => Promise<Response>
+export const przypietyFetch = async (url: string, init?: PrzypietyInit): Promise<Response> =>
+  (undiciFetch as unknown as (url: string, init?: PrzypietyInit) => Promise<Response>)(url, await trescDlaUndici(init))

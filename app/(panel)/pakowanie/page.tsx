@@ -277,6 +277,11 @@ function Wiersze({ rows, now, canPack, back, zones }: { rows: QueueRow[]; now: D
                       Koszyk {o.koszyk}
                     </Odznaka>
                   )}
+                  {o.karta && o.status !== 'SPAKOWANE' && (
+                    <Odznaka ton="neutralny" title="Karta zbierania tego zamówienia jest już wydrukowana. Ponowny wydruk unieważni poprzednią kartę.">
+                      karta wydrukowana {when(o.karta, now)}
+                    </Odznaka>
+                  )}
                   {o.cwiczenie === 'SPAKOWANE' && <Odznaka ton="sukces">spakowane próbnie</Odznaka>}
                   {o.cwiczenie === 'NIE_SPAKOWANO' && <Odznaka ton="neutralny">nie spakowano</Odznaka>}
                 </div>

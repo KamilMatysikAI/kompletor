@@ -6,7 +6,7 @@
 // klik nie daje drugiego numeru wydruku (nowy numer unieważniłby kartę w koszyku).
 import type { PrintJobStatus, PrismaClient } from '@prisma/client'
 import { parseOrderIds, shippingListData, SHIPPING_LIST_LIMIT } from '@/lib/pakowanie/dane'
-import { BladKart, drukujKarty } from '@/lib/stanowisko/karty'
+import { BladKart, decyzjaPonownego, drukujKarty } from '@/lib/stanowisko/karty'
 import { idZamowien, MAX_ZAMOWIEN } from '@/lib/stanowisko/zamowienia'
 import { listaWysylkowa } from '@/lib/wydruki/lista-wysylkowa'
 import { etykietaZamowienia } from '@/lib/wysylka/etykieta-przewoznika'
@@ -135,6 +135,11 @@ export interface ZlecenieZPanelu {
   klucz: string
   /** karty z listy zamówień — zamówienia bez karty do zbierania dostają wydruk informacyjny zamiast pominięcia. */
   informacyjne?: boolean
+  /**
+   * karty, które już mają wydruk: „nowe” = drukuj tylko zamówienia bez karty, „wszystkie” = także ponownie. Brak =
+   * serwer odmawia, jeśli któreś zamówienie ma już kartę (panel najpierw pyta, lib/stanowisko/karty.ts).
+   */
+  ponowne?: 'nowe' | 'wszystkie'
 }
 
 /** Treść POST /api/wydruki/zlecenia → dane zlecenia albo komunikat błędu (400). */
@@ -149,7 +154,15 @@ export function parsujZlecenieZPanelu(v: unknown): ZlecenieZPanelu | { blad: str
   const ids = o.typ === 'lista' ? parseOrderIds(surowe).ids : idZamowien(surowe)
   if (!ids.length) return { blad: 'Brak zamówień do wydruku' }
   if (surowe.split(',').filter((x) => x.trim()).length > limit) return { blad: `Najwyżej ${limit} zamówień w jednym wydruku` }
-  return { typ: o.typ, ids, stationId: o.stanowisko, klucz: o.klucz, ...(o.typ === 'karta' && o.informacyjne === true ? { informacyjne: true } : {}) }
+  const ponowne = o.typ === 'karta' ? decyzjaPonownego(o.ponowne) : 'pytaj'
+  return {
+    typ: o.typ,
+    ids,
+    stationId: o.stanowisko,
+    klucz: o.klucz,
+    ...(o.typ === 'karta' && o.informacyjne === true ? { informacyjne: true } : {}),
+    ...(ponowne !== 'pytaj' ? { ponowne } : {}),
+  }
 }
 
 export interface OdpowiedzZlecenia {
@@ -159,6 +172,8 @@ export interface OdpowiedzZlecenia {
   pominiete: string[]
   /** numery zamówień wydrukowanych informacyjnie (bez kodu karty); tylko przy `informacyjne`. */
   informacyjne: string[]
+  /** numery zamówień pominiętych, bo mają już kartę (decyzja „nowe”). */
+  juzWydrukowane: string[]
 }
 
 /** Zlecenie z panelu: rezerwacja → rysowanie (karty / lista / etykieta próbna) → kolejka agenta. */
@@ -170,7 +185,7 @@ export async function zlecZPanelu(
 ): Promise<OdpowiedzZlecenia> {
   const now = opcje.now ?? new Date()
   const typ: TypZlecenia = z.typ
-  const w = await utworzZlecenie<{ pominiete: string[]; informacyjne?: string[] }>(db, {
+  const w = await utworzZlecenie<{ pominiete: string[]; informacyjne?: string[]; juzWydrukowane?: string[] }>(db, {
     stationId: z.stationId,
     typ,
     zrodlo: 'PANEL',
@@ -181,11 +196,11 @@ export async function zlecZPanelu(
     rysuj: async () => {
       if (z.typ === 'karta') {
         // BladKart niesie komunikat dla człowieka; utworzZlecenie przepuszcza do panelu tylko BladDruku.
-        const { pdf, wydruki, pominiete, informacyjne } = await drukujKarty(db, z.ids, { userId: kto.userId, nazwa: kto.nazwa }, now, { informacyjne: z.informacyjne === true }).catch((e: unknown) => {
+        const { pdf, wydruki, pominiete, informacyjne, juzWydrukowane } = await drukujKarty(db, z.ids, { userId: kto.userId, nazwa: kto.nazwa }, now, { informacyjne: z.informacyjne === true, ponowne: z.ponowne ?? 'pytaj' }).catch((e: unknown) => {
           throw e instanceof BladKart ? new BladDruku(e.message, e.status) : e
         })
         const opis = [wydruki.length ? `Karty: ${wydruki.map((x) => x.kod).join(', ')}` : null, informacyjne.length ? `Wydruk informacyjny: ${informacyjne.length}` : null].filter(Boolean).join(' · ')
-        return { pliki: { pdf }, opis, dodatkowe: { pominiete: pominiete.map((p) => p.numer), informacyjne: informacyjne.map((p) => p.numer) } }
+        return { pliki: { pdf }, opis, dodatkowe: { pominiete: pominiete.map((p) => p.numer), informacyjne: informacyjne.map((p) => p.numer), juzWydrukowane: juzWydrukowane.map((p) => p.numer) } }
       }
       if (z.typ === 'lista') {
         const dane = await shippingListData(db, z.ids, { now, drukujacy: kto.nazwa })
@@ -198,7 +213,7 @@ export async function zlecZPanelu(
       return { pliki: { pdf: e.pdf, zpl: e.zpl }, opis: e.opis }
     },
   })
-  return { zlecenie: await statusZlecenia(db, w.zlecenie.id), istnialo: w.istnialo, pominiete: w.dodatkowe?.pominiete ?? [], informacyjne: w.dodatkowe?.informacyjne ?? [] }
+  return { zlecenie: await statusZlecenia(db, w.zlecenie.id), istnialo: w.istnialo, pominiete: w.dodatkowe?.pominiete ?? [], informacyjne: w.dodatkowe?.informacyjne ?? [], juzWydrukowane: w.dodatkowe?.juzWydrukowane ?? [] }
 }
 
 export interface StatusZlecenia {

@@ -57,7 +57,11 @@ const shDostepne = (() => {
 })()
 
 // bez `sh` testy entrypointu sprawdza CI/Linux, lokalnie są pomijane zamiast czerwone
-describe.skipIf(!shDostepne)('docker/entrypoint.sh', () => {
+// Limit 30 s: testy uruchamiają prawdziwy `sh` z entrypointem (to jest sprawdzany skrypt, atrapy nie ma sensu),
+// a funkcje entrypointu same startują procesy (`grep`, podpowłoki `$(...)`). W Git Bash na Windows każdy taki
+// proces pod obciążeniem kosztuje setki ms: zmierzone w pełnych przebiegach „zbuduj_adresy” 2,0–4,3 s,
+// „nazwa_seeda_ok” 1,5–6,3 s (jeden proces `sh` dla wszystkich nazw nic nie skrócił), więc domyślne 5 s nie wystarcza.
+describe.skipIf(!shDostepne)('docker/entrypoint.sh', { timeout: 30_000 }, () => {
   const sh = (skrypt: string, env: Record<string, string>) =>
     execFileSync('sh', ['-c', `. "${ENTRYPOINT}"; ${skrypt}`], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', KOMPLETOR_ENTRYPOINT_TYLKO_FUNKCJE: '1', ...env } as unknown as NodeJS.ProcessEnv, encoding: 'utf8' })
 

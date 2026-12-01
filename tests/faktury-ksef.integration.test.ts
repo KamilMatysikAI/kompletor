@@ -126,11 +126,16 @@ describe('wysyłka faktury do KSeF (atrapa KSeF TEST)', () => {
     expect(await wyslijFaktureKsef(db, id, deps(a))).toMatchObject({ wynik: 'przyjeta', numer: '1/11/2026' })
     expect(a.wywolania.length).toBe(n)
 
-    const lista = await listaFaktur(db, { zakladka: 'faktury', rok: 2026, miesiac: 11 })
+    // lista filtruje po dacie utworzenia wiersza (zegar bazy), nie po dacie wystawienia z atrapy
+    const teraz = new Date()
+    const rok = teraz.getUTCFullYear()
+    const miesiac = teraz.getUTCMonth() + 1
+    const lista = await listaFaktur(db, { zakladka: 'faktury', rok, miesiac })
     expect(lista.wiersze).toHaveLength(1)
     expect(lista.wiersze[0]).toMatchObject({ program: 'ksef', numer: '1/11/2026', stan: 'WYSTAWIONA', ksefNumer: d.ksefNumer, nabywca: 'firma', bruttoGr: 3200, pdf: { draftId: d.id }, ponow: null })
     expect(lista.wiersze[0]!.stanTekst).toBe('Wysłana do KSeF')
-    expect((await listaFaktur(db, { zakladka: 'faktury', rok: 2026, miesiac: 10 })).wiersze).toHaveLength(0)
+    const poprzedni = miesiac === 1 ? { rok: rok - 1, miesiac: 12 } : { rok, miesiac: miesiac - 1 }
+    expect((await listaFaktur(db, { zakladka: 'faktury', ...poprzedni })).wiersze).toHaveLength(0)
     expect((await listaFaktur(db, { zakladka: 'faktury', seria: '1/' })).wiersze).toHaveLength(1)
     expect((await listaFaktur(db, { zakladka: 'faktury', seria: 'FV' })).wiersze).toHaveLength(0)
 

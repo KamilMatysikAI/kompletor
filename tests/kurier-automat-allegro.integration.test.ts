@@ -366,6 +366,128 @@ describe('automat Wysyłam z Allegro: zamawianie', () => {
     expect((await stanZamawianiaKuriera(db, deps())).get('ALLEGRO')?.automat?.opis).toContain('Allegro nie zamawia kuriera dla paczek INPOST')
   })
 
+  it('„*”: zaległość u InPost (PICKUP_INPOST_DEBT_COLLECTION) wyłącza InPost po pierwszej odmowie, bez pojedynczych prób; Allegro One dalej, następny dzień od nowa', async () => {
+    await firma({ przewoznikOdbioru: '*' })
+    const inpost = async (id: string, utworzona: string, dzien?: string) => {
+      await przesylka(id, utworzona, dzien ? { dzien } : {})
+      fake.wys.shipments.set(id, { id, carrier: 'INPOST', canceledDate: null, packages: [{ waybill: `A00${id.slice(-3)}` }] })
+      await db.shipment.updateMany({ where: { externalRef: id }, data: { pickupCarrierKey: 'INPOST' } })
+    }
+    const allegro = async (id: string, utworzona: string) => {
+      await przesylka(id, utworzona)
+      await db.shipment.updateMany({ where: { externalRef: id }, data: { pickupCarrierKey: 'ALLEGRO' } })
+    }
+    await inpost(P(1), '09:00')
+    await inpost(P(2), '09:01')
+    await allegro(P(3), '09:05')
+    fake.pickupErrorCode = 'PICKUP_INPOST_DEBT_COLLECTION'
+    // komendy w kolejności kluczy grup: ALLEGRO (przyjęty), INPOST (odmowa z zaległością)
+    fake.nextPickupOutcome = ['SUCCESS', 'ERROR']
+    expect(await automat({ o: '10:00' })).toMatchObject({ decyzja: 'ZAMOW', wynik: 'ODBIORY' })
+    expect(komendy()).toHaveLength(2)
+    // od razu jeden alert „sprawdź płatności”, bez alertu wiersza „automat spróbuje jeszcze raz”
+    expect((await alerty()).map((x) => x.message)).toEqual([expect.stringContaining('InPost wstrzymał odbiory: zaległość na koncie u przewoźnika. Sprawdź płatności w InPost')])
+    // nowe paczki obu przewoźników: zamówienie tylko Allegro One, żadnej komendy InPost (ani grupy, ani pojedynczych)
+    await inpost(P(4), '10:01')
+    await allegro(P(5), '10:02')
+    expect(await automat({ o: '14:30' })).toMatchObject({ decyzja: 'ZAMOW' })
+    expect(komendy()).toHaveLength(3)
+    expect(fake.pickups.map((p) => p['shipmentIds'])).toEqual([[P(3)], [P(5)]])
+    expect(await automat({ o: '14:32' })).not.toMatchObject({ decyzja: 'STOP', zatrzymany: true })
+    expect(komendy()).toHaveLength(3)
+    const a = (await alerty()).map((x) => x.message)
+    expect(a).toHaveLength(1)
+    expect(a[0]).toContain('InPost wstrzymał odbiory: zaległość na koncie u przewoźnika. Sprawdź płatności w InPost; do tego czasu Allegro nie zamówi kuriera dla tych paczek (2 przesyłki)')
+    expect((await stanZamawianiaKuriera(db, deps())).get('ALLEGRO')?.automat?.opis).toContain('InPost wstrzymał odbiory')
+    // dzień 2, zaległość trwa: jedna komenda InPost dla całej grupy (bez pojedynczych), jeden nowy alert dnia
+    await inpost(P(6), '09:00', '2026-11-24')
+    fake.nextPickupOutcome = ['ERROR']
+    teraz = o('10:30', '2026-11-24')
+    await automat()
+    expect(komendy()).toHaveLength(4)
+    expect(fake.pickups).toHaveLength(2)
+    await automat({ o: '10:32' })
+    expect(komendy()).toHaveLength(4)
+    const a2 = (await alerty()).map((x) => x.message)
+    expect(a2).toHaveLength(2)
+    expect(a2[1]).toContain('InPost wstrzymał odbiory')
+    // dzień 3, po spłacie: paczki InPost nie są wyłączone, jedzie jedna zwykła grupa ze wszystkimi
+    fake.pickupErrorCode = null
+    await inpost(P(7), '09:00', '2026-11-25')
+    teraz = o('10:30', '2026-11-25')
+    await automat()
+    // dwie komendy: InPost i ponownie paczki Allegro One z dnia 1 (atrapa nie zmienia stanu przesyłek po odbiorze)
+    expect(komendy()).toHaveLength(6)
+    const zP7 = fake.pickups.filter((p) => (p['shipmentIds'] as string[]).includes(P(7)))
+    expect(zP7.map((p) => [...(p['shipmentIds'] as string[])].sort())).toEqual([[P(1), P(2), P(4), P(6), P(7)].sort()])
+    expect((await alerty()).map((x) => x.message).filter((m) => m.includes('nie zamawia już odbioru przesyłki') || m.includes('Automat nie zamówił'))).toEqual([])
+  })
+
+  it('zaległość przy pojedynczych po zwykłej odmowie: pierwsza pojedyncza z kodem zaległości, pozostałe tego przewoźnika nie wychodzą', async () => {
+    await firma({ przewoznikOdbioru: '*' })
+    for (const [i, hm] of [[1, '09:00'], [2, '09:01'], [3, '09:02']] as const) {
+      await przesylka(P(i), hm)
+      fake.wys.shipments.set(P(i), { id: P(i), carrier: 'INPOST', canceledDate: null, packages: [{ waybill: `A00${i}` }] })
+      await db.shipment.updateMany({ where: { externalRef: P(i) }, data: { pickupCarrierKey: 'INPOST' } })
+    }
+    fake.nextPickupOutcome = ['ERROR']
+    await automat({ o: '10:00' })
+    expect(komendy()).toHaveLength(1)
+    // druga próba dzieli na pojedyncze; pierwsza dostaje zaległość, dwie kolejne nie idą do Allegro
+    fake.pickupErrorCode = 'PICKUP_INPOST_DEBT_COLLECTION'
+    fake.nextPickupOutcome = ['ERROR']
+    await automat({ o: '10:02' })
+    expect(komendy()).toHaveLength(2)
+    expect(fake.pickups).toEqual([])
+    await automat({ o: '10:04' })
+    expect(komendy()).toHaveLength(2)
+    const a = (await alerty()).map((x) => x.message)
+    expect(a).toHaveLength(2)
+    expect(a.filter((m) => m.includes('Automat nie zamówił odbioru'))).toHaveLength(1)
+    expect(a.filter((m) => m.includes('InPost wstrzymał odbiory'))).toHaveLength(1)
+    expect((await stanZamawianiaKuriera(db, deps())).get('ALLEGRO')?.automat?.opis).not.toContain('zatrzymany')
+  })
+
+  it('jeden przewoźnik w „Przewoźnik odbioru”: zaległość bez zatrzymania konta, automat nie próbuje, pasek mówi o zaległości, ręczne „Zamów kuriera” działa', async () => {
+    await firma({ przewoznikOdbioru: 'INPOST' })
+    const inpost = async (id: string, utworzona: string) => {
+      await przesylka(id, utworzona)
+      fake.wys.shipments.set(id, { id, carrier: 'INPOST', canceledDate: null, packages: [{ waybill: `A00${id.slice(-3)}` }] })
+      await db.shipment.updateMany({ where: { externalRef: id }, data: { pickupCarrierKey: 'INPOST' } })
+    }
+    await inpost(P(1), '09:00')
+    fake.pickupErrorCode = 'PICKUP_INPOST_DEBT_COLLECTION'
+    fake.nextPickupOutcome = ['ERROR']
+    await automat({ o: '10:00' })
+    expect(komendy()).toHaveLength(1)
+    await inpost(P(2), '10:01')
+    expect(await automat({ o: '11:30' })).not.toMatchObject({ decyzja: 'STOP', zatrzymany: true })
+    expect(await automat({ o: '11:32' })).not.toMatchObject({ decyzja: 'ZAMOW' })
+    expect(komendy()).toHaveLength(1)
+    const opis = (await stanZamawianiaKuriera(db, deps())).get('ALLEGRO')?.automat?.opis ?? ''
+    expect(opis).toContain('InPost wstrzymał odbiory')
+    expect(opis).not.toContain('zamówi odbiór po pierwszej przesyłce')
+    expect(opis).not.toContain('zatrzymany')
+    expect((await alerty()).map((x) => x.message)).toEqual([expect.stringContaining('InPost wstrzymał odbiory')])
+    // po spłacie ręczne zamówienie wychodzi
+    fake.pickupErrorCode = null
+    const w = await zamowKuriera(db, { carrier: 'ALLEGRO', data: DZIS, odMin: 14 * 60, doMin: 16 * 60, liczba: 0, wagaKg: 0, userId: 'u-test', userName: 'Magazyn Test' }, deps())
+    expect(w).toMatchObject({ wynik: 'ZAMOWIONY' })
+    expect(komendy()).toHaveLength(2)
+  })
+
+  it('zaległość przy przesyłce bez zapisanego przewoźnika: najwyżej dwie komendy przez kolejne przebiegi, potem automat zatrzymany', async () => {
+    await firma()
+    await przesylka(P(1), '09:00')
+    fake.pickupErrorCode = 'PICKUP_INPOST_DEBT_COLLECTION'
+    fake.nextPickupOutcome = ['ERROR', 'ERROR', 'ERROR', 'ERROR', 'ERROR']
+    let ostatni
+    for (const g of ['10:00', '10:10', '10:20', '10:30', '10:40']) ostatni = await automat({ o: g })
+    expect(komendy().length).toBeLessThanOrEqual(2)
+    expect(ostatni).toMatchObject({ decyzja: 'STOP' })
+    expect((await stanZamawianiaKuriera(db, deps())).get('ALLEGRO')?.automat?.opis).toContain('zatrzymany')
+  })
+
   it('odmowa bez wysłania (przesyłka anulowana w Allegro): jeden alert, ta sama lista nie wraca co przebieg', async () => {
     await firma()
     await przesylka(P(1), '09:00')

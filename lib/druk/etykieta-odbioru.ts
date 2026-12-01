@@ -272,7 +272,7 @@ export async function daneEtykietyOdbioru(db: PrismaClient, orderId: string, now
   const glowne = o.parentOrderId ?? o.id
   const [dodatkowe, wydruk, pakowanie, wpisy] = await Promise.all([
     db.order.count({ where: { parentOrderId: glowne, status: { not: 'ANULOWANE' } } }),
-    db.orderCardPrint.findFirst({ where: { orderId }, orderBy: { printNo: 'desc' }, select: { printNo: true } }),
+    db.orderCardPrint.findFirst({ where: { orderId }, orderBy: { printNo: 'desc' }, select: { printNo: true, orderCode: true } }),
     db.packDrill.findFirst({ where: { orderId, outcome: 'SPAKOWANE', finishedAt: { not: null } }, orderBy: { finishedAt: 'desc' }, select: { finishedAt: true } }),
     db.orderPayment.findMany({ where: { orderId: glowne }, select: { kind: true, amount: true } }),
   ])
@@ -282,7 +282,8 @@ export async function daneEtykietyOdbioru(db: PrismaClient, orderId: string, now
   return {
     sklep: z.kanal,
     numer: z.numer,
-    kod: kodNaEtykiete(z.kodZamowienia, wydruk?.printNo ?? null) ?? '',
+    // kod z ostatniego wiersza rejestru (ten, który skan znajdzie), a bez wydruku kod z bieżącej reguły numeru karty
+    kod: kodNaEtykiete(wydruk?.orderCode ?? z.kodZamowienia, wydruk?.printNo ?? null) ?? '',
     odbiorca: actorId ? await odbiorcaNaEtykieteOdbioru(db, orderId, actorId) : null,
     paczka: { nr: o.parentOrderId ? o.packageNo : 1, z: z_ },
     platnosc: platne ? platnoscNaEtykiecie(platne, wpisy, z_ > 1, waluta) : { stan: 'DO_ZAPLATY_BEZ_KWOTY' },

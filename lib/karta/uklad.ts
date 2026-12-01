@@ -68,6 +68,31 @@ export function podsumowaniePozycji(linie: LiniaPodsumowania[]): Podsumowanie {
   return { bruttoGr: brutto, nettoGr: netto, vatGr: brutto - netto, bezStawki: 0 }
 }
 
+export interface KwotyZamowienia {
+  towaryGr: number
+  /** Koszt dostawy; null = nieznany (kanał nie podał) albo paczka dodatkowa (wysyłka na pierwszej paczce). */
+  dostawa: { gr: number } | null
+  /**
+   * Kwota zamówienia minus towary i znana dostawa: ujemna = rabat na całe zamówienie, dodatnia = opłata z kanału
+   * (albo, przy nieznanym koszcie, wysyłka bez rozbicia). Składników nie zgadujemy.
+   */
+  roznicaGr: number
+  /** Do zapłaty: kwota zamówienia (ta sama co w nagłówku i w „Płatność”); paczka dodatkowa: wartość jej towarów. */
+  razemGr: number
+  paczkaDodatkowa: boolean
+}
+
+/**
+ * Podsumowanie pod pozycjami karty: towary, dostawa, różnica i razem do zapłaty równe kwocie zamówienia, żeby
+ * obsługa odczytała z jednego miejsca kwotę, którą klient ma zapłacić. Paczka dodatkowa (podział, dosyłka) nie ma
+ * własnej wysyłki ani płatności: same towary.
+ */
+export function kwotyZamowienia(w: { towaryGr: number; kosztWysylkiGr: number | null; zamowienieGr: number; paczkaDodatkowa: boolean }): KwotyZamowienia {
+  if (w.paczkaDodatkowa) return { towaryGr: w.towaryGr, dostawa: null, roznicaGr: 0, razemGr: w.towaryGr, paczkaDodatkowa: true }
+  const dostawa = w.kosztWysylkiGr === null ? null : { gr: w.kosztWysylkiGr }
+  return { towaryGr: w.towaryGr, dostawa, roznicaGr: w.zamowienieGr - w.towaryGr - (dostawa?.gr ?? 0), razemGr: w.zamowienieGr, paczkaDodatkowa: false }
+}
+
 /** Nazwa do porównania: małe litery, bez znaków przestankowych i podwójnych spacji. */
 const doPorownania = (s: string) =>
   s

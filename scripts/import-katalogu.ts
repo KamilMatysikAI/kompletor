@@ -1,7 +1,10 @@
 // Import katalogu, stanów startowych i powiązań ofert z BL + zgodność z wFirmą. Wszystko TYLKO DO ODCZYTU ze źródeł.
 //
 //   npm run import:katalog -- [--firma <slug>] [--raport <katalog>] [--zapisz-zrzut <plik.json>] [--z-zrzutu <plik.json>]
-//                             [--bez-bazy] [--dni N] [--klucze-z <mapa.json>]
+//                             [--bez-bazy | --na-sucho] [--dni N] [--klucze-z <mapa.json>]
+//
+// --na-sucho: pobiera źródła firmy i pokazuje podsumowanie z problemami pobierania, nic nie zapisuje (jak --bez-bazy).
+// -h, --help: ta pomoc, bez pracy. Nieznana opcja = błąd przed startem.
 //
 // --dni: okno sprzedaży BL; domyślnie i najwyżej KATALOG_IMPORT_DNI_SPRZEDAZY (puste = 0 = bez zamówień BL, bez danych
 // klientów). Więcej niż sufit = błąd; lokalnie, żeby raport liczył sprzedaż, ustaw np. KATALOG_IMPORT_DNI_SPRZEDAZY=90.
@@ -15,7 +18,7 @@
 // Zrzut (--zapisz-zrzut) zawiera dane produktów i linie sprzedaży (produkt, ilość, id zamówienia BL) —
 // bez danych klientów; i tak trzymaj go poza repo: sama nazwa pliku ląduje w %LOCALAPPDATA%logistykazrzuty,
 // ścieżka wewnątrz repo jest odrzucana.
-// Brak kluczy któregoś źródła bez --bez-bazy = kod wyjścia 1 (niepełny przebieg wyłączałby oferty — przegląd r2, uwaga 3).
+// Brak kluczy któregoś źródła bez --bez-bazy = kod wyjścia 1 (niepełny przebieg wyłączałby oferty).
 import 'dotenv/config'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -31,7 +34,33 @@ import { renderReport } from '../lib/import/raport'
 import { persistImport } from '../lib/import/zapis'
 import { clientsForOrg, type Env } from '../lib/konfiguracja'
 import { channelMapOf, envSecretsAllowed, listActiveOrganizations, loadCatalogRules, loadImportConfig } from '../lib/organizacje'
+import { BlOdmowaKatalogu, liniaProblemu, LIMIT_TRESCI } from '../lib/import/problemy'
 import { envWithLocalKeys } from './klucze-lokalne'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor import-katalogu (pomoc: -h, --help)
+
+Import katalogu, stanów startowych i powiązań ofert z BL + zgodność z wFirmą. Wszystko TYLKO DO ODCZYTU ze źródeł.
+
+  npm run import:katalog -- [--firma <slug>] [--raport <katalog>] [--zapisz-zrzut <plik.json>] [--z-zrzutu <plik.json>]
+                            [--bez-bazy | --na-sucho] [--dni N] [--klucze-z <mapa.json>]
+
+--na-sucho: pobiera źródła firmy i pokazuje podsumowanie z problemami pobierania, nic nie zapisuje (jak --bez-bazy).
+
+--dni: okno sprzedaży BL; domyślnie i najwyżej KATALOG_IMPORT_DNI_SPRZEDAZY (puste = 0 = bez zamówień BL, bez danych
+klientów). Więcej niż sufit = błąd; lokalnie, żeby raport liczył sprzedaż, ustaw np. KATALOG_IMPORT_DNI_SPRZEDAZY=90.
+
+--firma: firma, do której idzie import; domyślnie SELFHOST_ORG_SLUG albo jedyna firma w bazie.
+Konfiguracja (inventory BL, magazyn wFirmy, sklepy, konto Empik) z bazy firmy; klucze z jej sekretów, w self-hoście
+jednofirmowym także z env. Tabela nadpisań: dane/nadpisania-ofert/<id firmy>.csv.
+
+--klucze-z <mapa.json> (albo env KLUCZE_LOKALNE): brakujące klucze z plików .env innych projektów wg mapy trzymanej
+poza repo (scripts/klucze-lokalne.ts), bez kopiowania ich do tego repo i bez wypisywania wartości.
+Zrzut (--zapisz-zrzut) zawiera dane produktów i linie sprzedaży (produkt, ilość, id zamówienia BL) —
+bez danych klientów; i tak trzymaj go poza repo: sama nazwa pliku ląduje w %LOCALAPPDATA%logistykazrzuty,
+ścieżka wewnątrz repo jest odrzucana.
+Brak kluczy któregoś źródła bez --bez-bazy = kod wyjścia 1 (niepełny przebieg wyłączałby oferty).`
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name)
@@ -70,9 +99,11 @@ async function pickOrganization(env: Env): Promise<OrgPick> {
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--bez-bazy', '--dni', '--firma', '--klucze-z', '--na-sucho', '--raport', '--z-zrzutu', '--zapisz-zrzut'] })
   const env = envWithLocalKeys(process.env as Env, arg('--klucze-z') ?? process.env['KLUCZE_LOKALNE'])
   const fromDump = arg('--z-zrzutu')
-  const noDb = flag('--bez-bazy')
+  // --na-sucho: pobranie źródeł i podsumowanie bez zapisu (to samo co --bez-bazy, z firmą i kluczami z bazy)
+  const noDb = flag('--bez-bazy') || flag('--na-sucho')
   // Bez bazy da się tylko przeliczyć zrzut, który niesie kanały firmy (zrzuty).
   const org = noDb && fromDump ? null : await pickOrganization(env)
   const db: PrismaClient | null = org ? createOrgClient(org.id, { poolMax: 2 }) : null
@@ -127,6 +158,10 @@ async function run(env: Env, fromDump: string | undefined, noDb: boolean, org: O
       wfirmaWarehouseId: c.config.wfirmaWarehouseId,
       shopStorages: c.config.shops.map((x) => x.storageId),
       channels,
+    }).catch(async (e: unknown) => {
+      // odmowa BL zostaje w przebiegach importu jak w workerze; na sucho nic nie zapisujemy
+      if (e instanceof BlOdmowaKatalogu && !noDb && db) await db.importRun.create({ data: { kind: 'katalog-bl-wfirma', status: 'FAILED', finishedAt: new Date(), error: e.message } }).catch(() => undefined) // błąd zapisu nie przykrywa odmowy
+      throw e
     })
   }
   const overrides = org ? loadOfferOverrides(org.id, new Set(Object.keys(channels.names ?? {}))) : []
@@ -154,6 +189,9 @@ async function run(env: Env, fromDump: string | undefined, noDb: boolean, org: O
     `[import] BL ${raw.bl.products.length}, wFirma ${raw.wfirma?.goods.length ?? 0}, oferty ${a.offers.length}, ` +
       `produkty ${a.plan.products.length}, problemy pobierania ${raw.issues.length}`,
   )
+  for (const i of raw.issues.slice(0, LIMIT_TRESCI)) console.warn(`[import] problem pobierania: ${liniaProblemu(i)}`)
+  if (raw.issues.length > LIMIT_TRESCI) console.warn(`[import] …i ${raw.issues.length - LIMIT_TRESCI} kolejnych problemów pobierania`)
+  if (noDb) console.log('[import] na sucho: nic nie zapisano w bazie')
   return raw.issues.length ? 2 : 0
 }
 

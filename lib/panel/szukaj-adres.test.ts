@@ -34,6 +34,12 @@ describe('jedno pole szukania (R6)', () => {
     expect(adresPoSzukaniu('500 600 700', '', bezKlucza)).toBe('/zamowienia?kb=klucz')
   })
 
+  it('kwota w polu szukania idzie jawnie także u osoby bez dostępu; filtr kwoty zostaje przy nowym szukaniu', () => {
+    expect(adresPoSzukaniu('201,62 zł', '', null)).toBe(`/zamowienia?q=${encodeURIComponent('201,62 zł').replace(/%20/g, '+')}`)
+    expect(adresPoSzukaniu('1 201,62', '', null)).toBe('/zamowienia?q=1+201%2C62')
+    expect(adresPoSzukaniu('48083', 'kwota_od=100.00&kwota_do=200.00&strona=2', null)).toBe('/zamowienia?kwota_od=100.00&kwota_do=200.00&q=48083')
+  })
+
   it('pusta fraza czyści wyszukiwanie', () => {
     expect(adresPoSzukaniu('  ', 'widok=nowe&qz=abc', pieczec)).toBe('/zamowienia?widok=nowe')
   })

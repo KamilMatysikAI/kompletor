@@ -76,6 +76,7 @@ import { KANAL_OFERTY_JOB, KANAL_TEST_JOB, wykonajPobranieOfert, wykonajTestPola
 import { PRZEPROWADZKA_JOB, wykonajPrzeprowadzkeZPanelu } from '../przeprowadzka/z-panelu'
 import { PRZEWOZNIK_TEST_JOB, wykonajTestKonta } from '../wysylka/konta'
 import { KLIENT_ZAPIS_JOB } from '../klienci/kolejka'
+import { ZAPIS_IMPORTU_JOB, zapisNaWylacznosc } from './kolejka'
 import { przebiegRetencji, RETENCJA_JOB } from '../klienci/retencja'
 import { wykonajZapisKlienta } from '../klienci/zapis'
 import { cleanupMcpCalls, MCP_LOG_JOB } from '../mcp/dziennik'
@@ -90,6 +91,7 @@ import { ZADANIE_SLEDZENIA, ZADANIE_WYSLANE_PO_PRZYJEZDZIE, zadanieSledzenia, za
 import { KURIER_AUTOMAT_JOB, zamowKurieraAutomatycznie } from '../wysylka/zamowienie-kuriera'
 import { KONTYNUACJA_SCIEZEK_JOB, kontynuujSciezki } from '../wysylka/po-etykiecie'
 import { KURSY_WALUT_JOB, odswiezKursy } from '../kursy/nbp'
+import { BlOdmowaKatalogu, liniaProblemu, LIMIT_TRESCI } from '../import/problemy'
 
 /**
  * Katalog raportu z payloadu zadania: tylko podkatalog RAPORTY_DIR (domyślnie ./raporty), bez ścieżek
@@ -270,6 +272,9 @@ function payloadDay(payload: Prisma.JsonValue, kind: string, now: Date): string 
 export const handlers: Record<string, Handler> = {
   // Test życia workera (scripts/smoke-worker.ts).
   ping: async () => {},
+  // znacznik zapisu katalogu oddany kolejce przy zatrzymaniu workera (lib/worker/kolejka.ts, `zapisNaWylacznosc`):
+  // nie jest pracą do wykonania, kończy się od razu
+  [ZAPIS_IMPORTU_JOB]: async () => {},
   // akcja masowa z listy zamówień w tle (próg per rodzaj, masowo-progi.ts): postęp i wynik per zamówienie w OrderBulkAction
   [ZADANIE_MASOWE]: async (db, payload, ctx) => {
     await wykonajWTle(db, payload, ctx.job, ctx.signal)
@@ -403,11 +408,19 @@ export const handlers: Record<string, Handler> = {
       wfirmaWarehouseId: c.config.wfirmaWarehouseId,
       shopStorages: c.config.shops.map((x) => x.storageId),
       channels,
+    }).catch(async (e: unknown) => {
+      // odmowa BL zostaje w przebiegach importu (jak odmowa wFirmy w persistImport), nie tylko w Job.lastError
+      if (e instanceof BlOdmowaKatalogu) await db.importRun.create({ data: { kind: 'katalog-bl-wfirma', status: 'FAILED', finishedAt: new Date(), error: e.message } }).catch(() => undefined) // błąd zapisu nie przykrywa odmowy
+      throw e
     })
     const a = analyze(raw, overrides, c.config.catalog)
     // po długim odczycie: wykonawca, który stracił zadanie, nie przepisuje katalogu obok nowego
     ctx.signal?.throwIfAborted()
-    const stats = await persistImport(db, raw, a)
+    // Odczyt źródeł szedł obok krótkich zadań firmy; zapis katalogu (wiersz po wierszu) na wyłączność firmy.
+    // Bez zadania w kolejce (wywołanie wprost) zapis jak dawniej.
+    const stats = ctx.job ? await zapisNaWylacznosc(db, ctx.job, () => persistImport(db, raw, a), { signal: ctx.signal }) : await persistImport(db, raw, a)
+    // treść problemów pobierania w logu workera (ta sama jest w raporcie przebiegu), bez danych klientów
+    for (const i of raw.issues.slice(0, LIMIT_TRESCI)) console.warn(`[import-katalogu] ${ctx.organizationId}: problem pobierania: ${liniaProblemu(i)}`)
     // lustro wFirmy z tej samej chwili co kopia BL (firma bez wFirmy, przeprowadzka z BL: nie ma czego czytać)
     if (raw.stockSource !== 'bl') await requestMirrorAfterImport(db, ctx.secrets.env)
     if (dir) {
@@ -466,7 +479,9 @@ export const handlers: Record<string, Handler> = {
     if (!ustawienia.wlaczony) return
     const token = await blToken(db, ctx)
     if (!token) return
-    await przebiegStatusuBl(db, new BaseLinkerStatusZapis(token), { ustawienia })
+    const st = await przebiegStatusuBl(db, new BaseLinkerStatusZapis(token), { ustawienia })
+    // przerwa po odmowie konta nie trafia do logu co przebieg (alert już jest)
+    if ((st.stop && !st.wstrzymane) || st.odlozone || st.bledy || st.ustawione) console.log(`[${STATUS_BL_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(st)}`)
   },
   // „Przyjechał <przewoźnik>” → spakowane z numerem nadania do „Wysłane” (raport w CarrierPickupShipping)
   [ZADANIE_WYSLANE_PO_PRZYJEZDZIE]: async (db, payload, ctx) => {
@@ -552,7 +567,8 @@ export const handlers: Record<string, Handler> = {
   [ZWROTY_KANALOW_JOB]: async (db, _payload, ctx) => {
     if (cienWylaczony(ctx.secrets.env, ZWROTY_KANALOW_JOB)) return
     const r = await odczytZwrotowKanalow(db, { registry, secrets: ctx.secrets })
-    const wpisy = Object.entries(r).filter(([, s]) => 'blad' in s || s.nowe || s.pominiete || s.nieczytelne)
+    // konto wstrzymane po błędzie trwałym nie trafia do logu co przebieg (alert już jest)
+    const wpisy = Object.entries(r).filter(([, s]) => 'blad' in s || ('nowe' in s && (s.nowe || s.pominiete || s.nieczytelne)))
     if (wpisy.length) console.log(`[${ZWROTY_KANALOW_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(Object.fromEntries(wpisy))}`)
   },
   // faktury i korekty do KSeF dla firm z programem „KSeF bezpośrednio” (bramka w lib/ksef/api/bramka.ts);

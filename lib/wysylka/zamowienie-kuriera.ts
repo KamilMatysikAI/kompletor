@@ -41,7 +41,7 @@ import { podjazdFirmy, propozycjaPodjazduFirmy, wybierzPodjazd, zamkniecieDnia }
 import { GDZIE_CZEKA_NA_KURIERA } from './stany-przesylki'
 import { konfiguracjaZKontem } from './ustawienia-konta'
 import { dzienPoLudzku, hm, nazwaGrupyOdbioru, powodPoLudzku, przesylekSlowo, ROZSTRZYGNIETE_RECZNIE, UWAGA_BEZ_LISTY, type DostepnoscOkna, type PrzedzialOdbioru, type ZlecenieKuriera } from './kurier-widok'
-import { AUTOMAT_ID, AUTOMAT_NAZWA, czyOdmowaGodzin, limitZamowien, ocenAutomatu, ocenAutomatuPoPrzesylkach, ocenPrzesylkePoOdmowach, paczkiCzekajace, przewoznicyBezOdbioruNaDzien, wydzielPojedyncze, regulaPrzedzialu, STAN_AUTOMATU_PUSTY, START_DNIA_MIN, statusAutomatu, type DecyzjaAutomatu, type DecyzjaPoPrzesylkach, type OdbiorWczesniejszy, type PaczkaAutomatu, type PaczkiCzekajace, type ProbaDnia, type RegulaPrzedzialu, type StanAutomatuDnia, type WierszOdbioru } from './kurier-regula'
+import { AUTOMAT_ID, AUTOMAT_NAZWA, czyOdmowaGodzin, limitZamowien, ocenAutomatu, ocenAutomatuPoPrzesylkach, ocenPrzesylkePoOdmowach, paczkiCzekajace, przewoznicyBezOdbioruNaDzien, przewoznicyZZalegloscia, przewoznikZaleglosci, KOD_ZALEGLOSCI_RE, odmowaZaleglosci, wydzielPojedyncze, regulaPrzedzialu, STAN_AUTOMATU_PUSTY, START_DNIA_MIN, statusAutomatu, type DecyzjaAutomatu, type DecyzjaPoPrzesylkach, type OdbiorWczesniejszy, type PaczkaAutomatu, type PaczkiCzekajace, type ProbaDnia, type RegulaPrzedzialu, type StanAutomatuDnia, type WierszOdbioru } from './kurier-regula'
 
 export { opisZlecenia, type ZlecenieKuriera } from './kurier-widok'
 
@@ -575,6 +575,8 @@ export const LIMIT_ODBIOROW_MS = 3 * 60_000
 const ODSWIEZANIE_ODBIOROW_MS = 60_000
 /** Odmowa, gdy na liście do zamówienia jest więcej przesyłek z przyjętego odbioru, niż dostało odmowę (odczyt odbioru niepewny). */
 export const POWOD_STARE_PRZESYLKI = 'na liście do zamówienia są przesyłki, które mogą już być w przyjętym odbiorze, a Kompletor nie potrafi tego potwierdzić: nic nie zamówiono. Sprawdź odbiory w Allegro i zgłoś to administratorowi.'
+/** Wiersz grupy, której komenda nie wyszła po odmowie z zaległością u tego samego przewoźnika (+ kod odmowy w nawiasie). */
+export const POWOD_NIE_WYSLANO_ZALEGLOSC = 'Kompletor nie wysłał tego zamówienia odbioru: przewoźnik odrzucił w tym samym kliknięciu inne zamówienie z powodu zaległości na koncie u przewoźnika'
 export const POWOD_NIE_WYSLANO = 'Kompletor nie wysłał tego zamówienia odbioru, bo poprzednie odbiory długo czekały na przewoźnika: nic nie zamówiono, zamów ponownie.'
 
 type DecyzjaGrupy = { g: GrupaOdbioru; nowy: CourierPickupOrder }
@@ -804,9 +806,30 @@ async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera
       return { wynik: 'W_TOKU', zlecenie: naEkran(d.nowy), istnialo: false }
     }
   }
+  // zaległość u przewoźnika (odmowa z kodem `*_DEBT_COLLECTION`): pozostałe grupy tego przewoźnika w tym kliknięciu nie
+  // wychodzą, bo przewoźnik i tak je odrzuci; wiersz dostaje ten sam kod (bez komendy do przewoźnika)
+  const zaleglosci = new Map<string, string>()
+  const przewoznikGrupy = (g: GrupaOdbioru) => {
+    const c = new Set(g.przesylki.map((id) => wp.przewoznicy.get(id) ?? ''))
+    return c.size === 1 && !c.has('') ? [...c][0]! : null
+  }
+  const wyslijGrupe = async (d: DecyzjaGrupy): Promise<WynikOdbioruGrupy> => {
+    const p = przewoznikGrupy(d.g)
+    const kod = p ? zaleglosci.get(p) : undefined
+    if (kod) {
+      czekajace.delete(d.nowy.id)
+      return await zapiszWynik(db, d.nowy, { kind: 'TRWALY', reference: d.nowy.reference, message: `${POWOD_NIE_WYSLANO_ZALEGLOSC} (${kod})` })
+    }
+    const wynik = await wyslij(d)
+    if (wynik.wynik === 'BLAD' && odmowaZaleglosci({ stan: 'BLAD', rodzaj: 'TRWALY', powod: wynik.zlecenie.powod })) {
+      const zal = przewoznikZaleglosci(wynik.zlecenie.powod, d.g.przesylki, wp.przewoznicy)
+      if (zal) zaleglosci.set(zal, KOD_ZALEGLOSCI_RE.exec(wynik.zlecenie.powod ?? '')![0])
+    }
+    return wynik
+  }
   try {
     for (const d of rez.decyzje) {
-      const wynik = await wyslij(d)
+      const wynik = await wyslijGrupe(d)
       // przewoźnik odrzucił połączony odbiór kodem „osobne odbiory” = drugi krok w tym samym kliknięciu:
       // podział tej grupy najdrobniej (Allegro: po elementach propozycji, jak) i osobne zamówienia;
       // inna odmowa niczego nie dzieli
@@ -819,7 +842,7 @@ async function zamowPoPrzesylkach(db: Db, z: ZamowienieKuriera, r: RegulaKuriera
         czekajace.add(p.nowy.id)
         klikniecie.add(p.nowy.id)
       }
-      for (const p of podzial) odbiory.push({ opis: p.g.opis, grupa: p.g.klucz, przesylek: p.g.przesylki.length, wynik: await wyslij(p) })
+      for (const p of podzial) odbiory.push({ opis: p.g.opis, grupa: p.g.klucz, przesylek: p.g.przesylki.length, wynik: await wyslijGrupe(p) })
     }
   } finally {
     clearInterval(odswiez)
@@ -1322,7 +1345,7 @@ interface OcenaPoPrzesylkach {
   /** Przesyłki przewoźników z `przewoznicyBezOdbioru` (automat ich dziś nie zamawia, bez alertu na przesyłkę). */
   zablokowane: ReadonlySet<string>
   /** Przewoźnicy, dla których Allegro powtarzalnie odmawia odbioru na ten dzień, z liczbą czekających przesyłek. */
-  przewoznicyBezOdbioru: { przewoznik: string; przesylek: number }[]
+  przewoznicyBezOdbioru: { przewoznik: string; przesylek: number; zaleglosc: boolean }[]
   /** Przesyłki do wysłania osobno w kolejnym zamówieniu (jedna odmowa grupy bez wskazania). */
   pojedynczo: Set<string>
   /** Przyjęty odbiór na dzień odbioru (przesyłki z listy powstały po nim). */
@@ -1379,9 +1402,11 @@ async function ocenPoPrzesylkach(db: Db, carrier: Carrier, r: RegulaKuriera, now
   // z automatu na ten dzień (jeden alert na przewoźnika), a jego odmowy nie zatrzymują paczek pozostałych przewoźników
   const ustawienie = r.przewoznikOdbioru
   const wielu = !!ustawienie && (ustawienie.wszyscy || ustawienie.lista.length > 1)
-  const bezOdbioru = wielu ? przewoznicyBezOdbioruNaDzien(wiersze, dzien, lista.przewoznicy) : new Set<string>()
+  // zaległość u przewoźnika wyłącza go już po pierwszej odmowie, także przy jednym przewoźniku w ustawieniu
+  const zaleglosc = przewoznicyZZalegloscia(wiersze, dzien, lista.przewoznicy)
+  const bezOdbioru = wielu ? przewoznicyBezOdbioruNaDzien(wiersze, dzien, lista.przewoznicy) : zaleglosc
   const zablokowane = new Set(lista.przesylki.filter((id) => bezOdbioru.has(lista.przewoznicy.get(id) ?? '')))
-  const przewoznicyBezOdbioru = [...bezOdbioru].sort().map((przewoznik) => ({ przewoznik, przesylek: lista.przesylki.filter((id) => lista.przewoznicy.get(id) === przewoznik).length })).filter((x) => x.przesylek > 0)
+  const przewoznicyBezOdbioru = [...bezOdbioru].sort().map((przewoznik) => ({ przewoznik, przesylek: lista.przesylki.filter((id) => lista.przewoznicy.get(id) === przewoznik).length, zaleglosc: zaleglosc.has(przewoznik) })).filter((x) => x.przesylek > 0)
   const wylaczone = [...ocena].filter(([ref, o]) => o.wylaczona && !zablokowane.has(ref)).map(([ref, o]) => ({ ref, odmowa: o.odmowa }))
   const pojedynczo = new Set([...ocena].filter(([ref, o]) => o.pojedynczo && !zablokowane.has(ref)).map(([ref]) => ref))
   const stan = dzien && lista.konto ? await czytajStan(db, kluczStanu(carrier, r, lista.konto, dzien)) : STAN_AUTOMATU_PUSTY
@@ -1406,8 +1431,10 @@ async function ocenPoPrzesylkach(db: Db, carrier: Carrier, r: RegulaKuriera, now
 }
 
 /** Zdanie o przewoźniku, dla którego Allegro nie zamawia kuriera (pasek i alert automatu). */
-const zdanieBezOdbioru = (x: { przewoznik: string; przesylek: number }) =>
-  `Allegro nie zamawia kuriera dla paczek ${x.przewoznik} (${x.przesylek} ${przesylekSlowo(x.przesylek)}), nadaj je w punkcie albo automacie przewoźnika; paczki pozostałych przewoźników automat zamawia dalej.`
+const zdanieBezOdbioru = (x: { przewoznik: string; przesylek: number; zaleglosc: boolean }) =>
+  x.zaleglosc
+    ? `${nazwaGrupyOdbioru(x.przewoznik) ?? x.przewoznik} wstrzymał odbiory: zaległość na koncie u przewoźnika. Sprawdź płatności w ${nazwaGrupyOdbioru(x.przewoznik) ?? x.przewoznik}; do tego czasu Allegro nie zamówi kuriera dla tych paczek (${x.przesylek} ${przesylekSlowo(x.przesylek)}), a automat dziś już nie próbuje.`
+    : `Allegro nie zamawia kuriera dla paczek ${x.przewoznik} (${x.przesylek} ${przesylekSlowo(x.przesylek)}), nadaj je w punkcie albo automacie przewoźnika; paczki pozostałych przewoźników automat zamawia dalej.`
 
 const ileWymaga = (n: number) => `${n} ${przesylekSlowo(n)} ${n === 1 ? 'wymaga' : przesylekSlowo(n) === 'przesyłki' ? 'wymagają' : 'wymaga'} ręcznej decyzji (przewoźnik odrzucał ${n === 1 ? 'ją' : 'je'} w zamówieniach odbioru): zamów ${n === 1 ? 'ją' : 'je'} w Allegro albo przyciskiem „Zamów kuriera”, jeśli dalej czekają.`
 
@@ -1418,6 +1445,8 @@ function opisPoPrzesylkach(o: OcenaPoPrzesylkach): string | null {
   if (d.decyzja === 'ZAMOW') return `Automat zamówi odbiór ${d.nowe === 1 ? 'jednej przesyłki' : `${d.nowe} przesyłek`} w ciągu kilku minut.${wyl}`
   if (d.decyzja === 'STOP' && d.zatrzymany) return `Automat zatrzymany dziś: ${d.powod}.${wyl}`
   if (d.decyzja === 'STOP' && d.powod === 'zamówienie odbioru jest w toku') return wyl.trim() || null
+  // czekają tylko paczki przewoźników bez odbioru: samo zdanie o nich (bez „zamówi po pierwszej przesyłce”)
+  if (d.decyzja === 'CZEKA' && !d.nowe && o.przewoznicyBezOdbioru.length && o.wp.przesylki.every((id) => o.zablokowane.has(id))) return wyl.trim()
   return `Automat: ${d.powod}.${wyl}`
 }
 
@@ -1485,6 +1514,7 @@ async function automatPoPrzesylkach(db: Db, organizationId: string, carrier: Car
   let przejsciowy = false
   let przyjety = false
   let pewnaBezWyslania: string | null = null
+  let zaleglosc = false
   for (const x of odbiory) {
     const w = x.wynik
     if (w.wynik === 'ZAMOWIONY') przyjety = true
@@ -1498,10 +1528,24 @@ async function automatPoPrzesylkach(db: Db, organizationId: string, carrier: Car
       przejsciowy = true
       continue
     }
+    // odmowa z zaległością: zamiast alertu wiersza jeden alert przewoźnika (niżej, ten sam klucz co przy ocenie)
+    if (odmowaZaleglosci({ stan: 'BLAD', rodzaj: 'TRWALY', powod: w.powod })) {
+      zaleglosc = true
+      continue
+    }
     // pewna odmowa grupy: alert z powodem po ludzku, raz na wiersz (niewiadoma ma własny alert przy zapisie wyniku)
     const powod = powodPoLudzku(w.powod)?.tekst ?? w.powod
     const grupa = odbiory.length > 1 ? ` (${x.opis})` : ''
     await alert(db, ALERT_KURIERA_AUTOMAT, w.zlecenie.id, `Automat nie zamówił odbioru ${r.modul}${grupa} na ${dzienKrotko(p.data)}: ${powod.slice(0, 400)} Pozostałe odbiory idą dalej. Automat spróbuje jeszcze raz (przy odmowie kilku przesyłek wyśle je osobno); przesyłkę odrzuconą drugi raz albo wskazaną w powodzie wyłączy z automatu i zgłosi osobno.`, `kurier-auto:${w.zlecenie.id}:${w.zlecenie.proba}`)
+  }
+  if (zaleglosc) {
+    // od razu alert „sprawdź płatności” (ocena z bazy po odmowie; następny przebieg ten sam alert deduplikuje)
+    const po = await ocenPoPrzesylkach(db, carrier, r, teraz(deps))
+    const dzienPo = po.podjazd?.data ?? p.data
+    const zal = po.przewoznicyBezOdbioru.filter((x) => x.zaleglosc)
+    for (const x of zal) await alert(db, ALERT_KURIERA_AUTOMAT, `${carrier}:${dzienPo}:${x.przewoznik}`, `Automat na ${dzienKrotko(dzienPo)} (${r.modul}): ${zdanieBezOdbioru(x)}`, `kurier-auto:${carrier}:${r.regula.adapterKey}:${konto}:${dzienPo}:bez-odbioru:${x.przewoznik}`)
+    if (!zal.length)
+      await alert(db, ALERT_KURIERA_AUTOMAT, `${carrier}:${p.data}`, `Automat nie zamówił odbioru ${r.modul} na ${dzienKrotko(p.data)}: przewoźnik wstrzymał odbiory z powodu zaległości na koncie u przewoźnika. Sprawdź płatności u przewoźnika; do tego czasu Allegro nie zamówi kuriera dla jego paczek, a automat dziś już nie próbuje.`, `kurier-auto:${carrier}:${r.regula.adapterKey}:${konto}:${p.data}:zaleglosc`)
   }
   if (konto) {
     const nowy: StanAutomatuDnia = {

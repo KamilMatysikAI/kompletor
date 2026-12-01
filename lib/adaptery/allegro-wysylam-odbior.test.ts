@@ -12,6 +12,7 @@ import {
   dniZTerminow,
   grupujPrzesylkiOdbioru,
   KOD_OSOBNE_ODBIORY,
+  kodZaleglosciPrzewoznika,
   przewoznicyTransportu,
   MAX_PROB_ODBIORU,
   SKLAD,
@@ -295,6 +296,23 @@ describe('zamówienie odbioru', () => {
     expect(m).toContain('(FIELD_TOO_LONG address.street) (HTTP 400)')
     for (const s of [NADAWCA.address, NADAWCA.name]) expect(m).not.toContain(s)
     expect(f.pickups).toEqual([])
+  })
+
+  it('zaległość u przewoźnika (*_DEBT_COLLECTION): zdanie po polsku z kodem w nawiasie, w odpowiedzi na komendę i w jej wyniku', async () => {
+    expect(kodZaleglosciPrzewoznika(['VALIDATION_ERROR', 'PICKUP_INPOST_DEBT_COLLECTION'])).toBe('PICKUP_INPOST_DEBT_COLLECTION')
+    expect(kodZaleglosciPrzewoznika(['DEBT_COLLECTION_X', 'PICKUP_NOT_AVAILABLE_FOR_SELECTED_DATE'])).toBeNull()
+    const f = fakeNow()
+    odmowaKomendy(f, 'PICKUP_INPOST_DEBT_COLLECTION', 'input.shipmentIds')
+    const m = ((await make(f).zamowOdbior(ZLEC, REF)) as { message: string }).message
+    expect(m).toContain('przewoźnik wstrzymał odbiory, zaległość na koncie u przewoźnika (PICKUP_INPOST_DEBT_COLLECTION)')
+    expect(m).not.toContain(NADAWCA.address)
+    const g = fakeNow()
+    g.nextPickupOutcome = ['ERROR']
+    g.pickupErrorCode = 'PICKUP_INPOST_DEBT_COLLECTION'
+    const r = await make(g).zamowOdbior(ZLEC, REF)
+    expect(r).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('zaległość na koncie u przewoźnika (PICKUP_INPOST_DEBT_COLLECTION)') })
+    expect(powodPoLudzku((r as { message: string }).message)?.tekst).toBe('Przewoźnik wstrzymał odbiory: zaległość na koncie u przewoźnika. Sprawdź płatności u przewoźnika; do tego czasu Allegro nie zamówi kuriera dla tych paczek.')
+    expect([...f.pickups, ...g.pickups]).toEqual([])
   })
 
   it('REQUIRES_SEPARATE_PICKUPS ze ścieżką: komunikat z kodem, bez opisu pola', async () => {

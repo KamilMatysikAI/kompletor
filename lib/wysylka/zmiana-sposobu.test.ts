@@ -100,6 +100,10 @@ describe('sprawdzDaneDlaSposobu', () => {
     // wpisany inną wielkością liter albo ze spacjami: do zapisu idzie kod z zamówienia (poprawka nie widzi nowego punktu)
     expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: ' poz08m ' }, allegro)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'POZ08M' } })
     expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'poz08m' }, allegro)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'POZ08M' } })
+    // kod z czterema literami przed cyframi (mniejsze miejscowości) to ten sam rodzaj punktu
+    const czteryLitery = { ...allegro, punkt: 'TSTX01M' }
+    expect(sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: 'TSTX01M' }, czteryLitery)).toEqual({ dane: { ...BEZ_ADRESU, punkt: 'TSTX01M' } })
+    expect(sprawdzDaneDlaSposobu('DPD', { ...ADRES, punkt: 'TSTX01M' }, { carrier: null, punkt: null })).toEqual({ blad: expect.stringMatching(/paczkomat/i) })
     // ten sam paczkomat na DPD dalej nie (inna sieć)
     expect(sprawdzDaneDlaSposobu('DPD', { ...ADRES, punkt: 'POZ08M' }, allegro)).toEqual({ blad: expect.stringMatching(/poprzedniego przewoźnika/) })
   })

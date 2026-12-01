@@ -13,6 +13,7 @@ import {
   odstepPonowieniaMin,
   paczkiCzekajace,
   przewoznicyBezOdbioruNaDzien,
+  przewoznicyZZalegloscia,
   statusAutomatu,
   wydzielPojedyncze,
   type WejscieAutomatuPoPrzesylkach,
@@ -188,6 +189,48 @@ describe('ocenAutomatuPoPrzesylkach: odmowy i błędy przejściowe', () => {
     ]
     expect(ocenAutomatuPoPrzesylkach(wejscie('11:00', { przesylki: p(false), zamowienia: z }))).toMatchObject({ decyzja: 'STOP', zatrzymany: true })
     expect(ocenAutomatuPoPrzesylkach(wejscie('11:00', { przesylki: p(true), zamowienia: z }))).toMatchObject({ decyzja: 'ZAMOW', nowe: 1 })
+  })
+
+  it('zaległość u przewoźnika: pierwsza odmowa wyłącza go na dzień, zwykła odmowa dalej wymaga dwóch, następny dzień od nowa', () => {
+    const przewoznicy = new Map([['A1', 'ALLEGRO'], ['I1', 'INPOST'], ['I2', 'INPOST'], ['I3', 'INPOST']])
+    const dlug = 'zamówienie kuriera Wysyłam z Allegro: przewoźnik wstrzymał odbiory, zaległość na koncie u przewoźnika (PICKUP_INPOST_DEBT_COLLECTION); nic nie zamówiono'
+    const z = [zam('ZAMOWIONY', '08:00', { automat: true, refs: ['A1'] }), zam('BLAD', '08:00', { automat: true, refs: ['I1', 'I2'], powod: dlug })]
+    expect(przewoznicyZZalegloscia(z, DZIS, przewoznicy)).toEqual(new Set(['INPOST']))
+    expect(przewoznicyBezOdbioruNaDzien(z, DZIS, przewoznicy)).toEqual(new Set(['INPOST']))
+    // mieszana grupa: przewoźnik z kodu odmowy; kod z przewoźnikiem spoza grupy = wspólny przewoźnik grupy
+    expect(przewoznicyZZalegloscia([zam('BLAD', '08:00', { automat: true, refs: ['I1', 'A1'], powod: dlug })], DZIS, przewoznicy)).toEqual(new Set(['INPOST']))
+    expect(przewoznicyZZalegloscia([zam('BLAD', '08:00', { automat: true, refs: ['A1'], powod: dlug.replace('INPOST', 'DPD') })], DZIS, przewoznicy)).toEqual(new Set(['ALLEGRO']))
+    // następny dzień, odmowa ręczna i przejściowa: bez wyłączenia
+    expect(przewoznicyZZalegloscia(z, WCZORAJ, przewoznicy).size).toBe(0)
+    expect(przewoznicyZZalegloscia([{ ...z[1]!, automat: false }], DZIS, przewoznicy).size).toBe(0)
+    expect(przewoznicyZZalegloscia([{ ...z[1]!, rodzaj: 'PRZEJSCIOWY' }], DZIS, przewoznicy).size).toBe(0)
+    // regresja: jedna zwykła odmowa trwała nie wyłącza przewoźnika
+    expect(przewoznicyBezOdbioruNaDzien([zam('BLAD', '08:00', { automat: true, refs: ['I1'], powod: 'Allegro odrzuciło zamówienie odbioru (PICKUP_TIME_NOT_AVAILABLE)' })], DZIS, przewoznicy).size).toBe(0)
+    // odmowa z zaległością nie mówi nic o przesyłce: bez podziału na pojedyncze i bez wyłączenia, także po dwóch dniach
+    expect(ocenPrzesylkePoOdmowach('I1', z, null)).toMatchObject({ pojedynczo: false, wylaczona: false, odmowa: null })
+    expect(ocenPrzesylkePoOdmowach('I1', [...z, { ...z[1]!, dzien: WCZORAJ, klikMs: o('08:00') - 86_400_000, wynikMs: o('08:00') - 86_400_000 + 30_000 }], null)).toMatchObject({ pojedynczo: false, wylaczona: false })
+    // przesyłki odrzuconego zlecenia zeszły z listy czekających: przewoźnik z kodu odmowy dalej wyłączony
+    expect(przewoznicyZZalegloscia([z[1]!], DZIS, new Map())).toEqual(new Set(['INPOST']))
+    // ręczne zamówienie przyjęte po odmowie (zaległość spłacona) zdejmuje blokadę
+    const reczne = zam('ZAMOWIONY', '09:00', { refs: ['I1', 'I2'] })
+    expect(przewoznicyZZalegloscia([...z, reczne], DZIS, przewoznicy).size).toBe(0)
+    expect(przewoznicyZZalegloscia([...z, { ...reczne, refs: ['A1'] }], DZIS, przewoznicy)).toEqual(new Set(['INPOST']))
+    // odmowy z zaległością nie liczą się do limitu odmów dnia (konto nie staje)
+    const dwieZal = [zam('BLAD', '08:00', { automat: true, refs: ['I1'], powod: dlug }), zam('BLAD', '09:00', { automat: true, refs: ['I2'], powod: dlug })]
+    expect(ocenAutomatuPoPrzesylkach(wejscie('11:00', { przesylki: [{ ref: 'A2', utworzonaMs: o('09:30'), sprawdzonaMs: null, wylaczona: false }], zamowienia: dwieZal }))).toMatchObject({ decyzja: 'ZAMOW' })
+    // przesyłka odmowy dalej czeka niewyłączona (przewoźnik nieznany, blokada jej nie obejmuje): dwie odmowy zatrzymują konto
+    const czekaNieznana = [{ ref: 'I1', utworzonaMs: o('07:30'), sprawdzonaMs: null, wylaczona: false }]
+    const dwieZalTaSama = [zam('BLAD', '08:00', { automat: true, refs: ['I1'], powod: dlug }), zam('BLAD', '09:00', { automat: true, refs: ['I1'], powod: dlug })]
+    expect(ocenAutomatuPoPrzesylkach(wejscie('11:00', { przesylki: czekaNieznana, zamowienia: dwieZalTaSama }))).toMatchObject({ decyzja: 'STOP', zatrzymany: true })
+    expect(ocenAutomatuPoPrzesylkach(wejscie('11:00', { przesylki: czekaNieznana, zamowienia: dwieZalTaSama.slice(0, 1) })).decyzja).not.toBe('STOP')
+    // wyłączone paczki InPost nie zatrzymują konta: automat zamawia nową paczkę ALLEGRO
+    const p = [
+      { ref: 'I1', utworzonaMs: o('07:30'), sprawdzonaMs: null, wylaczona: true },
+      { ref: 'I2', utworzonaMs: o('07:40'), sprawdzonaMs: null, wylaczona: true },
+      { ref: 'I3', utworzonaMs: o('08:30'), sprawdzonaMs: null, wylaczona: true },
+      { ref: 'A2', utworzonaMs: o('09:30'), sprawdzonaMs: null, wylaczona: false },
+    ]
+    expect(ocenAutomatuPoPrzesylkach(wejscie('11:00', { przesylki: p, zamowienia: z }))).toMatchObject({ decyzja: 'ZAMOW', nowe: 1 })
   })
 
   it('pewna odmowa bez wysłania: ta sama lista nie wraca, nowa przesyłka daje próbę; druga taka odmowa = zatrzymany', () => {

@@ -24,13 +24,14 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // pływająca ikona narzędzi Next w trybie dev zasłaniała menu i pola wyboru na telefonie (zrzuty, demo)
   devIndicators: false,
-  // zdjęcia produktu idą akcją serwera (do 15 MB każde, razem najwyżej
-  // UPLOAD_REQUEST_MAX_BYTES z lib/files/upload-guard.ts = 60 MB). Domyślnie Next tnie ciało akcji na 1 MB, a proxy.ts
-  // buforuje najwyżej 10 MB: oba limity nieco ponad łączny limit osłony, żeby za duże żądanie dostało komunikat osłony,
-  // nie błąd Next. Spójność pilnuje lib/files/upload-limity.test.ts.
+  // Pliki (zdjęcia produktu, CSV, logo, zdjęcie zwrotu) idą osobną trasą /api/wgraj/<cel> z własnym limitem
+  // strumieniowym (lib/files/trasa-wgrywania.ts), wyłączoną z proxy. Next kopiuje do pamięci treść każdego żądania,
+  // które przechodzi przez proxy, do proxyClientMaxBodySize, zanim proxy odpowie, także od osoby bez sesji: dlatego
+  // reszta panelu ma mały limit (PANEL_BODY_LIMIT_BYTES z lib/files/upload-guard.ts). Spójność pilnuje
+  // lib/files/upload-limity.test.ts.
   experimental: {
-    serverActions: { bodySizeLimit: '64mb' },
-    proxyClientMaxBodySize: '64mb',
+    serverActions: { bodySizeLimit: '2mb' },
+    proxyClientMaxBodySize: '2mb',
   },
   // pdfkit i bwip-js (wydruki) czytają swoje pliki danych z dysku — nie pakować ich bundlerem.
   // xmllint-wasm (walidator XSD FA(3)) uruchamia worker z własnego katalogu (plik .wasm), jak w DewFlow.

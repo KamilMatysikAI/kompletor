@@ -166,30 +166,67 @@ describe('kolejka zadań workera', () => {
       for (const k of RODZAJE_BEZ_ODDANIA) expect(Object.keys(handlers)).toContain(k)
     })
 
-    it('import firmy A w toku: nic innego z firmy A, zadanie firmy B idzie od razu', async () => {
-      const imp = (await enqueue(db, 'import-katalogu', null, { runAfter: minus(60_000) }))!
+    it('przeprowadzka firmy A w toku: nic innego z firmy A, zadanie firmy B idzie od razu', async () => {
+      const prz = (await enqueue(db, PRZEPROWADZKA_JOB, null, { runAfter: minus(60_000) }))!
       const faktA = (await enqueue(db, INVOICES_JOB, null, { runAfter: minus(30_000) }))!
       const zdjA = (await enqueue(db, ZDJECIA_Z_OFERTY_JOB, null, { runAfter: minus(30_000) }))!
       const faktB = (await enqueue(dbB, INVOICES_JOB, null, { runAfter: minus(1_000) }))!
-      expect((await claimNext(sys, 'w1'))!.id).toBe(imp)
+      expect((await claimNext(sys, 'w1'))!.id).toBe(prz)
       expect((await claimNext(sys, 'w2'))!.id).toBe(faktB)
-      expect(await claimNext(sys, 'w3')).toBeNull() // faktura i zdjęcie firmy A czekają na koniec importu
-      await complete(sys, imp)
+      expect(await claimNext(sys, 'w3')).toBeNull() // faktura i zdjęcie firmy A czekają na koniec przeprowadzki
+      await complete(sys, prz)
       const [x, y] = [await claimNext(sys, 'w1'), await claimNext(sys, 'w3')]
       expect(new Set([x!.id, y!.id])).toEqual(new Set([faktA, zdjA]))
+    })
+
+    it('import firmy A w toku: krótkie firmy A idą obok; tło, drugi import i przeprowadzka firmy A czekają', async () => {
+      const imp = (await enqueue(db, 'import-katalogu', null, { runAfter: minus(60_000) }))!
+      const faktA = (await enqueue(db, INVOICES_JOB, null, { runAfter: minus(30_000) }))!
+      const fakt2A = (await enqueue(db, INVOICES_JOB, null, { runAfter: minus(20_000) }))!
+      const zdjA = (await enqueue(db, ZDJECIA_Z_OFERTY_JOB, null, { runAfter: minus(50_000) }))!
+      const imp2 = (await enqueue(db, 'import-katalogu', null, { runAfter: minus(40_000) }))!
+      const prz = (await enqueue(db, PRZEPROWADZKA_JOB, null, { runAfter: minus(45_000) }))!
+      expect((await claimNext(sys, 'w1#a'))!.id).toBe(imp)
+      expect((await claimNext(sys, 'w2#a'))!.id).toBe(faktA)
+      expect(await claimNext(sys, 'w3#a')).toBeNull() // krótkie firmy dalej pojedynczo; długie firmy A czekają
+      await complete(sys, faktA)
+      expect((await claimNext(sys, 'w3#a'))!.id).toBe(fakt2A)
+      await complete(sys, fakt2A)
+      expect(await claimNext(sys, 'w4#a')).toBeNull()
+      await complete(sys, imp)
+      // po imporcie: przeprowadzka (najstarsza, na wyłączność), potem reszta
+      expect((await claimNext(sys, 'w1#a'))!.id).toBe(prz)
+      await complete(sys, prz)
+      expect((await claimNext(sys, 'w1#a'))!.id).toBe(imp2)
+      expect(await claimNext(sys, 'w2#a')).toBeNull() // zdjęcie dalej nie obok importu
+      await complete(sys, imp2)
+      expect((await claimNext(sys, 'w2#a'))!.id).toBe(zdjA)
+    })
+
+    it('import czekający w jednej firmie wstrzymuje start tła wszystkich firm (import przed zdjęciami)', async () => {
+      const krotkie = (await enqueue(db, INVOICES_JOB, null, { runAfter: minus(120_000) }))!
+      const zdjA = (await enqueue(db, ZDJECIA_Z_OFERTY_JOB, null, { runAfter: minus(100_000) }))!
+      expect((await claimNext(sys, 'w1'))!.id).toBe(krotkie)
+      expect((await claimNext(sys, 'w2'))!.id).toBe(zdjA) // tło firmy A w toku
+      const imp = (await enqueue(db, 'import-katalogu', null, { runAfter: minus(60_000) }))!
+      await enqueue(dbB, ZDJECIA_Z_OFERTY_JOB, null, { runAfter: minus(90_000) })
+      expect(await claimNext(sys, 'w3')).toBeNull() // import czeka na tło firmy A; tło firmy B nie wchodzi przed import
+      await complete(sys, zdjA)
+      expect((await claimNext(sys, 'w3'))!.id).toBe(imp) // obok krótkiego w toku
+      expect((await claimNext(sys, 'w4'))!.organizationId).toBe(ORG_B)
     })
 
     it('zadanie na wyłączność czeka, aż w firmie nic nie trwa; w tym czasie tło firmy nie startuje, krótkie idą', async () => {
       const krotkie = (await enqueue(db, INVOICES_JOB, null, { runAfter: minus(120_000) }))!
       expect((await claimNext(sys, 'w1'))!.id).toBe(krotkie)
-      const imp = (await enqueue(db, 'import-katalogu', null, { runAfter: minus(60_000) }))!
+      const prz = (await enqueue(db, PRZEPROWADZKA_JOB, null, { runAfter: minus(60_000) }))!
       await enqueue(db, ZDJECIA_Z_OFERTY_JOB, null, { runAfter: minus(90_000) })
-      // zdjęcie innej firmy też ustępuje czekającemu importowi (nie zajmie miejsca długiego przed nim)
+      // zdjęcie innej firmy też ustępuje czekającej przeprowadzce (nie zajmie miejsca długiego przed nim)
       await enqueue(dbB, ZDJECIA_Z_OFERTY_JOB, null, { runAfter: minus(90_000) })
-      expect(await claimNext(sys, 'w2')).toBeNull() // import czeka na krótkie, zdjęcia nie wchodzą przed import
+      expect(await claimNext(sys, 'w2')).toBeNull() // przeprowadzka czeka na krótkie, zdjęcia nie wchodzą przed nią
       await complete(sys, krotkie)
-      expect((await claimNext(sys, 'w2'))!.id).toBe(imp)
-      expect((await claimNext(sys, 'w3'))!.organizationId).toBe(ORG_B) // import wzięty: tło innych firm rusza
+      expect((await claimNext(sys, 'w2'))!.id).toBe(prz)
+      expect((await claimNext(sys, 'w3'))!.organizationId).toBe(ORG_B) // przeprowadzka wzięta: tło innych firm rusza
     })
 
     it('zadanie na wyłączność firmy wyłączonej nie wstrzymuje tła innych firm', async () => {
@@ -345,8 +382,8 @@ describe('kolejka zadań workera', () => {
     it('zadanie wykonawcy bez sygnału życia zajmuje tor firmy tylko przez kilka minut; z sygnałem do porzucenia', async () => {
       const sys = testSystemDb()
       const minus = (ms: number) => new Date(Date.now() - ms)
-      const impA = (await enqueue(db, 'import-katalogu', null, { maxAttempts: 1 }))!
-      const impB = (await enqueue(dbB, 'import-katalogu', null, { maxAttempts: 1 }))!
+      const impA = (await enqueue(db, PRZEPROWADZKA_JOB, null, { maxAttempts: 1 }))!
+      const impB = (await enqueue(dbB, PRZEPROWADZKA_JOB, null, { maxAttempts: 1 }))!
       expect((await claimNext(sys, 'host:1'))!.id).toBe(impA) // stary worker, bez `#`
       expect((await claimNext(sys, 'host:2#abcd1234'))!.id).toBe(impB) // pula z sygnałem życia
       const fA = (await enqueue(db, ZADANIE_WYSYLKI, null, { runAfter: minus(1_000) }))!
@@ -359,7 +396,7 @@ describe('kolejka zadań workera', () => {
       await wiek(impA, ZAJECIE_BEZ_SYGNALU_MS + 1_000)
       expect((await claimNext(sys, 'w#1'))!.id).toBe(fA)
       expect((await claimNext(sys, 'w#2'))!.id).toBe(zA) // tło firmy A też rusza
-      expect(await claimNext(sys, 'w#3')).toBeNull() // firma B dalej czeka na import z sygnałem życia
+      expect(await claimNext(sys, 'w#3')).toBeNull() // firma B dalej czeka na przeprowadzkę z sygnałem życia
       expect(await sys.job.findUniqueOrThrow({ where: { id: fB } })).toMatchObject({ status: 'PENDING' })
       expect(await sys.job.findUniqueOrThrow({ where: { id: impA } })).toMatchObject({ status: 'RUNNING', lockedBy: 'host:1' })
     })

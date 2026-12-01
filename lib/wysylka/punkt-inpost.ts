@@ -61,14 +61,14 @@ export interface PunktZWyszukiwarki {
 export type RodzajZapytania = 'nazwa' | 'kod' | 'miasto'
 
 /**
- * Kod paczkomatu (np. POZ08M, WAW93A: 3 litery miasta, cyfry, do 4 liter), kod pocztowy (60-001) albo miasto. Puste
- * i śmieci = null. Trzy litery na początku: „Gdansk2” nie udaje kodu paczkomatu.
+ * Kod paczkomatu (np. POZ08M, WAW93A, WRTX01M: 3 albo 4 litery, cyfry, do 4 liter), kod pocztowy (60-001) albo miasto. Puste
+ * i śmieci = null. Najwyżej cztery litery na początku: „Gdansk2” nie udaje kodu paczkomatu.
  */
 export function rodzajZapytania(fraza: string): { rodzaj: RodzajZapytania; wartosc: string } | null {
   const f = fraza.trim().replace(/\s+/g, ' ')
   if (!f || f.length > 60) return null
   if (/^\d{2}-?\d{3}$/.test(f)) return { rodzaj: 'kod', wartosc: `${f.slice(0, 2)}-${f.replace('-', '').slice(2)}` }
-  if (/^[A-Za-z]{3}\d{1,5}[A-Za-z]{0,4}$/.test(f) || /^[A-Za-z0-9]+[-_][A-Za-z0-9-_]+$/.test(f)) return { rodzaj: 'nazwa', wartosc: f.toUpperCase() }
+  if (/^[A-Za-z]{3,4}\d{1,5}[A-Za-z]{0,4}$/.test(f) || /^[A-Za-z0-9]+[-_][A-Za-z0-9-_]+$/.test(f)) return { rodzaj: 'nazwa', wartosc: f.toUpperCase() }
   if (/^[\p{L}][\p{L} .'-]{1,59}$/u.test(f)) return { rodzaj: 'miasto', wartosc: f }
   return null
 }

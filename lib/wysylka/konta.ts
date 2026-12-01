@@ -345,7 +345,7 @@ function poleKonta(registry: AdapterRegistry, k: KontoPrzewoznika, key: string):
 
 /**
  * najwyższa długość pola tekstowego karty konta, gdy manifest nie podaje własnej. Sprawdzana
- * przed wzorcem: formularz przyjmuje do 64 MB, a wzorzec na megabajtach tekstu potrafi zablokować serwer.
+ * przed wzorcem: formularz przyjmuje do 2 MB, a wzorzec na megabajtach tekstu potrafi zablokować serwer.
  */
 export const MAX_DLUGOSC_POLA_KARTY = 2000
 

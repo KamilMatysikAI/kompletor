@@ -3,9 +3,9 @@
 // strażnik tylko-odczytu. Zero prawdziwych wywołań; tokeny i Client ID fikcyjne.
 import { describe, expect, it } from 'vitest'
 import { API, AUTH, checkoutForm, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeAllegro, productOffer, UA } from '@/tests/allegro-atrapa'
-import { allegroEanOfertyZApi } from '../zrodla/allegro'
+import { ALLEGRO_ACCEPT, ALLEGRO_ACCEPT_BETA, allegroAccept, allegroEanOfertyZApi, AllegroReadOnly } from '../zrodla/allegro'
 import { AllegroAccountError, ALLEGRO_DEFINITION, ALLEGRO_SECRETS as S, allegroOrderFromApi, allegroRecipientFromApi, AllegroReauthorizationError, parseAllegroCursor } from './allegro'
-import { type ChannelAdapter, hasOfferEanReader, type OfferEanReader, type OfferReader, type OrderFeed, type SecretRotation, UnreadableDataError } from './kontrakt'
+import { AdapterError, type ChannelAdapter, hasOfferEanReader, hasReturnReader, type OfferEanReader, type OfferReader, type OrderFeed, type SecretRotation, UnreadableDataError } from './kontrakt'
 import { AdapterRegistry } from './rejestr'
 import { PII_SENTINELS, runAdapterContract } from './suita-kontraktowa'
 import { przytnijDoPowodu } from '../odbiorca/pobierz'
@@ -472,6 +472,60 @@ describe('błędy HTTP', () => {
     const r = await a.testConnection()
     expect(r.ok).toBe(false)
     for (const s of [pair.access, pair.refresh, FAKE_CLIENT_SECRET, 'Bearer', 'Basic']) expect(r.message).not.toContain(s)
+  })
+})
+
+describe('zwroty klientów (GET /order/customer-returns, zasób beta)', () => {
+  const zwrot = { id: 'zw-1', orderId: 'f1', createdAt: iso(-60), status: 'CREATED', items: [{ offerId: '777', quantity: 1, reason: { type: 'MISTAKE' } }] }
+
+  it('Accept: beta dla zwrotów, public.v1 dla reszty API', () => {
+    expect(allegroAccept('/order/customer-returns')).toBe(ALLEGRO_ACCEPT_BETA)
+    expect(allegroAccept('/order/customer-returns/zw-1')).toBe(ALLEGRO_ACCEPT_BETA)
+    expect(allegroAccept('/order/checkout-forms')).toBe(ALLEGRO_ACCEPT)
+    expect(allegroAccept('/order/customer-returnsy')).toBe(ALLEGRO_ACCEPT)
+  })
+
+  it('adapter czyta zwroty z nagłówkiem beta (atrapa odpowiada 406 na public.v1)', async () => {
+    const fake = new FakeAllegro()
+    fake.customerReturns.push(zwrot)
+    const a = make(fake)
+    if (!hasReturnReader(a)) throw new Error('adapter bez returns.read')
+    const p = await a.listCustomerReturns(new Date(iso(-24 * 60)), null)
+    expect(p.items.map((x) => x.externalId)).toEqual(['zw-1'])
+    expect(p.nextCursor).toBeNull()
+    expect(fake.requests).toContain('GET /order/customer-returns')
+  })
+
+  it('stary nagłówek public.v1 na zwrotach = 406 (odtworzenie błędu z produkcji)', async () => {
+    const fake = new FakeAllegro()
+    const pair = fake.issuePair()
+    const r = await fake.fetch(`${API}/order/customer-returns?limit=100&offset=0`, { method: 'GET', headers: { Authorization: `Bearer ${pair.access}`, Accept: ALLEGRO_ACCEPT, 'User-Agent': UA } })
+    expect(r.status).toBe(406)
+    const ok = await new AllegroReadOnly(API, UA, fake.fetch, 0, { attempts: 1, baseDelayMs: 0 }).get('/order/customer-returns', [['limit', '100']], pair.access)
+    expect(ok.status).toBe(200)
+  })
+
+  it('406 z Allegro = błąd trwały z czytelnym powodem, bez ponawiania w tym wywołaniu', async () => {
+    const fake = new FakeAllegro()
+    fake.apiFailures.push({ status: 406 })
+    const a = make(fake)
+    if (!hasReturnReader(a)) throw new Error('adapter bez returns.read')
+    const e = await a.listCustomerReturns(new Date(iso(-60)), null).catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(AdapterError)
+    expect((e as AdapterError).kind).toBe('TRWALY')
+    expect((e as Error).message).toContain('HTTP 406')
+    expect(fake.requests.filter((x) => x === 'GET /order/customer-returns')).toHaveLength(1)
+  })
+
+  it('403 na zwrotach mówi, jakiego uprawnienia brakuje i jak je dodać', async () => {
+    const fake = new FakeAllegro()
+    fake.apiFailures.push({ status: 403 })
+    const a = make(fake)
+    if (!hasReturnReader(a)) throw new Error('adapter bez returns.read')
+    const e = await a.listCustomerReturns(new Date(iso(-60)), null).catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(AllegroAccountError)
+    expect((e as Error).message).toContain('allegro:api:orders:read')
+    expect((e as Error).message).toContain('Połącz ponownie z Allegro')
   })
 })
 

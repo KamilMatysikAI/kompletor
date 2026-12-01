@@ -30,6 +30,7 @@ import { ALLEGRO_CARRIER_ID_RE, ALLEGRO_PICKUP_ID_RE, ALLEGRO_WAYBILL_RE } from 
 import { etykietaFunkcji } from '../zrodla/allegro-zakresy'
 import { AllegroWriter, type AllegroWriteResult, bledyPolAllegro, KOD_BLEDU_PRZEWOZNIKA_RE, kodyBledowAllegro, trescBledowAllegro, WRITE_TIMEOUT_MS } from '../zrodla/allegro-zapis'
 import { LIMITY_POL_MAX, LIMITY_POL_RE, opisOdmowyPolAllegro } from '../wysylka/allegro-pola'
+import { KOD_ZALEGLOSCI_RE } from '../wysylka/kurier-regula'
 import { buildCreateCommandPayload } from '../wysylka/zlecenie-allegro'
 import { type AllegroDeliveryOption, dopasujWymiaryDoLimitu, parseDeliveryOptions } from '../wysylka/allegro'
 import { telefonBezPrefiksu, telefonZPrefiksem } from '../wysylka/telefon'
@@ -371,6 +372,21 @@ export function dniZTerminow(wspolne: readonly TerminOdbioru[], dzis: string): {
 
 /** Kod Allegro: przesyłki z jednej komendy odbioru wymagają osobnych odbiorów (bez opisu w specyfikacji i poradniku). */
 export const KOD_OSOBNE_ODBIORY = 'REQUIRES_SEPARATE_PICKUPS'
+/**
+ * Jedyne miejsce rozpoznania odmowy odbioru z powodu zaległości firmy u przewoźnika (kody `*_DEBT_COLLECTION`, np.
+ * `PICKUP_INPOST_DEBT_COLLECTION`): pierwszy taki kod albo null.
+ */
+export function kodZaleglosciPrzewoznika(kody: readonly string[]): string | null {
+  return kody.find((k) => KOD_ZALEGLOSCI_RE.test(k)) ?? null
+}
+
+/**
+ * Powód odmowy przy zaległości u przewoźnika. Kod zostaje w nawiasie: reguła automatu (`przewoznicyZZalegloscia`)
+ * czyta go z powodu zapisanego przy zleceniu i od razu wyłącza przewoźnika na ten dzień.
+ */
+const powodZaleglosci = (what: string, kod: string) =>
+  `${what}: przewoźnik wstrzymał odbiory, zaległość na koncie u przewoźnika (${kod}); nic nie zamówiono. Sprawdź płatności u przewoźnika; do tego czasu Allegro nie zamówi kuriera dla tych paczek`
+
 /** Nagłówek składu zamówienia w komunikacie odmowy (`skladOdbioru`). */
 export const SKLAD = 'Skład dla administratora:'
 const KLUCZ_CZESCI_RE = /^[A-Za-z0-9_]{1,40}$/
@@ -903,6 +919,8 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       if (!numer) return { kind: 'NIEJEDNOZNACZNY', reference, message: `${what}: Allegro potwierdziło odbiór bez jego numeru; sprawdź odbiór w Allegro (Wysyłam z Allegro), nie zamawiaj drugi raz` }
       return { kind: 'OK', reference, externalRef: numer, sumaKontrolna: k.pickupId, ...(extra.okno ? { okno: extra.okno } : {}), ...(extra.przesylek ? { przesylek: extra.przesylek } : {}) }
     }
+    const zaleglosc = k.status === 'BLAD' ? kodZaleglosciPrzewoznika(k.kody) : null
+    if (zaleglosc) return { kind: 'TRWALY', reference, message: powodZaleglosci(what, zaleglosc) }
     if (k.status === 'BLAD' && k.kody.includes(KOD_OSOBNE_ODBIORY))
       return {
         kind: 'TRWALY',
@@ -1024,6 +1042,8 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
         if (r.status === 403) return { kind: 'TRWALY', reference, message: `${what}: HTTP 403 — ${ZAKRES}` }
         if (r.status === 429) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: HTTP 429 (limit zapytań); nic nie zamówiono, spróbuj za chwilę`, ...(r.retryAfterMs ? { retryAfterMs: r.retryAfterMs } : {}) }
         if (r.status < 500) {
+          const zaleglosc = kodZaleglosciPrzewoznika(kodyBledowAllegro(r.body))
+          if (zaleglosc) return { kind: 'TRWALY', reference, message: powodZaleglosci(what, zaleglosc) }
           const osobne = codes(r).includes(KOD_OSOBNE_ODBIORY)
           const s = osobne ? extra.skladOsobnych : extra.sklad
           // opis pola z „HTTP <status>” jak przy przesyłce; przy osobnych odbiorach

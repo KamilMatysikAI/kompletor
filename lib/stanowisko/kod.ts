@@ -2,7 +2,7 @@
 // Treść kodu buduje lib/wydruki (kodKarty: SD48213/1, dosyłka SD48213-2/1); tu: odczyt skanu z tolerancją na to,
 // co dokleja czytnik, i zamiana zamówienia na kod karty (przedrostek konta + numer liczbowy).
 import type { Channel } from '@prisma/client'
-import { channelPrefix } from '@/lib/panel/format'
+import { channelPrefix, shortExternalId } from '@/lib/panel/format'
 import { kodKarty, odczytajKodKarty, type NumerZamowienia } from '@/lib/wydruki'
 
 /** Kod karty po odczycie: kod zamówienia bez numeru wydruku (klucz rejestru wydruków) i numer wydruku. */
@@ -61,16 +61,38 @@ export function przedrostekKodu(channel: Channel, accountName: string | null | u
   return p || 'X'
 }
 
+/** Źródło numeru do kodu karty; `cardNo` i `blOrderId` to dodatkowe numery zamówienia, nie numery z kanału. */
+export interface NumerZrodlowyKarty {
+  externalId: string
+  channelNumber?: string | null
+  /** Numer karty nadany przez Kompletor (Order.cardNo), gdy zamówienie nie ma numeru liczbowego z kanału ani BL. */
+  cardNo?: number | null
+  blOrderId?: number | null
+}
+
+const liczbaZKanalu = (v: string | null | undefined) => (v && /^\d{1,18}$/.test(v.trim()) ? v.trim() : null)
+
+/** Czy zamówienie ma numer liczbowy z kanału (id albo numer w kanale) — wtedy numer karty Kompletora nie jest potrzebny. */
+export function maNumerLiczbowyZKanalu(z: Pick<NumerZrodlowyKarty, 'externalId' | 'channelNumber'>): boolean {
+  return !!(liczbaZKanalu(z.externalId) ?? liczbaZKanalu(z.channelNumber))
+}
+
 /**
- * Numer liczbowy zamówienia na karcie. Kod karty przyjmuje same cyfry (lib/wydruki), a nie każdy kanał ma
- * liczbowy identyfikator (Allegro: UUID). Kolejność: id z kanału, gdy liczbowy (sklep Woo, Empik bez sufiksu) →
- * numer zamówienia w kanale z cienia (ChannelOrderSnapshot.channelNumber, numeracja wtyczki Woo) → numer
- * zamówienia w BaseLinkerze (Order.blOrderId albo z porównania cienia). Brak każdego = null: karty nie da się
- * wydrukować, dopóki porównanie z BL nie poda numeru.
+ * Numer liczbowy do kodu kreskowego karty (sam kod, nie numer na wydruku: ten jest numerem z kanału). Kod karty
+ * przyjmuje same cyfry (lib/wydruki), a nie każdy kanał ma liczbowy identyfikator (Allegro: UUID, Empik „…-A”).
+ * Kolejność: id z kanału, gdy liczbowy (sklep Woo) → numer zamówienia w kanale z cienia (numeracja wtyczki Woo) →
+ * numer karty nadany przez Kompletor (Order.cardNo) → numer zamówienia w BaseLinkerze (zamówienia sprzed 30.11).
+ * `cardNo` powstaje tylko dla zamówienia bez numeru z kanału i bez BL (numer-karty.ts), więc zamówienie wydrukowane
+ * raz z numerem BL zostaje przy nim, a raz z numerem Kompletora — przy nim (kod się nie zmienia, gdy BL dopisze numer
+ * później). Brak każdego = null: numer nada pierwszy wydruk karty.
  */
-export function numerDoKarty(z: { externalId: string; channelNumber?: string | null; blOrderId?: number | null }): string | null {
-  const liczba = (v: string | null | undefined) => (v && /^\d{1,18}$/.test(v.trim()) ? v.trim() : null)
-  return liczba(z.externalId) ?? liczba(z.channelNumber) ?? (z.blOrderId && z.blOrderId > 0 ? String(z.blOrderId) : null)
+export function numerDoKarty(z: NumerZrodlowyKarty): string | null {
+  return (
+    liczbaZKanalu(z.externalId) ??
+    liczbaZKanalu(z.channelNumber) ??
+    (z.cardNo && z.cardNo > 0 ? String(z.cardNo) : null) ??
+    (z.blOrderId && z.blOrderId > 0 ? String(z.blOrderId) : null)
+  )
 }
 
 /**
@@ -81,9 +103,22 @@ export function numerDoKarty(z: { externalId: string; channelNumber?: string | n
 export function numerKartyZamowienia(z: {
   channel: Channel
   nazwaKonta: string | null | undefined
-  numerZrodlowy: { externalId: string; channelNumber?: string | null; blOrderId?: number | null }
+  numerZrodlowy: NumerZrodlowyKarty
   podzamowienie: number | null
 }): NumerZamowienia | null {
   const numer = numerDoKarty(z.numerZrodlowy)
   return numer ? { przedrostek: przedrostekKodu(z.channel, z.nazwaKonta), numer, podzamowienie: z.podzamowienie } : null
 }
+
+/** Id z kanału bez numeru liczbowego (Empik z sufiksem): w całości, skrócony tylko UUID Allegro (uwaga właściciela 28.10). */
+const numerEkranowy = (id: string) => (id.length > 24 ? shortExternalId(id) : id)
+
+/**
+ * Numer zamówienia na ekranie stanowiska, karcie i liście wysyłkowej: numer widoczny w kanale (Woo z numeracją wtyczki),
+ * inaczej id z kanału (Empik „40102452771670-A” w całości, UUID Allegro skrócony). Jak tytuł karty w panelu
+ * (lib/karta/opis.ts numerKarty); numer BL i numer karty Kompletora są tylko w kodzie kreskowym.
+ */
+export function numerZKanalu(channelNumber: string | null | undefined, externalId: string): string {
+  return channelNumber?.trim() || numerEkranowy(externalId)
+}
+

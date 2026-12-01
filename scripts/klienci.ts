@@ -21,6 +21,27 @@ import { uzupelnijDaneKlientow } from '../lib/klienci/uzupelnij'
 import { reencryptCustomers, wersjeKluczyKlientow } from '../lib/klienci/szyfr'
 import { uzupelnijNazwyDoSzukania } from '../lib/klienci/nazwy-uzupelnij'
 import { uzupelnijSkrotyKont } from '../lib/klienci/konta-uzupelnij'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor klienci (pomoc: -h, --help)
+
+Dane klientów: rotacja kluczy i przebieg retencji z wiersza poleceń. Nic nie wypisuje wartości: tylko
+liczby i numery wersji kluczy.
+  npm run klienci -- stan --firma moja-firma                       — wpisy per wersja klucza CUSTOMER_DATA_KEYS
+  npm run klienci -- przeszyfruj --firma moja-firma                — rotacja CUSTOMER_DATA_KEYS: starsze wpisy najnowszym kluczem
+  npm run klienci -- przeszyfruj --firma moja-firma --skroty       — też przeliczenie skrótów (po zmianie CUSTOMER_LOOKUP_KEY)
+  npm run klienci -- przeszyfruj --wszystkie-firmy [--skroty]      — to samo po kolei dla każdej firmy (jej klientem, pod RLS)
+  npm run klienci -- retencja --firma moja-firma                   — przebieg retencji teraz (tryb z ustawień firmy)
+  npm run klienci -- nazwy --firma moja-firma [--limit 5000]        — uzupełnienie pola szukania po imieniu, nazwisku i firmie
+  npm run klienci -- nazwy --wszystkie-firmy [--limit 5000]         —   w rekordach sprzed zmiany (partiami, idempotentnie)
+  npm run klienci -- konta --firma moja-firma [--limit 5000]        — skróty loginu i numeru konta kupującego (Allegro)
+  npm run klienci -- konta --wszystkie-firmy [--zapisz]             —   w rekordach sprzed zmiany; bez --zapisz na sucho
+  npm run klienci -- uzupelnij --firma moja-firma [--proba] [--limit 500] [--odstep-ms 3000] [--wszystkie] [--ponow]
+                                                                   —: zadania odczytu klienta z kanału dla
+                                                                     zamówień bez danych (otwartych; --wszystkie też
+                                                                     odebranych i anulowanych; --ponow też zamówień, których
+                                                                     zadanie skończyło się bez zapisu); robi je worker z limitem tempa`
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name)
@@ -28,6 +49,7 @@ const arg = (name: string) => {
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--firma', '--limit', '--odstep-ms', '--ponow', '--proba', '--skroty', '--wszystkie', '--wszystkie-firmy', '--zapisz'] })
   const cmd = process.argv[2]
   if (!cmd || !['stan', 'przeszyfruj', 'retencja', 'uzupelnij', 'nazwy', 'konta'].includes(cmd))
     throw new Error('Użycie: klienci stan | przeszyfruj | retencja | uzupelnij | nazwy | konta --firma <slug> (przeszyfruj, nazwy i konta także --wszystkie-firmy; przeszyfruj --skroty; nazwy i konta --limit; konta --zapisz; uzupelnij --proba, --limit, --odstep-ms, --wszystkie, --ponow)')

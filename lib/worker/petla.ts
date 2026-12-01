@@ -37,6 +37,11 @@ export interface ScheduleEntry {
   payload?: Prisma.InputJsonValue
   /** Zadanie tylko dla firmy z tą integracją (np. porównanie z BL); bez niej nie powstaje wiersz `Job`. */
   requires?: 'baselinker' | 'empik' | 'feed' // „empik” = firma z aktywnym kontem Empik; „feed” = firma z adresem feedu produktowego
+  /**
+   * Chwila ostatniego udanego przebiegu zapisana w bazie firmy (`null` = brak). Z nią pierwszy okres po starcie procesu
+   * liczy się od tego przebiegu, nie od startu: seria wdrożeń nie robi serii pełnych przebiegów.
+   */
+  ostatniUdany?: (db: PrismaClient) => Promise<Date | null>
 }
 
 /** Jak długo pamiętamy, czy firma ma BL: bez tego `cien-bl-faktury` co 2 min = 2 zapytania na firmę. */
@@ -79,10 +84,37 @@ export async function planSchedule(
   let activeCount: number | null = null
   let blCache = blCaches.get(lastPlanned)
   if (!blCache) blCaches.set(lastPlanned, (blCache = new Map()))
+  let slady = sladyPlanu.get(lastPlanned)
+  if (!slady) sladyPlanu.set(lastPlanned, (slady = new Map()))
   for (const org of orgs) {
     for (const h of schedule) {
       const key = `${org.id}:${h.kind}`
-      if (nowMs - (lastPlanned.get(key) ?? 0) < h.everyMs) continue
+      if (h.ostatniUdany && !lastPlanned.has(key)) {
+        // pierwszy obrót procesu dla tej firmy: okres od ostatniego udanego przebiegu w bazie (błąd odczytu = jak dawniej, od razu)
+        try {
+          const t = await h.ostatniUdany(deps.orgs.get(org.id))
+          if (t) lastPlanned.set(key, t.getTime())
+        } catch (e) {
+          deps.log?.(`[worker] ${org.slug}: ostatni przebieg ${h.kind}: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      if (nowMs - (lastPlanned.get(key) ?? 0) < h.everyMs) {
+        // przed końcem okresu: zadanie tego okresu mogło przepaść bez pracy (porzucone przez wykonawcę)
+        const slad = slady.get(key)
+        if (!slad || h.everyMs <= PONOWIENIE_ZGUBIONEGO_MS || nowMs - slad.sprawdzone < PONOWIENIE_ZGUBIONEGO_MS) continue
+        slad.sprawdzone = nowMs
+        try {
+          if (await ponowZgubione(deps.orgs.get(org.id), h, slad)) {
+            planned++
+            deps.log?.(`[worker] ${org.slug}: ${h.kind} porzucone przez wykonawcę bez wykonania, ponowione (${slad.ponowienia}/${LIMIT_PONOWIEN_W_OKRESIE} w tym okresie)`)
+          }
+        } catch (e) {
+          const msg = `${org.slug}: ponowienie ${h.kind}: ${e instanceof Error ? e.message : String(e)}`
+          errors.push(msg)
+          deps.log?.(`[worker] ${msg}`)
+        }
+        continue
+      }
       try {
         // krok 7: zadania BL tylko dla firm z tokenem i inventory BL — inaczej handler i tak
         // kończy cicho, a co 10 min powstawałby pusty wiersz kolejki. Wynik pamiętany per firma przez BL_CONFIGURED_TTL_MS.
@@ -112,9 +144,10 @@ export async function planSchedule(
             continue
           }
         }
-        const id = await enqueue(deps.orgs.get(org.id), h.kind, h.payload ?? null, { dedupeKey: `harmonogram:${h.kind}`, maxAttempts: 1 })
+        const z = await zaplanujOkresowe(deps.orgs.get(org.id), h)
         lastPlanned.set(key, nowMs)
-        if (id) planned++
+        slady.set(key, { jobId: z.id, ponowienia: 0, sprawdzone: nowMs })
+        if (z.nowe) planned++
       } catch (e) {
         const msg = `${org.slug}: harmonogram ${h.kind}: ${e instanceof Error ? e.message : String(e)}`
         errors.push(msg)
@@ -123,6 +156,72 @@ export async function planSchedule(
     }
   }
   return { planned, errors }
+}
+
+/**
+ * Po ilu ms od zaplanowania (i potem co tyle) harmonogram sprawdza, czy zadanie okresowe tego okresu nie przepadło bez
+ * wykonania pracy. Zadania z okresem nie dłuższym niż ta zwłoka i tak wracają same w następnym okresie.
+ */
+export const PONOWIENIE_ZGUBIONEGO_MS = 5 * 60_000
+
+/** Najwyżej tyle ponowień zgubionego zadania w jednym okresie: trwała przyczyna nie zamienia się w pętlę pełnych przebiegów. */
+export const LIMIT_PONOWIEN_W_OKRESIE = 2
+
+/**
+ * Początek `lastError`, z jakim kolejka zamyka zadanie porzucone przez wykonawcę (`reapStale`: martwy albo wyłączony
+ * worker, przy `maxAttempts: 1` od razu FAILED). Praca nie została wykonana z przyczyny wykonawcy, nie danych, więc
+ * ponowienie jest tym samym przebiegiem, który harmonogram i tak by zlecił. Błąd zgłoszony przez sam handler (dane,
+ * konfiguracja, odmowa źródła) nie jest ponawiany: wraca dopiero w następnym okresie.
+ */
+export const BLAD_PORZUCENIA = 'porzucone przez worker'
+
+/** Ślad ostatniego zaplanowania zadania okresowego firmy (pamięć procesu, jak `lastPlanned`). */
+interface SladPlanu {
+  jobId: string | null
+  ponowienia: number
+  sprawdzone: number
+}
+
+/** Ślady związane z mapą `lastPlanned` wywołującego (jak `blCaches`): nowa mapa = nowy proces bez śladów. */
+const sladyPlanu = new WeakMap<Map<string, number>, Map<string, SladPlanu>>()
+
+const kluczHarmonogramu = (kind: string) => `harmonogram:${kind}`
+
+/**
+ * Zakłada zadanie okresowe (jedna próba, `dedupeKey` harmonogramu). Gdy klucz trzyma już zadanie w kolejce albo w toku,
+ * zwraca jego id (`nowe: false`). Gdy klucz został na zadaniu zakończonym (DONE/FAILED; kolejka czyści go przy
+ * zakończeniu, więc zostaje tylko po ręcznej zmianie stanu poza nią), bez tego harmonogram nie założyłby zadania
+ * nigdy: klucz jest zdejmowany z zakończonego wiersza i zadanie zakładane od nowa.
+ */
+export async function zaplanujOkresowe(db: PrismaClient, h: ScheduleEntry): Promise<{ id: string | null; nowe: boolean }> {
+  const dedupeKey = kluczHarmonogramu(h.kind)
+  const opts = { dedupeKey, maxAttempts: 1 }
+  const id = await enqueue(db, h.kind, h.payload ?? null, opts)
+  if (id) return { id, nowe: true }
+  const trzyma = await db.job.findFirst({ where: { dedupeKey }, select: { id: true, status: true } })
+  if (trzyma && (trzyma.status === 'PENDING' || trzyma.status === 'RUNNING')) return { id: trzyma.id, nowe: false }
+  if (trzyma) await db.job.updateMany({ where: { id: trzyma.id, status: { in: ['DONE', 'FAILED'] } }, data: { dedupeKey: null } })
+  const id2 = await enqueue(db, h.kind, h.payload ?? null, opts)
+  return { id: id2, nowe: id2 !== null }
+}
+
+/**
+ * Ponowienie zadania okresowego, które w tym okresie przepadło bez pracy: zadanie ze śladu skończyło FAILED z błędem
+ * porzucenia (`BLAD_PORZUCENIA`). Najwyżej `LIMIT_PONOWIEN_W_OKRESIE` razy na okres; zadanie zrobione, zakończone
+ * błędem handlera albo usunięte kończy śledzenie do następnego okresu. Zwraca, czy założono nowe zadanie.
+ */
+async function ponowZgubione(db: PrismaClient, h: ScheduleEntry, slad: SladPlanu): Promise<boolean> {
+  if (!slad.jobId || slad.ponowienia >= LIMIT_PONOWIEN_W_OKRESIE) return false
+  const job = await db.job.findUnique({ where: { id: slad.jobId }, select: { status: true, lastError: true } })
+  if (job && (job.status === 'PENDING' || job.status === 'RUNNING')) return false
+  if (!job || job.status !== 'FAILED' || !job.lastError?.startsWith(BLAD_PORZUCENIA)) {
+    slad.jobId = null
+    return false
+  }
+  const z = await zaplanujOkresowe(db, h)
+  slad.ponowienia++
+  slad.jobId = z.id
+  return z.nowe
 }
 
 export type JobOutcome =

@@ -222,6 +222,7 @@ const EVENT_LABEL: Record<string, string> = {
   POZYCJA_USUNIETA: 'Usunięta pozycja w Kompletorze',
   ZMIANA_ILOSCI: 'Zmiana ilości w Kompletorze',
   ZMIANA_CENY: 'Zmiana ceny albo VAT w Kompletorze',
+  ZMIANA_KOSZTU_WYSYLKI: 'Zmiana kosztu dostawy w Kompletorze',
   RABAT_ROZLOZONY: 'Rabat sklepu na całe zamówienie rozłożony na ceny pozycji',
   KOSZT_WYSYLKI_ZE_SKLEPU: 'Koszt wysyłki uzupełniony ze sklepu', // runda 2
   KWOTA_Z_KANALU: 'Wartość zamówienia poprawiona ze sklepu',

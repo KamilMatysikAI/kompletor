@@ -12,11 +12,18 @@
 // Idempotencja: zdarzenie zamówienia `STATUS_BL_USTAWIONY` albo `STATUS_BL_POMINIETY` zamyka sprawę na zawsze.
 // Błąd: zdarzenie `STATUS_BL_BLAD` (ślad w historii zamówienia), ponowienie najwcześniej po `ODSTEP_PONOWIENIA_MS`,
 // po `MAX_PROB` albo przy błędzie trwałym alert i koniec prób. Bez danych klientów: same numery, statusy i komunikaty BL.
+// Czas: przebieg idzie w torze krótkich zadań firmy (jedno naraz), a klient BL trzyma odstęp 650 ms, więc 25 zamówień po
+// 3 wywołania to ok. 49 s postoju toru. Dlatego nowe zamówienie startuje tylko w `BUDZET_PRZEBIEGU_MS` od początku,
+// reszta idzie w następnym przebiegu. Odmowa konta BL (błąd trwały listy statusów, a w pętli tylko zły token albo HTTP
+// 401/403) zatrzymuje cały przebieg z jednym alertem i rosnącym odstępem prób (lib/integracje/wstrzymanie-po-bledzie.ts),
+// bez znakowania zamówień. Inny błąd trwały w pętli dotyczy zamówienia: ślad, alert na zamówienie, reszta idzie dalej.
+// Alert odmowy zamyka dopiero przebieg bez odmowy (lista i pętla) albo zapis ustawień „Status w BaseLinkerze”.
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { blStatusFamily, type BlFamily } from '../cien/bl-porownanie'
 import { fakturaZBl } from '../rdzen/faktura-bl'
 import { alert } from '../rdzen/stan'
+import { wstrzymaneDo, zakonczBladTrwaly, zapiszBladTrwaly } from '../integracje/wstrzymanie-po-bledzie'
 import { SourceError } from '../zrodla/http'
 import { BEZ_ZAMKNIETYCH_PRZY_PRZEJSCIU } from './zamkniete-przy-przejsciu'
 import { obiekt } from '../pomocniki/json'
@@ -33,6 +40,21 @@ export const OKNO_DNI = 7
 export const NA_PRZEBIEG = 25
 export const MAX_PROB = 3
 export const ODSTEP_PONOWIENIA_MS = 15 * 60_000
+/** Po tylu ms od startu przebieg nie zaczyna kolejnego zamówienia (zaczęte kończy). */
+export const BUDZET_PRZEBIEGU_MS = 10_000
+/** klucz wstrzymania po odmowie konta BL (jeden alert na firmę) */
+export const KLUCZ_DOSTEPU_BL = 'BL_STATUS_KOMPLETOR:dostep'
+
+/**
+ * Błąd konta BL w trakcie pętli zamówień: tylko zły albo pusty token i HTTP 401/403. Kodów dopasowanych po nazwie
+ * (np. z ACCESS albo ACCOUNT) tu nie bierzemy: BL nie publikuje pełnej listy kodów, a taki kod przy jednym zamówieniu
+ * zatrzymywałby statusy całej firmy. Problem konta i tak wychodzi na pierwszym wywołaniu przebiegu
+ * (`getOrderStatusList`, bez parametrów zamówienia), gdzie każdy błąd trwały liczy się jako błąd konta.
+ */
+export function czyBladKontaBl(e: unknown): boolean {
+  if (!(e instanceof SourceError) || e.retryable) return false
+  return /\bERROR_(BAD|EMPTY|INVALID)_TOKEN\b|\bHTTP 40[13]\b/.test(e.message)
+}
 /** Rodziny statusu BL, w których BL sam obsłużył zamówienie, oraz status o nierozpoznanej nazwie (własny status firmy): nie nadpisujemy. */
 export const RODZINY_OBSLUZONE_W_BL: readonly BlFamily[] = ['ZBIERANIE', 'ZEBRANE', 'SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU', 'WYSLANE', 'ODEBRANE', 'ANULOWANE', 'REKLAMACJA', 'EBOOK', 'NIEZNANY']
 
@@ -72,6 +94,8 @@ export async function zapiszStatusBl(db: PrismaClient, nowe: { wlaczony: boolean
     await tx.organization.update({ where: { id: organizationId }, data: { settings: { ...settings, statusBl: { ...czyste } } as Prisma.InputJsonValue } })
     await tx.auditLog.create({ data: { entity: 'Organization.statusBl', entityId: organizationId, actorId, before: { ...przed }, after: { ...czyste } } })
   })
+  // zapis w panelu = „spróbuj teraz”: po naprawie dostępu w BL przebieg nie czeka na koniec przerwy
+  await zakonczBladTrwaly(db, KLUCZ_DOSTEPU_BL, new Date())
   return czyste
 }
 
@@ -88,6 +112,10 @@ export interface StatystykiStatusuBl {
   bledy: number
   /** null = przebieg bez pracy (wyłączone, brak kont w pracy); inaczej powód zatrzymania całego przebiegu */
   stop: string | null
+  /** zamówienia odłożone do następnego przebiegu, bo minął `BUDZET_PRZEBIEGU_MS` */
+  odlozone: number
+  /** true = przebieg pominięty w przerwie po odmowie konta (bez wywołań BL) */
+  wstrzymane?: true
 }
 
 const AKTOR = 'system:status-bl'
@@ -139,17 +167,49 @@ async function zdarzenie(db: PrismaClient, orderId: string, kind: string, data: 
  * Jeden przebieg: kandydaci → świeży odczyt BL → `setOrderStatus` albo pominięcie z powodem. Błąd jednego zamówienia nie
  * zatrzymuje reszty. Wyłączone ustawienie = zero wywołań BL.
  */
-export async function przebiegStatusuBl(db: PrismaClient, bl: KlientStatusuBl, ctx: { now?: Date; ustawienia?: UstawieniaStatusuBl } = {}): Promise<StatystykiStatusuBl> {
+export async function przebiegStatusuBl(
+  db: PrismaClient,
+  bl: KlientStatusuBl,
+  ctx: { now?: Date; ustawienia?: UstawieniaStatusuBl; zegar?: () => number; budzetMs?: number } = {},
+): Promise<StatystykiStatusuBl> {
   const now = ctx.now ?? new Date()
-  const st: StatystykiStatusuBl = { kandydaci: 0, ustawione: 0, juzBylo: 0, pominiete: 0, bledy: 0, stop: null }
+  const zegar = ctx.zegar ?? Date.now
+  const start = zegar()
+  const budzetMs = ctx.budzetMs ?? BUDZET_PRZEBIEGU_MS
+  const st: StatystykiStatusuBl = { kandydaci: 0, ustawione: 0, juzBylo: 0, pominiete: 0, bledy: 0, stop: null, odlozone: 0 }
   const u = ctx.ustawienia ?? (await statusBlFirmy(db))
   if (!u.wlaczony || u.statusId === null) return st
+  const pauza = await wstrzymaneDo(db, KLUCZ_DOSTEPU_BL, now)
+  if (pauza) {
+    st.stop = `BaseLinker odmówił dostępu, następna próba po ${pauza.toISOString()}`
+    st.wstrzymane = true
+    return st
+  }
   const kandydaci = await kandydaciStatusuBl(db, now)
   st.kandydaci = kandydaci.length
   if (!kandydaci.length) return st
 
+  const odmowaKonta = async (e: unknown): Promise<StatystykiStatusuBl> => {
+    const w = await zapiszBladTrwaly(db, {
+      kind: ALERT_STATUS_BL,
+      ref: 'baselinker',
+      klucz: KLUCZ_DOSTEPU_BL,
+      wiadomosc: `Status w BaseLinkerze dla zamówień z Kompletora: BaseLinker odrzuca wywołanie (${krotko(e)}). Zamówienia czekają; Kompletor sam ponawia coraz rzadziej (najwyżej raz na dobę). Po naprawie dostępu w BaseLinkerze kliknij „Zapisz” w sekcji 6 (Przejście z BaseLinkera → Przeprowadzka z BaseLinkera): następny przebieg ruszy od razu, a alert zamknie się sam. Jeśli konto BL jest zakończone, w tej samej sekcji wyłącz „Status w BaseLinkerze”.`,
+      now,
+    })
+    st.stop = `BaseLinker odmówił dostępu (${krotko(e)}); próba ${w.proba}, następna po ${w.nastepnaProba.toISOString()}`
+    return st
+  }
+
   // Status docelowy musi istnieć w BL (literówka w ustawieniach = alert i nic, zamiast błędów na każdym zamówieniu)
-  const lista = await bl.call<{ statuses?: { id?: unknown; name?: unknown }[] }>('getOrderStatusList')
+  let lista: { statuses?: { id?: unknown; name?: unknown }[] }
+  try {
+    lista = await bl.call<{ statuses?: { id?: unknown; name?: unknown }[] }>('getOrderStatusList')
+  } catch (e) {
+    // pierwsze wywołanie bez parametrów zamówienia: błąd trwały = problem konta, nie ustawień ani zamówień
+    if (e instanceof SourceError && !e.retryable) return odmowaKonta(e)
+    throw e
+  }
   const nazwy = new Map<number, string>()
   for (const s of lista.statuses ?? []) {
     const id = num(s.id)
@@ -157,12 +217,17 @@ export async function przebiegStatusuBl(db: PrismaClient, bl: KlientStatusuBl, c
   }
   if (!nazwy.has(u.statusId)) {
     st.stop = `w BaseLinkerze nie ma statusu o numerze ${u.statusId}`
+    await zakonczBladTrwaly(db, KLUCZ_DOSTEPU_BL, now) // konto odpowiada, problem jest w ustawieniach
     await alert(db, ALERT_STATUS_BL, `status:${u.statusId}`, `Status w BaseLinkerze dla zamówień z Kompletora: ${st.stop}. Popraw numer: menu Przejście z BaseLinkera → Przeprowadzka z BaseLinkera, sekcja 6.`, `${ALERT_STATUS_BL}:brak-statusu:${u.statusId}`)
     return st
   }
 
   const zrobione = new Set<number>() // podzamówienia z tym samym zamówieniem BL w jednym przebiegu
-  for (const k of kandydaci) {
+  for (const [i, k] of kandydaci.entries()) {
+    if (zegar() - start >= budzetMs) {
+      st.odlozone = kandydaci.length - i
+      break
+    }
     const nr = k.channelNumber ?? k.externalId
     try {
       if (zrobione.has(k.blOrderId)) {
@@ -209,6 +274,8 @@ export async function przebiegStatusuBl(db: PrismaClient, bl: KlientStatusuBl, c
       zrobione.add(k.blOrderId)
       st.ustawione++
     } catch (e) {
+      // odmowa konta w trakcie (token, 401/403): zamówienie nie jest winne, nie dostaje śladu błędu; cały przebieg staje
+      if (czyBladKontaBl(e)) return odmowaKonta(e)
       st.bledy++
       const trwaly = e instanceof SourceError && !e.retryable
       try {
@@ -223,5 +290,7 @@ export async function przebiegStatusuBl(db: PrismaClient, bl: KlientStatusuBl, c
       }
     }
   }
+  // przebieg bez odmowy konta (lista i pętla): dostęp działa, sprawa odmowy zamknięta
+  await zakonczBladTrwaly(db, KLUCZ_DOSTEPU_BL, now)
   return st
 }

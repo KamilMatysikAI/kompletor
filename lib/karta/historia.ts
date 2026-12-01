@@ -88,6 +88,15 @@ export function opisZdarzenia(kind: string, data: unknown, nazwy: ReadonlyMap<st
     if (t('vatZ') !== t('vatNa')) czesci.push(`VAT ${t('vatZ') ?? 'z katalogu'} → ${t('vatNa') ?? '—'}`)
     return czesci.length ? `${eventLabel(kind)}: ${czesci.join(', ')}` : eventLabel(kind)
   }
+  // koszt dostawy zmieniony z karty: koszt i kwota zamówienia przed i po (kwoty, bez danych klienta)
+  if (kind === 'ZMIANA_KOSZTU_WYSYLKI') {
+    const kw = (k: string) => t(k)?.replace('.', ',') ?? 'nieustawiony'
+    // kwota zamówienia bywa zapisana krótkimi kluczami (`z`/`na`, jak przy poprawce kwoty ze sklepu); bez obu nawias znika
+    const sumaZ = t('sumaZ') ?? t('z')
+    const sumaNa = t('sumaNa') ?? t('na')
+    const suma = sumaZ && sumaNa ? ` (kwota zamówienia ${sumaZ.replace('.', ',')} → ${sumaNa.replace('.', ',')} zł)` : ''
+    return `${eventLabel(kind)}: ${kw('kosztZ')} → ${kw('kosztNa')} zł${suma}`
+  }
   // przeliczenie cen zamówień sprzed rozkładania rabatu (rabat i liczba pozycji, bez danych klienta)
   if (kind === 'RABAT_ROZLOZONY' && Array.isArray(d['pozycje'])) return `${eventLabel(kind)}: rabat ${t('rabat')?.replace('.', ',') ?? '—'} zł, pozycji ${(d['pozycje'] as unknown[]).length}`
   // zmiana sposobu wysyłki z karty: przewoźnik i moduł przed i po (bez adresu i punktu: te są w dzienniku podglądów)

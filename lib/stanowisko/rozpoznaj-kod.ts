@@ -35,16 +35,23 @@ export async function kartaZKodu(db: Db, k: Pick<KandydaciKodu, 'karta'>): Promi
   return db.orderCardPrint.findFirst({ where: { orderCode: k.karta.kodZamowienia, printNo: k.karta.numerWydruku }, select: { id: true, orderId: true, printNo: true } })
 }
 
-/** Zamówienia o podanych numerach (id z kanału, numer w kanale, numer w BaseLinkerze), z przedrostkiem konta. */
+/**
+ * Zamówienia o podanych numerach (id z kanału, numer w kanale, numer w BaseLinkerze), z przedrostkiem konta. Numer karty
+ * Kompletora (Order.cardNo) tylko z przedrostkiem („EMP12” z etykiety odbioru), bo sam nie jest numerem z kanału.
+ */
 async function poNumerach(db: Db, k: KandydaciKodu): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   if (!k.numery.length) return out
   const numery = [...new Set(k.numery.map((n) => n.numer))]
-  const bl = numery.filter((n) => /^\d{1,9}$/.test(n) && Number(n) > 0 && Number(n) <= 2_147_483_647).map(Number)
+  const int = (n: string) => /^[1-9]\d{0,9}$/.test(n) && Number(n) <= 2_147_483_647
+  const bl = numery.filter(int).map(Number)
+  const karty = [...new Set(k.numery.filter((n) => n.przedrostek && int(n.numer)).map((n) => Number(n.numer)))]
   const [zam, konta] = await Promise.all([
     db.order.findMany({
-      where: { OR: [{ externalId: { in: numery } }, { channelNumber: { in: numery } }, ...(bl.length ? [{ blOrderId: { in: bl } }] : [])] },
-      select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, blOrderId: true },
+      where: {
+        OR: [{ externalId: { in: numery } }, { channelNumber: { in: numery } }, ...(bl.length ? [{ blOrderId: { in: bl } }] : []), ...(karty.length ? [{ cardNo: { in: karty } }] : [])],
+      },
+      select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, blOrderId: true, cardNo: true },
       take: 50,
     }),
     k.numery.some((n) => n.przedrostek) ? db.channelConfig.findMany({ select: { channel: true, channelAccountId: true, name: true, config: true } }) : Promise.resolve([]),
@@ -55,7 +62,9 @@ async function poNumerach(db: Db, k: KandydaciKodu): Promise<Map<string, string>
       return przedrostekKodu(o.channel, accountDisplayName(o.channel, o.channelAccountId, c?.name, c?.config))
     }
     const pasuje = k.numery.find(
-      (n) => (o.externalId === n.numer || o.channelNumber === n.numer || (o.blOrderId != null && String(o.blOrderId) === n.numer)) && (!n.przedrostek || n.przedrostek === przedrostek()),
+      (n) =>
+        ((o.externalId === n.numer || o.channelNumber === n.numer || (o.blOrderId != null && String(o.blOrderId) === n.numer)) && (!n.przedrostek || n.przedrostek === przedrostek())) ||
+        (o.cardNo != null && String(o.cardNo) === n.numer && !!n.przedrostek && n.przedrostek === przedrostek()),
     )
     if (pasuje) out.set(o.id, pasuje.numer)
   }

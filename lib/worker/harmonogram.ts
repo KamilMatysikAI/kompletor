@@ -8,6 +8,7 @@ import { EMPIK_AKCEPTACJA_JOB } from '../empik/nazwy'
 import { FEED_JOB } from '../produkty/zdjecia-feed'
 import { KURIER_AUTOMAT_JOB } from '../wysylka/kurier-regula'
 import { czyDlugie } from './kolejka'
+import type { PrismaClient } from '@prisma/client'
 import type { ScheduleEntry } from './petla'
 
 /** Zadanie lustra stanów wFirmy: przebieg kolejki wywołań wFirmy z samym odczytem stanów. */
@@ -133,7 +134,8 @@ export function lustroWfirmyZEnv(env: Record<string, string | undefined>): boole
 
 /**
  * `KATALOG_IMPORT_CO_GODZIN` (≥ 1; puste/0 = wyłączone) — import katalogu (tylko odczyt źródeł) co N godzin,
- * pierwszy po `START_WYLACZNYCH_MS` od startu workera. `KATALOG_IMPORT_DNI_SPRZEDAZY` (domyślnie 0 = bez odczytu zamówień BL,
+ * pierwszy po `START_WYLACZNYCH_MS` od startu workera, ale nie wcześniej niż N godzin od ostatniego udanego importu w bazie
+ * (`ostatniUdanyImport`). `KATALOG_IMPORT_DNI_SPRZEDAZY` (domyślnie 0 = bez odczytu zamówień BL,
  * czyli bez danych klientów) — okno sprzedaży do raportu mapowania. `CIEN_ODCZYT=0` zdejmuje zadania cienia
  * (`cienOdczytZEnv`), `CIEN_LUSTRO_WFIRMY=0` zdejmuje lustro stanów wFirmy (`lustroWfirmyZEnv`). Zła wartość = błąd na starcie, nie po cichu.
  */
@@ -149,13 +151,29 @@ export function harmonogramZEnv(env: Record<string, string | undefined>): Schedu
     if (!Number.isFinite(h) || h < MIN_GODZIN) throw new Error(`KATALOG_IMPORT_CO_GODZIN: liczba godzin ≥ ${MIN_GODZIN} albo puste`)
     // Ta sama wartość jest sufitem w handlerze import-katalogu (lib/import/okno-sprzedazy.ts).
     const dni = dniSprzedazyZEnv(env)
-    out.push({ kind: 'import-katalogu', everyMs: Math.round(h * 3600_000), payload: { salesDays: dni } })
+    out.push({ kind: 'import-katalogu', everyMs: Math.round(h * 3600_000), payload: { salesDays: dni }, ostatniUdany: ostatniUdanyImport })
   }
   return out
 }
 
+/** Przebiegi importu katalogu w `ImportRun` (zapis z BL i wFirmy albo z samego BL, lib/import/zapis.ts). */
+const PRZEBIEGI_IMPORTU = ['katalog-bl-wfirma', 'katalog-bl']
+
 /**
- * Ile po starcie procesu worker czeka z pierwszym zadaniem długim z harmonogramu (na wyłączność: import katalogu;
+ * Początek ostatniego udanego importu katalogu firmy. PARTIAL też się liczy: katalog zapisany, a trwały problem jednego
+ * źródła (np. towar w innym magazynie) inaczej robiłby pełny import po każdym restarcie workera.
+ */
+export async function ostatniUdanyImport(db: PrismaClient): Promise<Date | null> {
+  const r = await db.importRun.findFirst({
+    where: { kind: { in: PRZEBIEGI_IMPORTU }, status: { in: ['OK', 'PARTIAL'] } },
+    orderBy: { startedAt: 'desc' },
+    select: { startedAt: true },
+  })
+  return r?.startedAt ?? null
+}
+
+/**
+ * Ile po starcie procesu worker czeka z pierwszym zadaniem długim z harmonogramu (import katalogu;
  * tło: zdjęcia z feedu). Przy wdrożeniu stary kontener żyje jeszcze chwilę obok nowego i bierze zadania z kolejki;
  * zadanie założone od razu po starcie nowego brał odchodzący wykonawca. Długie zadanie oddane przy zatrzymaniu
  * zaczyna się od nowa (pełny odczyt źródeł), więc lepiej, żeby od razu trafiło do nowego. Krótkie zadania idą od

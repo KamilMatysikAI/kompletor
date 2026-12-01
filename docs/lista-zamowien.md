@@ -146,9 +146,15 @@ rezygnuje: „Więcej” → „Zmień status…” → „Anulowane”, a po pr
 - Osoba bez dostępu do danych klientów szuka tylko w zamówieniach (numer, produkt, przesyłka); e-maila ani telefonu
   w zapisie telefonicznym („+48 …”, ze spacjami albo kreskami) w tym polu nie przyjmujemy, bo trafiłby do adresu
   strony. Same cyfry (numer zamówienia, EAN, numer przesyłki) działają.
+- **Kwota** (np. z przelewu albo wyciągu): wpisz ją w pole szukania, z przecinkiem albo kropką, z „zł” albo bez
+  („201,62”, „201.62”, „201,62 zł”, „1 201,62”). Kwota z groszami znajduje zamówienia o dokładnie tej kwocie, kwota
+  bez groszy („201”) wszystkie od 201,00 do 201,99. To kwota z kolumny „Kwota” (do zapłaty, w walucie zamówienia).
+  Liczba dalej szuka też w numerach i produktach, więc „201” pokaże również zamówienie z „201” w numerze.
 - **Filtry** w jednym rzędzie pod polem szukania, działają od razu po zmianie: data złożenia od–do (czas polski, oba dni
   włącznie), wysyłka (przewoźnik), płatność i kanał. Pod „Więcej filtrów” są status, faktura („Klient chce fakturę”,
-  „Chce fakturę, a nie wystawiona”, „Faktura wystawiona”, „Faktura się nie wystawiła”) i kraj dostawy; liczba w nawiasie
+  „Chce fakturę, a nie wystawiona”, „Faktura wystawiona”, „Faktura się nie wystawiła”), „Kwota od – do” (kwota
+  z kolumny „Kwota”, obie granice włącznie, „100” = 100,00; wpisana odwrotnie, np. od 300 do 100, działa jak od 100
+  do 300; pole zatwierdza Enter albo przejście do następnego pola) i kraj dostawy; liczba w nawiasie
   mówi, ile z nich jest ustawionych. Na telefonie filtry są pod przyciskiem „Filtry (n)”, jeden pod drugim.
 - Sortowanie: kliknij nagłówek „Numer”, „Kwota” albo „Data” (drugi klik odwraca kolejność). Liczba zamówień na stronie
   25, 50, 100 albo 250 pod tabelą. Sortowanie, strona i filtry są w adresie, więc odświeżenie i link dają ten sam widok.
@@ -211,16 +217,23 @@ druku) albo **Pobierz PDF: karty zamówień** / **Drukuj karty zamówień** (PDF
 osoba z uprawnieniem „Stanowisko pakowania” (domyślnie Magazyn i Właściciel). Ta sama zasada działa na karcie
 zamówienia: **Wydruki → Drukuj kartę / Pobierz PDF karty**.
 
+Gdy część zaznaczonych zamówień ma już wydrukowaną kartę, przed drukiem pojawia się pytanie: **Drukuj tylko nowe**
+(stare karty zostają ważne), **Drukuj wszystkie** (stare karty przestają działać na stanowisku) albo **Anuluj**.
+Na karcie zamówienia: potwierdzenie z datą i osobą ostatniego wydruku. Szczegóły: [Pakowanie](pakowanie.md#kolejka).
+
 Każde zaznaczone zamówienie dostaje swoją stronę, w kolejności zaznaczenia, niezależnie od statusu i stanu towaru:
 
 - **Karta do zbierania** (jak dotąd) dla zamówień, w których jest co zebrać: numer wydruku, kod do skanowania na
-  stanowisku pakowania, a dla zamówienia „Do realizacji” wydruk zaczyna zbieranie. Karta ma wszystkie pozycje
+  stanowisku pakowania (w nagłówku numer z kanału, jak na liście, np. „EMP 40102452771670-A”; pod kodem kreskowym
+  jego treść, która przy zamówieniu bez numeru liczbowego z kanału i bez numeru z BaseLinkera jest numerem karty
+  nadanym przez Kompletor przy pierwszym wydruku, np. „EMP12/1”), a dla zamówienia „Do realizacji” wydruk zaczyna
+  zbieranie. Karta ma wszystkie pozycje
   zamówienia: brakująca pozycja (albo jej brakująca część) stoi w tej samej tabeli, przy swojej lokalizacji, na szarym
   tle z czarnym oznaczeniem „BRAK NA STANIE, sprawdź na półce”, żeby magazyn mógł ją jeszcze poszukać albo potwierdzić
   brak. Suma „razem N szt.” liczy tylko towar do zebrania, a „z brakiem: N” mówi, ile wierszy ma brak. Ta sama lista
   braków jest też w polu „Uwagi dla magazynu” jako „BRAK, NIE PAKOWAĆ”.
 - **Wydruk informacyjny** dla zamówień wysłanych, odebranych, anulowanych, z samymi produktami bez wysyłki (np.
-  e-book), z brakiem całego towaru i bez numeru, z którego powstaje kod karty. U góry ma szary pas „Wydruk
+  e-book) i z brakiem całego towaru. U góry ma szary pas „Wydruk
   informacyjny: <powód>”, pokazuje wszystkie pozycje zamówienia z lokalizacją i oznaczeniem „BRAK NA STANIE, sprawdź
   na półce” albo „BEZ STANU (bez wysyłki)”, nagłówek jak karta (numer, kanał, data, status, sposób wysyłki, odbiorca wg uprawnień). Nie ma kodu
   kreskowego ani numeru wydruku, więc stanowisko pakowania go nie przyjmie, i niczego nie zmienia w zamówieniu

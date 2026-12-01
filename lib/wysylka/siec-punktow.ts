@@ -6,8 +6,8 @@ import type { Carrier } from '@prisma/client'
 
 export type SiecPunktow = 'INPOST' | 'ORLEN' | 'DPD' | 'DPD_EMPIK' | 'GLS'
 
-/** Kod paczkomatu InPost (np. POZ08M, WAW93A: 3 litery, cyfry, do 4 liter), ten sam wzorzec co wyszukiwarka punktów (punkt-inpost.ts). */
-export const KOD_PACZKOMATU_RE = /^[A-Z]{3}\d{1,5}[A-Z]{0,4}$/i
+/** Kod paczkomatu InPost (np. POZ08M, WAW93A, WRTX01M: 3 albo 4 litery, cyfry, do 4 liter), ten sam wzorzec co wyszukiwarka punktów (punkt-inpost.ts). */
+export const KOD_PACZKOMATU_RE = /^[A-Z]{3,4}\d{1,5}[A-Z]{0,4}$/i
 
 /**
  * Kod punktu Orlen Paczki (`DestinationCode`): pełny z listy punktów, np. `WS-116263-C3-01`, albo uniwersalny

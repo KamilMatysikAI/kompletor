@@ -287,21 +287,25 @@ describe('kolejka pakowania na bazie', () => {
     for (const k of karty) expect(d.zamowienia.map((z) => z.zamowienie)).toContainEqual(k.numerKarty)
   })
 
-  it('numer na liście wysyłkowej jak kod karty (Allegro UUID → numer z BaseLinkera); bez numeru pełny id', async () => {
+  it('numer na liście wysyłkowej jak nagłówek karty i ekran: numer z kanału, nigdy numer BL', async () => {
     const p = await prod(a, 'H1', 'Przyprawa biała')
-    const zBl = await ord(a, [p], { carrier: 'ALLEGRO', channel: 'ALLEGRO' })
-    const bezNr = await ord(a, [p], { carrier: 'ALLEGRO', channel: 'ALLEGRO' })
+    const zBl = await ord(a, [p], { carrier: 'ALLEGRO', channel: 'ALLEGRO', at: new Date('2026-10-27T07:00:00Z') })
+    const bezNr = await ord(a, [p], { carrier: 'ALLEGRO', channel: 'ALLEGRO', at: new Date('2026-10-27T07:01:00Z') })
+    const emp = await ord(a, [p], { carrier: 'DPD', channel: 'EMPIK', at: new Date('2026-10-27T07:02:00Z') })
     await a.order.update({ where: { id: zBl }, data: { externalId: '9b21a0c4-44e0-4b1a-9d1e-0123456789ab', blOrderId: 7712345 } })
     await a.order.update({ where: { id: bezNr }, data: { externalId: '1c2d3e4f-0000-4b1a-9d1e-0123456789ab', blOrderId: null } })
-    const d = (await shippingListData(a, [zBl, bezNr], { now: NOW, drukujacy: 'Magazyn A' }))!
-    const karta = (await wczytajZamowienia(a, [zBl]))[0]!
-    expect(karta.numerKarty).not.toBeNull()
-    // pozycja listy nie niesie id zamówienia — rozpoznajemy po numerze
-    const numery = d.zamowienia.map((z) => z.zamowienie)
-    expect(numery).toHaveLength(2)
-    expect(numery).toContainEqual({ przedrostek: karta.numerKarty!.przedrostek, numer: '7712345', podzamowienie: null })
-    expect(numery.map((n) => n.numer)).toContain('1c2d3e4f-0000-4b1a-9d1e-0123456789ab')
-    expect(numery.map((n) => n.numer)).not.toContain('9b21a0c4-44e0-4b1a-9d1e-0123456789ab')
+    await a.order.update({ where: { id: emp }, data: { externalId: '40102452771670-A', blOrderId: 165103969 } })
+    const d = (await shippingListData(a, [zBl, bezNr, emp], { now: NOW, drukujacy: 'Magazyn A' }))!
+    const karty = await wczytajZamowienia(a, [zBl, bezNr, emp])
+    // kod karty z BL (zamówienia sprzed rezygnacji z BL), numer na ekranie z kanału
+    expect(karty[0]!.numerKarty).toMatchObject({ numer: '7712345' })
+    expect(karty[2]!.numerKarty).toMatchObject({ numer: '165103969' })
+    const numery = d.zamowienia.map((z) => z.zamowienie.numer)
+    expect(numery).toEqual(['9b21a0c4-…', '1c2d3e4f-…', '40102452771670-A'])
+    expect(numery).not.toContain('7712345')
+    expect(numery).not.toContain('165103969')
+    // pozycja listy ma ten sam tekst co ekran stanowiska i nagłówek karty
+    expect(d.zamowienia.map((z) => `${z.zamowienie.przedrostek} ${z.zamowienie.numer}`)).toEqual(karty.map((k) => k.numer))
     expect((await listaWysylkowa(d)).subarray(0, 5).toString()).toBe('%PDF-')
   })
 

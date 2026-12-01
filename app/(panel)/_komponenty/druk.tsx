@@ -2,12 +2,14 @@
 // Druk na stanowisku z panelu: lista stanowisk firmy (GET /api/wydruki/stan, sesja) i przycisk „Drukuj”
 // z wyborem stanowiska. Firma bez stanowisk nie widzi nic — zostają dotychczasowe przyciski PDF. Wybór stanowiska
 // pamiętany w przeglądarce (localStorage), jedno stanowisko = bez wyboru. Po kliknięciu: „Wysłano na …”, potem wynik
-// zlecenia (krótkie odpytywanie GET /api/wydruki/zlecenia/<id>). Ponowny druk karty = nowe kliknięcie = nowy numer.
+// zlecenia (krótkie odpytywanie GET /api/wydruki/zlecenia/<id>). Ponowny druk karty = nowe kliknięcie = nowy numer, po
+// pytaniu, gdy zamówienie ma już kartę (pytanie-kart.tsx).
 // stanowisko wybiera się raz (useWybraneStanowisko: ta sama pamięć przeglądarki dla nagłówka, przycisków
 // i nadania przesyłki), a serwer kieruje każdy rodzaj wydruku według przypisań stanowiska, także na drukarkę innego
 // komputera; komunikat mówi, gdzie wyszło („Wysłano na: Komputer główny, A4”).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useToast } from '@/app/ui'
+import { usePytanieOKarty, type DecyzjaKart } from './pytanie-kart'
 
 export interface DrukarkaStanu {
   rola: string
@@ -158,6 +160,7 @@ export function DrukujNaStanowisku({
   etykieta,
   stanowiska,
   informacyjne = false,
+  jedno = false,
 }: {
   typ: 'karta' | 'lista' | 'etykieta'
   ids: string[]
@@ -165,8 +168,12 @@ export function DrukujNaStanowisku({
   stanowiska: StanowiskoDruku[] | null
   /** karty z listy zamówień — zamówienia bez karty do zbierania dostają wydruk informacyjny. */
   informacyjne?: boolean
+  /** karta z karty zamówienia: przy wcześniejszym wydruku samo potwierdzenie (bez „tylko nowe”). */
+  jedno?: boolean
 }) {
   const [wybrane, wybierz] = useWybraneStanowisko(stanowiska)
+  // karty z wcześniejszym wydrukiem: pytanie przed zleceniem (serwer bez decyzji odmawia)
+  const { zapytaj, sprawdzanie, okno } = usePytanieOKarty()
   const [trwa, setTrwa] = useState(false)
   // Wynik idzie do powiadomienia w rogu ekranu, nie obok przycisku: tekst w pasku akcji rozpychał menu.
   const toast = useToast()
@@ -197,23 +204,24 @@ export function DrukujNaStanowisku({
   if (!stanowiska?.length || !ids.length) return null
   const st = stanowiska.find((s) => s.id === wybrane) ?? stanowiska[0]!
 
-  const drukuj = async () => {
+  const drukuj = async (ponowne?: DecyzjaKart) => {
     setTrwa(true)
     try {
       const r = await fetch('/api/wydruki/zlecenia', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ typ, z: ids, stanowisko: st.id, klucz: losowyKlucz(), ...(informacyjne ? { informacyjne: true } : {}) }),
+        body: JSON.stringify({ typ, z: ids, stanowisko: st.id, klucz: losowyKlucz(), ...(informacyjne ? { informacyjne: true } : {}), ...(ponowne ? { ponowne } : {}) }),
       })
-      const j = (await r.json().catch(() => ({}))) as { error?: string; zlecenie?: StatusZlecenia; pominiete?: string[]; informacyjne?: string[] }
+      const j = (await r.json().catch(() => ({}))) as { error?: string; zlecenie?: StatusZlecenia; pominiete?: string[]; informacyjne?: string[]; juzWydrukowane?: string[] }
       if (!r.ok || !j.zlecenie) {
         toast.blad(j.error ?? `Nie udało się zlecić druku (${r.status})`)
         return
       }
       const pom = j.pominiete?.length ? ` Pominięto (bez stanu, wysłane albo anulowane): ${j.pominiete.join(', ')}.` : ''
       const inf = j.informacyjne?.length ? ` Wydruk informacyjny (bez kodu karty): ${j.informacyjne.join(', ')}.` : ''
+      const juz = j.juzWydrukowane?.length ? ` Bez ponownego wydruku (mają już kartę): ${j.juzWydrukowane.join(', ')}.` : ''
       const cel = j.zlecenie.cel ?? j.zlecenie.stanowisko
-      toast.info(`Wysłano na: ${cel}.${pom}${inf}`)
+      toast.info(`Wysłano na: ${cel}.${pom}${inf}${juz}`)
       sledz(j.zlecenie.id, cel)
     } catch {
       toast.blad('Brak połączenia z serwerem. Spróbuj ponownie.')
@@ -233,9 +241,16 @@ export function DrukujNaStanowisku({
           ))}
         </select>
       )}
-      <button className="btn primary" type="button" onClick={drukuj} disabled={trwa} title={`Druk na stanowisku ${st.name}`}>
+      <button
+        className="btn primary"
+        type="button"
+        onClick={() => (typ === 'karta' ? void zapytaj(ids, { informacyjne, jedno }, (d) => void drukuj(d)) : void drukuj())}
+        disabled={trwa || sprawdzanie}
+        title={`Druk na stanowisku ${st.name}`}
+      >
         {trwa ? 'Wysyłanie…' : etykieta}
       </button>
+      {typ === 'karta' && okno}
     </span>
   )
 }

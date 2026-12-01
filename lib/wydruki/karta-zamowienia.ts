@@ -37,6 +37,11 @@ const MAX_NAZWY_DUZEJ = 220 // wariant 1 pozycja/karta, 18 pt
 const MAX_DOPISKU = 60 // wariant / SKU
 
 // Kolumny tabeli pozycji (x względem MARGINES).
+/** Numer w nagłówku i tytule karty: numer z kanału (`numerTekst`), a bez niego numer z kodu („SD 48213”). */
+export function numerNaKarcie(d: KartaZamowieniaDane): string {
+  return d.numerTekst?.trim() || numerZamowieniaTekst(d.zamowienie)
+}
+
 const K = {
   znacznik: { x: 0, w: 20 },
   lokalizacja: { x: 22, w: 82 },
@@ -51,7 +56,7 @@ export async function kartaZamowienia(
 ): Promise<Buffer> {
   const kod = kodKarty(dane.zamowienie, dane.numerWydruku)
   const doc = nowyDokument({
-    tytul: `Karta zamówienia ${numerZamowieniaTekst(dane.zamowienie)} (${kod})`,
+    tytul: `Karta zamówienia ${numerNaKarcie(dane)} (${kod})`,
     utworzono: dane.wydrukowano,
   })
   rysujKarte(doc, dane, opcje)
@@ -82,7 +87,7 @@ export async function kartyZamowien(dane: readonly StronaKart[], opcje: KartaZam
 
 // ---------- wydruk informacyjny ----------
 
-const tytulJednej = (d: StronaKart) => (czyInformacyjna(d) ? `Zamówienie ${d.numer} (wydruk informacyjny)` : `Karta zamówienia ${numerZamowieniaTekst(d.zamowienie)}`)
+const tytulJednej = (d: StronaKart) => (czyInformacyjna(d) ? `Zamówienie ${d.numer} (wydruk informacyjny)` : `Karta zamówienia ${numerNaKarcie(d)}`)
 
 const KI = {
   produkt: { x: 0, w: SZER - 230 },
@@ -277,7 +282,7 @@ function naglowek(doc: Dokument, d: KartaZamowieniaDane, kod: string): number {
     }
   }
 
-  const numer = numerZamowieniaTekst(d.zamowienie)
+  const numer = numerNaKarcie(d)
   // (26.10.2026): długi numer z plakietką NA SUCHO wchodził pod kod kreskowy — zmniejszamy rozmiar,
   // aż numer (z plakietką) zmieści się w lewej kolumnie.
   doc.font(FONT_B).fontSize(12)

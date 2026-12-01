@@ -2,6 +2,53 @@
 
 Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
 
+## 2026.12.01
+
+Zmiany od wydania 2026.11.30.2. Dzień pracy na produkcji po poprzednim wydaniu: wgrywanie plików osobną trasą, kilka poprawek kolejki zadań i parę rzeczy, o które prosił magazyn.
+
+### Aktualizacja
+
+- 1 nowa migracja bazy (numer karty zamówienia). Kontener wykonuje ją sam przy starcie (`prisma migrate deploy`).
+- **Limity wielkości żądań zmieniły się.** Pliki (zdjęcia produktów, CSV, logo, zdjęcie zwrotu) idą teraz osobną trasą `/api/wgraj/` z limitem 64 MB, a reszta panelu przyjmuje najwyżej 2 MB. Jeśli masz własny serwer przed panelem, przenieś limity z przykładu w `docs/instalacja.md` (Caddy, nginx, Traefik). Przy starym ustawieniu „64 MB dla wszystkiego” panel działa dalej, tylko za duże żądania odrzuca dopiero sam.
+- **Traefik 3 i duże pliki z wolnego łącza:** domyślny czas odczytu żądania to 60 s na całość razem z treścią, po czym połączenie jest zrywane bez odpowiedzi. Na łączu 2 Mb/s to ok. 15 MB. Jeśli wgrywasz większe pliki, dopisz `--entrypoints.https.transport.respondingTimeouts.readTimeout=300s` w konfiguracji Traefika. Ustawienie dotyczy wszystkich aplikacji za tym Traefikiem. Opis w `docs/instalacja.md`.
+- Zależności: `cross-spawn` 7.1.2 (zgłoszenie GHSA-ghv9-86vm-4v8m), w aplikacji i w obrazie migracji.
+
+### Wgrywanie plików
+
+- Trasa `/api/wgraj/` sprawdza sesję, zanim zacznie czytać plik. Przyjmuje najwyżej dwa duże wgrywania (ponad 2 MB) naraz i jedno na firmę, małe pliki nie czekają w kolejce.
+- Cały odczyt treści ma limit 290 s, więc komplet 64 MB przechodzi także przy 2 Mb/s.
+- Tryb hostowany: formularz z plikiem wysyłany dalej przez `fetch` szedł bez granicy części i sklep po drugiej stronie odpowiadał błędem 415. Naprawione, a test pilnuje, żeby żadne nowe wgrywanie nie ominęło wspólnej drogi.
+
+### Kolejka zadań
+
+- **Import katalogu** nie bierze już firmy na wyłączność na czas czytania źródeł. Wyłączność trwa tylko przez zapis katalogu (sekundy), więc faktury i stany idą w tym czasie normalnie. Wcześniej długi import potrafił zatrzymać kolejkę firmy na kilkanaście minut.
+- Okres importu liczy się od ostatniego udanego importu w bazie, więc restart workera nie zaczyna importu od nowa.
+- Zadanie okresowe porzucone przez wykonawcę wraca po 5 minutach. Klucz na zakończonym wierszu nie blokuje już kolejnego planu.
+- Wstrzymanie po błędzie trwałym: po naprawie zadanie wznawia się samo, nowa sprawa daje nowy alert, a seria tych samych błędów nie zalewa listy alertów.
+- `kompletor --help` nie uruchamia już pracy, a nieznana opcja kończy się odmową. Import katalogu ma `--na-sucho`, a raport przebiegu podaje treść problemów pobierania.
+
+### Zamówienia i pakowanie
+
+- **Lista zamówień: szukanie po kwocie i filtr „Kwota od – do”.** Wpisanie kwoty w wyszukiwarkę (np. `169,50`) znajduje zamówienia o tej wartości. Pola zakresu zatwierdza Enter albo wyjście z pary pól.
+- **Karta zamówienia bez numeru z kanału:** kod na karcie bierze się z numeru karty Kompletora, a na wydruku zostaje numer z kanału sprzedaży. Dotyczy zamówień z kanałów, które nie mają numeru z poprzedniego systemu.
+- **Koszt dostawy** zmienia się na karcie tą samą drogą co cena pozycji. Dostawa i kwota do zapłaty są w spisie pozycji.
+- **Pytanie przed ponownym wydrukiem karty**, żeby to samo zamówienie nie trafiło do pakowania dwa razy.
+- **Paczkomaty:** kod z czterema literami przed cyframi jest rozpoznawany jako kod paczkomatu.
+
+### Allegro
+
+- **Odbiór przesyłek:** gdy przewoźnik odmawia odbioru z powodu zaległości po swojej stronie, automat wyłącza go do końca dnia po pierwszej odmowie i zgłasza to jednym alertem. Pozostałe paczki idą bez zmian.
+- **Zwroty:** zapytania z nagłówkiem wersji beta, którego wymaga Allegro. Błąd trwały wstrzymuje zadanie zamiast ponawiać je w kółko.
+
+### Raporty
+
+- Porównanie z wcześniejszym okresem pomija okres niepełny także wtedy, gdy są w nim tylko zamówienia dodane ręcznie.
+
+### Testy
+
+- Testy faktur KSeF biorą miesiąc listy z bieżącej daty. Poprzednio miały listopad na sztywno i od 1 grudnia były czerwone.
+- Testy nie mają już limitu 5 s na przypadek, który pod obciążeniem dawał fałszywe czerwone.
+
 ## 2026.11.30.2
 
 Zmiany od wydania 2026.11.30. To wydanie zbiera poprawki po niezależnym przeglądzie kodu i po uwagach z komentarzy pod poprzednim wydaniem. Zalecam aktualizację.

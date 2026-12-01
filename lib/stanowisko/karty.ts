@@ -2,9 +2,10 @@
 // (N+1 unieważnia kod N na stanowisku) i wiersz w OrderCardPrint z migawką pozycji. `naSucho` = konto kanału
 // w cieniu (`statusMode = CIEN`). Woła to POST /api/wydruki/karty (formularz z kolejki pakowania).
 // Konto w PRACY: wydruk zamówienia DO_REALIZACJI to T7 (ZBIERANIE), nowy wydruk zdejmuje „karta
-// nieaktualna”. W cieniu wydruk niczego nie zmienia w zamówieniu.
+// nieaktualna”. W cieniu wydruk nie zmienia statusu zamówienia; jedyny zapis to numer karty Kompletora (`cardNo`),
+// nadawany przy pierwszym wydruku zamówieniu bez numeru liczbowego (także z listy zamówień i w cieniu).
 // z listy zamówień (`informacyjne`) każde zaznaczone zamówienie dostaje stronę; bez karty do zbierania
-// (wysłane, anulowane, bez towaru, bez numeru do kodu) — wydruk informacyjny: bez rejestru, kodu i zmian w zamówieniu.
+// (wysłane, anulowane, bez towaru, bez numeru do kodu) — wydruk informacyjny: bez rejestru, kodu i zmiany statusu.
 // Każdy wydruk ma wszystkie pozycje zamówienia: brakująca część stoi w tej samej tabeli z oznaczeniem „BRAK”, żeby
 // magazyn mógł ją jeszcze poszukać na półce. Zamówienie z samymi brakami nie dostaje karty do zbierania (nie ma czego
 // zebrać i nie zaczyna zbierania), tylko wydruk informacyjny z całą zawartością, także z kolejki pakowania.
@@ -17,7 +18,9 @@ import { flagsOf, mergeFlags } from '@/lib/rdzen/rezerwacja'
 import { advisoryLock, runTx, type Tx } from '@/lib/rdzen/stan'
 import { kartyZamowien, sortujPoLokalizacji, type KartaInformacyjnaDane, type KartaZamowieniaDane, type PozycjaInformacyjna, type StronaKart } from '@/lib/wydruki'
 import { STATUS_LABEL } from '@/lib/panel/format'
+import { nazwyOsobFirmy } from '@/lib/panel/ustawienia-rezerwacji'
 import { daneKlientaDoWydruku, type KlientNaWydruku } from '@/lib/klienci/wydruk'
+import { nadajNumeryKart } from './numer-karty'
 import { MAX_ZAMOWIEN, migawkaPozycji, takaSamaMigawka, wczytajZamowienia, zKomentarzemKlienta, type ZamowienieStanowiska } from './zamowienia'
 
 type Db = PrismaClient
@@ -55,7 +58,52 @@ export interface KartaInformacyjna extends PominietaKarta {
   powod: string
 }
 
+/**
+ * Co zrobić z zamówieniami, które mają już wydrukowaną kartę (nie „na sucho”). Ponowny wydruk unieważnia kod karty,
+ * która może już leżeć przy zebranym towarze, więc trasy HTTP przekazują decyzję z panelu, a bez niej „pytaj”:
+ * odmowa z listą (PonownyWydrukKart) zamiast cichego drugiego numeru. „nowe” = tylko zamówienia bez karty,
+ * „wszystkie” = kolejny numer także dla tych z kartą.
+ */
+export type DecyzjaPonownego = 'pytaj' | 'nowe' | 'wszystkie'
+
+export const DECYZJE_PONOWNEGO: readonly Exclude<DecyzjaPonownego, 'pytaj'>[] = ['nowe', 'wszystkie']
+
+/** Ostatni prawdziwy wydruk karty zamówienia (do pytania przed ponownym wydrukiem). */
+export interface KartaJuzWydrukowana extends PominietaKarta {
+  printNo: number
+  printedAt: Date
+  printedBy: string
+}
+
+const czas = new Intl.DateTimeFormat('pl-PL', { timeZone: 'Europe/Warsaw', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const LISTA_W_KOMUNIKACIE = 10
+
+/** Odmowa wydruku bez decyzji: część zamówień ma już kartę. `juz` = ich ostatnie wydruki (w kolejności zaznaczenia). */
+export class PonownyWydrukKart extends BladKart {
+  constructor(
+    readonly juz: KartaJuzWydrukowana[],
+    readonly wszystkich: number,
+  ) {
+    const opis = juz.slice(0, LISTA_W_KOMUNIKACIE).map((k) => `${k.numer} (${czas.format(k.printedAt)})`).join(', ')
+    const reszta = juz.length > LISTA_W_KOMUNIKACIE ? ` i ${juz.length - LISTA_W_KOMUNIKACIE} więcej` : ''
+    super(
+      `${juz.length === 1 ? '1 zaznaczone zamówienie ma' : `${juz.length} z ${wszystkich} zaznaczonych zamówień ma`} już wydrukowaną kartę: ${opis}${reszta}. Ponowny wydruk unieważni poprzednią kartę (jej kod przestanie działać na stanowisku), więc nic nie wydrukowano. Wróć do panelu, odśwież stronę (klawisz F5) i wydrukuj jeszcze raz: system zapyta, czy drukować tylko nowe, czy wszystkie.`,
+      409,
+    )
+  }
+}
+
+/** Decyzja z pola formularza albo JSON-a; brak lub inna wartość = „pytaj”. */
+export function decyzjaPonownego(v: unknown): DecyzjaPonownego {
+  return v === 'nowe' || v === 'wszystkie' ? v : 'pytaj'
+}
+
 export interface OpcjeDrukuKart {
+  /**
+   * Zamówienia z wydrukowaną kartą: domyślnie „wszystkie” (wywołania w kodzie i testach). Trasy HTTP przekazują
+   * decyzję z żądania, a bez niej „pytaj” (lib/druk/panel.ts, app/api/wydruki/karty/route.ts).
+   */
+  ponowne?: DecyzjaPonownego
   /**
    * true (lista zamówień, karta zamówienia) = każde zaznaczone zamówienie dostaje stronę: karta do zbierania
    * albo wydruk informacyjny (wysłane, anulowane, bez towaru do zebrania, bez numeru do kodu karty). false (kolejka
@@ -132,7 +180,8 @@ export function powodInformacyjny(z: ZamowienieStanowiska): string | null {
  * staje się nieaktualna — po bezpiecznej stronie. Zamówienia z samymi produktami bez stanu (e-book) oraz wysłane,
  * odebrane i anulowane są pomijane (`pominiete`), a gdy w żądaniu są tylko takie — 422.
  * z `opcje.informacyjne` nic nie jest pomijane — takie zamówienia (i bez numeru do kodu karty) dostają
- * wydruk informacyjny (`informacyjne`): bez wiersza w rejestrze, bez kodu i bez żadnej zmiany w zamówieniu.
+ * wydruk informacyjny (`informacyjne`): bez wiersza w rejestrze, bez kodu i bez zmiany statusu (zamówienie z towarem
+ * do zebrania bez numeru liczbowego dostaje wcześniej numer karty Kompletora, także przy wydruku z listy).
  */
 export async function drukujKarty(
   db: Db,
@@ -140,34 +189,27 @@ export async function drukujKarty(
   kto: { userId: string; nazwa: string },
   now = new Date(),
   opcje: OpcjeDrukuKart = {},
-): Promise<{ pdf: Buffer; wydruki: WydrukKarty[]; pominiete: PominietaKarta[]; informacyjne: KartaInformacyjna[] }> {
+): Promise<{ pdf: Buffer; wydruki: WydrukKarty[]; pominiete: PominietaKarta[]; informacyjne: KartaInformacyjna[]; juzWydrukowane: KartaJuzWydrukowana[] }> {
   const org = organizationIdOf(db)
+  const ponowne = opcje.ponowne ?? 'wszystkie'
   if (!ids.length) throw new BladKart('Nie zaznaczono żadnego zamówienia. Wróć do listy, zaznacz zamówienia i wydrukuj ponownie.', 400)
   if (ids.length > MAX_ZAMOWIEN) throw new BladKart(`Jednym wydrukiem można objąć najwyżej ${MAX_ZAMOWIEN} zamówień. Zaznacz mniej i wydrukuj w kilku częściach.`, 400)
-  const wszystkie = await wczytajZamowienia(db, ids)
+  let wszystkie = await wczytajZamowienia(db, ids)
+  // zamówienie z towarem do zebrania bez numeru liczbowego z kanału i bez BL (Empik „…-A”, UUID Allegro po
+  // rezygnacji z BL) dostaje numer karty Kompletora przed wydrukiem; nadany raz, potem kod karty się nie zmienia
+  const doNumeru = wszystkie.filter((z) => !z.numerKarty && !z.tylkoBezStanu && z.pozycje.length > 0 && !BEZ_KARTY.has(z.status))
+  // ponowny odczyt zawsze po próbie nadania: równoległy wydruk mógł nadać numer pierwszy (to wywołanie nada wtedy 0)
+  if (doNumeru.length) {
+    await nadajNumeryKart(db, doNumeru.map((z) => z.id))
+    wszystkie = await wczytajZamowienia(db, ids)
+  }
   if (wszystkie.length !== ids.length) {
     throw new BladKart('Części zaznaczonych zamówień nie ma już na liście (np. zostały połączone albo usunięte). Odśwież listę i wydrukuj ponownie.', 404)
   }
-  let zam: ZamowienieStanowiska[]
-  let pominiete: PominietaKarta[] = []
-  const informacyjne: KartaInformacyjna[] = []
-  if (opcje.informacyjne) {
-    zam = []
-    for (const z of wszystkie) {
-      const powod = powodInformacyjny(z)
-      if (powod) informacyjne.push({ orderId: z.id, numer: z.numer, powod })
-      else zam.push(z)
-    }
-  } else {
-    // bez pozycji do zebrania (e-book, puste): karta byłaby pusta. Same braki: wydruk informacyjny z całą zawartością,
-    // żeby magazyn mógł sprawdzić półkę (bez karty, bo zbierania nie ma od czego zacząć).
-    const pomin = (z: ZamowienieStanowiska) => z.tylkoBezStanu || BEZ_KARTY.has(z.status) || (z.pozycje.length === 0 && z.brakujace.length === 0)
-    zam = []
-    for (const z of wszystkie) {
-      if (pomin(z)) pominiete.push({ orderId: z.id, numer: z.numer })
-      else if (z.pozycje.length === 0) informacyjne.push({ orderId: z.id, numer: z.numer, powod: POWOD_SAME_BRAKI })
-      else zam.push(z)
-    }
+  const podzial = podzielZamowienia(wszystkie, !!opcje.informacyjne)
+  let zam = podzial.zam
+  const { pominiete, informacyjne } = podzial
+  if (!opcje.informacyjne) {
     if (!zam.length && !informacyjne.length) {
       throw new BladKart(
         `Żadne z zaznaczonych zamówień nie ma towaru do zebrania (są wysłane, odebrane, anulowane albo mają same produkty bez wysyłki), więc nie ma czego drukować jako karty: ${lista(pominiete)}. Takie zamówienia wydrukujesz z listy zamówień: dostaną wydruk informacyjny.`,
@@ -190,11 +232,25 @@ export async function drukujKarty(
     )
   }
 
+  let juzWydrukowane: KartaJuzWydrukowana[] = []
   const wydruki = !zam.length ? [] : await runTx(db, async (tx) => {
     const out: WydrukKarty[] = []
     // kolejność blokad stała (po kodzie) — dwa równoległe wydruki tych samych kart nie zakleszczą się
     const poKodzie = [...zam].sort((a, b) => (a.kodZamowienia! < b.kodZamowienia! ? -1 : 1))
     for (const z of poKodzie) await advisoryLock(tx, `karta:${org}:${z.kodZamowienia}`)
+    // pod blokadą kart: równoległe „pytaj” tych samych zamówień nie wydrukuje drugiej karty bez decyzji
+    if (ponowne !== 'wszystkie') {
+      juzWydrukowane = await ostatnieWydruki(tx, zam)
+      if (juzWydrukowane.length && ponowne === 'pytaj') throw new PonownyWydrukKart(juzWydrukowane, zam.length + informacyjne.length)
+      const maKarte = new Set(juzWydrukowane.map((k) => k.orderId))
+      zam = zam.filter((z) => !maKarte.has(z.id))
+      if (!zam.length && !informacyjne.length) {
+        throw new BladKart(
+          `Wszystkie zaznaczone zamówienia mają już wydrukowaną kartę, więc nic nie wydrukowano: ${lista(juzWydrukowane)}. Jeśli karta zginęła, wydrukuj ją ponownie i wybierz „Drukuj wszystkie”.`,
+          409,
+        )
+      }
+    }
     for (const z of zam) {
       const kod = z.kodZamowienia!
       const cudza = await tx.orderCardPrint.findFirst({ where: { orderCode: kod, orderId: { not: z.id } }, select: { id: true } })
@@ -238,7 +294,7 @@ export async function drukujKarty(
     }),
     { pominiete: pominiete.map((p) => p.numer) },
   )
-  return { pdf, wydruki, pominiete, informacyjne }
+  return { pdf, wydruki, pominiete, informacyjne, juzWydrukowane }
 }
 
 /** wydruk informacyjny — wszystkie pozycje zamówienia; czego nie ma do zebrania, ma oznaczenie (brak z półką). */
@@ -297,6 +353,8 @@ async function poWydrukuPraca(tx: Tx, z: ZamowienieStanowiska, printNo: number, 
 function daneKarty(z: ZamowienieStanowiska, w: WydrukKarty, drukujacy: string, now: Date, klient: KlientNaWydruku | null, miniatury: Map<string, Buffer> = new Map()): KartaZamowieniaDane {
   return {
     zamowienie: z.numerKarty!,
+    // nagłówek karty: numer z kanału jak na ekranie i w panelu; kod kreskowy z `zamowienie`
+    numerTekst: z.numer,
     kanal: z.kanal,
     dataZamowienia: z.dataZamowienia,
     przewoznik: z.przewoznik,
@@ -321,4 +379,75 @@ function daneKarty(z: ZamowienieStanowiska, w: WydrukKarty, drukujacy: string, n
       ...(p.brak ? { brak: true } : {}),
     })),
   }
+}
+
+/**
+ * Podział zaznaczonych zamówień: karta do zbierania (`zam`), pominięte (kolejka pakowania: wysłane, anulowane, bez
+ * towaru) i wydruk informacyjny. Bez rzucania błędów, żeby to samo liczyło pytanie przed wydrukiem.
+ */
+function podzielZamowienia(wszystkie: ZamowienieStanowiska[], informacyjneZListy: boolean) {
+  const zam: ZamowienieStanowiska[] = []
+  const pominiete: PominietaKarta[] = []
+  const informacyjne: KartaInformacyjna[] = []
+  if (informacyjneZListy) {
+    for (const z of wszystkie) {
+      const powod = powodInformacyjny(z)
+      if (powod) informacyjne.push({ orderId: z.id, numer: z.numer, powod })
+      else zam.push(z)
+    }
+    return { zam, pominiete, informacyjne }
+  }
+  // bez pozycji do zebrania (e-book, puste): karta byłaby pusta. Same braki: wydruk informacyjny z całą zawartością,
+  // żeby magazyn mógł sprawdzić półkę (bez karty, bo zbierania nie ma od czego zacząć).
+  const pomin = (z: ZamowienieStanowiska) => z.tylkoBezStanu || BEZ_KARTY.has(z.status) || (z.pozycje.length === 0 && z.brakujace.length === 0)
+  for (const z of wszystkie) {
+    if (pomin(z)) pominiete.push({ orderId: z.id, numer: z.numer })
+    else if (z.pozycje.length === 0) informacyjne.push({ orderId: z.id, numer: z.numer, powod: POWOD_SAME_BRAKI })
+    else zam.push(z)
+  }
+  return { zam, pominiete, informacyjne }
+}
+
+/** Ostatni prawdziwy wydruk (bez „na sucho”) każdego z zamówień `zam`, w kolejności `zam`; bez wydruku = brak w liście. */
+async function ostatnieWydruki(q: Pick<Tx, 'orderCardPrint'>, zam: Pick<ZamowienieStanowiska, 'id' | 'numer'>[]): Promise<KartaJuzWydrukowana[]> {
+  if (!zam.length) return []
+  const rows = await q.orderCardPrint.findMany({
+    where: { orderId: { in: zam.map((z) => z.id) }, dryRun: false },
+    orderBy: [{ printNo: 'desc' }],
+    select: { orderId: true, printNo: true, printedAt: true, printedBy: true },
+  })
+  const ostatni = new Map<string, (typeof rows)[number]>()
+  for (const r of rows) if (!ostatni.has(r.orderId)) ostatni.set(r.orderId, r)
+  return zam.flatMap((z) => {
+    const r = ostatni.get(z.id)
+    return r ? [{ orderId: z.id, numer: z.numer, printNo: r.printNo, printedAt: r.printedAt, printedBy: r.printedBy }] : []
+  })
+}
+
+/** Dane do pytania w panelu przed wydrukiem kart. */
+export interface StanKartDoWydruku {
+  /** Zamówienia z wydrukowaną kartą (ostatni wydruk; `kto` = nazwa osoby z firmy, null = nieznana). */
+  juz: (KartaJuzWydrukowana & { kto: string | null })[]
+  /** Ile zamówień wydrukuje „Drukuj tylko nowe” (karty bez wcześniejszego wydruku + wydruki informacyjne). */
+  nowe: number
+  /** Ile zamówień wydrukuje „Drukuj wszystkie”. */
+  wszystkie: number
+}
+
+/**
+ * Które z zaznaczonych zamówień mają już wydrukowaną kartę (przed kliknięciem „Drukuj karty”). Najpierw jedno tanie
+ * zapytanie o wydruki; dopiero gdy któreś je ma, pełny odczyt zamówień, żeby policzyć tak samo jak wydruk (np. wysłane
+ * z listy zamówień dostaje wydruk informacyjny, a nie ponowną kartę). Nieznane id są pomijane (wydruk zgłosi błąd).
+ */
+export async function kartyJuzWydrukowane(db: Db, ids: string[], opcje: { informacyjne?: boolean } = {}): Promise<StanKartDoWydruku> {
+  organizationIdOf(db)
+  const unikalne = [...new Set(ids)].slice(0, MAX_ZAMOWIEN)
+  const jakiekolwiek = unikalne.length ? await db.orderCardPrint.findFirst({ where: { orderId: { in: unikalne }, dryRun: false }, select: { id: true } }) : null
+  // bez wydruków nie ma pytania (liczby nie są wtedy pokazywane), więc bez pełnego odczytu zamówień
+  if (!jakiekolwiek) return { juz: [], nowe: unikalne.length, wszystkie: unikalne.length }
+  const podzial = podzielZamowienia(await wczytajZamowienia(db, unikalne), !!opcje.informacyjne)
+  const juz = await ostatnieWydruki(db, podzial.zam)
+  const nazwy = juz.length ? await nazwyOsobFirmy(db, [...new Set(juz.map((k) => k.printedBy))]) : new Map<string, string>()
+  const wszystkie = podzial.zam.length + podzial.informacyjne.length
+  return { juz: juz.map((k) => ({ ...k, kto: nazwy.get(k.printedBy) ?? null })), nowe: wszystkie - juz.length, wszystkie }
 }

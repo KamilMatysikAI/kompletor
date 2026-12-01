@@ -2,12 +2,15 @@
 // API, wtyczki BLPaczka i odczytu konta). Przesyłki są płatne: zero połączeń z API Base Courier i sandboxem. Dane fikcyjne.
 import { describe, expect, it } from 'vitest'
 import { BC_ETYKIETA, BC_KEY, BC_LOGIN, BC_SANDBOX, bcAtrapa, bcJson } from '@/tests/basecourier-atrapa'
-import { assertBaseCourierZapis, BASE_COURIER_LISTA_STRONY, BASE_COURIER_LISTA_TIMEOUT_MS, BaseCourierZapis, bezDanych, ODMOWA_BEZ_ZAMOWIENIA_PEWNA, polaWalidacji, sladZamowienia, wskazowkaPol } from '../zrodla/basecourier-zapis'
+import { assertBaseCourierZapis, BASE_COURIER_LISTA_STRONY, BASE_COURIER_LISTA_TIMEOUT_MS, BASE_COURIER_TIMEOUT_MS, BaseCourierZapis, bezDanych, ODMOWA_BEZ_ZAMOWIENIA_PEWNA, opisStatusu, polaWalidacji, sladZamowienia, wskazowkaPol } from '../zrodla/basecourier-zapis'
+// import statyczny: ładowanie drzewa modułów hosta przesyłek idzie przy zbieraniu pliku, nie w limicie 5 s testu
+// (w ciele testu `await import` tego modułu trwał 1,9 s osobno i ponad 5 s w pełnym przebiegu pod obciążeniem)
+import { TWORZENIE_ZAWIESZONE_MS } from '../wysylka/nadanie'
 import { parseUbezpieczenie, zawartoscMaReferencje, zawartoscPrzesylki } from '../wysylka/zlecenie'
 import { ReadOnlyViolation } from '../zrodla/http'
 import { BASE_COURIER_URL_RE } from '../zrodla/basecourier'
 import { wyliczPrzesylke, ustawieniaPrzesylki } from '../wysylka/przesylka'
-import { BASE_COURIER_ZAPIS_DEFINITION, BASE_COURIER_ZAPIS_KEY, OKNA_PODJAZDU_KURIEROW } from './basecourier-zapis'
+import { BASE_COURIER_ZAPIS_DEFINITION, BASE_COURIER_ZAPIS_KEY, OKNA_PODJAZDU_KURIEROW, stanBaseCourier } from './basecourier-zapis'
 import { defaultRegistry } from './domyslne'
 import { hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, type ChannelAdapter, type RecipientAddress, type ShipmentCreator, type ShipmentInput } from './kontrakt'
 import { PII_SENTINELS } from './suita-kontraktowa'
@@ -527,37 +530,30 @@ describe('pomocnicze', () => {
 })
 
 describe('czas utworzenia a „Sprawdź u przewoźnika”', () => {
-  it('host czeka dłużej niż najgorszy żywy przebieg Base Courier (zamówienie i szczegóły do 60 s, lista do 3 stron po 20 s)', async () => {
-    const { TWORZENIE_ZAWIESZONE_MS } = await import('../wysylka/nadanie')
-    const { BASE_COURIER_TIMEOUT_MS } = await import('../zrodla/basecourier-zapis')
+  it('host czeka dłużej niż najgorszy żywy przebieg Base Courier (zamówienie i szczegóły do 60 s, lista do 3 stron po 20 s)', () => {
     expect(2 * BASE_COURIER_TIMEOUT_MS + BASE_COURIER_LISTA_STRONY * BASE_COURIER_LISTA_TIMEOUT_MS).toBeLessThan(TWORZENIE_ZAWIESZONE_MS)
   })
 })
 
 describe('stanBaseCourier (śledzenie przesyłki)', () => {
   const h = (status: string, kod: number | null, doreczona = false, opis: string | null = null) => ({ status, kod, doreczona, opis })
-  it('pusta historia albo sama etykieta = przed nadaniem', async () => {
-    const { stanBaseCourier } = await import('./basecourier-zapis')
+  it('pusta historia albo sama etykieta = przed nadaniem', () => {
     expect(stanBaseCourier([])).toEqual({ stan: 'PRZED_NADANIEM', status: null, opis: null })
     expect(stanBaseCourier([h('030103', 1)])).toMatchObject({ stan: 'PRZED_NADANIEM', status: '030103' })
   })
-  it('odebrana od nadawcy albo w drodze = przekazana; status i opis z najnowszego wpisu', async () => {
-    const { stanBaseCourier } = await import('./basecourier-zapis')
+  it('odebrana od nadawcy albo w drodze = przekazana; status i opis z najnowszego wpisu', () => {
     expect(stanBaseCourier([h('040101', 2, false, 'Odebrana przez kuriera'), h('030103', 1)])).toEqual({ stan: 'PRZEKAZANA', status: '040101', opis: 'Odebrana przez kuriera' })
     expect(stanBaseCourier([h('adopted_at_source_branch', 11), h('collected_from_sender', 2)]).stan).toBe('PRZEKAZANA')
   })
-  it('doręczona (znacznik albo kod 5) = doręczona', async () => {
-    const { stanBaseCourier } = await import('./basecourier-zapis')
+  it('doręczona (znacznik albo kod 5) = doręczona', () => {
     expect(stanBaseCourier([h('x', null, true)]).stan).toBe('DORECZONA')
     expect(stanBaseCourier([h('d', 5), h('c', 2)]).stan).toBe('DORECZONA')
   })
-  it('anulowana, zwrot albo nieznany kod = bez zmiany', async () => {
-    const { stanBaseCourier } = await import('./basecourier-zapis')
+  it('anulowana, zwrot albo nieznany kod = bez zmiany', () => {
     expect(stanBaseCourier([h('c', 10), h('e', 1)]).stan).toBe('NIEZNANY')
     expect(stanBaseCourier([h('n', null)]).stan).toBe('NIEZNANY')
   })
-  it('opis statusu: bez znaczników w nawiasach, bez e-maili i długich ciągów cyfr', async () => {
-    const { opisStatusu } = await import('../zrodla/basecourier-zapis')
+  it('opis statusu: bez znaczników w nawiasach, bez e-maili i długich ciągów cyfr', () => {
     expect(opisStatusu('Odebrana od nadawcy [#wh]')).toBe('Odebrana od nadawcy')
     expect(opisStatusu('Odebrał ktos@example.invalid')).toBeNull()
     expect(opisStatusu('Telefon 600700800')).toBeNull()

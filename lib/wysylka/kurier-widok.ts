@@ -138,6 +138,8 @@ const ZNANE: readonly { re: RegExp; tekst: string; podjazd?: string }[] = [
   // Wysyłam z Allegro: kody z odpowiedzi Allegro na zamówienie odbioru. Osobne odbiory przed polem shipmentIds (ich
   // odmowa też może wskazywać przesyłki), a odmowa wskazująca przesyłki przed samym OPENNET_ERROR: Allegro nie
   // przyjmuje do odbioru przesyłki, która jest już u przewoźnika (przekazana, w drodze) albo została anulowana
+  // zaległość firmy u przewoźnika: każde kolejne zamówienie odbioru u niego też będzie odrzucone
+  { re: /_DEBT_COLLECTION\b/, tekst: 'Przewoźnik wstrzymał odbiory: zaległość na koncie u przewoźnika. Sprawdź płatności u przewoźnika; do tego czasu Allegro nie zamówi kuriera dla tych paczek.' },
   { re: /REQUIRES_SEPARATE_PICKUPS/, tekst: 'Allegro chce osobnych odbiorów dla tych przesyłek, a Kompletor nie umiał ich podzielić. Zamów odbiór w Allegro (Wysyłam z Allegro → Zamów kuriera) i zgłoś to administratorowi.' },
   {
     re: /\bshipmentIds\b/,

@@ -14,7 +14,8 @@ Magazyn pracuje w trzech krokach: z kolejki wybiera zamówienia, zbiera towar po
 
 - Zakładka **Do spakowania**: zamówienia z kont sprzedaży, w których Kompletor zapisuje statusy i stany.
 - Zakładka **Pakowanie próbne** pokazuje się w czasie przejścia, gdy firma ma konto „Tylko podgląd”, a także wtedy, gdy w tej zakładce zostały jeszcze stare zamówienia z takiego konta (znika, gdy ich nie będzie). Pakowanie próbne nie zmienia statusu, stanu ani faktury: magazyn ćwiczy na prawdziwych zamówieniach, zanim konto stanie się aktywne.
-- Przy każdym produkcie: zdjęcie, półka (np. C-4-2) i ilość. Przy zamówieniu: strefa magazynu i koszyk, jeśli zamówienie już w nim leży.
+- Przy każdym produkcie: zdjęcie, półka (np. C-4-2) i ilość. Przy zamówieniu: strefa magazynu i koszyk, jeśli zamówienie już w nim leży, oraz „karta wydrukowana wczoraj 08:59”, gdy karta zbierania była już drukowana.
+- **Drukuj karty** przy zaznaczonych zamówieniach, z których część ma już kartę (np. zebrane wczoraj, jeszcze niespakowane), najpierw pyta: **Drukuj tylko nowe** (domyślne; karty przy zebranym towarze zostają ważne), **Drukuj wszystkie** (stare karty przestają działać na stanowisku, używaj nowych) albo **Anuluj**. Zamówienia bez karty drukują się od razu, bez pytania.
 - „Przyjechał DPD” zamyka odbiór dnia: spakowane paczki znikają z kolejki, a spakowane zamówienia DPD z numerem nadania przechodzą do „Wysłane” (niżej).
 - Gęstość widoku (Gęsto / Wygodnie) zmieniasz raz, w menu konta (Twoje imię w prawym górnym rogu). „Wygodnie” daje większe pola wyboru i przyciski (ekran dotykowy w magazynie).
 

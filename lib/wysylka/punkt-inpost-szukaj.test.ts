@@ -13,6 +13,8 @@ describe('rodzaj zapytania', () => {
   it.each([
     ['POZ08M', { rodzaj: 'nazwa', wartosc: 'POZ08M' }],
     ['waw93a', { rodzaj: 'nazwa', wartosc: 'WAW93A' }],
+    // cztery litery przed cyframi (mniejsze miejscowości)
+    ['tstx01m', { rodzaj: 'nazwa', wartosc: 'TSTX01M' }],
     ['60-001', { rodzaj: 'kod', wartosc: '60-001' }],
     ['60001', { rodzaj: 'kod', wartosc: '60-001' }],
     ['Poznań', { rodzaj: 'miasto', wartosc: 'Poznań' }],

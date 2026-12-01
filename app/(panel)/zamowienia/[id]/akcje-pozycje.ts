@@ -10,7 +10,7 @@ import { dodajPozycje, podzielZamowienie, type WynikKarty } from '@/lib/karta/po
 import { requirePermission } from '@/lib/panel/kontekst'
 import { sposobZPol } from '@/lib/karta/sposob-paczki'
 import { naKarte } from '@/lib/karta/komunikaty-serwer'
-import { zapiszPozycje, zmianyZFormularza } from '@/lib/karta/zapis-pozycji'
+import { kosztZFormularza, zapiszPozycje, zmianyZFormularza } from '@/lib/karta/zapis-pozycji'
 import { BladStanowiska } from '@/lib/stanowisko/cwiczenie'
 import { jednakJestZBiura, wyszedlKomplet } from '@/lib/stanowisko/decyzje'
 import { zlecTowarUzupelniony } from '@/lib/karta/towar-uzupelniony'
@@ -42,13 +42,13 @@ export async function podzielKarta(form: FormData): Promise<void> {
   await wroc(id, w)
 }
 
-// jeden zapis sekcji „Pozycje” (ilości, usunięcie, decyzje o brakach). Osoba z edycją pozycji zapisuje
+// jeden zapis sekcji „Pozycje” (ilości, ceny, usunięcie, koszt dostawy, decyzje o brakach). Osoba z edycją pozycji zapisuje
 // wszystko (decyzje tylko z uprawnieniem do braków, sprawdza lib/karta/zapis-pozycji.ts); osoba z samym
 // uprawnieniem do braków zapisuje tylko decyzje.
 export async function zapiszPozycjeKarta(form: FormData): Promise<void> {
   const ctx = await requirePermission('zamowienia.edycja_pozycji')
   const id = String(form.get('zamowienie') ?? '')
-  await wroc(id, await zapiszPozycje(ctx.db, { orderId: id, userId: ctx.user.id, uprawnienia: ctx.permissions, zmiany: zmianyZFormularza(form) }))
+  await wroc(id, await zapiszPozycje(ctx.db, { orderId: id, userId: ctx.user.id, uprawnienia: ctx.permissions, zmiany: zmianyZFormularza(form), koszt: kosztZFormularza(form) }))
 }
 
 export async function zapiszDecyzjeKarta(form: FormData): Promise<void> {

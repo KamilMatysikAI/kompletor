@@ -19,6 +19,7 @@ const ROOT = join(__dirname, '..', '..')
 const ALLOWED: Record<string, string> = {
   'lib/files/upload-guard.ts': 'sama osłona: tu jest jedyne `entry.arrayBuffer()` po sprawdzeniu rozmiaru',
   'lib/zrodla/mirakl.ts': 'klient Mirakl sam buduje FormData z CSV stanów (STO01) i wysyła je do Empiku; nie czyta pliku od użytkownika',
+  'lib/siec/przypiete.ts': 'transport wychodzący: serializuje FormData zbudowane przez nasz kod do treści multipart żądania; nie czyta pliku od użytkownika',
 }
 
 function walk(dir: string, out: string[] = []): string[] {

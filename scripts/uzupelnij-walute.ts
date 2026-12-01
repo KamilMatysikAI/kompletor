@@ -12,6 +12,21 @@ import 'dotenv/config'
 import { createOrgClient, createSystemClient } from '../lib/db'
 import { listActiveOrganizations } from '../lib/organizacje'
 import { uzupelnijWalute } from '../lib/rdzen/waluta-uzupelnienie'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor uzupelnij-walute (pomoc: -h, --help)
+
+Uzupełnienie waluty zamówień po wydaniu z migracją 20261201110000. Uruchom, gdy panel i worker są już na
+nowym kodzie: wyrównuje \`Order.currency\` do waluty kopii zamówienia kanału (dawna reguła), także dla zamówień
+przyjętych przez stary kod w oknie wydania. Opis: lib/rdzen/waluta-uzupelnienie.ts.
+
+  npm run uzupelnij:walute -- [--firma <slug> | --wszystkie-firmy] [--zapisz]
+  w obrazie:  kompletor uzupelnij-walute --wszystkie-firmy [--zapisz]   (albo: node dist/uzupelnij-walute.cjs …)
+
+Bez --zapisz: na sucho, lista zamówień do poprawy (numer, kanał, waluta teraz → wg kopii), nic nie zapisuje.
+Z --zapisz: każde zamówienie osobno, z wpisem w historii; błąd jednego = linia w wyniku i kod wyjścia 1, reszta leci.
+Powtórka po zapisie wypisuje 0 zamówień do poprawy. Bez danych klientów.`
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name)
@@ -19,6 +34,7 @@ function arg(name: string): string | undefined {
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--firma', '--wszystkie-firmy', '--zapisz'] })
   const zapisz = process.argv.includes('--zapisz')
   const wszystkie = process.argv.includes('--wszystkie-firmy')
   const sys = createSystemClient({ poolMax: 1 })

@@ -382,8 +382,8 @@ describe('druk z panelu przez kolejkę', () => {
     const job = await a.printJob.findUniqueOrThrow({ where: { id: w1.zlecenie.id } })
     expect(job).toMatchObject({ status: 'OCZEKUJE', type: 'karta', role: 'A4', format: 'pdf', requestedBy: KTO.userId, orderIds: [o1] })
     expect(job.summary).toMatch(/^Karty: [A-Z]+48213\/1$/)
-    // ponowny druk to zwykły nowy wydruk z nowym numerem
-    await zlecZPanelu(a, KTO, { ...z, klucz: klucz() }, { now: teraz })
+    // ponowny druk po decyzji „wszystkie” to nowy wydruk z nowym numerem
+    await zlecZPanelu(a, KTO, { ...z, klucz: klucz(), ponowne: 'wszystkie' }, { now: teraz })
     expect((await a.orderCardPrint.findMany({ orderBy: { printNo: 'asc' } })).map((p) => p.printNo)).toEqual([1, 2])
     const pdf = await zadanie(f, s.token, 'GET', `/api/druk/pliki/${job.id}`)
     expect(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString('latin1')).toBe('%PDF-')

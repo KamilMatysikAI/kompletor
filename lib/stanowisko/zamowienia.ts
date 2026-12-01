@@ -10,10 +10,10 @@ import { uwagiKlientaDoPakowania, type MiejsceUwag } from '../klienci/odczyt'
 import { koszykiZamowien } from '../koszyki/koszyki'
 import { glowneZdjecia } from '../produkty/zdjecia'
 import { organizationIdOf } from '@/lib/db'
-import { accountDisplayName, CARRIER_LABEL, channelPrefix, shortExternalId } from '@/lib/panel/format'
+import { accountDisplayName, CARRIER_LABEL, channelPrefix } from '@/lib/panel/format'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { numerZamowieniaTekst, sortujPoLokalizacji, type NumerZamowienia } from '@/lib/wydruki'
-import { kodZamowieniaKarty, numerKartyZamowienia } from './kod'
+import { kodZamowieniaKarty, numerKartyZamowienia, numerZKanalu } from './kod'
 import { MAX_ZAMOWIEN } from './stale'
 
 export { MAX_ZAMOWIEN }
@@ -82,9 +82,9 @@ export interface ZamowienieStanowiska {
   id: string
   channel: Channel
   channelAccountId: string
-  /** Numer do wyświetlenia jak na karcie („SD 48213”, dosyłka „SD 48213-2”), bez numeru liczbowego — jak w panelu. */
+  /** Numer do wyświetlenia (ekran, karta, lista): numer z kanału jak w panelu („SD 48213”, „EMP 40102452771670-A”, dosyłka „-2”). */
   numer: string
-  /** Numer i przedrostek do kodu karty; null = zamówienie bez numeru liczbowego (Allegro przed porównaniem z BL). */
+  /** Numer i przedrostek do kodu karty; null = bez numeru liczbowego z kanału, BL i numeru karty (nada go pierwszy wydruk). */
   numerKarty: NumerZamowienia | null
   kodZamowienia: string | null
   /** Tryb statusów konta kanału: CIEN = ćwiczenie na sucho, PRACA = ścieżka „naprawdę”. */
@@ -214,9 +214,6 @@ export function tylkoSkutkiBraku(wydruk: unknown, teraz: MigawkaPozycji[], zglos
   return karta.every((k) => obecne.has(k.l) || zgloszone.has(k.l) || reszta(k) <= 0)
 }
 
-/** Id z kanału bez numeru liczbowego (Empik z sufiksem): w całości, skrócony tylko UUID Allegro (uwaga właściciela 28.10). */
-const numerEkranowy = (id: string) => (id.length > 24 ? shortExternalId(id) : id)
-
 const jednostka = (u: Unit): 'szt' | 'g' => (u === 'KG' ? 'g' : 'szt')
 
 /**
@@ -254,7 +251,7 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
   if (!orders.length) return []
   const parentIds = [...new Set(orders.map((o) => o.parentOrderId).filter((x): x is string => !!x))]
   const parents = parentIds.length
-    ? await q.order.findMany({ where: { id: { in: parentIds } }, select: { id: true, externalId: true, blOrderId: true, channel: true, channelAccountId: true } })
+    ? await q.order.findMany({ where: { id: { in: parentIds } }, select: { id: true, externalId: true, channelNumber: true, cardNo: true, blOrderId: true, channel: true, channelAccountId: true } })
     : []
   const numberSource = [...orders, ...parents]
   const [configs, snaps] = await Promise.all([
@@ -303,7 +300,7 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
     let numerKarty = numerKartyZamowienia({
       channel: o.channel,
       nazwaKonta: kanal,
-      numerZrodlowy: { externalId: base.externalId, channelNumber: s?.channelNumber, blOrderId: base.blOrderId ?? s?.blOrderId },
+      numerZrodlowy: { externalId: base.externalId, channelNumber: s?.channelNumber, cardNo: base.cardNo, blOrderId: base.blOrderId ?? s?.blOrderId },
       podzamowienie,
     })
     let kodZamowienia: string | null = null
@@ -370,7 +367,8 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
       id: o.id,
       channel: o.channel,
       channelAccountId: o.channelAccountId,
-      numer: numerZamowieniaTekst(numerKarty ?? { przedrostek: channelPrefix(o.channel, kanal), numer: numerEkranowy(base.externalId), podzamowienie }),
+      // (decyzja właściciela 23.11): numer z kanału jak w panelu, nie numer z kodu karty (BL, numer Kompletora)
+      numer: numerZamowieniaTekst({ przedrostek: channelPrefix(o.channel, kanal), numer: numerZKanalu(base.channelNumber ?? s?.channelNumber, base.externalId), podzamowienie }),
       numerKarty,
       kodZamowienia,
       // konto bez konfiguracji traktujemy jak cień: niczego nie zapisujemy w kanale, więc to bezpieczna strona

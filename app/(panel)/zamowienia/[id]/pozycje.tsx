@@ -7,15 +7,16 @@
 // (wzór układu TwojOMS, MIT): sekcja domyślnie w odczycie — ilość, cena i VAT tekstem, braki odznaką;
 // „Edytuj” w pasku nagłówka (`?edytuj=pozycje`) włącza dotychczasowe pola (ilość, „usuń”, cena, VAT) z tym samym
 // zapisem `zapiszPozycjeKarta`. Decyzja o braku zostaje widoczna od razu (akcja magazynu) z zapisem samych decyzji
-// (`zapiszDecyzjeKarta`). Pod tabelą podsumowanie netto / VAT / brutto (lib/karta/uklad.ts).
+// (`zapiszDecyzjeKarta`). Pod tabelą podsumowanie: towary netto / VAT / brutto, dostawa, różnica i razem do zapłaty
+// równe kwocie zamówienia (lib/karta/uklad.ts); w edycji pole kosztu dostawy w tym samym zapisie.
 import Link from 'next/link'
 import { Odznaka, PasekZapisu, PoleLiczbowe, PoleTekstowe, Przycisk, PrzyciskPotwierdz, Sekcja, type EdycjaSekcji } from '@/app/ui'
 import { REMAP_STATUSES } from '@/lib/kanaly/oferty'
 import type { DaneKarty } from '@/lib/karta/dane'
 import { ODMOWA_PO_ZBIERANIU, OPIS_PO_ZBIERANIU, type PowiazanieOferty } from '@/lib/karta/powiaz'
 import { KOMUNIKAT_KANAL } from '@/lib/karta/pozycje'
-import { adresEdycji, adresOdczytu, nazwaWKanaleInna, podsumowaniePozycji } from '@/lib/karta/uklad'
-import { KOMUNIKAT_POZYCJA_ZAMIANY, normalizujStawke } from '@/lib/rdzen/edycja'
+import { adresEdycji, adresOdczytu, kwotyZamowienia, nazwaWKanaleInna, podsumowaniePozycji } from '@/lib/karta/uklad'
+import { grosze, KOMUNIKAT_POZYCJA_ZAMIANY, normalizujStawke } from '@/lib/rdzen/edycja'
 import { DOPIECIE_PO_ZBIERANIU } from '@/lib/rdzen/zamowienia'
 import { PO_FAKTURZE_KOMPLET } from '@/lib/rdzen/brakuje'
 import { REZERWACJA_POZA_FAKTURA } from '@/lib/rdzen/komplet-po-fakturze'
@@ -401,30 +402,90 @@ export function Pozycje({
     </div>
   )
 
-  // podsumowanie netto / VAT / brutto (brutto = suma pozycji karty); bez znanej stawki choć jednej pozycji
-  // sama kwota brutto z wyjaśnieniem, nie zgadujemy netto
+  // podsumowanie: netto i VAT towarów (bez znanej stawki choć jednej pozycji nie zgadujemy netto), towary brutto,
+  // dostawa, różnica do kwoty zamówienia i „Razem do zapłaty” = kwota zamówienia z nagłówka i sekcji „Płatność”,
+  // żeby obsługa podała klientowi jedną kwotę z jednego miejsca. Paczka dodatkowa: same towary (wysyłka i płatność
+  // są na pierwszej paczce).
+  const kosztGr = o.shippingCostGross === null ? null : grosze(o.shippingCostGross)
+  const kwoty = kwotyZamowienia({ towaryGr: d.sumaPozycjiGr, kosztWysylkiGr: kosztGr, zamowienieGr: grosze(o.totalGross), paczkaDodatkowa: !!o.parentOrderId })
+  // koszt dostawy zmienia osoba, która zmienia ceny pozycji (ten sam zapis sekcji); kanał bez kosztu: rdzeń odmawia
+  const zmienKoszt = edycja && d.edycja.ceny && akcja === zapiszPozycjeKarta && !kwoty.paczkaDodatkowa && (kosztGr !== null || o.channel === 'RECZNE')
+  const kosztTekst = kosztGr === null ? '' : (kosztGr / 100).toFixed(2).replace('.', ',')
   const suma = (
     <div className="kz-suma">
       <dl className="kz-suma-kwoty">
         {podsumowanie.nettoGr !== null && (
           <>
             <div>
-              <dt>Razem netto</dt>
+              <dt>Towary netto</dt>
               <dd className="num">{money(podsumowanie.nettoGr / 100, d.waluta)}</dd>
             </div>
             <div>
-              <dt>VAT</dt>
+              <dt>VAT towarów</dt>
               <dd className="num">{money((podsumowanie.vatGr ?? 0) / 100, d.waluta)}</dd>
             </div>
           </>
         )}
+        <div>
+          <dt>Towary brutto</dt>
+          <dd className="num">{money(kwoty.towaryGr / 100, d.waluta)}</dd>
+        </div>
+        {!kwoty.paczkaDodatkowa && (
+          <div className="kz-suma-dostawa">
+            <dt>
+              {zmienKoszt ? <label htmlFor="poz-koszt-wysylki">Dostawa</label> : 'Dostawa'}
+              {o.deliveryMethod ? <span className="kz-suma-sposob">{o.deliveryMethod}</span> : null}
+            </dt>
+            <dd className="num">
+              {zmienKoszt ? (
+                <>
+                  <input
+                    id="poz-koszt-wysylki"
+                    className="input kz-cena"
+                    name="koszt_wysylki"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    pattern="[0-9]+([,.][0-9]{1,2})?"
+                    title="Koszt dostawy brutto, np. 14,99; 0 = bez opłaty za dostawę"
+                    aria-describedby="poz-koszt-opis"
+                    defaultValue={kosztTekst}
+                    placeholder={kosztGr === null ? 'nie wpisano' : undefined}
+                  />
+                  <input type="hidden" name="koszt_wysylki_bylo" value={kosztTekst} />
+                </>
+              ) : kwoty.dostawa ? (
+                money(kwoty.dostawa.gr / 100, d.waluta)
+              ) : (
+                <span className="muted">{o.channel === 'RECZNE' ? 'nie wpisano' : 'kanał nie podał'}</span>
+              )}
+            </dd>
+          </div>
+        )}
+        {kwoty.roznicaGr !== 0 && (
+          <div>
+            <dt>{kwoty.dostawa ? 'Różnica do kwoty zamówienia' : 'Wysyłka i opłaty bez rozbicia'}</dt>
+            <dd className="num">
+              {kwoty.roznicaGr > 0 ? '+' : '−'}
+              {money(Math.abs(kwoty.roznicaGr) / 100, d.waluta)}
+            </dd>
+          </div>
+        )}
         <div className="kz-suma-brutto">
-          <dt>Razem brutto</dt>
-          <dd className="num">{money(d.sumaPozycjiGr / 100, d.waluta)}</dd>
+          <dt>{kwoty.paczkaDodatkowa ? 'Towary tej paczki' : 'Razem do zapłaty'}</dt>
+          <dd className="num">{money(kwoty.razemGr / 100, d.waluta)}</dd>
         </div>
       </dl>
-      <p className="muted small kz-bez-marginesu">
-        Suma pozycji bez wysyłki i opłat z kanału.
+      <p id="poz-koszt-opis" className="muted small kz-bez-marginesu">
+        {kwoty.paczkaDodatkowa
+          ? 'Wysyłka i płatność są w pierwszej paczce zamówienia.'
+          : `Razem do zapłaty to kwota zamówienia (ta sama co w nagłówku i w sekcji „Płatność”).${
+              kwoty.roznicaGr !== 0
+                ? kwoty.dostawa
+                  ? ' Kwota zamówienia różni się od towarów z dostawą: to rabat na całe zamówienie albo opłata z kanału, Kompletor nie zna jej składników.'
+                  : ' Kanał nie podał kosztu wysyłki, więc wysyłka i ewentualne opłaty są w kwocie zamówienia bez rozbicia.'
+                : ''
+            }`}
+        {zmienKoszt ? ' Zmiana kosztu dostawy (0 = bez opłaty) zmienia kwotę zamówienia o różnicę; rozliczenie wpłat zobaczysz w sekcji „Płatność”.' : ''}
         {podsumowanie.nettoGr === null ? ' Netto i VAT policzy dokument sprzedaży: nie każda pozycja ma jedną stawkę VAT (np. zestaw).' : ''}
       </p>
     </div>
@@ -485,7 +546,7 @@ export function Pozycje({
           {opisDecyzji}
           <p className="muted small kz-opis">
             {edycja
-              ? `${d.edycja.ceny ? 'Zmień ilość, cenę albo VAT albo zaznacz „usuń”' : 'Zmień ilość albo zaznacz „usuń”'}: pojawi się przycisk „Zapisz pozycje”.`
+              ? `${d.edycja.ceny ? `Zmień ilość, cenę albo VAT${zmienKoszt ? ', koszt dostawy' : ''} albo zaznacz „usuń”` : 'Zmień ilość albo zaznacz „usuń”'}: pojawi się przycisk „Zapisz pozycje”.`
               : 'Wybierz decyzję: pojawi się przycisk „Zapisz decyzje”.'}
           </p>
           {edycja && <PotwierdzUsuniecie />}

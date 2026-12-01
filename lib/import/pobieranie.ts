@@ -2,6 +2,7 @@
 // wynik niesie listę problemów, a importer oznacza przebieg jako PARTIAL.
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
 import type { MiraklReadOnly } from '../zrodla/mirakl'
+import { SourceError } from '../zrodla/http'
 import { wfirmaItems, type WfirmaReadOnly } from '../zrodla/wfirma'
 import {
   blProdFromApi,
@@ -41,7 +42,8 @@ export interface BlCatalog {
 export async function fetchBlCatalog(bl: BaseLinkerReadOnly, inventoryId: string, issues: FetchIssue[]): Promise<BlCatalog> {
   const inv = await bl.call<{ inventories: Record<string, unknown>[] }>('getInventories')
   const meta = inv.inventories.find((i) => String(i['inventory_id']) === inventoryId)
-  if (!meta) throw new Error(`BL: brak magazynu ${inventoryId}`)
+  // brak magazynu to odmowa po stronie konfiguracji BL (usunięty magazyn albo inne konto), nie błąd programu
+  if (!meta) throw new SourceError(`BL: brak magazynu ${inventoryId}`, false)
   const priceGroupId = String(meta['default_price_group'])
   const ids: string[] = []
   for (let page = 1; page < 50; page++) {

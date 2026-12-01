@@ -9,6 +9,13 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
+/** Pole wpisywane ma nową wartość, której jeszcze nie wysłaliśmy (Enter, a zaraz potem wyjście z pola, to jedno wysłanie). */
+function doWyslania(el: HTMLInputElement): boolean {
+  if (el.value === el.defaultValue || el.dataset.wyslane === el.value) return false
+  el.dataset.wyslane = el.value
+  return true
+}
+
 export function PasekFiltrow({
   akcja,
   szukaj,
@@ -87,11 +94,30 @@ export function PasekFiltrow({
     const s = q.toString()
     router.push(s ? `${akcja}?${s}` : akcja) // strona wraca na 1 (parametru `strona` nie ma w formularzu)
   }
+  /** Jedno wysłanie, gdy którekolwiek pole wpisywane ma niewysłaną zmianę (oznacza wszystkie naraz, stąd map przed some). */
+  const zatwierdzWpisywane = () => {
+    const pola = Array.from(ref.current?.querySelectorAll<HTMLInputElement>('[data-zatwierdz="enter"]') ?? [])
+    if (pola.map(doWyslania).some(Boolean)) void wyslij()
+  }
   const ustawione = aktywne > 0 || !!szukaj?.wartosc
   return (
     <form ref={ref} className="ui-filtry" data-zwijane={zwijane && !naWierzchu ? 'tak' : undefined} data-na-wierzchu={naWierzchu ? 'tak' : undefined} role="search" action={akcja} method="get" onSubmit={wyslij} onChange={(e) => {
-        // wyszukiwarka czeka na Enter, reszta filtrów działa od razu
-        if ((e.target as unknown as HTMLInputElement).type !== 'search') void wyslij()
+        // wyszukiwarka czeka na Enter, pola wpisywane (`data-zatwierdz="enter"`, np. kwota) na Enter albo wyjście z pola,
+        // żeby lista nie przeładowywała się po każdym znaku; reszta filtrów działa od razu
+        const el = e.target as unknown as HTMLInputElement
+        if (el.type !== 'search' && el.dataset?.zatwierdz !== 'enter') void wyslij()
+      }} onKeyDown={(e) => {
+        const el = e.target as unknown as HTMLInputElement
+        if (e.key === 'Enter' && el.dataset?.zatwierdz === 'enter') {
+          e.preventDefault()
+          zatwierdzWpisywane()
+        }
+      }} onBlur={(e) => {
+        const el = e.target as unknown as HTMLInputElement
+        const dokad = e.relatedTarget as HTMLElement | null
+        // przejście z „od” do „do” (Tab, dotknięcie) jeszcze nie wysyła: użytkownik dalej wypełnia zakres
+        if (el.dataset?.zatwierdz !== 'enter' || dokad?.dataset?.zatwierdz === 'enter') return
+        zatwierdzWpisywane()
       }}>
       {zachowaj && Object.entries(zachowaj).map(([k, v]) => (v ? <input key={k} type="hidden" name={k} value={v} /> : null))}
       {szukaj && (

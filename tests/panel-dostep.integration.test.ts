@@ -573,8 +573,9 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
   it('każda trasa POST/PUT/PATCH/DELETE przechodzi przez regułę CSRF albo jest na liście wyjątków (bez sesji)', () => {
     vi.stubEnv('BASIC_AUTH_USER', '')
     vi.stubEnv('BASIC_AUTH_PASSWORD', '')
-    // proxy obejmuje wszystko poza plikami statycznymi Next (trasy /api i akcje serwera na adresach ekranów)
-    expect(proxyConfig.matcher).toEqual(['/((?!_next/static|_next/image|favicon.ico).*)'])
+    // proxy obejmuje wszystko poza plikami statycznymi Next (trasy /api i akcje serwera na adresach ekranów) i trasą
+    // wgrywania plików, która te same bramki sprawdza sama (lib/files/trasa-wgrywania.test.ts)
+    expect(proxyConfig.matcher).toEqual(['/((?!_next/static|_next/image|favicon.ico|api/wgraj/).*)'])
     const trasy = appFiles
       .filter((f) => /route\.ts$/.test(f))
       .map((f) => {
@@ -584,6 +585,16 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
       })
       .filter((t) => t.mut.length > 0)
     expect(trasy.length).toBeGreaterThanOrEqual(5)
+    // trasy, których proxy nie obejmuje: dokładna lista, każda sprawdza bramki proxy sama (obsluzWgrywanie). Nowa trasa
+    // pod wyłączonym przedrostkiem bez tych bramek = czerwony test
+    const wzorProxy = new RegExp(`^${proxyConfig.matcher[0]}$`)
+    const pozaProxy = appFiles.filter((f) => /route\.ts$/.test(f) && !wzorProxy.test(adresPliku(f)))
+    expect(pozaProxy).toEqual(['app/api/wgraj/[cel]/route.ts'])
+    for (const f of pozaProxy) {
+      const src = readFileSync(path.join(ROOT, f), 'utf8')
+      expect(src, f).toMatch(/return obsluzWgrywanie\(req,/)
+      expect([...src.matchAll(/export (?:async )?(?:function|const) (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/g)].map((m) => m[1]), f).toEqual(['POST'])
+    }
     // lista tras z wyjątkiem — dopisanie trasy tutaj = świadoma decyzja z uzasadnieniem w lib/auth/csrf.ts
     expect(trasy.filter((t) => wyjatekCsrf(adresPliku(t.f))).map((t) => t.f).sort()).toEqual([
       'app/api/druk/stan/route.ts',

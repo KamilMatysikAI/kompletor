@@ -30,6 +30,11 @@ export const POWOD_ZMIANY_W_KANALE = 'Zmiana w kanale po edycji w Kompletorze'
 export const AUDIT_POZYCJA = 'ZAMOWIENIE_POZYCJA'
 /** Wpis dziennika zmian dla podziału zamówienia; `entityId` = id zamówienia. */
 export const AUDIT_PODZIAL = 'ZAMOWIENIE_PODZIAL'
+/** Wpis dziennika zmian dla kosztu dostawy zmienionego z karty; `entityId` = id zamówienia. */
+export const AUDIT_KOSZT_WYSYLKI = 'ZAMOWIENIE_KOSZT_WYSYLKI'
+/** Zamówienie z kanału bez kosztu wysyłki: kwota z kanału zawiera wysyłkę bez rozbicia, więc nie ma od czego liczyć różnicy. */
+export const KOMUNIKAT_KOSZT_NIEZNANY =
+  'Kanał nie podał kosztu wysyłki, więc kwota zamówienia zawiera wysyłkę bez rozbicia: kosztu dostawy tu nie zmienisz. Zmień cenę pozycji albo rozlicz różnicę z klientem dopłatą lub zwrotem w sekcji „Płatność”'
 
 /**
  * pozycja zamiennika („Zamień produkt”) ma ilość i cenę pozycji, którą zastępuje
@@ -178,7 +183,7 @@ async function zapiszPoEdycji(
   tx: Tx,
   book: StockBook,
   o: Order & { lines: OrderLine[] },
-  zmiana: { roznicaGr: number; flagi?: Flags; kind: string; data: Prisma.InputJsonValue; audyt: { entityId: string; before: Prisma.InputJsonValue | null; after: Prisma.InputJsonValue } },
+  zmiana: { roznicaGr: number; flagi?: Flags; kind: string; data: Prisma.InputJsonValue; audyt: { entity?: string; entityId: string; before: Prisma.InputJsonValue | null; after: Prisma.InputJsonValue } },
   ctx: Ctx,
   now: Date,
 ): Promise<void> {
@@ -195,7 +200,7 @@ async function zapiszPoEdycji(
   await tx.orderEvent.create({ data: { orderId: o.id, kind: zmiana.kind, actorId, data: zmiana.data } })
   await tx.auditLog.create({
     data: {
-      entity: AUDIT_POZYCJA,
+      entity: zmiana.audyt.entity ?? AUDIT_POZYCJA,
       entityId: zmiana.audyt.entityId,
       actorId,
       before: zmiana.audyt.before === null ? undefined : { ...(zmiana.audyt.before as object), suma: zl(grosze(o.totalGross)) },
@@ -392,6 +397,54 @@ export async function changeLinePrice(db: Db, orderId: string, lineId: string, n
         kind: 'ZMIANA_CENY',
         data: { lineId: line.id, productId: line.productId, cenaZ: zl(staraCena), cenaNa: zl(nowaCena), vatZ: staryVat, vatNa: nowyVat },
         audyt: { entityId: line.id, before: { productId: line.productId, cena: zl(staraCena), vat: staryVat }, after: { productId: line.productId, cena: zl(nowaCena), vat: nowyVat } },
+      },
+      ctx,
+      now,
+    )
+    return { zmiana: true }
+  })
+}
+
+export interface NowyKosztWysylki {
+  /** Nowy koszt dostawy brutto w groszach (0 = bez opłaty za dostawę). */
+  kosztGr: number
+  /** Koszt widziany na karcie w groszach (null = nieustawiony); różny pod blokadą = cudza zmiana w międzyczasie. Brak = bez sprawdzenia. */
+  byloGr?: number | null
+}
+
+/**
+ * zmiana kosztu dostawy brutto (`shippingCostGross`) z karty, np. wyzerowanie kosztu uzgodnionego z klientem. Ta sama
+ * droga co zmiana ceny pozycji, bo koszt dzieli kwotę dokumentu sprzedaży na towar i wysyłkę: bramka statusu, dokumentu
+ * i przesyłki z pobraniem pod blokadą zamówienia (`zamowienieDoZmianyPozycji`), kwota zamówienia o różnicę (rabat albo
+ * opłata z kanału zostają tak jak były), znacznik edycji lokalnej i kwota zapłacona sprzed pierwszej edycji
+ * (`zapiszPoEdycji`, rozliczenie w sekcji „Płatność”). Znacznik edycji zamyka kwoty na odczyt z kanału
+ * (`kwotyZKanaluOtwarte`), więc kolejna rewizja nie nadpisze kosztu. Koszt nieustawiony: zamówienie ręczne liczyło kwotę
+ * bez wysyłki (0), zamówienie z kanału ma wysyłkę w kwocie bez rozbicia, więc odmowa.
+ */
+export async function changeShippingCost(db: Db, orderId: string, nowy: NowyKosztWysylki, ctx: Ctx = {}): Promise<{ zmiana: boolean }> {
+  const now = ctx.now ?? new Date()
+  const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
+  if (!Number.isInteger(nowy.kosztGr) || nowy.kosztGr < 0 || nowy.kosztGr > MAX_CENA_GR) throw new EdycjaError('Koszt dostawy: kwota nieujemna, najwyżej 2 miejsca po przecinku')
+  return runTx(db, async (tx) => {
+    const o = await zamowienieDoZmianyPozycji(tx, orderId)
+    const staryGr = o.shippingCostGross === null ? null : grosze(o.shippingCostGross)
+    if (nowy.byloGr !== undefined && nowy.byloGr !== staryGr) throw new EdycjaError(KOMUNIKAT_KONFLIKT_POZYCJI)
+    if (staryGr === null && o.channel !== 'RECZNE') throw new EdycjaError(KOMUNIKAT_KOSZT_NIEZNANY)
+    if (staryGr === nowy.kosztGr) return { zmiana: false }
+    const roznicaGr = nowy.kosztGr - (staryGr ?? 0)
+    const book = await StockBook.lock(tx, wh, []) // bez ruchu stanu: pusta księga dla wspólnego zapisu po edycji
+    await tx.order.update({ where: { id: o.id }, data: { shippingCostGross: zl(nowy.kosztGr) } })
+    const kosztZ = staryGr === null ? null : zl(staryGr)
+    const kosztNa = zl(nowy.kosztGr)
+    await zapiszPoEdycji(
+      tx,
+      book,
+      o,
+      {
+        roznicaGr,
+        kind: 'ZMIANA_KOSZTU_WYSYLKI',
+        data: { kosztZ, kosztNa, sumaZ: zl(grosze(o.totalGross)), sumaNa: zl(grosze(o.totalGross) + roznicaGr) },
+        audyt: { entity: AUDIT_KOSZT_WYSYLKI, entityId: o.id, before: { koszt: kosztZ }, after: { koszt: kosztNa } },
       },
       ctx,
       now,

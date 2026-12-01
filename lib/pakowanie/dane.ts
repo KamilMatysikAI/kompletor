@@ -11,7 +11,7 @@ import { accountName, accounts } from '@/lib/panel/dane'
 import { channelPrefix, CARRIER_LABEL } from '@/lib/panel/format'
 import { numerListyZPrzedrostkiem } from '@/lib/karta/opis'
 import { toWarsaw } from '@/lib/rdzen/kalendarz'
-import { numerKartyZamowienia } from '@/lib/stanowisko/kod'
+import { numerZKanalu } from '@/lib/stanowisko/kod'
 import { koszykiZamowien } from '@/lib/koszyki/koszyki'
 import { SLOWNIK } from '@/lib/panel/slownik'
 import { zamowieniaZFakturaBl } from '@/lib/rdzen/faktura-bl'
@@ -86,6 +86,9 @@ export interface QueueRow extends QueueOrder {
   lines: QueueLine[]
   /** koszyk, w którym leży zamówienie (nazwa); null = bez koszyka. */
   koszyk: string | null
+  /** ostatni prawdziwy wydruk karty zbierania (bez „na sucho”); null = karta nie była drukowana. Widać przed
+   * zaznaczeniem, które zamówienia dostaną kartę drugi raz (ponowny wydruk unieważnia poprzednią). */
+  karta: Date | null
 }
 
 export interface PackingQueue {
@@ -214,11 +217,16 @@ async function queueRows(
   const byId = new Map(prods.map((p) => [p.id, { ...p, zone: productZone(p, rules).zone }]))
   const zdj = await glowneZdjecia(db, ids) // miniatury w kolejce pakowania
   // lokalizacja przy każdej pozycji i koszyk zamówienia
-  const [stocks, koszyki, waluty] = await Promise.all([
+  const [stocks, koszyki, waluty, karty] = await Promise.all([
     ids.length ? db.stock.findMany({ where: { productId: { in: ids }, warehouseId: DEFAULT_WAREHOUSE, location: { not: null } }, select: { productId: true, location: true } }) : [],
     koszykiZamowien(db, orders.map((o) => o.id)),
     walutyZamowien(db, orders), // jedno zapytanie na kolejkę
+    // ostatni wydruk karty każdego zamówienia (jedno zapytanie, DISTINCT po zamówieniu)
+    orders.length
+      ? db.orderCardPrint.findMany({ where: { orderId: { in: orders.map((o) => o.id) }, dryRun: false }, distinct: ['orderId'], orderBy: [{ orderId: 'asc' }, { printNo: 'desc' }], select: { orderId: true, printedAt: true } })
+      : [],
   ])
+  const kartaZamowienia = new Map(karty.map((k) => [k.orderId, k.printedAt]))
   const lok = new Map<string, string>()
   for (const st of stocks) if (st.location?.trim() && !lok.has(st.productId)) lok.set(st.productId, st.location.trim())
   const cwiczenia = new Map<string, 'SPAKOWANE' | 'NIE_SPAKOWANO'>()
@@ -252,6 +260,7 @@ async function queueRows(
       waluta: waluty.get(o.id) ?? WALUTA_DOMYSLNA,
       cwiczenie: cwiczenia.get(o.id) ?? null,
       koszyk: koszyki.get(o.id) ?? null,
+      karta: kartaZamowienia.get(o.id) ?? null,
       lines: lines.map(({ l, p }) => ({ lokalizacja: p ? (lok.get(p.id) ?? null) : null, zdjecie: p ? (zdj.get(p.id) ?? null) : null, title: p?.title ?? (l.channelName ? `${l.channelName} (bez powiązania z produktem)` : 'pozycja bez powiązania z produktem'), sku: p?.sku ?? l.channelSku ?? null, qty: l.qty, unit: p?.unit ?? 'SZT', bundle: p?.kind === 'BUNDLE' })),
     }
   })
@@ -451,7 +460,7 @@ export async function shippingListData(db: Db, ids: string[], ctx: { now?: Date;
     db.order.findMany({
       where: { id: { in: ids.slice(0, SHIPPING_LIST_LIMIT) } },
       orderBy: [{ createdAtChannel: 'asc' }, { id: 'asc' }],
-      select: { id: true, channel: true, channelAccountId: true, externalId: true, carrier: true, blOrderId: true, parentOrderId: true, packageNo: true },
+      select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, carrier: true, parentOrderId: true, packageNo: true },
     }),
     schedules(db),
     arrivalsFor(db, now),
@@ -481,24 +490,24 @@ export async function shippingListData(db: Db, ids: string[], ctx: { now?: Date;
 
 
 /**
- * Numer zamówienia na liście wysyłkowej liczony jak kod karty (`numerDoKarty`: id z kanału, gdy liczbowe →
- * numer w kanale z cienia → numer w BaseLinkerze; podzamówienie od zamówienia nadrzędnego z numerem paczki), żeby
- * magazyn sparował kartę z listą także dla Allegro. Gdy numeru liczbowego nie ma — pełny id z kanału
- * (na papierze jednoznaczny, obcięty byłby bezużyteczny).
+ * Numer zamówienia na liście wysyłkowej taki sam jak w nagłówku karty i na ekranie stanowiska (decyzja
+ * właściciela 23.11): numer z kanału (`numerZKanalu`: numer widoczny w kanale, inaczej id z kanału, UUID skrócony),
+ * nigdy numer BL ani numer karty Kompletora; dosyłka od zamówienia nadrzędnego z numerem paczki („-2”). Magazyn
+ * paruje kartę z listą po tym samym tekście.
  */
 async function numeryJakNaKarcie(
   db: Db,
-  orders: { id: string; channel: Channel; channelAccountId: string; externalId: string; blOrderId: number | null; parentOrderId: string | null; packageNo: number }[],
+  orders: { id: string; channel: Channel; channelAccountId: string; externalId: string; parentOrderId: string | null; packageNo: number }[],
   accs: Awaited<ReturnType<typeof accounts>>,
 ): Promise<Map<string, NumerZamowienia>> {
   const parentIds = [...new Set(orders.map((o) => o.parentOrderId).filter((x): x is string => !!x))]
   const parents = parentIds.length
-    ? await db.order.findMany({ where: { id: { in: parentIds } }, select: { id: true, channel: true, channelAccountId: true, externalId: true, blOrderId: true } })
+    ? await db.order.findMany({ where: { id: { in: parentIds } }, select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true } })
     : []
   const src = [...orders, ...parents]
   const snaps = await db.channelOrderSnapshot.findMany({
     where: { OR: src.map((o) => ({ channel: o.channel, channelAccountId: o.channelAccountId, externalId: o.externalId })) },
-    select: { channel: true, channelAccountId: true, externalId: true, channelNumber: true, blOrderId: true },
+    select: { channel: true, channelAccountId: true, externalId: true, channelNumber: true },
   })
   const key = (c: string, a: string, e: string) => `${c}|${a}|${e}`
   const snap = new Map(snaps.map((s) => [key(s.channel, s.channelAccountId, s.externalId), s]))
@@ -506,17 +515,10 @@ async function numeryJakNaKarcie(
   const out = new Map<string, NumerZamowienia>()
   for (const o of orders) {
     const parent = o.parentOrderId ? parentOf.get(o.parentOrderId) : undefined
-    const base = parent ?? o
+    const base: { channel: Channel; channelAccountId: string; externalId: string; channelNumber?: string | null } = parent ?? o
     const s = snap.get(key(base.channel, base.channelAccountId, base.externalId))
     const name = accountName(accs, o.channel, o.channelAccountId)
-    const podzamowienie = parent ? o.packageNo : null
-    const numer = numerKartyZamowienia({
-      channel: o.channel,
-      nazwaKonta: name,
-      numerZrodlowy: { externalId: base.externalId, channelNumber: s?.channelNumber, blOrderId: base.blOrderId ?? s?.blOrderId },
-      podzamowienie,
-    })
-    out.set(o.id, numer ?? { przedrostek: channelPrefix(o.channel, name), numer: base.externalId, podzamowienie })
+    out.set(o.id, { przedrostek: channelPrefix(o.channel, name), numer: numerZKanalu(base.channelNumber ?? s?.channelNumber, base.externalId), podzamowienie: parent ? o.packageNo : null })
   }
   return out
 }

@@ -11,6 +11,7 @@
 import { useRouter } from 'next/navigation'
 import { useActionState, useEffect, useState } from 'react'
 import { Modal, Przycisk, PoleWielowierszowe, ToastPoAkcji, Wybor, ZaznaczoneUkryte, useZaznaczenie } from '@/app/ui'
+import { FormularzKartPdf } from '../../_komponenty/pytanie-kart'
 import { DrukujNaStanowisku, opisStanowiskaDoWyboru, useStanowiskaDruku, useWybraneStanowisko } from '../../_komponenty/druk'
 import { maksAkcji, PREFIKS_STATUSU_SCIEZKI, progTla, type RodzajAkcji } from '@/lib/zamowienia/masowo-progi'
 import { MAX_ZAMOWIEN } from '@/lib/stanowisko/stale'
@@ -164,14 +165,9 @@ export function AkcjeMasowe({
           informacyjny (bez kodu karty, bez zmian w zamówieniu) */}
       {mozeMagazyn && !wszystkie && ids.length <= LIMIT_KART && <DrukujNaStanowisku typ="karta" ids={ids} etykieta="Drukuj karty" stanowiska={stanowiska} informacyjne />}
       {mozeMagazyn && !wszystkie && ids.length <= LIMIT_KART && (
-        // POST, nie link: każdy wydruk nadaje nowe numery kart
-        <form className="inline" method="post" action="/api/wydruki/karty" target="_blank">
-          <input type="hidden" name="z" value={ids.join(',')} />
-          <input type="hidden" name="informacyjne" value="1" />
-          <button className="btn small" type="submit">
-            {pdf}karty zamówień
-          </button>
-        </form>
+        <FormularzKartPdf ids={ids} informacyjne przyciskKlasa="btn small">
+          {pdf}karty zamówień
+        </FormularzKartPdf>
       )}
 
       {!!stan.bledy?.length && (

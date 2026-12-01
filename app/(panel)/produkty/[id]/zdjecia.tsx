@@ -2,7 +2,9 @@
 // Karta produktu → zakładka „Zdjęcia” (przeglądu): wgranie, kolejność, główne,
 // usunięcie. Komunikat po akcji jest stanem akcji (useActionState, jak w EdycjaKarty), nie parametrem adresu: znika po
 // odświeżeniu strony i nie trafia do linku wysłanego komuś dalej.
+import { useRouter } from 'next/navigation'
 import { useActionState } from 'react'
+import { wyslijDoTrasy } from '@/lib/files/wgrywanie-klient'
 import { zdjecieUrl } from '@/lib/produkty/zdjecia-url'
 import { akcjaZdjec, type StanZdjec } from './produkt-akcje'
 import { PrzyciskUsunZdjecie } from './edycja'
@@ -26,8 +28,20 @@ function Komunikat({ state }: { state: StanZdjec }) {
 export type StanPackshotu = 'wylaczony' | 'brak-klucza' | 'gotowy'
 
 export function ZdjeciaProduktu({ produkt, tytul, zdjecia, canEdit, max, packshot }: { produkt: string; tytul: string; zdjecia: ZdjecieKarty[]; canEdit: boolean; max: number; packshot: StanPackshotu }) {
-  // jedna akcja na zakładkę (wgranie i zmiany): komunikat zawsze z ostatniej
-  const [state, akcja, pending] = useActionState(akcjaZdjec, START)
+  const router = useRouter()
+  // jeden stan na zakładkę (wgranie i zmiany): komunikat zawsze z ostatniej. Wgranie idzie trasą /api/wgraj (pliki poza
+  // limitem treści akcji serwera), reszta akcją.
+  const [state, akcja, pending] = useActionState(async (prev: StanZdjec, form: FormData): Promise<StanZdjec> => {
+    if (form.get('co') !== 'wgraj') return akcjaZdjec(prev, form)
+    const o = await wyslijDoTrasy<StanZdjec>('produkt-zdjecia', form)
+    if ('blad' in o) return { ok: false, komunikat: o.blad }
+    if ('przekierowanie' in o) {
+      router.push(o.przekierowanie)
+      return prev
+    }
+    router.refresh()
+    return o.stan
+  }, START)
   return (
     <>
       <Komunikat state={state} />

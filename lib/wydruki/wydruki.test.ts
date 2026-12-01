@@ -118,6 +118,16 @@ describe('karta zamówienia', () => {
     expect(s1).toContain('Wydruk 1 · 25.10.2026 13:32 · drukował(a): Zofia Próbna')
   })
 
+  it('numer z kanału w nagłówku (Empik „…-A”), kod kreskowy i stopka z numeru karty', async () => {
+    const pdf = await kartaZamowienia({ ...KARTA, zamowienie: { przedrostek: 'EMP', numer: '17' }, numerTekst: 'EMP 40102452771670-A' })
+    const [s1] = await tekstStron(pdf)
+    expect(s1).toContain('EMP 40102452771670-A')
+    expect(s1).toContain('EMP17/1')
+    expect(s1).not.toContain('EMP 17')
+    // bez numeru z kanału nagłówek jak dotąd z numeru kodu
+    expect((await tekstStron(await kartaZamowienia(KARTA)))[0]).toContain('SD 48213')
+  })
+
   it('pozycje idą po lokalizacji, bez lokalizacji na końcu', async () => {
     const [s1] = await tekstStron(await kartaZamowienia(KARTA))
     const kolejnosc = ['A-1-2', 'A-1-10', 'B-3-9', 'B-3-10', 'C-12-1', 'Kubek ceramiczny'].map((t) => s1!.indexOf(t))

@@ -31,6 +31,35 @@ import { opisRaportu, zastosujAutomatyPresetu } from '../lib/automaty/preset'
 import { uzupelnijZdjeciaZOfert } from '../lib/kanaly/oferty'
 import { przeniesZdjeciaDoMagazynu, przeniesZdjeciaZDysku, sierotyZdjec } from '../lib/produkty/zdjecia'
 import { PresetError, sciezkaPresetu, wczytajPreset } from '../lib/preset-plik'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor org (pomoc: -h, --help)
+
+Firmy w bazie (kod systemowy).
+  npm run org:seed -- <nazwa>                         — preset firmy z seed/presety/<nazwa>.json albo z prywatnej nakładki
+                                                        prywatne/presety/<nazwa>.json, idempotentnie
+  npm run org:seed -- --plik <ścieżka>                — preset z dowolnego pliku JSON (prywatna konfiguracja poza repo)
+  KOMPLETOR_PRESET_PLIK=<ścieżka> nadpisuje ścieżkę presetu \`seed <nazwa>\` (plik zamontowany do kontenera)
+  npm run org:seed -- demo                            — wbudowana firma demo z danymi fikcyjnymi (lib/instalacja/demo.ts)
+  tsx scripts/org.ts adres-startu                     — entrypoint (web): adres kreatora /start, gdy nie ma kont
+  npm run org:create -- --slug moja-firma --name "Moja firma" [--inventory 12345] [--wfirma-magazyn 678]
+  npm run org:list
+  npm run org:automaty -- <nazwa> [--sucho] [--plik <ścieżka>]  — tylko automatyczne akcje z presetu do istniejącej firmy
+                                                        brakujące klucze reguł, raport; --sucho = bez zapisu
+  npm run rola:aplikacji [-- --sprawdz [--czekaj 90]]  — rola LOGIN klienta firmy z hasłem z APP_DATABASE_URL;
+                                                        --sprawdz: tylko logowanie, bez zmiany hasła (worker)
+  tsx scripts/org.ts zdjecia-do-bazy [--firma <slug>] [--limit-s 60]  — zdjęcia produktów z katalogu ZDJECIA_DIR do bazy
+                                                        (entrypoint web i worker przy starcie), idempotentnie,
+                                                        pliki zostają na dysku; --limit-s: przerwij po tylu sekundach
+  tsx scripts/org.ts pliki-do-magazynu [--firma <slug>] [--partia 50] [--limit-s 0] [--wykonaj]
+                                                        — zdjęcia produktów z bazy do zasobnika S3 (MAGAZYN_PLIKOW=s3);
+                                                        bez --wykonaj tylko liczy; powtórzenie bezpieczne
+  tsx scripts/org.ts pliki-sieroty [--firma <slug>] [--wykonaj]
+                                                        — pliki zdjęć bez zdjęcia starsze niż godzina (przerwane
+                                                        wgranie do S3); bez --wykonaj tylko liczy, archiwum zostaje
+  tsx scripts/org.ts zdjecia-z-ofert [--firma <slug>]  — zdjęcia produktom bez zdjęcia z adresów ostatniego „Pobierz oferty”
+                                                        (pobiera worker, tylko odczyt kanału)`
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name)
@@ -38,6 +67,7 @@ const arg = (name: string) => {
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--czekaj', '--firma', '--inventory', '--limit-s', '--name', '--partia', '--plik', '--slug', '--sprawdz', '--sucho', '--wfirma-magazyn', '--wykonaj'] })
   const cmd = process.argv[2]
   const sys = createSystemClient({ poolMax: 1 })
   try {

@@ -4,6 +4,8 @@
 // częściowy sukces paczki stanów, zmiana statusu. Dane zmyślone, adresy example.invalid; zero połączeń z IdoSell.
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_CHANNEL_ADAPTER } from '../adaptery'
+import { platformaZAdresu } from '../kanaly/platformy'
+import { docFiles, dozwolony, slugOf } from '../pomoc/dokumenty'
 import { ReadOnlyViolation } from '../zrodla/http'
 import { IdoSellOdczyt, IdoSellSesja, IdoSellZapis, idosellApiBase } from '../zrodla/idosell'
 import { IdoSellAtrapa, type IdoSellAtrapaOpts } from '../../tests/idosell-atrapa'
@@ -507,9 +509,7 @@ describe('idosell: zapis stanów i statusów', () => {
 // ─── Pomoc i kreator ─────────────────────────────────────────────────────────
 
 describe('idosell: kafel w kreatorze i Pomoc', () => {
-  it('kafel „IdoSell” zakłada wersję z zapisem (zapis startuje wyłączony) i linkuje do istniejącej strony Pomocy', async () => {
-    const { platformaZAdresu } = await import('../kanaly/platformy')
-    const { docFiles, dozwolony, slugOf } = await import('../pomoc/dokumenty')
+  it('kafel „IdoSell” zakłada wersję z zapisem (zapis startuje wyłączony) i linkuje do istniejącej strony Pomocy', () => {
     const p = platformaZAdresu(defaultRegistry(), { platforma: 'idosell' })!
     expect(p).toMatchObject({ channel: 'IDOSELL', nazwa: 'IdoSell', adapterKey: ZAPIS, pomoc: '/pomoc/integracje-idosell' })
     expect(docFiles()).toContain('integracje/idosell.md')

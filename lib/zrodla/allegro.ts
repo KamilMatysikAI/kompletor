@@ -7,6 +7,17 @@ import { fetchWithTimeout, ReadOnlyViolation, type RetryOptions, SourceError, Th
 import { obiekt } from '../pomocniki/json'
 
 export const ALLEGRO_ACCEPT = 'application/vnd.allegro.public.v1+json'
+/**
+ * Zasoby w wersji beta przyjmują tylko typ beta; z typem `public.v1` Allegro odpowiada HTTP 406. Według specyfikacji
+ * OpenAPI Allegro (developer.allegro.pl/swagger.yaml) dotyczy to zwrotów klientów `/order/customer-returns` („[BETA]”).
+ */
+export const ALLEGRO_ACCEPT_BETA = 'application/vnd.allegro.beta.v1+json'
+const ALLEGRO_BETA_PATH_RE = /^\/order\/customer-returns(\/|$)/
+
+/** Nagłówek Accept dla ścieżki: beta dla zasobów beta, inaczej publiczny v1. */
+export function allegroAccept(path: string): string {
+  return ALLEGRO_BETA_PATH_RE.test(path) ? ALLEGRO_ACCEPT_BETA : ALLEGRO_ACCEPT
+}
 export const ALLEGRO_API_URL = 'https://api.allegro.pl'
 export const ALLEGRO_AUTH_URL = 'https://allegro.pl'
 /** Produkcja i sandbox; inny host = błąd konfiguracji (tokeny nie mogą trafić pod obcy adres). */
@@ -67,7 +78,7 @@ export class AllegroReadOnly {
         const res = await fetchWithTimeout(
           this.fetchImpl,
           `${this.base}${path}${qs.size ? `?${qs}` : ''}`,
-          { method: 'GET', headers: { Authorization: `Bearer ${accessToken}`, Accept: ALLEGRO_ACCEPT, 'User-Agent': this.userAgent } },
+          { method: 'GET', headers: { Authorization: `Bearer ${accessToken}`, Accept: allegroAccept(path), 'User-Agent': this.userAgent } },
           60_000,
         )
         if (res.status >= 500) throw new SourceError(`Allegro ${path}: HTTP ${res.status}`, true)

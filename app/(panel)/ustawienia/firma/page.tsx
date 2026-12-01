@@ -7,7 +7,7 @@ import { LOGO_POLICY, logoUrlPanelu, logoZUstawien } from '@/lib/firma/logo'
 import { brakiProfilu, parseProfilFirmy } from '@/lib/firma/profil'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { ToastZAdresu } from '../kanaly/toast-z-adresu'
-import { usunLogoFirmy, wgrajLogoFirmy, zapiszDaneFirmy } from './akcje'
+import { usunLogoFirmy, zapiszDaneFirmy } from './akcje'
 import { obiekt } from '@/lib/pomocniki/json'
 
 export const metadata = { title: 'Dane firmy' }
@@ -80,7 +80,8 @@ export default async function DaneFirmy({ searchParams }: Props) {
         ) : (
           <p className="muted">Brak logo: wydruki i maile pokazują nazwę firmy.</p>
         )}
-        <form action={wgrajLogoFirmy} className="stack" aria-label="Wgraj logo">
+        {/* plik idzie trasą /api/wgraj (limit treści akcji serwera jest mały); po zapisie trasa wraca tu przekierowaniem */}
+        <form action="/api/wgraj/logo" method="post" encType="multipart/form-data" className="stack" aria-label="Wgraj logo">
           <div className="field ui-pole">
             <label htmlFor="f-logo">{logo ? 'Zmień logo' : 'Wgraj logo'}</label>
             <input className="input" id="f-logo" name="logo" type="file" accept="image/png,image/jpeg" required aria-describedby="f-logo-pomoc" />

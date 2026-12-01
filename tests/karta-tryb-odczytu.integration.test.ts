@@ -75,9 +75,11 @@ describe('pozycje: odczyt i „Edytuj”', () => {
     expect(s).toContain('>Edytuj<')
     // nagłówek sekcji w pasku, małymi wersalikami (klasa wspólnego komponentu)
     expect(s).toContain('class="ui-sekcja-glowa"')
-    // podsumowanie netto / VAT / brutto
-    expect(s).toContain('Razem netto')
-    expect(s).toContain('Razem brutto')
+    // podsumowanie: towary netto / VAT / brutto, dostawa i kwota do zapłaty; w odczycie bez pola kosztu dostawy
+    expect(s).toContain('Towary netto')
+    expect(s).toContain('Towary brutto')
+    expect(s).toContain('Razem do zapłaty')
+    expect(s).not.toMatch(/name="koszt_wysylki/)
   })
 
   it('„Edytuj” włącza pola; „Zakończ edycję” i „Anuluj” wracają do odczytu, zapis przekierowuje bez trybu edycji', async () => {

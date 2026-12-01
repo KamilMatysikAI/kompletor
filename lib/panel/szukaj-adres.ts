@@ -4,7 +4,7 @@
 import { odczytaniaFrazy, rozpoznajFraze } from '../klienci/skroty'
 
 /** Parametry listy przenoszone przy nowym wyszukiwaniu (bez strony: wynik zaczyna się od pierwszej). */
-const ZOSTAJA = ['widok', 'status', 'kanal', 'przewoznik', 'platnosc', 'od', 'do', 'faktura', 'kraj', 'sf', 'sg', 'sort', 'kier', 'ile'] as const
+const ZOSTAJA = ['widok', 'status', 'kanal', 'przewoznik', 'platnosc', 'od', 'do', 'faktura', 'kraj', 'kwota_od', 'kwota_do', 'sf', 'sg', 'sort', 'kier', 'ile'] as const
 
 /**
  * telefon w zapisie telefonicznym („+48 511 222 333”, „(61) 222-33-44”) u osoby bez dostępu do danych

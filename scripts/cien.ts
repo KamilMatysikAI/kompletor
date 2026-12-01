@@ -107,6 +107,89 @@ import { przywrocRezerwacjeZwolnionych } from '../lib/rdzen/powrot-rezerwacji'
 import { authorizeAllegro } from './allegro-autoryzacja'
 import { allegroWysylamTest } from './allegro-wysylam'
 import { envWithLocalKeys } from './klucze-lokalne'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor cien (pomoc: -h, --help)
+
+Cień zamówień — narzędzia. Wszystko TYLKO DO ODCZYTU ze źródeł; zapis wyłącznie w naszej bazie.
+
+  npm run cien -- konfiguruj [--firma <slug>] [--preset <nazwa> | --plik <ścieżka>]
+                                                            konta firmy z jej presetu (seed/presety/<nazwa>.json,
+                                                            domyślnie nazwa = slug firmy; KOMPLETOR_PRESET_PLIK
+                                                            nadpisuje ścieżkę): adapter zawsze, ustawienia tylko w puste klucze
+  npm run cien -- test [--klucze-z <mapa.json>]             test połączenia kont (bez sekretów); Woo: zapisuje
+                                                            odczytane hold_stock_minutes w ustawieniach konta
+  npm run cien -- worker [--minut 30] [--klucze-z <mapa>]   worker z harmonogramem (cień + rdzeń)
+  npm run cien -- raport --od <ISO> [--do <ISO>] [--porownaj] [--okno-godzin 24] [--plik <md>] [--klucze-z <mapa>]
+                                                            liczby: zamówienia per kanał, opóźnienie p95, rozjazdy z BL
+  npm run cien -- sprzedaz-dnia [--dzien dzis|RRRR-MM-DD]   sprzedaż dnia Kompletor kontra BL per konto (
+                                                            domyślnie dziś, bez ostatnich 20 min); rozjazd = alert
+  npm run cien -- rozjazdy [--dzien RRRR-MM-DD] [--plik <md>]  dzienny raport rozjazdów z bazy (domyślnie wczoraj)
+  npm run cien -- faktury-podglad [--dzien RRRR-MM-DD]      faktury, które wystawiłby system, kontra BL (
+                                                            domyślnie wczoraj); nic nie wystawia, bez odczytów BL i wFirmy
+  npm run cien -- faktura-robocza --zamowienie <id> [--wykonaj [--takze-z-nip]] | --usun <docId> | --sprawdz <docId>
+                                                            faktura robocza VAT w wFirmie (bez numeru, bez KSeF) z treścią
+                                                            złożoną jak prawdziwa faktura; bez --wykonaj na sucho (same pola
+                                                            kontrolne, bez danych nabywcy); bez zmian w zamówieniu i stanach;
+                                                            ślad odczytu danych klienta, bez rekordu klienta możliwy jego zapis
+                                                            (scripts/faktura-robocza.ts, docs/dokumenty-sprzedazy.md)
+  npm run cien -- punkt-ciecia [--kanal EMPIK] [--konto <id>] [--zapisz] [--maks-wiek-minuty N] [--plik <md>]
+                                                            przed włączeniem trybu pracy: zamówienia kont w podglądzie
+                                                            obsłużone już w BaseLinkerze (wg kopii cienia); bez --zapisz
+                                                            tylko lista, z --zapisz zamyka je bez maila, zapisu do kanałów,
+                                                            faktury i ruchu stanu
+  npm run cien -- allegro-autoryzuj [--konto <id>] [--z-przesylkami]  device flow Allegro: link dla
+                                                            właściciela konta, zapis własnej pary tokenów w sekretach
+                                                            konta; --z-przesylkami dokłada odczyt przesyłek
+                                                            --z-ofertami odczyt ofert /sale/offers
+  npm run cien -- allegro-wysylam-test [--konto <id>]       test zakresu przesyłek Wysyłam z Allegro, bez tokenów
+  npm run cien -- rabat-woo [--od RRRR-MM-DD] [--do RRRR-MM-DD] [--konto <id>] [--limit-na-minute N] [--limit-czasu-s N] [--wykonaj]
+  npm run cien -- archiwum-woo --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>]
+    (archiwum zamówień Woo sprzed odczytu kanału, domyślnie na sucho; scripts/archiwum.ts)
+  npm run cien -- archiwum [--kanal WOO|ALLEGRO|EMPIK|EASYTOOLS] --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--z-pliku <json>] [...]
+    (etap 2: to samo dla Allegro z API albo ze zrzutu, Empiku z OR11 i EasyTools z pliku)
+                                                            ceny pozycji zamówień Woo z rabatem
+                                                            z ujemnych opłat (sklep tylko czytany); bez --wykonaj na sucho
+  npm run cien -- platnosci-w-toku-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj]
+                                                            zamówienia Woo przyjęte jako „Oczekujące na płatność” z bramką
+                                                            online, zanim dostawały krótki termin: dostają go od złożenia
+                                                            (minął → towar od razu w sprzedaży); bez --wykonaj na sucho;
+                                                            --pomin: numery zamówień bez zmian (np. przelew z ręcznym
+                                                            statusem); konta w trybie pracy pomijane bez --takze-w-pracy
+                                                            (z nią pytanie o płatność wyjdzie do klientów naprawdę)
+  npm run cien -- potwierdzanie-online-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--wykonaj]
+                                                            zamówienia Woo przyjęte w „Wstrzymane” (on-hold) z bramką online,
+                                                            zanim rdzeń liczył potwierdzanie płatności: metoda ze świeżego
+                                                            odczytu sklepu (tylko GET), po progu bez wpłaty nieudana płatność
+                                                            online (towar w sprzedaży, pytanie o płatność rano zwykłą drogą
+                                                            przypomnień), przed progiem czeka na worker; bez --wykonaj na
+                                                            sucho; konta w trybie pracy pomijane bez --takze-w-pracy
+  npm run cien -- nieudane-platnosci-woo [--konto <id>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj]
+                                                            zamówienia Woo z nieudaną płatnością (\`failed\`) zapisane dawniej
+                                                            jako anulowane: w terminie płatności wracają do „Nowe,
+                                                            nieopłacone” (z rezerwacją albo, gdy krótki termin nieudanej
+                                                            płatności online minął, bez niej), po terminie „Anulowane, nieopłacone”
+                                                            bez ruchu stanów; otwarte zamówienia Woo z kopią \`failed\`
+                                                            bez znacznika dostają znacznik nieudanej płatności online,
+                                                            krótki termin od złożenia (minął = zwolnienie towaru od razu)
+                                                            i pytanie o płatność; tylko dane z bazy, bez --wykonaj na sucho;
+                                                            konta w trybie pracy pomijane bez --takze-w-pracy
+  npm run cien -- przywroc-rezerwacje [--firma <slug>] [--wykonaj]
+                                                            przed powrotem do starszej wersji: zamówienia ze zwolnionym
+                                                            towarem po nieudanej płatności online dostają rezerwację od
+                                                            nowa (braki na listę braków), terminy zwolnienia schodzą;
+                                                            bez --wykonaj na sucho (docs/rezerwacje.md)
+
+--klucze-z <mapa.json> (albo env KLUCZE_LOKALNE): self-host na własnym komputerze — brakujące klucze z plików .env
+innych projektów wg mapy trzymanej POZA repo (scripts/klucze-lokalne.ts), bez kopiowania i bez wypisywania wartości.
+
+W obrazie Dockera bez tsx: \`node dist/cien.cjs konfiguruj --firma <slug>\`, \`node dist/cien.cjs test\`,
+\`node dist/cien.cjs raport …\` (bundel z scripts/build-cli.mjs). Ustawienia kont uzupełnia też seed przy starcie
+kontenera (KOMPLETOR_SEED=<nazwa presetu>), więc \`konfiguruj\` to tylko polecenie naprawcze.
+
+CIEN_ODCZYT=0 wyłącza cień w workerze (także \`cien -- worker\`), ale NIE \`test\` ani \`raport --porownaj\`:
+te czytają konta i BL zawsze — to świadome polecenie operatora uruchamiane ręcznie.`
 
 type Env = Record<string, string | undefined>
 
@@ -388,6 +471,7 @@ async function punktCieciaCli(db: PrismaClient): Promise<number> {
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--do', '--dzien', '--firma', '--kanal', '--klucze-z', '--konto', '--limit-czasu-s', '--limit-na-minute', '--maks-stron', '--maks-wiek-minuty', '--mapa-zrodel', '--minut', '--na-sucho', '--od', '--okno-godzin', '--plik', '--pomin', '--porownaj', '--pozwol-bez-odpowiednika', '--preset', '--prog-bez-odpowiednika', '--sprawdz', '--takze-w-pracy', '--takze-z-nip', '--usun', '--wykonaj', '--z-faktur-bl', '--z-ofertami', '--z-pliku', '--z-przesylkami', '--zamowienie', '--zapisz', '--zrodla-bl'] })
   const cmd = process.argv[2]
   const env = envWithLocalKeys(process.env as Env, arg('--klucze-z') ?? process.env['KLUCZE_LOKALNE'])
   if (cmd === 'worker') {

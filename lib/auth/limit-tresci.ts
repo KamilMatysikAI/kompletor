@@ -1,10 +1,10 @@
 // Limit treści żądań publicznych formularzy (logowanie, kreator /start, zaproszenie, reset hasła). Bez zależności: woła go
 // proxy.ts.
 //
-// Duży limit treści w next.config.ts (64 MB pod zdjęcia produktów) jest jeden dla wszystkich ścieżek. Next 16 kopiuje treść
-// żądania do pamięci, zanim proxy.ts może odpowiedzieć (klon treści dla proxy czeka na jej koniec), więc to sprawdzenie nie
-// chroni przed samym buforowaniem: robi to dopiero limit na serwerze przed panelem (docs/instalacja.md, „Limit wielkości
-// żądań”). Tutaj odcinamy to, co dzieje się dalej: parsowanie formularza akcji serwera (tekst pól w pamięci, hasło do
+// Limit treści w next.config.ts (2 MB; pliki idą osobną trasą poza proxy) jest jeden dla wszystkich ścieżek panelu. Next 16
+// kopiuje treść żądania do pamięci, zanim proxy.ts może odpowiedzieć (klon treści dla proxy czeka na jej koniec), więc to
+// sprawdzenie nie chroni przed samym buforowaniem: robi to limit w next.config.ts i na serwerze przed panelem
+// (docs/instalacja.md, „Limit wielkości żądań”). Tutaj odcinamy to, co dzieje się dalej: parsowanie formularza akcji serwera (tekst pól w pamięci, hasło do
 // porównania) dla żądań, które z przeglądarki nigdy nie przychodzą. Przeglądarka wysyła formularz z nagłówkiem
 // Content-Length, a pola tych formularzy mają razem kilka KB.
 export const PUBLIC_FORM_BODY_MAX_BYTES = 64 * 1024

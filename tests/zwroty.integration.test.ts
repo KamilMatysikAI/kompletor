@@ -5,8 +5,9 @@
 //   - zwroty Allegro z API (nagrana odpowiedź bez danych kupującego) zakładają zwrot „Nowe” raz, bez dubla.
 // Dane fikcyjne. Zero sieci: wFirma i Allegro to atrapy.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import { allegroReturnsFromApi } from '@/lib/adaptery/allegro'
-import type { ChannelReturn, ReturnReader } from '@/lib/adaptery/kontrakt'
+import { ALLEGRO_MANIFEST, allegroReturnsFromApi } from '@/lib/adaptery/allegro'
+import { AdapterError, type ChannelReturn, type ReturnReader } from '@/lib/adaptery/kontrakt'
+import { AdapterRegistry } from '@/lib/adaptery/rejestr'
 import { markShipped, readyForDispatch } from '@/lib/rdzen/przejscia'
 import { issueInvoice, packOrder } from '@/lib/rdzen/rozchod'
 import { applyStockRead } from '@/lib/rdzen/lustro'
@@ -17,7 +18,7 @@ import { createReturn, issueCorrection, type KorektyWfirma, receiveReturn, rejec
 import { KorektyWfirmaZapis } from '@/lib/wfirma/korekta-zapis'
 import type { WynikWystawienia } from '@/lib/zrodla/wfirma-zapis'
 import { kartaZwrotu, zamowienieDoZwrotu } from '@/lib/zwroty/karta'
-import { przyjmijZwrotyKanalu, wczytajZwroty } from '@/lib/zwroty/z-kanalu'
+import { ALERT_ZWROTY_BEZ_ZAMOWIENIA, ALERT_ZWROTY_KANALU_BLAD, odczytZwrotowKanalow, przyjmijZwrotyKanalu, wczytajZwroty, wznowOdczytZwrotow } from '@/lib/zwroty/z-kanalu'
 import { przygotujZdjecieZwrotu, zapiszZdjecieZwrotu, zdjecieZwrotu, ZdjecieZwrotuError } from '@/lib/zwroty/zdjecie'
 import sharp from 'sharp'
 import { ORG_B, testDb, testSystemDb, truncateAll } from './db'
@@ -530,7 +531,7 @@ describe('zwroty klientów z Allegro (customer-returns, tylko odczyt)', () => {
     expect(items[0]).toMatchObject({ externalId: 'a1b2c3d4-0000-4000-8000-000000000001', status: 'DELIVERED', lines: [{ offerId: 'OF-148-1', qty: 1, reasonType: 'DAMAGED' }] })
   })
 
-  it('zwrot zakłada się raz w statusie „Nowe” z zamówieniem i powodem; drugi odczyt bez dubla; zamówienie spoza Kompletora = alert na koncie Aktywnym', async () => {
+  it('zwrot zakłada się raz w statusie „Nowe” z zamówieniem i powodem; drugi odczyt bez dubla; zamówienie spoza Kompletora = zbiorczy alert na koncie Aktywnym', async () => {
     await stanKompletora()
     await db.channelConfig.updateMany({ where: { channel: 'ALLEGRO', channelAccountId: 'allegro' }, data: { statusMode: 'PRACA' } })
     const a = await product(db, 'A148-AL', 5)
@@ -546,11 +547,12 @@ describe('zwroty klientów z Allegro (customer-returns, tylko odczyt)', () => {
     const r = await db.return.findFirstOrThrow({ where: { source: 'ALLEGRO' }, include: { lines: true } })
     expect(r).toMatchObject({ orderId: id, status: 'ZGLOSZONY', kind: 'ZWROT', reason: 'uszkodzony', externalId: 'a1b2c3d4-0000-4000-8000-000000000001' })
     expect(r.lines.map((l) => l.qty)).toEqual([1])
-    expect(await db.alert.count({ where: { kind: 'ZWROT_KANALU' } })).toBe(1)
+    expect(await db.alert.count({ where: { kind: 'ZWROT_KANALU' } })).toBe(0)
+    expect(await db.alert.count({ where: { kind: ALERT_ZWROTY_BEZ_ZAMOWIENIA } })).toBe(1)
     const s2 = await wczytajZwroty(db, acc, reader, { praca: true, od: T0, now: at(2 * M) })
     expect(s2).toMatchObject({ nowe: 0, juzByly: 1 })
     expect(await db.return.count({ where: { source: 'ALLEGRO' } })).toBe(1)
-    expect(await db.alert.count({ where: { kind: 'ZWROT_KANALU' } })).toBe(1) // ten sam klucz: jeden alert
+    expect(await db.alert.count({ where: { kind: ALERT_ZWROTY_BEZ_ZAMOWIENIA } })).toBe(1) // ten sam klucz: jeden alert
     // ten sam numer naraz z rdzenia (dwa przebiegi): istniejący zwrot, bez dubla
     const ol = await db.orderLine.findFirstOrThrow({ where: { orderId: id } })
     expect(await createReturn(db, id, [{ orderLineId: ol.id, qty: 1 }], { zrodlo: { source: 'ALLEGRO', externalId: r.externalId! } })).toBe(r.id)
@@ -561,6 +563,47 @@ describe('zwroty klientów z Allegro (customer-returns, tylko odczyt)', () => {
     const zwroty: ChannelReturn[] = [{ externalId: 'zw-nie-ma', orderExternalId: 'NIE-MA', createdAt: null, status: null, lines: [{ offerId: 'X', qty: 1, reasonType: null }] }]
     expect(await przyjmijZwrotyKanalu(db, { channel: 'ALLEGRO', channelAccountId: 'allegro' }, zwroty, { praca: false })).toMatchObject({ pominiete: 1 })
     expect(await db.alert.count()).toBe(0)
+  })
+})
+
+describe('pierwszy odczyt zwrotów: bez zalewu alertami i bez spraw zakończonych w Allegro', () => {
+  const zwrot = (id: string, order: string, status: string | null, offerId = 'OF-149-1'): ChannelReturn => ({ externalId: id, orderExternalId: order, createdAt: null, status, lines: [{ offerId, qty: 1, reasonType: null }] })
+  it('zwroty spoza Kompletora = jeden zbiorczy alert z liczbą; zakończone w Allegro nie są zakładane; w toku tak; alert zamyka się, gdy takich zwrotów już nie ma', async () => {
+    await stanKompletora()
+    await db.channelConfig.updateMany({ where: { channel: 'ALLEGRO', channelAccountId: 'allegro' }, data: { statusMode: 'PRACA' } })
+    const a = await product(db, 'A149-AL', 5)
+    await offer(db, 'ALLEGRO', 'OF-149-1', a)
+    const z1 = await wydaneKompletor([{ offerExternalId: 'OF-149-1', qty: 1 }], { channel: 'ALLEGRO' })
+    const z2 = await wydaneKompletor([{ offerExternalId: 'OF-149-1', qty: 1 }], { channel: 'ALLEGRO' })
+    const e1 = (await db.order.findUniqueOrThrow({ where: { id: z1.id } })).externalId
+    const e2 = (await db.order.findUniqueOrThrow({ where: { id: z2.id } })).externalId
+    let strona: ChannelReturn[] = [
+      zwrot('zw-obce-1', 'OBCE-1', 'DELIVERED'),
+      zwrot('zw-obce-2', 'OBCE-2', 'CREATED'),
+      zwrot('zw-obce-3', 'OBCE-3', null),
+      zwrot('zw-zakonczony', e1, 'FINISHED'),
+      zwrot('zw-odrzucony', e1, 'REJECTED'),
+      zwrot('zw-w-toku', e2, 'DELIVERED'),
+    ]
+    const reader: ReturnReader = { listCustomerReturns: async () => ({ items: strona, unreadable: [], nextCursor: null }) }
+    const acc = { channel: 'ALLEGRO' as const, channelAccountId: 'allegro' }
+    const s1 = await wczytajZwroty(db, acc, reader, { praca: true, od: T0, now: at(M) })
+    expect(s1).toMatchObject({ przeczytane: 6, nowe: 1, pominiete: 3, zakonczoneWKanale: 2 })
+    expect((await db.return.findMany({ where: { source: 'ALLEGRO' } })).map((r) => r.externalId)).toEqual(['zw-w-toku'])
+    expect(await db.alert.count({ where: { kind: 'ZWROT_KANALU' } })).toBe(0)
+    const al = await db.alert.findMany({ where: { kind: ALERT_ZWROTY_BEZ_ZAMOWIENIA } })
+    expect(al).toHaveLength(1)
+    expect(al[0]!.message).toMatch(/: 3\./)
+    // kolejny przebieg z jednym zwrotem mniej: ten sam alert, aktualna liczba
+    strona = strona.filter((z) => z.externalId !== 'zw-obce-3')
+    await wczytajZwroty(db, acc, reader, { praca: true, od: T0, now: at(2 * M) })
+    const al2 = await db.alert.findMany({ where: { kind: ALERT_ZWROTY_BEZ_ZAMOWIENIA } })
+    expect(al2).toHaveLength(1)
+    expect(al2[0]!.message).toMatch(/: 2\./)
+    // takich zwrotów już nie ma w oknie: alert zamknięty
+    strona = strona.filter((z) => !z.externalId.startsWith('zw-obce'))
+    await wczytajZwroty(db, acc, reader, { praca: true, od: T0, now: at(3 * M) })
+    expect(await db.alert.count({ where: { kind: ALERT_ZWROTY_BEZ_ZAMOWIENIA, closedAt: null } })).toBe(0)
   })
 })
 
@@ -580,5 +623,115 @@ describe('zdjęcie zwrotu (osłona uploadu)', () => {
     await b.$disconnect()
     await expect(przygotujZdjecieZwrotu(new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'a.png', { type: 'image/png' }))).rejects.toThrow(ZdjecieZwrotuError)
     expect(await przygotujZdjecieZwrotu(null)).toBeNull()
+  })
+})
+
+/** manifest atrapy konta Allegro bez sekretów i ustawień (rejestr sprawdza, że adapter oddaje ten sam obiekt) */
+const MANIFEST_ATRAPY = { ...ALLEGRO_MANIFEST, config: [], secrets: [] }
+
+describe('zwroty z kanału: błąd trwały bez powtarzania co przebieg', () => {
+  it('406 = jeden alert i przerwa z rosnącym odstępem; udany odczyt zamyka alert', async () => {
+    let blad: Error | null = new AdapterError('Allegro /order/customer-returns: HTTP 406 — Allegro nie przyjmuje typu treści', 'TRWALY')
+    let wywolania = 0
+    // atrapa adaptera konta: bez sekretów i sieci, tylko odczyt zwrotów
+    const registry = new AdapterRegistry([
+      {
+        manifest: MANIFEST_ATRAPY,
+        create: () =>
+          ({
+            manifest: MANIFEST_ATRAPY,
+            testConnection: async () => ({ ok: true, message: 'ok' }),
+            listCustomerReturns: async () => {
+              wywolania++
+              if (blad) throw blad
+              return { items: [], unreadable: [], nextCursor: null }
+            },
+          }) as never,
+      },
+    ])
+    const deps = (t: Date) => ({ registry, secrets: { env: {}, envFallback: false }, now: () => t })
+    const t0 = at(M)
+    const r1 = await odczytZwrotowKanalow(db, deps(t0))
+    expect(r1['ALLEGRO:allegro']).toMatchObject({ blad: expect.stringContaining('HTTP 406') })
+    expect(await db.alert.count({ where: { kind: ALERT_ZWROTY_KANALU_BLAD, closedAt: null } })).toBe(1)
+    // w przerwie (15 min) bez wywołania kanału
+    expect(await odczytZwrotowKanalow(db, deps(new Date(t0.getTime() + 10 * 60_000)))).toMatchObject({ 'ALLEGRO:allegro': { wstrzymaneDo: expect.any(String) } })
+    expect(wywolania).toBe(1)
+    // po przerwie znów błąd: ten sam alert, licznik 2
+    await odczytZwrotowKanalow(db, deps(new Date(t0.getTime() + 16 * 60_000)))
+    expect(wywolania).toBe(2)
+    expect(await db.alert.count({ where: { kind: ALERT_ZWROTY_KANALU_BLAD } })).toBe(1)
+    expect((await db.alert.findFirstOrThrow({ where: { kind: ALERT_ZWROTY_KANALU_BLAD } })).data).toMatchObject({ proby: 2 })
+    // naprawione: po przerwie odczyt idzie i zamyka alert
+    blad = null
+    const r4 = await odczytZwrotowKanalow(db, deps(new Date(t0.getTime() + 50 * 60_000)))
+    expect(r4['ALLEGRO:allegro']).toMatchObject({ przeczytane: 0 })
+    expect(await db.alert.count({ where: { kind: ALERT_ZWROTY_KANALU_BLAD, closedAt: null } })).toBe(0)
+  })
+
+  const atrapaZBledem = () => {
+    const stan: { blad: Error | null; wywolania: number } = { blad: new AdapterError('Allegro /order/customer-returns: HTTP 403 — brak uprawnienia', 'TRWALY'), wywolania: 0 }
+    const registry = new AdapterRegistry([
+      {
+        manifest: MANIFEST_ATRAPY,
+        create: () =>
+          ({
+            manifest: MANIFEST_ATRAPY,
+            testConnection: async () => ({ ok: true, message: 'ok' }),
+            listCustomerReturns: async () => {
+              stan.wywolania++
+              if (stan.blad) throw stan.blad
+              return { items: [], unreadable: [], nextCursor: null }
+            },
+          }) as never,
+      },
+    ])
+    return { stan, deps: (t: Date) => ({ registry, secrets: { env: {}, envFallback: false }, now: () => t }) }
+  }
+
+  it('ponowne połączenie konta zdejmuje przerwę: odczyt od razu, bez czekania; komunikat nie każe zamykać alertu', async () => {
+    const { stan, deps } = atrapaZBledem()
+    await odczytZwrotowKanalow(db, deps(at(M)))
+    const al = await db.alert.findFirstOrThrow({ where: { kind: ALERT_ZWROTY_KANALU_BLAD } })
+    expect(al.message).not.toMatch(/zamknij ten alert/)
+    expect(al.message).toMatch(/Połącz ponownie z Allegro/)
+    stan.blad = null
+    expect(await wznowOdczytZwrotow(db, { channel: 'ALLEGRO', channelAccountId: 'allegro' }, at(2 * M))).toBe(true)
+    const r = await odczytZwrotowKanalow(db, deps(at(3 * M)))
+    expect(r['ALLEGRO:allegro']).toMatchObject({ przeczytane: 0 })
+    expect(stan.wywolania).toBe(2)
+  })
+
+  it('błąd → udany odczyt → błąd: nowy wiersz alertu (nowe powiadomienie), stary zostaje zamknięty', async () => {
+    const { stan, deps } = atrapaZBledem()
+    const blad = stan.blad
+    await odczytZwrotowKanalow(db, deps(at(M)))
+    stan.blad = null
+    await odczytZwrotowKanalow(db, deps(at(20 * M)))
+    stan.blad = blad
+    await odczytZwrotowKanalow(db, deps(at(40 * M)))
+    const wiersze = await db.alert.findMany({ where: { kind: ALERT_ZWROTY_KANALU_BLAD }, orderBy: { createdAt: 'asc' } })
+    expect(wiersze).toHaveLength(2)
+    expect(wiersze.filter((w) => !w.closedAt)).toHaveLength(1)
+    expect(wiersze.find((w) => !w.closedAt)!.data).toMatchObject({ proby: 1 })
+  })
+
+  it('błąd przejściowy (np. 5xx) nie wstrzymuje i nie zakłada alertu', async () => {
+    const registry = new AdapterRegistry([
+      {
+        manifest: MANIFEST_ATRAPY,
+        create: () =>
+          ({
+            manifest: MANIFEST_ATRAPY,
+            testConnection: async () => ({ ok: true, message: 'ok' }),
+            listCustomerReturns: async () => {
+              throw new AdapterError('Allegro /order/customer-returns: HTTP 503', 'PRZEJSCIOWY')
+            },
+          }) as never,
+      },
+    ])
+    const r = await odczytZwrotowKanalow(db, { registry, secrets: { env: {}, envFallback: false }, now: () => at(M) })
+    expect(r['ALLEGRO:allegro']).toMatchObject({ blad: expect.stringContaining('503') })
+    expect(await db.alert.count({ where: { kind: ALERT_ZWROTY_KANALU_BLAD } })).toBe(0)
   })
 })

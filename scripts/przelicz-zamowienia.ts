@@ -13,6 +13,21 @@ import { Channel } from '@prisma/client'
 import { createOrgClient, createSystemClient } from '../lib/db'
 import { przeliczZalegle } from '../lib/kanaly/przeliczenie'
 import { listActiveOrganizations } from '../lib/organizacje'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor przelicz-zamowienia (pomoc: -h, --help)
+
+Jednorazowe przeliczenie zaległych zamówień „pozycja bez powiązania z produktem”. Zamówienia z pozycją bez
+produktu, której oferta konta jest już aktywna (np. założona importem katalogu z oknem sprzedaży BL po przyjęciu
+zamówienia), dostają produkt i rezerwację; „niezmapowana oferta” jako jedyny powód „Do wyjaśnienia” znika.
+Import katalogu robi to sam po każdym przebiegu — skrypt jest do nadrobienia od razu i do sprawdzenia stanu.
+
+  npm run przelicz:zamowienia -- [--firma <slug>] [--kanal ALLEGRO] [--konto <id>] [--zapisz]
+  w obrazie:  node dist/przelicz-zamowienia.cjs --firma <slug> [--zapisz]   (albo: kompletor przelicz-zamowienia …)
+
+Bez --zapisz: tylko liczby (na sucho), nic nie zapisuje. Wypisuje wyłącznie liczby i numery zamówień Kompletora
+z błędem — bez danych klientów. Każde zamówienie osobno: błąd jednego = linia w wyniku i kod wyjścia 1, reszta leci.`
 
 const CHANNELS = Object.values(Channel) as Channel[]
 
@@ -22,6 +37,7 @@ function arg(name: string): string | undefined {
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--firma', '--kanal', '--konto', '--zapisz'] })
   const zapisz = process.argv.includes('--zapisz')
   const kanal = arg('--kanal')?.toUpperCase()
   const konto = arg('--konto')

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { FEED_JOB } from '../produkty/zdjecia-feed'
-import { cienOdczytZEnv, HARMONOGRAM_RDZENIA, harmonogramPoStarcie, harmonogramZEnv, LUSTRO_WFIRMY_JOB, lustroWfirmyZEnv, START_WYLACZNYCH_MS } from './harmonogram'
+import { cienOdczytZEnv, HARMONOGRAM_RDZENIA, harmonogramPoStarcie, harmonogramZEnv, LUSTRO_WFIRMY_JOB, lustroWfirmyZEnv, ostatniUdanyImport, START_WYLACZNYCH_MS } from './harmonogram'
 
 describe('harmonogram workera z env', () => {
   it('bez zmiennych: sam rdzeń, bez importu katalogu', () => {
@@ -10,7 +10,7 @@ describe('harmonogram workera z env', () => {
 
   it('import co N godzin, domyślnie bez sprzedaży (salesDays 0 = bez zamówień BL)', () => {
     const imp = harmonogramZEnv({ KATALOG_IMPORT_CO_GODZIN: '24' }).find((h) => h.kind === 'import-katalogu')
-    expect(imp).toEqual({ kind: 'import-katalogu', everyMs: 24 * 3600_000, payload: { salesDays: 0 } })
+    expect(imp).toEqual({ kind: 'import-katalogu', everyMs: 24 * 3600_000, payload: { salesDays: 0 }, ostatniUdany: ostatniUdanyImport })
     const z90 = harmonogramZEnv({ KATALOG_IMPORT_CO_GODZIN: '6', KATALOG_IMPORT_DNI_SPRZEDAZY: '90' }).at(-1)
     expect(z90?.payload).toEqual({ salesDays: 90 })
   })

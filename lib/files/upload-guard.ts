@@ -38,13 +38,17 @@ export const IMAGE_POLICY: UploadPolicy = { kinds: ['jpg', 'png', 'webp'], maxBy
 export const CSV_POLICY: UploadPolicy = { kinds: ['csv'], maxBytes: 5 * 1024 * 1024 }
 
 /**
- * Łącznie na jedno żądanie (wszystkie pliki z formularza), sprawdzane z `File.size` przed czytaniem bajtów: do pamięci
- * nie trafia więcej niż tyle, zanim sprawdzimy produkt i firmę. Limit ciała akcji serwera
- * i proxy w `next.config.ts` (64 MB) jest nieco wyższy, żeby za duże żądanie dostało ten komunikat, a nie błąd Next.
+ * Łącznie na jedno żądanie (wszystkie pliki z formularza), sprawdzane z `File.size` przed czytaniem bajtów. Limit treści
+ * trasy wgrywania (`UPLOAD_ROUTE_MAX_BYTES`) jest nieco wyższy, żeby za duże żądanie dostało ten komunikat.
  */
 export const UPLOAD_REQUEST_MAX_BYTES = 60 * 1024 * 1024
-/** Limit ciała akcji serwera i proxy w `next.config.ts` (bajty); test spójności: `upload-limity.test.ts`. */
-export const SERVER_BODY_LIMIT_BYTES = 64 * 1024 * 1024
+/**
+ * Najwięcej bajtów treści żądania na trasie wgrywania (`lib/files/trasa-wgrywania.ts`, liczone strumieniem). Pliki idą
+ * tylko tą trasą; reszta panelu ma `PANEL_BODY_LIMIT_BYTES`. Test spójności: `upload-limity.test.ts`.
+ */
+export const UPLOAD_ROUTE_MAX_BYTES = 64 * 1024 * 1024
+/** Limit treści akcji serwera i klonu treści dla proxy w `next.config.ts` (bajty): formularze panelu bez plików. */
+export const PANEL_BODY_LIMIT_BYTES = 2 * 1024 * 1024
 
 const ascii = (b: Uint8Array, from: number, to: number) => String.fromCharCode(...b.subarray(from, Math.min(to, b.length)))
 const OLE_SIG = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]

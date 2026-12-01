@@ -25,6 +25,7 @@ import { nazwaBiezacego } from '@/lib/panel/menu-statusy'
 import { powodNieoplaconego, warunekNieoplaconychCzekajacych, ZAPAS_PO_TERMINIE_MS } from '@/lib/panel/nieoplacone-wymaga'
 import { stanZamowienia } from '@/lib/panel/stan-zamowienia'
 import { etykietaStatusuFirmy } from '@/lib/panel/statusy'
+import { kwotaDoPola } from '@/lib/panel/kwota-szukania'
 import { filtryZSzukaniem } from '@/lib/panel/szukaj-lista'
 import { adresZ, sortZ, stronaZ } from '@/lib/panel/tabela'
 import { terminWysylki } from '@/lib/panel/termin-wysylki'
@@ -219,10 +220,10 @@ export default async function Zamowienia({ searchParams }: Props) {
     </option>
   )
   const ustawionych = ileFiltrow(f)
-  const dodatkowych = [f.status, f.faktura, f.kraj].filter(Boolean).length
+  const dodatkowych = [f.status, f.faktura, f.kraj, f.kwotaOd, f.kwotaDo].filter(Boolean).length
   const tytul = nazwaBiezacego(liczniki, f.widok, { przewoznik: f.przewoznik, sf: f.sf, sg: f.sg })
   const szukam = !!(szukanie.fraza || szukanie.stary)
-  const podpowiedz = canKlient ? 'numer, klient, e-mail, telefon, NIP, login Allegro, produkt, numer przesyłki' : 'numer zamówienia, produkt (SKU, EAN, nazwa), numer przesyłki'
+  const podpowiedz = canKlient ? 'numer, klient, e-mail, telefon, NIP, login Allegro, produkt, numer przesyłki, kwota' : 'numer zamówienia, produkt (SKU, EAN, nazwa), numer przesyłki, kwota'
 
   return (
     <>
@@ -350,6 +351,17 @@ export default async function Zamowienia({ searchParams }: Props) {
                   {opcja('', 'Wszystkie')}
                   {Object.entries(FAKTURA_FILTR).map(([k, v]) => opcja(k, v))}
                 </select>
+              </div>
+              {/* kwota z kolumny „Kwota” (do zapłaty, w walucie zamówienia), granice włącznie; lib/panel/kwota-szukania.ts */}
+              <div className="zl-pola-kwoty">
+                <div className="field">
+                  <label htmlFor="f-kwota-od">Kwota od</label>
+                  <input className="input" type="text" inputMode="decimal" id="f-kwota-od" name="kwota_od" key={`od-${f.kwotaOd ?? ''}`} data-zatwierdz="enter" enterKeyHint="done" defaultValue={kwotaDoPola(f.kwotaOd)} placeholder="0,00" autoComplete="off" maxLength={20} />
+                </div>
+                <div className="field">
+                  <label htmlFor="f-kwota-do">do</label>
+                  <input className="input" type="text" inputMode="decimal" id="f-kwota-do" name="kwota_do" aria-label="Kwota do" key={`do-${f.kwotaDo ?? ''}`} data-zatwierdz="enter" enterKeyHint="done" defaultValue={kwotaDoPola(f.kwotaDo)} placeholder="0,00" autoComplete="off" maxLength={20} />
+                </div>
               </div>
               {kraje.length > 0 && (
                 <div className="field">

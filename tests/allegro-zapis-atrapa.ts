@@ -100,6 +100,8 @@ export class FakeAllegroZapis {
   readonly pickups: Record<string, unknown>[] = []
   /** Wynik następnej komendy odbioru (potem SUCCESS). */
   nextPickupOutcome: ('SUCCESS' | 'ERROR')[] = []
+  /** Kod błędu komend odbioru z wynikiem ERROR (null = PICKUP_TIME_NOT_AVAILABLE). */
+  pickupErrorCode: string | null = null
   private seq = 0
   private readonly zeroRejected = new Set<string>()
 
@@ -362,7 +364,7 @@ export class FakeAllegroZapis {
       const outcome = osobne ? 'ERROR' : (this.nextPickupOutcome.shift() ?? 'SUCCESS')
       const n = ++this.seq
       if (outcome === 'SUCCESS') this.pickups.push(input)
-      this.pickupCommands.set(id, { polls: this.pendingPolls, outcome, pickupId: outcome === 'SUCCESS' ? `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` : null, carrierPickupId: outcome === 'SUCCESS' ? `CP${n}` : null, input, ...(osobne ? { kod: 'REQUIRES_SEPARATE_PICKUPS' } : {}) })
+      this.pickupCommands.set(id, { polls: this.pendingPolls, outcome, pickupId: outcome === 'SUCCESS' ? `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` : null, carrierPickupId: outcome === 'SUCCESS' ? `CP${n}` : null, input, ...(osobne ? { kod: 'REQUIRES_SEPARATE_PICKUPS' } : outcome === 'ERROR' && this.pickupErrorCode ? { kod: this.pickupErrorCode } : {}) })
       return json(200, { commandId: id, input })
     }
     m = /^\/shipment-management\/pickups\/create-commands\/([^/]+)$/.exec(p)

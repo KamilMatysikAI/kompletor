@@ -36,6 +36,8 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   DOSLANIE_ZAMIAST_ZWROTU: 'MAGAZYN',
   SCIEZKA_ZATRZYMANA: 'MAGAZYN', // etykieta bez domkniętego pakowania, ścieżka statusów zatrzymana
   ZWROT_KANALU: 'KANAL_ZAMOWIENIA', // zwrot klienta z kanału nie założony automatycznie
+  ZWROTY_KANALU_BLAD: 'KANAL_ZAMOWIENIA', // odczyt zwrotów konta wstrzymany po błędzie trwałym
+  ZWROTY_KANALU_BEZ_ZAMOWIENIA: 'KANAL_ZAMOWIENIA', // zwroty do zamówień spoza Kompletora (zbiorczo na konto)
   PRZESYLKA_ZWROT: 'MAGAZYN', // paczka wraca do nadawcy wg przewoźnika (oś statusów przesyłki)
   PRZESYLKA_PROBLEM: 'INNE', // przewoźnik zgłasza problem z paczką (zaginięcie, reklamacja)
   NOC_SYNC_BLAD: 'KANAL_STANY',

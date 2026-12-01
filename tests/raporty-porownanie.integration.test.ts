@@ -126,6 +126,23 @@ describe('porównanie raportu sprzedaży', () => {
     if (process.env.A285_XLSX) writeFileSync(process.env.A285_XLSX, zapiszXlsx(arkuszeRaportuSprzedazy(r, 'wszystkie kanały')))
   })
 
+  it('zamówienia ręczne wpisane pierwszy raz w tym roku nie robią porównania niepełnym; same w raporcie oceniają się jak dotąd', async () => {
+    await a.channelCursor.create({ data: { ...ACC.WOO_SD, adapterKey: 'woo.rest.v1', coverageFrom: new Date(fromWarsaw('2025-10-01', 0).getTime() - OKNO_PIERWSZEGO_ODCZYTU_MS) } })
+    await zam('WOO_SD', 'w25a', '2025-11-03', '100.00')
+    await zam('WOO_SD', 'w26a', '2026-11-03', '200.00')
+    await a.order.create({ data: { id: 'r26a', channel: 'RECZNE', channelAccountId: 'reczne', externalId: 'T-r26a', status: 'WYSLANE', paymentState: 'PAID', paymentMethod: 'Przelew', totalGross: '40.00', createdAtChannel: fromWarsaw('2026-11-20', 12 * 3600_000) } })
+    await a.orderLine.create({ data: { orderId: 'r26a', externalLineId: 'L0', productId: sku, qty: 1, unitPriceGross: '40.00', vatRate: '23' } })
+    const r = await raportSprzedazy(a, q({ porownaj: 'rok' }), NOW)
+    expect(r.razem).toMatchObject({ zamowien: 2, wartoscBrutto: 240 })
+    // sklep ma dane od początku porównania, więc procenty zostają; wiersz konta ręcznego dalej mówi, od kiedy ma dane
+    expect(r.poprzedni).toMatchObject({ kontaBezDanych: [], bezDanych: false, poczatekDanych: '2025-10-01', razem: { zamowien: 1, wartoscBrutto: 100 } })
+    expect(r.okresy.find((o) => o.okres === '2026-11-03')!.porownanie!.daneNiepelne).toBe(false)
+    expect(r.konta.find((k) => k.konto === 'RECZNE:reczne')!.porownanie).toMatchObject({ zamowien: 0, daneNiepelne: true, daneOd: '2026-11-20' })
+    // raport samych zamówień ręcznych: nie ma czego porównywać, oznaczone jak każde konto bez danych
+    const sam = await raportSprzedazy(a, q({ porownaj: 'rok', konto: 'RECZNE:reczne' }), NOW)
+    expect(sam.poprzedni!.kontaBezDanych.map((k) => k.konto)).toEqual(['RECZNE:reczne'])
+  })
+
   it('poprzedni okres (domyślnie), okres w całości przed danymi, własny zakres, bez porównania', async () => {
     await dane()
     const dom = await raportSprzedazy(a, q({}), NOW)

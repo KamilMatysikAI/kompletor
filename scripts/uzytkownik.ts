@@ -22,6 +22,27 @@ import { addPersonAtomic, grantMembership, purgeExpiredSessions, revokeMembershi
 import { purgeInvitations } from '../lib/auth/zaproszenia'
 import { sprzatajResety } from '../lib/auth/reset-hasla'
 import { isPermission, PERMISSIONS } from '../lib/auth/uprawnienia'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor uzytkownik (pomoc: -h, --help)
+
+Konta panelu (kod systemowy). Hasło startowe generuje skrypt i wypisuje WYŁĄCZNIE na terminal
+(nie do pliku, nie do logu); osoba zmienia je później (zmiana hasła w panelu: /ustawienia/haslo;
+zapomniane hasło: \`haslo\` niżej). Każda zmiana hasła wylogowuje wszystkie sesje tej osoby.
+
+  npm run uzytkownik -- dodaj --email anna@firma.pl --imie "Anna" --firma moja-firma --rola WLASCICIEL
+  npm run uzytkownik -- dodaj --email jan@firma.pl --imie "Jan" --firma moja-firma --rola BIURO \\
+       --uprawnienia zamowienia.anuluj_po_fakturze,zamowienia.oznacz_oplacone,zwroty.pieniadze,produkty.zatwierdzanie
+  npm run uzytkownik -- dostep --email anna@firma.pl --firma inna-firma --rola WLASCICIEL   (kolejna firma, hosting;
+       bez --uprawnienia dodatkowe uprawnienia zostają bez zmian, --uprawnienia "" je czyści)
+  npm run uzytkownik -- odbierz --email osoba@firma.pl --firma moja-firma
+  npm run uzytkownik -- haslo --email osoba@firma.pl        (nowe hasło startowe, wylogowanie wszystkich sesji;
+       przy pierwszym logowaniu panel wymusza jego zmianę)
+  npm run uzytkownik -- lista [--firma moja-firma]
+  npm run uzytkownik -- sprzataj                           (usuwa wygasłe sesje oraz wygasłe i cofnięte zaproszenia)
+Hosting (APP_MODE=hosted): \`dodaj\` i \`dostep\` to narzędzia obsługi instalacji, nie firm — dołączają konto do firmy
+bez zgody osoby. Firmy dodają ludzi zaproszeniami w panelu (docs/konta-i-zaproszenia.md).`
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name)
@@ -57,6 +78,7 @@ function printPassword(email: string, password: string): void {
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--email', '--firma', '--imie', '--rola', '--uprawnienia'] })
   const cmd = process.argv[2]
   const sys = createSystemClient({ poolMax: 1 })
   try {

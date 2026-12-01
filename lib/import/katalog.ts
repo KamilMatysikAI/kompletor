@@ -28,6 +28,7 @@ import {
   type BlCatalog,
   type FetchIssue,
 } from './pobieranie'
+import { BlOdmowaKatalogu } from './problemy'
 
 export interface RawSources {
   fetchedAt: string
@@ -66,7 +67,13 @@ export async function collectSources(s: Sources): Promise<RawSources> {
   const now = s.now ?? new Date()
   const salesDays = s.salesDays ?? 90
   const sinceUnix = Math.floor(now.getTime() / 1000) - salesDays * 86_400
-  const bl = await fetchBlCatalog(s.bl, s.inventoryId, issues)
+  // Odmowa BL przy samym katalogu (subskrypcja, token, brak magazynu) to nieponawialny SourceError: przebieg kończy
+  // się czytelnym błędem bez zapisu. Każdy inny błąd (sieć, serwer BL, nasz parser) zostaje sobą: rada o tokenie
+  // przy błędzie programu prowadziłaby do usunięcia działającego dostępu.
+  const bl = await fetchBlCatalog(s.bl, s.inventoryId, issues).catch((e: unknown) => {
+    if (e instanceof SourceError && !e.retryable) throw new BlOdmowaKatalogu(e.message)
+    throw e
+  })
   const shopOffers = await fetchShopOffers(s.bl, s.shopStorages, issues)
   // salesDays = 0: bez odczytu zamówień BL (żadne dane klientów nie przechodzą przez proces), sprzedaż w raporcie pusta.
   // Tak działa import na serwerze do czasu logowania w panelu.

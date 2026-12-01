@@ -22,6 +22,7 @@ import { KontoError, type KontoRef } from './konta'
 import { etykietaPola } from './platformy'
 import { uniewaznijKonto } from './rejestr-synchronizacji'
 import { zlecTestPoNaprawie } from './zadania'
+import { wznowOdczytZwrotow } from '../zwroty/z-kanalu'
 
 export interface AutoryzacjaDeps {
   src: SecretSource
@@ -243,6 +244,8 @@ export async function sprawdzAutoryzacje(db: PrismaClient, ref: KontoRef, deps: 
   if (!wynik) return { stan: 'brak', komunikat: 'Nie ma trwającego połączenia. Kliknij „Połącz z Allegro”.' }
   if (wynik.stan === 'gotowe') {
     await audit(db, ref, deps.actorId, { allegroAutoryzacja: 'zapisana' })
+    // nowe tokeny (np. z brakującym zakresem): odczyt zwrotów wstrzymany po błędzie trwałym rusza od najbliższego przebiegu
+    await wznowOdczytZwrotow(db, ref, now).catch((e) => console.warn(`[allegro-autoryzacja] ${ref.channel}/${ref.channelAccountId}: wznowienie odczytu zwrotów nieudane (${e instanceof Error ? e.message : String(e)})`))
     try {
       await zlecTestPoNaprawie(db, ref, now) // konto wyłączone po błędach wraca po udanym teście
     } catch {

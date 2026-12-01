@@ -120,7 +120,13 @@ nie powstaje.**
   paczkami jednego przewoźnika dostały pewną odmowę w dwóch kliknięciach dnia (`przewoznicyBezOdbioruNaDzien`), paczki
   tego przewoźnika wypadają z automatu do końca dnia, ich odmowy nie liczą się do punktu 7, a przychodzi jeden alert
   (i zdanie pod paskiem) „Allegro nie zamawia kuriera dla paczek X, nadaj je w punkcie albo automacie przewoźnika”.
-  Paczki pozostałych przewoźników automat zamawia dalej; ręczny przycisk zostaje.
+  Paczki pozostałych przewoźników automat zamawia dalej; ręczny przycisk zostaje. Odmowa z kodem zaległości u
+  przewoźnika (`*_DEBT_COLLECTION`, np. `PICKUP_INPOST_DEBT_COLLECTION`; `przewoznicyZZalegloscia`) wyłącza go tak samo
+  już po pierwszej odmowie, także przy jednym przewoźniku w „Przewoźnik odbioru”, bez dzielenia na pojedyncze paczki;
+  alert (od razu, jeden na dzień) i pasek mówią „InPost wstrzymał odbiory: zaległość na koncie u przewoźnika. Sprawdź
+  płatności w InPost…”. Pozostałe grupy tego przewoźnika w tym samym kliknięciu nie wychodzą do Allegro, a taka odmowa
+  nie liczy się do limitu odmów dnia ani do wyłączenia pojedynczej przesyłki. Odbiór zamówiony ręcznie po odmowie
+  zdejmuje blokadę automatu. Następnego dnia automat próbuje znowu jedną zwykłą grupą.
 - **Przesyłki bez odbioru** (przewoźnik w Allegro spoza „Przewoźnik odbioru”, np. paczka nadawana w automacie
   paczkowym albo w punkcie, gdy pole nie ma `*`): Kompletor zapisuje przy przesyłce sam fakt, czyli przewoźnika przesyłki w Allegro
   (`Shipment.pickupCarrierKey`), a o tym, czy przesyłka czeka na kuriera z Kompletora, decyduje przy każdym wyborze

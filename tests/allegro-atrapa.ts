@@ -98,6 +98,8 @@ export class FakeAllegro {
   private issued = 0
   /** Każde żądanie: „METODA ścieżka”. */
   readonly requests: string[] = []
+  /** zwroty klientów zwracane przez `GET /order/customer-returns` (bez filtrowania, stronicowanie limit/offset) */
+  customerReturns: Record<string, unknown>[] = []
   readonly validAccess = new Set<string>()
   readonly refreshTokens = new Map<string, RefreshState>()
   /** Refresh tokeny unieważnione (wylogowanie, 3 miesiące). */
@@ -155,7 +157,9 @@ export class FakeAllegro {
     if (u.origin === AUTH) return this.oauth(u.pathname, method, headers, String(init?.body ?? ''))
     if (u.origin !== API) return json(404, { errors: [{ code: 'NOT_FOUND' }] })
     if (method !== 'GET') return json(405, {})
-    if (headers.get('accept') !== 'application/vnd.allegro.public.v1+json') return json(406, {})
+    // zasób beta (zwroty klientów) przyjmuje tylko typ beta, reszta API tylko public.v1; inny typ = 406 jak w Allegro
+    const beta = u.pathname === '/order/customer-returns' || u.pathname.startsWith('/order/customer-returns/')
+    if (headers.get('accept') !== (beta ? 'application/vnd.allegro.beta.v1+json' : 'application/vnd.allegro.public.v1+json')) return json(406, {})
     this.beforeApi?.(u.pathname)
     const failure = this.apiFailures.shift()
     if (failure) return json(failure.status, { errors: [{ code: 'ATRAPA' }] }, failure.retryAfter ? { 'Retry-After': failure.retryAfter } : {})
@@ -174,6 +178,12 @@ export class FakeAllegro {
       const all = [...this.offers.values()].filter((o) => !ids.length || ids.includes(String(o['id'])))
       const page = all.slice(offset, offset + limit)
       return json(200, { offers: page, count: page.length, totalCount: all.length })
+    }
+    if (p === '/order/customer-returns') {
+      const limit = Number(q.get('limit') ?? 100)
+      const offset = Number(q.get('offset') ?? 0)
+      const page = this.customerReturns.slice(offset, offset + limit)
+      return json(200, { customerReturns: page, count: page.length })
     }
     if (p === '/order/event-stats') {
       const last = this.events[this.events.length - 1]

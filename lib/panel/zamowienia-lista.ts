@@ -19,6 +19,7 @@ import { warunekPoTerminie } from './termin-wysylki'
 import { daneTerminowNaZadanie, type DaneTerminow } from './termin-wysylki-dane'
 import { WALUTA_DOMYSLNA, walutyZamowien } from '../rdzen/waluta'
 import { linkSledzeniaPanelu } from '@/lib/wysylka/link-sledzenia'
+import { kwotaZAdresu, warunekKwotyZFrazy, warunekZakresuKwot } from './kwota-szukania'
 
 type Db = PrismaClient
 
@@ -215,6 +216,9 @@ export interface FiltryListy {
   do?: string
   faktura?: string
   kraj?: string
+  /** „Kwota od – do” (`kwota_od`, `kwota_do`): „201.62”, włącznie, po kwocie z kolumny „Kwota” (lib/panel/kwota-szukania.ts) */
+  kwotaOd?: string
+  kwotaDo?: string
   /** status firmy (klucz albo `RDZEN:<status>`) i grupa statusów firmy z panelu statusów */
   sf?: string
   sg?: string
@@ -255,12 +259,14 @@ export function filtryZ(sp: Record<string, string | string[] | undefined>): Filt
     do: do_ && DZIEN.test(do_) ? do_ : undefined,
     faktura: faktura && faktura in FAKTURA_FILTR ? faktura : undefined,
     kraj: kraj && /^[A-Z]{2}$/.test(kraj) ? kraj : undefined,
+    kwotaOd: kwotaZAdresu(j('kwota_od')),
+    kwotaDo: kwotaZAdresu(j('kwota_do')),
   }
 }
 
 /** Liczba ustawionych filtrów (bez widoku i wyszukiwarki), do „Filtry (n)”. */
 export function ileFiltrow(f: FiltryListy): number {
-  return [f.status, f.kanal, f.przewoznik, f.platnosc, f.od, f.do, f.faktura, f.kraj].filter(Boolean).length
+  return [f.status, f.kanal, f.przewoznik, f.platnosc, f.od, f.do, f.faktura, f.kraj, f.kwotaOd, f.kwotaDo].filter(Boolean).length
 }
 
 const DOBA_MS = 24 * 60 * 60_000
@@ -295,9 +301,12 @@ export async function warunekListy(db: Db, f: FiltryListy, accs: AccountRef[], s
       db.product.findMany({ where: { OR: [{ sku: { contains: q, mode: 'insensitive' } }, { title: { contains: q, mode: 'insensitive' } }, { ean: q }] }, select: { id: true }, take: 500 }),
       q.length >= 4 ? db.shipment.findMany({ where: { trackingNumber: { contains: q, mode: 'insensitive' } }, select: { orderId: true }, take: 200 }) : Promise.resolve([]),
     ])
+    // fraza będąca kwotą („201,62 zł”, „201”) dokłada zamówienia o tej kwocie, numery i produkty szukają jak dotąd
+    const kwota = warunekKwotyZFrazy(q)
     and.push({
       OR: [
         ...warunkiNumeru(q),
+        ...(kwota ? [kwota] : []),
         ...(prods.length ? [{ lines: { some: { productId: { in: prods.map((p) => p.id) } } } }] : []),
         ...(przesylki.length ? [{ id: { in: [...new Set(przesylki.map((p) => p.orderId))] } }] : []),
         ...(f.idsKlienta?.length ? [{ id: { in: [...f.idsKlienta] } }] : []),
@@ -335,6 +344,8 @@ export async function warunekListy(db: Db, f: FiltryListy, accs: AccountRef[], s
       break
   }
   if (f.kraj) and.push({ customer: { country: f.kraj } })
+  const zakres = warunekZakresuKwot(f.kwotaOd, f.kwotaDo)
+  if (zakres) and.push(zakres)
   if (f.ids) and.push({ id: { in: [...f.ids] } })
   return { AND: and }
 }

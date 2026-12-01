@@ -23,6 +23,7 @@ import { komunikatLimituProduktow, limityFirmy } from '../files/miejsce'
 import { przeliczZalegle } from '../kanaly/przeliczenie'
 import { powodOfertaWylaczony, wylaczoneProdukty } from '../produkty/aktywnosc'
 import { PORCJA, porcje, zapiszPorcjami } from './zapis-porcjami'
+import { raportPrzebiegu } from './problemy'
 
 // zapis jednego produktu (upsertProduct, createInitialStock) w osobnym module bez zależności od
 // lib/import/katalog.ts — „Dodaj produkt” w panelu używa tego samego kodu, a katalog (plik nadpisań z dysku) nie
@@ -128,8 +129,11 @@ export async function persistImport(
   }
   const run = await db.importRun.create({ data: { kind: blOnly ? 'katalog-bl' : 'katalog-bl-wfirma' } })
   let issues = 0
+  // problemy spoza pobierania (nadpisania, zapis pozycji) do raportu przebiegu; pobieranie opisuje raw.issues
+  const inne: string[] = []
   const issue = async (kind: string, ref: string, e: unknown) => {
     issues++
+    if (!kind.startsWith('pobieranie:')) inne.push(`${kind} ${ref}: ${errMsg(e)}`)
     await db.importIssue.create({ data: { runId: run.id, kind, ref, message: errMsg(e) } }).catch(() => {})
   }
   for (const i of raw.issues) await issue(`pobieranie:${i.kind}`, i.ref, i.message)
@@ -649,7 +653,13 @@ export async function persistImport(
   stats.status = issues ? 'PARTIAL' : 'OK'
   await db.importRun.update({
     where: { id: run.id },
-    data: { status: stats.status, finishedAt: new Date(), stats: stats as unknown as Prisma.InputJsonValue },
+    data: {
+      status: stats.status,
+      finishedAt: new Date(),
+      stats: stats as unknown as Prisma.InputJsonValue,
+      // treść problemów obok liczb: status PARTIAL ma mówić, które źródło zawiodło i dlaczego
+      reportMarkdown: raportPrzebiegu(raw.issues, { ...stats }, inne),
+    },
   })
   return stats
 }

@@ -248,13 +248,15 @@ describe('komunikaty skanu karty', () => {
     expect(po.reservations.filter((r) => r.orderId !== o3)).toEqual(JSON.parse(przed).reservations)
   })
 
-  it('zamówienie bez numeru liczbowego (UUID Allegro bez numeru BL) = karta odmówiona z komunikatem; numer BL wystarcza', async () => {
+  it('zamówienie bez numeru liczbowego (UUID Allegro): z numerem BL kod z BL, bez BL numer karty Kompletora', async () => {
     const p1 = await product(a, 'HERB-1', 5)
     const uuid = '3f2c1a9e-7b4d-4e1a-9c0b-1d2e3f4a5b6c'
     const o = await zamowienie(a, uuid, [{ productId: p1, qty: 1 }], { channel: 'ALLEGRO' })
-    await expect(drukujKarty(a, [o], KTO)).rejects.toMatchObject({ status: 422 })
     await a.order.update({ where: { id: o }, data: { blOrderId: 9123456 } })
     expect((await drukujKarty(a, [o], KTO)).wydruki[0]!.kod).toMatch(/9123456\/1$/)
+    expect((await a.order.findUniqueOrThrow({ where: { id: o } })).cardNo).toBeNull()
+    const bezBl = await zamowienie(a, '3f2c1a9e-0000-4e1a-9c0b-1d2e3f4a5b6c', [{ productId: p1, qty: 1 }], { channel: 'ALLEGRO' })
+    expect((await drukujKarty(a, [bezBl], KTO)).wydruki[0]!.kod).toMatch(/^[A-Z]+1\/1$/)
     await expect(drukujKarty(a, Array.from({ length: 101 }, (_, i) => `x${i}`), KTO)).rejects.toMatchObject({ status: 400 })
 
     // dosyłka („dośle później”): numer zamówienia głównego + numer paczki, skan rozpoznaje podzamówienie

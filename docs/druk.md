@@ -66,7 +66,11 @@ Node.js ani SumatraPDF nie trzeba instalować: są w paczce.
 - Drukarka innego komputera: gdy tamten komputer jest wyłączony, bez tokenu albo nie odpowiada od 3 minut, zlecenie
   nie powstaje, a komunikat nazywa komputer i drukarkę. Na własnym komputerze zlecenie czeka jak dotąd (do 8 godzin).
 - **Pobierz PDF** zostaje jako droga awaryjna (np. gdy komputer w magazynie nie działa).
-- Ponowny druk karty to zwykłe nowe kliknięcie: karta dostaje nowy numer, stara przestaje pasować na stanowisku.
+- Ponowny druk karty: karta dostaje nowy numer, a stara przestaje pasować na stanowisku. Dlatego gdy któreś z
+  zaznaczonych zamówień ma już wydrukowaną kartę, zamiast druku pojawia się pytanie: ile zamówień ma kartę, które (z
+  datą i osobą ostatniego wydruku) i trzy wyjścia: **Drukuj tylko nowe (N)** (domyślne, stare karty zostają ważne),
+  **Drukuj wszystkie (M)** i **Anuluj**. Z karty zamówienia samo potwierdzenie „Drukuj ponownie”. Zamówienia bez
+  karty drukują się od razu, bez pytania. Karta „na sucho” (konto „Tylko podgląd”) nie liczy się jako wydrukowana.
 - Podwójne kliknięcie tego samego przycisku nie drukuje dwa razy.
 - Zlecenie, którego nikt nie wydrukował w **8 godzin** (komputer wyłączony), **wygasa**: rano nie wyjdą wczorajsze
   kartki. Stan „wygasło” widać na liście „Ostatnie zlecenia”.
@@ -171,6 +175,15 @@ PDF z nagłówkami `x-karty` (kody kart do zbierania), `x-karty-pominiete` (kole
 „Wróć do zamówień”, „Zamknij kartę”); `fetch` bez `text/html` w `Accept` dostaje JSON `{ error }` jak dotąd. Tak
 samo `GET /api/wydruki/lista-wysylkowa`. Kod: `lib/panel/blad-wydruku.ts`.
 
+**Ponowny wydruk tylko z decyzją.** Pole `ponowne` (formularz PDF) albo `ponowne` w treści
+`POST /api/wydruki/zlecenia`: `nowe` drukuje tylko zamówienia bez wydrukowanej karty (pominięte w nagłówku
+`x-karty-juz-wydrukowane` i w polu `juzWydrukowane` odpowiedzi zlecenia), `wszystkie` nadaje kolejny numer także
+tym z kartą. Bez pola zamówienie z kartą (wydruk nie „na sucho”) daje 409, nic się nie drukuje i nie powstaje żaden
+numer; sprawdzenie idzie w transakcji pod blokadą kart, więc dwa równoległe wydruki też go nie ominą. Gdy po
+„nowe” nie zostaje nic do druku: 409 z komunikatem zamiast pustego PDF-u. Panel pyta przed drukiem przez
+`POST /api/wydruki/karty/sprawdz` (`{ z, informacyjne? }` → `{ juz: [{ id, numer, wydruk, kiedy, kto }], nowe,
+wszystkie }`, sam odczyt; bez wydrukowanych kart jedno zapytanie i druk od razu).
+
 ### Kolejność przy druku kart (efekt uboczny)
 
 1. Rezerwacja `PrintJob` ze statusem `PRZYGOTOWANIE` i kluczem kliknięcia (unikalny w firmie). Istnieje = zwracamy
@@ -183,6 +196,18 @@ samo `GET /api/wydruki/lista-wysylkowa`. Kod: `lib/panel/blad-wydruku.ts`.
    wiersza w rejestrze, a ich numery wracają w polu `informacyjne`.
 3. Bajty i `OCZEKUJE` w jednej transakcji, dopiero po narysowaniu. Błąd rysowania = `BLAD` z komunikatem, agent
    niczego nie dostaje.
+
+### Numer do kodu karty i numer na wydruku
+
+Treść kodu kreskowego karty (`kodKarty`, lib/wydruki/wspolne.ts) to przedrostek konta i same cyfry. Cyfry
+(`numerDoKarty`, lib/stanowisko/kod.ts): id z kanału, gdy liczbowe → numer w kanale z cienia → numer karty Kompletora
+(`Order.cardNo`) → numer BL. `cardNo` (kolejny w firmie, unikat `(organizationId, cardNo)`) nadaje `nadajNumeryKart`
+(lib/stanowisko/numer-karty.ts) przy pierwszym wydruku, tylko zamówieniu bez numeru liczbowego z kanału i bez BL
+(Empik „…-A”, UUID Allegro po rezygnacji z BL); dosyłka bierze numer zamówienia głównego. Raz nadany zostaje, więc kod
+nie zmienia się, gdy BL dopisze numer później. Skan szuka zamówienia w rejestrze `OrderCardPrint` po `(orderCode,
+printNo)`, więc stare karty z kodem z numeru BL dalej się skanują. Nagłówek karty, ekran stanowiska i lista wysyłkowa
+pokazują numer z kanału (`numerZKanalu`, jak lista zamówień), nigdy numer BL ani `cardNo`; treść kodu jest w stopce.
+Etykieta odbioru bierze kod z ostatniego wiersza rejestru.
 
 ### Zapas i wygasanie
 

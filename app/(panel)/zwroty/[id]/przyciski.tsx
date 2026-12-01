@@ -4,7 +4,8 @@
 import { type ReactNode, useActionState, useState, useTransition } from 'react'
 import { Baner, Potwierdzenie, Przycisk, type WariantPrzycisku, useToast } from '@/app/ui'
 import type { PozycjaZwrotu } from '@/lib/zwroty/karta'
-import { dodajZdjecie, odbierzZwrot, odrzucZwrot, ponowKorekte, type WynikAkcjiZwrotu, zakonczPozaKompletorem, zlecKorekte } from '../akcje'
+import { useWgrywanie } from '@/lib/files/wgrywanie-klient'
+import { odbierzZwrot, odrzucZwrot, ponowKorekte, type WynikAkcjiZwrotu, zakonczPozaKompletorem, zlecKorekte } from '../akcje'
 
 const START: WynikAkcjiZwrotu = { blad: null }
 
@@ -168,7 +169,7 @@ export function Odrzuc({ returnId, powodWylaczenia }: { returnId: string; powodW
 }
 
 export function DodajZdjecie({ returnId }: { returnId: string }) {
-  const [state, action, pending] = useActionState(dodajZdjecie, START)
+  const [state, action, pending] = useWgrywanie<WynikAkcjiZwrotu>('zwrot-zdjecie', START, (blad) => ({ blad }))
   return (
     <form action={action} className="zw-zdjecie-form" aria-label="Dodaj zdjęcie">
       <input type="hidden" name="zwrot" value={returnId} />

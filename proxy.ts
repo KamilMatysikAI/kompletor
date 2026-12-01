@@ -13,6 +13,7 @@
 // 1b. Publiczne formularze (logowanie, /start, zaproszenie, reset hasła): treść ponad 64 KB albo bez Content-Length = 413,
 //    zanim akcja serwera zacznie parsować formularz (lib/auth/limit-tresci.ts; samo buforowanie treści ogranicza
 //    dopiero serwer przed panelem, docs/instalacja.md).
+// Trasa wgrywania plików /api/wgraj/ jest poza proxy (matcher niżej): te same bramki sprawdza sama.
 // Ciasteczko sesji bez Secure, a żądanie przyszło po https (X-Forwarded-Proto): jedno ostrzeżenie w logu procesu.
 // /zaproszenie (link z zaproszenia do firmy) jest publiczne, z `Referrer-Policy: no-referrer` (token
 // z adresu nie wycieka do zasobów obcych) i `X-Robots-Tag: noindex`. Każde przepuszczone żądanie dostaje nagłówek
@@ -86,5 +87,7 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  // /api/wgraj/: trasa wgrywania plików poza proxy, żeby Next nie kopiował jej treści do pamięci przed odpowiedzią proxy
+  // (Basic Auth, CSRF i sesję sprawdza sama trasa, lib/files/trasa-wgrywania.ts)
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|api/wgraj/).*)'],
 }

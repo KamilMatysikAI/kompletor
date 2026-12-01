@@ -11,7 +11,7 @@ import { ID_RE } from './bramka'
 import { POLA_SPOSOBU, sposobZPol } from './sposob-paczki'
 import type { SposobNowejPaczki } from '@/lib/wysylka/zmiana-sposobu'
 import { cenaZTekstu, grosze, KOMUNIKAT_KONFLIKT_POZYCJI, type NowaCena, normalizujStawke, powodDokumentuLubPrzesylki } from '@/lib/rdzen/edycja'
-import { BEZ_UPRAWNIENIA, bramkaEdycji, usunPozycjePoBramce, type WynikKarty, type ZlecenieEdycji, zmienCenePoBramce, zmienIloscPoBramce } from './pozycje'
+import { BEZ_UPRAWNIENIA, bramkaEdycji, usunPozycjePoBramce, type WynikKarty, type ZlecenieEdycji, zmienCenePoBramce, zmienIloscPoBramce, zmienKosztPoBramce } from './pozycje'
 
 type Db = PrismaClient
 type Env = Record<string, string | undefined>
@@ -103,13 +103,16 @@ export interface WynikZapisuPozycji extends WynikKarty {
  * rdzeń i tak sprawdza status zamówienia pod blokadą przy każdej zmianie. Odmowa bramki odrzuca zmiany pozycji jednym
  * komunikatem, decyzje o brakach idą dalej (mają własne uprawnienie).
  */
-export async function zapiszPozycje(db: Db, z: ZlecenieEdycji & { zmiany: ZmianaPozycji[]; tylkoDecyzje?: boolean }, env: Env = process.env): Promise<WynikZapisuPozycji> {
+export async function zapiszPozycje(db: Db, z: ZlecenieEdycji & { zmiany: ZmianaPozycji[]; tylkoDecyzje?: boolean; koszt?: PoleKosztu }, env: Env = process.env): Promise<WynikZapisuPozycji> {
   const orderId = String(z.orderId ?? '')
   if (!ID_RE.test(orderId)) return { blad: 'Nie ma takiego zamówienia.', zmiana: false, zapisane: 0, odrzucone: 0 }
-  const [linie, decyzje] = await Promise.all([
+  const [linie, decyzje, zam] = await Promise.all([
     db.orderLine.findMany({ where: { orderId }, select: { id: true, qty: true, removed: true, productId: true, channelSku: true, channelName: true, unitPriceGross: true, vatRate: true } }),
     db.shortageDecision.findMany({ where: { orderId }, select: { orderLineId: true, action: true } }),
+    z.koszt && !z.tylkoDecyzje ? db.order.findUnique({ where: { id: orderId }, select: { shippingCostGross: true } }) : null,
   ])
+  // koszt dostawy z pola pod pozycjami: zmiana względem kwoty z renderu (jak cena pozycji)
+  const kosztPlan: KosztDoZapisu = zam ? kosztDoZapisu(z.koszt, zam) : 'bez'
   const linia = new Map(linie.map((l) => [l.id, l]))
   const decyzja = new Map(decyzje.map((d) => [d.orderLineId, d.action as string]))
   // komunikat błędu nazywa pozycję tak, jak widać ją w tabeli (SKU produktu, inaczej SKU albo
@@ -149,11 +152,11 @@ export async function zapiszPozycje(db: Db, z: ZlecenieEdycji & { zmiany: Zmiana
   let bramka: { id: string } | null = null
   let odmowaBramki: string | null = null
   let odmowaCen: string | null = null
-  if (plan.size) {
+  if (plan.size || kosztPlan !== 'bez') {
     const g = await bramkaEdycji(db, z, 'zamowienia.edycja_pozycji', env)
     if ('id' in g) bramka = g
     else odmowaBramki = g.blad ?? BEZ_UPRAWNIENIA
-    if ([...plan.values()].some((p) => p.cena !== 'bez') && !z.uprawnienia.has('zamowienia.ceny_pozycji')) odmowaCen = BEZ_UPRAWNIENIA
+    if (([...plan.values()].some((p) => p.cena !== 'bez') || kosztPlan !== 'bez') && !z.uprawnienia.has('zamowienia.ceny_pozycji')) odmowaCen = BEZ_UPRAWNIENIA
   }
   // dokument sprzedaży albo przesyłka z pobraniem raz przed pętlą, jednym komunikatem (rdzeń sprawdza
   // to samo pod blokadą przy każdej zmianie); decyzje o brakach idą dalej
@@ -221,6 +224,15 @@ export async function zapiszPozycje(db: Db, z: ZlecenieEdycji & { zmiany: Zmiana
     }
   }
 
+  // koszt dostawy po pozycjach (kwota zamówienia liczy się pod blokadą, kolejność nie zmienia wyniku)
+  if (kosztPlan !== 'bez' && bramka) {
+    const id = bramka.id
+    if (odmowaCen) bledy.push(`Koszt dostawy: ${odmowaCen}`)
+    else if (kosztPlan === 'konflikt') bledy.push(`Koszt dostawy: ${KOMUNIKAT_KONFLIKT_POZYCJI}`)
+    else if (kosztPlan === 'pusty') bledy.push(`Koszt dostawy: ${KOMUNIKAT_KOSZT_PUSTY}`)
+    else await krok('Koszt dostawy', () => zmienKosztPoBramce(db, id, z.koszt?.koszt, z.userId, kosztPlan.byloGr))
+  }
+
   if (bledy.length) {
     const tekst = `${zapisane ? `Zapisano ${zapisane} ${odmiana(zapisane)}, nie zapisano` : 'Nie zapisano'}: ${bledy.slice(0, 3).join(' · ')}${bledy.length > 3 ? ` (i ${bledy.length - 3} więcej)` : ''}`
     // limit pod ciasteczko szczegółów, ale tak, żeby najdłuższy pojedynczy komunikat się nie ucinał
@@ -228,6 +240,44 @@ export async function zapiszPozycje(db: Db, z: ZlecenieEdycji & { zmiany: Zmiana
   }
   if (!zapisane) return { blad: null, zmiana: false, info: 'pozycje.brak', zapisane: 0, odrzucone: 0 }
   return { blad: null, zmiana: true, info: zapisane === 1 ? 'pozycje.jedna' : 'pozycje.wiele', n: zapisane, zapisane, odrzucone: 0 }
+}
+
+/** Pole kosztu dostawy pod pozycjami (`koszt_wysylki`) i kwota widziana przy renderze (`koszt_wysylki_bylo`). */
+export interface PoleKosztu {
+  koszt: string
+  bylo?: string
+}
+
+/** Koszt dostawy z formularza sekcji; brak pola = brak zmiany kosztu. */
+export function kosztZFormularza(form: { get(name: string): FormDataEntryValue | null }): PoleKosztu | undefined {
+  const k = form.get('koszt_wysylki')
+  if (typeof k !== 'string') return undefined
+  const b = form.get('koszt_wysylki_bylo')
+  return { koszt: k.trim().slice(0, 16), ...(typeof b === 'string' ? { bylo: b.trim().slice(0, 16) } : {}) }
+}
+
+/** `kosztGr` null = tekst nie jest kwotą (rdzeń karty odpowie komunikatem); `byloGr` null = koszt nieustawiony. */
+export type KosztDoZapisu = 'bez' | 'konflikt' | 'pusty' | { kosztGr: number | null; byloGr?: number | null }
+
+/** Wyczyszczone pole przy ustawionym koszcie: nie zgadujemy, czy to „bez zmiany”, czy „bez opłaty”. */
+export const KOMUNIKAT_KOSZT_PUSTY = 'pole jest puste, a koszt dostawy był ustawiony. Wpisz 0, żeby usunąć opłatę za dostawę, albo zostaw dotychczasową kwotę.'
+
+/**
+ * czy pole kosztu dostawy zmienia zamówienie. Puste przy nieustawionym koszcie = bez zmiany; puste przy koszcie
+ * widzianym na karcie = `pusty` (odmowa z komunikatem). Z `bylo` (render karty) zmiana = wpisane ≠ widziane,
+ * a widziane ≠ zapisane w bazie to cudza zmiana w międzyczasie (`konflikt`), jak przy cenie pozycji.
+ */
+export function kosztDoZapisu(k: PoleKosztu | undefined, o: { shippingCostGross: { toString(): string } | null }): KosztDoZapisu {
+  const tekst = (k?.koszt ?? '').trim()
+  if (!k) return 'bez'
+  if (!tekst) return k.bylo !== undefined && k.bylo.trim() !== '' ? 'pusty' : 'bez'
+  const wpisane = cenaZTekstu(tekst)
+  const baza = o.shippingCostGross === null ? null : grosze(o.shippingCostGross)
+  if (k.bylo === undefined) return wpisane === baza ? 'bez' : { kosztGr: wpisane }
+  const bylo = k.bylo.trim() === '' ? null : cenaZTekstu(k.bylo)
+  if (wpisane !== null && wpisane === bylo) return 'bez'
+  if (bylo !== baza) return 'konflikt'
+  return { kosztGr: wpisane, byloGr: bylo }
 }
 
 export type IloscDoZapisu = 'bez' | 'zmiana' | 'konflikt'

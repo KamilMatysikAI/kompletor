@@ -1,6 +1,7 @@
 // Pula workera: długie zadanie jednej firmy nie zatrzymuje pozostałych, jedno miejsce zawsze dla zadań krótkich,
 // sygnał życia w trakcie wykonania i wynik pominięty po utracie blokady.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { PRZEPROWADZKA_JOB } from '@/lib/przeprowadzka/z-panelu'
 import { claimNext, enqueue, reapStale, znacznikWykonawcy } from '@/lib/worker/kolejka'
 import { executeJob, OrgClients, type JobOutcome, type WorkerDeps } from '@/lib/worker/petla'
 import { limitDlugich, PulaZadan, pulaZEnv } from '@/lib/worker/pula'
@@ -230,14 +231,14 @@ describe('pula workera', () => {
     expect(log.filter((m) => m.includes('utracona blokada'))).toEqual([])
     expect(await sys.job.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'FAILED' })
   })
-  it('wykonawca bez sygnału życia (starsza wersja workera) bierze import na wyłączność i znika: dwa nowe procesy po kilku minutach obsługują resztę firmy', async () => {
+  it('wykonawca bez sygnału życia (starsza wersja workera) bierze zadanie na wyłączność (przeprowadzkę) i znika: dwa nowe procesy po kilku minutach obsługują resztę firmy', async () => {
     const zrobione: string[] = []
     const handlers: Record<string, Handler> = {
       faktura: async (_db, _p, ctx) => void zrobione.push(`faktura ${ctx.organizationId === ORG_A ? 'A' : 'B'}`),
       'rdzen-fanout': async (_db, _p, ctx) => void zrobione.push(`rdzen ${ctx.organizationId === ORG_A ? 'A' : 'B'}`),
     }
     // odchodzący kontener przy wdrożeniu: znacznik `host:pid` bez sygnału życia, zadanie zostaje RUNNING
-    const imp = (await enqueue(a, 'import-katalogu', null, { dedupeKey: 'harmonogram:import-katalogu', maxAttempts: 1 }))!
+    const imp = (await enqueue(a, PRZEPROWADZKA_JOB, null, { dedupeKey: 'przeprowadzka', maxAttempts: 1 }))!
     expect((await claimNext(sys, '46605bd7f973:1'))!.id).toBe(imp)
     await enqueue(a, 'faktura', null, { runAfter: minus(1_000) })
     await enqueue(a, 'rdzen-fanout', null, { dedupeKey: 'harmonogram:rdzen-fanout' })
@@ -248,7 +249,7 @@ describe('pula workera', () => {
       await Promise.all([p1.dobierz(lista), p2.dobierz(lista)])
       await Promise.all([p1.zakoncz(), p2.zakoncz()])
     }
-    // tuż po pobraniu import może jeszcze legalnie trwać: firma A czeka, firma B pracuje
+    // tuż po pobraniu przeprowadzka może jeszcze legalnie trwać: firma A czeka, firma B pracuje
     await sys.job.update({ where: { id: imp }, data: { lockedAt: minus(60_000) } })
     await obrot()
     expect(zrobione).toEqual(['faktura B'])
@@ -256,7 +257,7 @@ describe('pula workera', () => {
     await sys.job.update({ where: { id: imp }, data: { lockedAt: minus(4 * 60_000) } })
     for (let i = 0; i < 3; i++) await obrot()
     expect(zrobione.sort()).toEqual(['faktura A', 'faktura B', 'rdzen A'])
-    // samo zadanie importu nie wraca szybciej niż dawniej: wykonawca bez sygnału może nadal czytać źródła
+    // samo zadanie nie wraca szybciej niż dawniej: wykonawca bez sygnału może nadal czytać źródła
     expect(await reapStale(sys, 5 * 60_000)).toBe(0)
     expect(await sys.job.findUniqueOrThrow({ where: { id: imp } })).toMatchObject({ status: 'RUNNING', lockedBy: '46605bd7f973:1' })
   })
@@ -294,8 +295,8 @@ describe('pula workera', () => {
     const wyniki: JobOutcome[] = []
     const zrobioneNowy: string[] = []
     const stareHandlery: Record<string, Handler> = {
-      // zadanie, które nie kończy się przed limitem (np. import czytający źródła)
-      'import-katalogu': async (_db, _p, ctx) => {
+      // zadanie, które nie kończy się przed limitem (np. przeprowadzka czytająca źródła)
+      [PRZEPROWADZKA_JOB]: async (_db, _p, ctx) => {
         ctx.signal?.addEventListener('abort', () => (przerwany = true))
         await imp.handler(_db, _p, ctx)
       },
@@ -303,14 +304,14 @@ describe('pula workera', () => {
     }
     const stary = new PulaZadan({ system: sys, orgs, handlers: stareHandlery, env: {}, workerId: 'stary-host:1' }, { miejsca: 3, heartbeatMs: 50 }, (o) => wyniki.push(o))
     const nowy = new PulaZadan(
-      { system: sys, orgs, handlers: { 'import-katalogu': async () => void zrobioneNowy.push('import'), faktura: async () => void zrobioneNowy.push('faktura') }, env: {}, workerId: 'nowy-host:1' },
+      { system: sys, orgs, handlers: { [PRZEPROWADZKA_JOB]: async () => void zrobioneNowy.push('import'), faktura: async () => void zrobioneNowy.push('faktura') }, env: {}, workerId: 'nowy-host:1' },
       { miejsca: 2, heartbeatMs: 60_000 },
     )
-    const impId = (await enqueue(a, 'import-katalogu', null, { runAfter: minus(60_000), maxAttempts: 1 }))!
+    const impId = (await enqueue(a, PRZEPROWADZKA_JOB, null, { runAfter: minus(60_000), maxAttempts: 1 }))!
     const packId = (await enqueue(b, 'produkt-packshot', null, { runAfter: minus(50_000) }))!
     expect(await stary.dobierz(lista)).toBe(2)
     await Promise.all([imp.wystartowal, pack.wystartowal])
-    // faktura firmy A czeka za importem na wyłączność: firma A stoi, dopóki import trzyma stary wykonawca
+    // faktura firmy A czeka za przeprowadzką na wyłączność: firma A stoi, dopóki przeprowadzkę trzyma stary wykonawca
     await enqueue(a, 'faktura', null, { runAfter: minus(1_000) })
     expect(await nowy.dobierz(lista)).toBe(0)
 
@@ -323,7 +324,7 @@ describe('pula workera', () => {
     expect((await sys.job.findUniqueOrThrow({ where: { id: packId } })).lockedAt!.getTime()).toBeGreaterThan(packPrzed)
 
     const w = await stary.zakonczZLimitem(100)
-    expect(w.oddane).toEqual([{ id: impId, kind: 'import-katalogu' }])
+    expect(w.oddane).toEqual([{ id: impId, kind: PRZEPROWADZKA_JOB }])
     expect(w.zostaja).toEqual(['produkt-packshot'])
     // próba niezaliczona: zadanie z jedną próbą da się wziąć jeszcze raz
     expect(await sys.job.findUniqueOrThrow({ where: { id: impId } })).toMatchObject({ status: 'PENDING', lockedBy: null, lockedAt: null, attempts: 0 })

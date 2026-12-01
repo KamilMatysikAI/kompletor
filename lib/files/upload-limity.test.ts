@@ -1,12 +1,16 @@
-// limity uploadu w jednym łańcuchu. Plik ≤ IMAGE_POLICY.maxBytes, żądanie
-// ≤ UPLOAD_REQUEST_MAX_BYTES (osłona), ciało akcji serwera i proxy w next.config.ts trochę więcej — inaczej zdjęcie
-// z telefonu kończy się błędem Next „Body exceeded 1mb limit” zamiast komunikatu osłony.
+// limity uploadu w jednym łańcuchu. Plik ≤ IMAGE_POLICY.maxBytes, pliki razem ≤ UPLOAD_REQUEST_MAX_BYTES (osłona),
+// treść żądania trasy wgrywania ≤ UPLOAD_ROUTE_MAX_BYTES (liczona strumieniem, trochę więcej niż osłona, żeby za duże
+// pliki dostały komunikat osłony). Reszta panelu (akcje serwera i klon treści dla proxy w next.config.ts) ma mały
+// PANEL_BODY_LIMIT_BYTES: pliki nie idą akcją, a trasa wgrywania jest poza proxy.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PUBLIC_FORM_BODY_MAX_BYTES } from '../auth/limit-tresci'
 import nextConfig from '../../next.config'
-import { IMAGE_POLICY, readUploads, SERVER_BODY_LIMIT_BYTES, UPLOAD_REQUEST_MAX_BYTES } from './upload-guard'
+import { CSV_POLICY, IMAGE_POLICY, PANEL_BODY_LIMIT_BYTES, readUploads, UPLOAD_REQUEST_MAX_BYTES, UPLOAD_ROUTE_MAX_BYTES } from './upload-guard'
+import { LOGO_POLICY } from '../firma/logo'
+import { ZDJECIE_ZWROTU_POLICY } from '../zwroty/zdjecie'
+import { config as proxyConfig } from '../../proxy'
 
 function bajty(v: unknown): number {
   if (typeof v === 'number') return v
@@ -16,20 +20,33 @@ function bajty(v: unknown): number {
 }
 
 describe('limity uploadu: osłona ↔ next.config.ts', () => {
-  it('akcja serwera i proxy przyjmują żądanie większe niż łączny limit osłony', () => {
+  it('akcje serwera i proxy mają mały limit; trasa wgrywania przyjmuje więcej niż łączny limit osłony', () => {
     const ex = nextConfig.experimental ?? {}
-    expect(bajty(ex.serverActions?.bodySizeLimit)).toBe(SERVER_BODY_LIMIT_BYTES)
-    expect(bajty(ex.proxyClientMaxBodySize)).toBe(SERVER_BODY_LIMIT_BYTES)
-    expect(UPLOAD_REQUEST_MAX_BYTES).toBeLessThan(SERVER_BODY_LIMIT_BYTES)
+    expect(bajty(ex.serverActions?.bodySizeLimit)).toBe(PANEL_BODY_LIMIT_BYTES)
+    expect(bajty(ex.proxyClientMaxBodySize)).toBe(PANEL_BODY_LIMIT_BYTES)
+    expect(PANEL_BODY_LIMIT_BYTES).toBeLessThanOrEqual(2 * 1024 * 1024)
+    expect(UPLOAD_REQUEST_MAX_BYTES).toBeLessThan(UPLOAD_ROUTE_MAX_BYTES)
     expect(IMAGE_POLICY.maxBytes).toBeLessThanOrEqual(UPLOAD_REQUEST_MAX_BYTES)
+    // każdy plik z osłony większy niż limit panelu: inaczej nie byłoby po co trasy, a wgranie akcją kończyłoby się błędem Next
+    for (const p of [IMAGE_POLICY, CSV_POLICY, LOGO_POLICY, ZDJECIE_ZWROTU_POLICY]) expect(p.maxBytes).toBeGreaterThanOrEqual(PANEL_BODY_LIMIT_BYTES)
+  })
+
+  it('trasa wgrywania jest poza proxy (Next nie kopiuje jej treści do pamięci przed odpowiedzią proxy)', () => {
+    const wzor = new RegExp(`^${proxyConfig.matcher[0]!}$`)
+    expect(wzor.test('/api/wgraj/produkt-zdjecia')).toBe(false)
+    expect(wzor.test('/produkty/abc')).toBe(true)
+    expect(wzor.test('/api/wydruki/karty')).toBe(true)
+    expect(wzor.test('/api/wgrajx')).toBe(true)
   })
 
   it('publiczne formularze (logowanie, reset, zaproszenie, /start) mają własny, mały limit w proxy; docs podają te same liczby', () => {
     expect(PUBLIC_FORM_BODY_MAX_BYTES).toBe(64 * 1024)
-    expect(PUBLIC_FORM_BODY_MAX_BYTES).toBeLessThan(SERVER_BODY_LIMIT_BYTES / 100)
+    expect(PUBLIC_FORM_BODY_MAX_BYTES).toBeLessThan(PANEL_BODY_LIMIT_BYTES / 10)
     const docs = readFileSync(path.join(__dirname, '../../docs/instalacja.md'), 'utf8')
     expect(docs).toContain('max_size 64KB')
-    expect(docs).toContain(`max_size ${SERVER_BODY_LIMIT_BYTES / 1024 / 1024}MB`)
+    expect(docs).toContain(`max_size ${PANEL_BODY_LIMIT_BYTES / 1024 / 1024}MB`)
+    expect(docs).toContain(`max_size ${UPLOAD_ROUTE_MAX_BYTES / 1024 / 1024}MB`)
+    expect(docs).toContain('@wgrywanie path /api/wgraj/*')
   })
 
   it('readUploads: suma rozmiarów ponad limit = odmowa przed czytaniem bajtów', async () => {

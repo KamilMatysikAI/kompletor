@@ -360,22 +360,69 @@ export interface OcenaPrzesylki {
 export function ocenPrzesylkePoOdmowach(ref: string, wiersze: readonly WierszOdbioru[], stanOdMs: number | null): OcenaPrzesylki {
   const jej = wiersze.filter((w) => w.refs.includes(ref))
   const reset = Math.max(stanOdMs ?? 0, ...jej.filter((w) => !w.automat && w.stan !== 'BLAD').map((w) => w.klikMs))
-  const odmowy = jej.filter((w) => odmowaPewna(w) && w.wynikMs > reset).sort((a, b) => b.wynikMs - a.wynikMs)
+  // odmowa z zaległością u przewoźnika nic nie mówi o przesyłce: nie dzieli na pojedyncze i nie wyłącza przesyłki
+  const odmowy = jej.filter((w) => odmowaPewna(w) && !odmowaZaleglosci(w) && w.wynikMs > reset).sort((a, b) => b.wynikMs - a.wynikMs)
   const wskazana = odmowy.some((w) => (w.powod ?? '').includes(ref))
   const wylaczona = wskazana || odmowy.length >= ODMOWY_PRZESYLKI_STOP
   return { wylaczona, pojedynczo: !wylaczona && odmowy.length === 1 && odmowy[0]!.refs.length > 1, odmowa: odmowy[0] ?? null }
 }
 
 /**
+ * Kod odmowy odbioru oznaczający zaległość firmy u przewoźnika (np. `PICKUP_INPOST_DEBT_COLLECTION`). Adapter zostawia
+ * ten kod w powodzie odmowy; do spłaty każde kolejne zamówienie odbioru u tego przewoźnika też będzie odrzucone.
+ */
+export const KOD_ZALEGLOSCI_RE = /\b([A-Z][A-Z0-9_]*)_DEBT_COLLECTION\b/
+
+/** Pewna odmowa z powodu zaległości u przewoźnika. */
+export const odmowaZaleglosci = (w: Pick<WierszOdbioru, 'stan' | 'rodzaj' | 'powod'>) => odmowaPewna(w) && KOD_ZALEGLOSCI_RE.test(w.powod ?? '')
+
+/**
+ * Przewoźnicy, dla których automat na dzień `dzien` nie zamawia już kuriera, bo Allegro odrzuciło zamówienie odbioru
+ * z powodu zaległości u przewoźnika: wystarczy jedna taka odmowa zlecenia automatu. Przewoźnik = wspólny przewoźnik
+ * przesyłek zlecenia, a przy przesyłkach kilku przewoźników ten z nich, którego nazwę niesie kod odmowy
+ * (`PICKUP_<przewoźnik>_DEBT_COLLECTION`). Działa także przy jednym przewoźniku w „Przewoźnik odbioru”.
+ */
+export function przewoznicyZZalegloscia(zamowienia: readonly WierszOdbioru[], dzien: string | null, przewoznicy: ReadonlyMap<string, string>): Set<string> {
+  const out = new Set<string>()
+  if (!dzien) return out
+  for (const z of zamowienia) {
+    if (z.dzien !== dzien || !z.automat || !odmowaZaleglosci(z) || !z.refs.length) continue
+    const p = przewoznikZaleglosci(z.powod, z.refs, przewoznicy)
+    if (!p) continue
+    // odbiór zamówiony ręcznie po tej odmowie (przesyłki tego przewoźnika albo już poza listą czekających) = zaległość
+    // spłacona albo wyjaśniona: automat znowu zamawia u tego przewoźnika
+    const reczny = zamowienia.some((r) => r.dzien === dzien && !r.automat && r.stan === 'ZAMOWIONY' && r.klikMs > z.wynikMs && r.refs.some((ref) => (przewoznicy.get(ref) ?? p) === p))
+    if (!reczny) out.add(p)
+  }
+  return out
+}
+
+/**
+ * Przewoźnik odmowy z zaległością (`powod` z kodem `KOD_ZALEGLOSCI_RE`) dla przesyłek `refs`: ten, którego nazwę niesie
+ * kod, gdy jest wśród przewoźników przesyłek albo żadna przesyłka nie ma już znanego przewoźnika (zeszły z listy
+ * czekających); inaczej wspólny przewoźnik przesyłek. null = nie wiadomo albo to nie odmowa z zaległością.
+ */
+export function przewoznikZaleglosci(powod: string | null, refs: readonly string[], przewoznicy: ReadonlyMap<string, string>): string | null {
+  const kod = KOD_ZALEGLOSCI_RE.exec(powod ?? '')
+  if (!kod) return null
+  const c = new Set(refs.map((r) => przewoznicy.get(r) ?? ''))
+  const zKodu = (kod[1] ?? '').replace(/^PICKUP_/, '')
+  if (zKodu && (c.has(zKodu) || (c.size === 1 && c.has('')))) return zKodu
+  if (c.size === 1 && !c.has('')) return [...c][0]!
+  return null
+}
+
+/**
  * Przewoźnicy u pośrednika, dla których automat na dzień odbioru `dzien` przestaje zamawiać kuriera (stosowane tylko,
  * gdy „Przewoźnik odbioru” obejmuje kilku przewoźników): zlecenia automatu z pewną odmową, w których wszystkie przesyłki
- * mają tego samego znanego przewoźnika, w co najmniej MAX_ODMOW_PO_PRZESYLKACH różnych kliknięciach. Liczy się każde
+ * mają tego samego znanego przewoźnika, w co najmniej MAX_ODMOW_PO_PRZESYLKACH różnych kliknięciach, oraz przewoźnicy
+ * z zaległością (`przewoznicyZZalegloscia`, już po pierwszej odmowie). Liczy się każde
  * takie zlecenie, także w kliknięciu z przyjętym odbiorem innego przewoźnika. Przesyłki takiego przewoźnika automat
  * traktuje jak wyłączone, więc ich odmowy nie zatrzymują automatu dla paczek pozostałych przewoźników konta.
  * `przewoznicy` = przewoźnik po numerze przesyłki (wielkie litery); przesyłka bez wpisu = nieznany (zlecenie się nie liczy).
  */
 export function przewoznicyBezOdbioruNaDzien(zamowienia: readonly WierszOdbioru[], dzien: string | null, przewoznicy: ReadonlyMap<string, string>): Set<string> {
-  const out = new Set<string>()
+  const out = przewoznicyZZalegloscia(zamowienia, dzien, przewoznicy)
   if (!dzien) return out
   const kliki = new Map<string, Set<number>>()
   for (const z of zamowienia) {
@@ -472,8 +519,12 @@ export function ocenAutomatuPoPrzesylkach(w: WejscieAutomatuPoPrzesylkach): Decy
   // limit odmów: kliknięcia bez żadnego przyjętego odbioru, z pewną odmową, której nie wyjaśnia wyłączona przesyłka,
   // i pewne odmowy bez wysłania
   const wylaczone = new Set(w.przesylki.filter((p) => p.wylaczona).map((p) => p.ref))
+  const czekajaNiewylaczone = new Set(w.przesylki.filter((p) => !p.wylaczona).map((p) => p.ref))
   const przyjeteKliki = new Set(dnia.filter((z) => z.stan === 'ZAMOWIONY').map((z) => z.klikMs))
-  const odmowy = new Set(dnia.filter((z) => z.automat && odmowaPewna(z) && !przyjeteKliki.has(z.klikMs) && !z.refs.some((r) => wylaczone.has(r))).map((z) => z.klikMs)).size + w.stan.bezWyslania
+  // odmowa z zaległością wyłącza tylko swojego przewoźnika (`przewoznicyZZalegloscia`), nie całe konto;
+  // gdy jej przesyłka dalej czeka niewyłączona (np. przewoźnik przesyłki nieznany), liczy się do limitu jak zwykła
+  const zaleglosciBezLimitu = (z: WierszOdbioru) => odmowaZaleglosci(z) && !z.refs.some((r) => czekajaNiewylaczone.has(r))
+  const odmowy = new Set(dnia.filter((z) => z.automat && odmowaPewna(z) && !zaleglosciBezLimitu(z) && !przyjeteKliki.has(z.klikMs) && !z.refs.some((r) => wylaczone.has(r))).map((z) => z.klikMs)).size + w.stan.bezWyslania
   if (odmowy >= MAX_ODMOW_PO_PRZESYLKACH) return zatrzymany(`przewoźnik ${odmowy} razy odrzucił zamówienie automatu na ten dzień${w.stan.powod ? ` (ostatnio: ${w.stan.powod})` : ' (powody w alertach)'}; zamów ręcznie`, true, n)
   if (!n) {
     if (w.przesylki.some((p) => !p.wylaczona))

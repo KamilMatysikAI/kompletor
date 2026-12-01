@@ -10,11 +10,14 @@
 // przecinku) dla fetch; same takie zamówienia = 422.
 // pole `informacyjne=1` (lista zamówień, karta zamówienia) = każde zaznaczone zamówienie dostaje stronę;
 // te bez karty do zbierania — wydruk informacyjny bez kodu, nagłówek `x-karty-informacyjne` (jak wyżej).
+// pole `ponowne` = `nowe` (tylko zamówienia bez wydrukowanej karty, pominięte w nagłówku `x-karty-juz-wydrukowane`)
+// albo `wszystkie` (kolejny numer także dla tych z kartą). Bez niego zamówienie z wydrukowaną kartą = 409 i nic się
+// nie drukuje: ponowny wydruk unieważnia kartę, która może już leżeć przy zebranym towarze (panel najpierw pyta).
 // Błędy: przeglądarka (Accept z text/html, czyli formularz w nowej karcie) dostaje stronę HTML po polsku, `fetch`
 // — JSON `{ error }` jak dotąd (lib/panel/blad-wydruku.ts).
 import type { NextRequest } from 'next/server'
 import { odmowaDostepu, odpowiedzBleduWydruku } from '@/lib/panel/blad-wydruku'
-import { BladKart, drukujKarty } from '@/lib/stanowisko/karty'
+import { BladKart, decyzjaPonownego, drukujKarty, type DecyzjaPonownego } from '@/lib/stanowisko/karty'
 import { requirePermissionApi } from '@/lib/stanowisko/sesja-api'
 import { idZamowien, MAX_ZAMOWIEN } from '@/lib/stanowisko/zamowienia'
 
@@ -30,10 +33,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (site && site !== 'same-origin') return blad(403, 'Karty można drukować tylko z panelu. Otwórz listę zamówień w panelu i kliknij „Drukuj karty zamówień” jeszcze raz.')
   let surowe: string[]
   let informacyjne = false
+  let ponowne: DecyzjaPonownego = 'pytaj'
   try {
     const f = await req.formData()
     surowe = f.getAll('z').filter((v): v is string => typeof v === 'string')
     informacyjne = ['1', 'tak', 'true'].includes(String(f.get('informacyjne') ?? ''))
+    ponowne = decyzjaPonownego(f.get('ponowne'))
   } catch {
     return blad(400, 'Nie udało się odczytać zaznaczonych zamówień. Wróć do listy zamówień, zaznacz je jeszcze raz i wydrukuj.')
   }
@@ -42,7 +47,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   const ids = idZamowien(surowe)
   try {
-    const w = await drukujKarty(ctx.db, ids, { userId: ctx.user.id, nazwa: ctx.user.name }, new Date(), { informacyjne })
+    const w = await drukujKarty(ctx.db, ids, { userId: ctx.user.id, nazwa: ctx.user.name }, new Date(), { informacyjne, ponowne })
     const { pdf, wydruki, pominiete } = w
     const nazwa =
       wydruki.length === 1 && !w.informacyjne.length
@@ -55,6 +60,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         'cache-control': 'no-store',
         'x-karty': wydruki.map((x) => x.kod).join(','),
         ...(pominiete.length ? { 'x-karty-pominiete': pominiete.map((p) => encodeURIComponent(p.numer)).join(',') } : {}),
+        ...(w.juzWydrukowane.length ? { 'x-karty-juz-wydrukowane': w.juzWydrukowane.map((p) => encodeURIComponent(p.numer)).join(',') } : {}),
         ...(w.informacyjne.length ? { 'x-karty-informacyjne': w.informacyjne.map((p) => encodeURIComponent(p.numer)).join(',') } : {}),
       },
     })

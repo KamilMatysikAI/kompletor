@@ -13,6 +13,21 @@ import type { Channel } from '@prisma/client'
 import { DEFAULT_CHANNEL_ADAPTER } from '../lib/adaptery'
 import { createOrgClient, createSystemClient } from '../lib/db'
 import { deleteSecret, listSecrets, reencryptSecrets, type SecretScope, setSecret } from '../lib/sekrety'
+import { bramkaOpcji } from '../lib/cli/opcje'
+
+/** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
+const POMOC = `kompletor sekret (pomoc: -h, --help)
+
+Sekrety integracji firmy, szyfrowane kluczem głównym (APP_ENCRYPTION_KEYS albo APP_ENCRYPTION_KEY).
+Wartość nigdy nie jest wypisywana i nie idzie w argumentach wiersza poleceń (historia powłoki): czytana ze zmiennej
+środowiska albo ze stdin.
+  npm run sekret -- --firma moja-firma --ustaw BASELINKER_TOKEN --z-env BASELINKER_TOKEN
+  npm run sekret -- --firma moja-firma --ustaw WFIRMA_APP_KEY --ze-stdin  < plik
+  npm run sekret -- --firma moja-firma --lista
+  npm run sekret -- --firma moja-firma --usun EMPIK_MIRAKL_API_KEY
+  … --konto WOO/sklep1     — sekret konta kanału (np. klucz WC jednego z dwóch sklepów Woo), zamiast całej firmy
+  npm run sekret -- --firma moja-firma --przeszyfruj          — rotacja klucza: starsze wpisy najnowszym kluczem
+  npm run sekret -- --wszystkie-firmy --przeszyfruj     — to samo po kolei dla każdej firmy (jej klientem, pod RLS)`
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name)
@@ -61,6 +76,7 @@ async function reencrypt(orgs: { id: string; slug: string }[], all: boolean): Pr
 }
 
 async function main(): Promise<number> {
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--firma', '--konto', '--lista', '--przeszyfruj', '--ustaw', '--usun', '--wszystkie-firmy', '--z-env', '--ze-stdin'] })
   const all = process.argv.includes('--wszystkie-firmy')
   const slug = arg('--firma')
   if (!slug === !all) throw new Error('Podaj --firma <slug> albo --wszystkie-firmy (tylko z --przeszyfruj)')

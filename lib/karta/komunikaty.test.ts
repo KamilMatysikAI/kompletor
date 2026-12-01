@@ -6,6 +6,8 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { adresBezKomunikatu, adresKarty, BLEDY_KARTY, KOMUNIKATY_KARTY, kodBledu, komunikatZAdresu, tekstKomunikatu, type KluczKomunikatu } from './komunikaty'
 import { naKarte, odkodujSzczegoly, szczegolyBledu, zakodujSzczegoly } from './komunikaty-serwer'
+// import statyczny: moduł z app/ (React) ładuje się przy zbieraniu pliku, nie w limicie 5 s testu (2,6 s w pełnym przebiegu)
+import { pozycjeDoUsuniecia } from '../../app/(panel)/zamowienia/[id]/potwierdz-usuniecie'
 
 const zAdresu = (adres: string, szczegoly?: { k: string; tresc: string } | null) => komunikatZAdresu(new URL(adres, 'http://x').searchParams, szczegoly)
 const KARTA = path.resolve(__dirname, '../../app/(panel)/zamowienia/[id]')
@@ -126,8 +128,7 @@ describe('strażnik kodu karty', () => {
     expect(kod).toMatch(/name=\{`usun_\$\{l\.id\}`\}[^>]*data-nazwa=/)
   })
 
-  it('lista pozycji do usunięcia z zaznaczonych pól', async () => {
-    const { pozycjeDoUsuniecia } = await import('../../app/(panel)/zamowienia/[id]/potwierdz-usuniecie')
+  it('lista pozycji do usunięcia z zaznaczonych pól', () => {
     const pola = [{ dataset: { nazwa: 'Przyprawa (SKU H-1)' } }, { dataset: {} }]
     const form = { querySelectorAll: (s: string) => (s.includes(':checked') && s.includes('usun_') ? pola : []) } as unknown as ParentNode
     expect(pozycjeDoUsuniecia(form)).toEqual(['Przyprawa (SKU H-1)', 'pozycja bez nazwy'])

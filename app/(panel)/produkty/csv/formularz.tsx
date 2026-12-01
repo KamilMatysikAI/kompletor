@@ -1,13 +1,13 @@
 'use client'
 // Produkty → Import i eksport CSV: formularz importu z raportem po wierszach.
-import { useActionState } from 'react'
 import { Przelacznik } from '@/app/ui'
-import { importujCsv, type StanImportu } from './akcje'
+import { useWgrywanie } from '@/lib/files/wgrywanie-klient'
+import type { StanImportu } from './akcje'
 
 const START: StanImportu = { blad: null, wynik: null }
 
 export function ImportCsv() {
-  const [state, action, pending] = useActionState(importujCsv, START)
+  const [state, action, pending] = useWgrywanie<StanImportu>('produkty-csv', START, (blad) => ({ blad, wynik: null }))
   const w = state.wynik
   return (
     <>

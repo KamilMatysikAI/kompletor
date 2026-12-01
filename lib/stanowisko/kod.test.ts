@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { kodZamowieniaKarty, numerDoKarty, numerKartyZamowienia, odczytajSkan, przedrostekKodu } from './kod'
+import { kodZamowieniaKarty, maNumerLiczbowyZKanalu, numerDoKarty, numerKartyZamowienia, numerZKanalu, odczytajSkan, przedrostekKodu } from './kod'
 
 describe('odczyt skanu karty', () => {
   it('zamówienie bez i z podzamówieniem', () => {
@@ -82,5 +82,34 @@ describe('numerKartyZamowienia', () => {
     expect(numerKartyZamowienia({ channel: 'WOO', nazwaKonta: 'SklepDemo', numerZrodlowy: { externalId: 'abc', channelNumber: '48213' }, podzamowienie: null })).toEqual({ przedrostek: 'SD', numer: '48213', podzamowienie: null })
     expect(numerKartyZamowienia({ channel: 'WOO', nazwaKonta: 'SklepDemo', numerZrodlowy: { externalId: '6001' }, podzamowienie: 2 })).toEqual({ przedrostek: 'SD', numer: '6001', podzamowienie: 2 })
     expect(numerKartyZamowienia({ channel: 'ALLEGRO', nazwaKonta: 'Allegro', numerZrodlowy: { externalId: '3f2c1a9e-7b4d' }, podzamowienie: null })).toBeNull()
+  })
+})
+
+describe('numer karty Kompletora i numer z kanału', () => {
+  it('Empik z sufiksem i Allegro bez BL: kod z numeru karty Kompletora; numer z kanału i BL mają pierwszeństwo', () => {
+    expect(numerDoKarty({ externalId: '40102452771670-A', cardNo: 17 })).toBe('17')
+    expect(numerDoKarty({ externalId: '3f2c1a9e-7b4d-4e1a-9c0b-1d2e3f4a5b6c', cardNo: 3 })).toBe('3')
+    // numer karty powstaje tylko bez BL, ale gdy BL dojdzie później, kod zostaje przy numerze karty
+    expect(numerDoKarty({ externalId: '40102452771670-A', cardNo: 17, blOrderId: 165103969 })).toBe('17')
+    expect(numerDoKarty({ externalId: '40102452771670-A', blOrderId: 165103969 })).toBe('165103969')
+    expect(numerDoKarty({ externalId: '48213', cardNo: 9 })).toBe('48213')
+    expect(numerDoKarty({ externalId: 'wc-1', channelNumber: '158405', cardNo: 9 })).toBe('158405')
+    expect(numerDoKarty({ externalId: '40102452771670-A', cardNo: 0 })).toBeNull()
+    expect(numerKartyZamowienia({ channel: 'EMPIK', nazwaKonta: 'Empik', numerZrodlowy: { externalId: '40102452771670-A', cardNo: 17 }, podzamowienie: 2 })).toEqual({ przedrostek: 'EMP', numer: '17', podzamowienie: 2 })
+  })
+
+  it('kod karty z numeru Kompletora skanuje się z powrotem do tego samego kodu zamówienia', () => {
+    const n = numerKartyZamowienia({ channel: 'EMPIK', nazwaKonta: 'Empik', numerZrodlowy: { externalId: '40102452771670-A', cardNo: 17 }, podzamowienie: null })!
+    expect(odczytajSkan(`${kodZamowieniaKarty(n)}/1`)).toMatchObject({ kodZamowienia: 'EMP17', numerWydruku: 1 })
+  })
+
+  it('numer liczbowy z kanału: id albo numer w kanale; numer z kanału do wyświetlenia', () => {
+    expect(maNumerLiczbowyZKanalu({ externalId: '48213' })).toBe(true)
+    expect(maNumerLiczbowyZKanalu({ externalId: 'wc-1', channelNumber: '158405' })).toBe(true)
+    expect(maNumerLiczbowyZKanalu({ externalId: '40102452771670-A', channelNumber: null })).toBe(false)
+    expect(numerZKanalu(null, '40102452771670-A')).toBe('40102452771670-A')
+    expect(numerZKanalu('158546', '118438')).toBe('158546')
+    expect(numerZKanalu(null, '22961540-d83a-11f1-a706-217671faee31')).toBe('22961540-…')
+    expect(numerZKanalu('  ', '48213')).toBe('48213')
   })
 })

@@ -21,6 +21,8 @@ describe('siecStaregoPunktu', () => {
   })
   it('Wysyłam z Allegro: sieć z metody dostawy, potwierdzona formatem kodu', () => {
     expect(siecStaregoPunktu({ carrier: 'ALLEGRO', metodaDostawy: 'Allegro Paczkomaty InPost', punkt: 'TST01M' })).toBe('INPOST')
+    // kod z czterema literami przed cyframi to też paczkomat
+    expect(siecStaregoPunktu({ carrier: 'ALLEGRO', metodaDostawy: 'Allegro Paczkomaty InPost', punkt: 'TSTX01M' })).toBe('INPOST')
     expect(siecStaregoPunktu({ carrier: 'ALLEGRO', metodaDostawy: 'Allegro Paczkomaty InPost', punkt: 'XX-000001-00-00' })).toBeNull()
     expect(siecStaregoPunktu({ carrier: 'ALLEGRO', metodaDostawy: 'Allegro Automat ORLEN Paczka', punkt: 'XX-000001-00-00' })).toBe('ORLEN')
     expect(siecStaregoPunktu({ carrier: 'ALLEGRO', metodaDostawy: 'Allegro One Box', punkt: 'TST01M' })).toBeNull()

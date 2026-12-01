@@ -76,21 +76,35 @@ export async function enqueue(
 export const RODZAJE_TLA = ['produkt-zdjecia-z-oferty', 'produkty-zdjecia-z-feedu', 'produkt-packshot', 'oferty-przygotuj-masowo'] as const
 
 /**
- * Rodzaje zadań, które biorą całą firmę na wyłączność: czytają wFirmę i BL poza kolejką wywołań wFirmy (wspólny limit
- * z fakturami) i przepisują katalog wiersz po wierszu, więc w tej samej firmie nic innego nie idzie obok nich. Inne
- * firmy pracują dalej. Teksty muszą się zgadzać z `PRZEPROWADZKA_JOB` i nazwą zadania importu katalogu (pilnuje test
- * `tests/kolejka.integration.test.ts`; import stałych stąd dałby cykl).
+ * Wiersz-znacznik zapisu katalogu (`zapisNaWylacznosc`): import katalogu zakłada go na czas `persistImport`, żeby firma
+ * była wtedy na wyłączność. Nie jest zleceniem pracy; wiersz, który kolejka odda przy zatrzymaniu workera, worker kończy
+ * bez skutku (pusty handler).
  */
-export const RODZAJE_WYLACZNE = ['import-katalogu', 'przeprowadzka-panel'] as const
+export const ZAPIS_IMPORTU_JOB = 'import-katalogu-zapis'
+
+/**
+ * Rodzaje zadań, które biorą całą firmę na wyłączność, bo przepisują katalog wiersz po wierszu (bez jednej transakcji):
+ * w tej samej firmie nic innego nie idzie obok nich. Inne firmy pracują dalej. Przeprowadzka trwa na wyłączność cała,
+ * import katalogu tylko na czas zapisu (`ZAPIS_IMPORTU_JOB`). Teksty muszą się zgadzać z `PRZEPROWADZKA_JOB` (pilnuje
+ * test `tests/kolejka.integration.test.ts`; import stałych stąd dałby cykl).
+ */
+export const RODZAJE_WYLACZNE = [ZAPIS_IMPORTU_JOB, 'przeprowadzka-panel'] as const
+
+/**
+ * Import katalogu: minuty odczytu źródeł (BL, sklepy, wFirma, Empik) i sekundy zapisu. Odczyt idzie obok krótkich
+ * zadań firmy (odpytywanie kanałów, przydział, stany), ale nigdy obok drugiego importu, przeprowadzki ani tła tej
+ * firmy; zapis bierze firmę na wyłączność (`zapisNaWylacznosc`).
+ */
+export const RODZAJE_IMPORTU = ['import-katalogu'] as const
 
 /** Tor tła (zdjęcia, packshot, oferty masowo): osobna kolejność firm w `claimNext`. */
 export function czyTlo(kind: string): boolean {
   return (RODZAJE_TLA as readonly string[]).includes(kind)
 }
 
-/** Zadania długie: tło i zadania na wyłączność. Pula workera trzyma dla krótkich co najmniej jedno miejsce. */
+/** Zadania długie: tło, import i zadania na wyłączność. Pula workera trzyma dla krótkich co najmniej jedno miejsce. */
 export function czyDlugie(kind: string): boolean {
-  return (RODZAJE_TLA as readonly string[]).includes(kind) || (RODZAJE_WYLACZNE as readonly string[]).includes(kind)
+  return [...RODZAJE_TLA, ...RODZAJE_IMPORTU, ...RODZAJE_WYLACZNE].includes(kind as never)
 }
 
 /** Kolejność obsłużenia firm w torze: od najdawniej do ostatnio obsłużonej (pojedyncza firma = lista jednoelementowa). */
@@ -114,12 +128,14 @@ export function zapamietajObsluzona(lista: readonly string[], organizationId: st
 /**
  * Pobranie zadania pod globalną blokadą (`pg_advisory_xact_lock`), żeby dwa równoległe pobrania nie ominęły reguł toru
  * firmy (każde widzi zadania wzięte przez poprzednie). Tory w obrębie firmy:
- * - krótkie (wszystko poza tłem i zadaniami na wyłączność): najwyżej jedno naraz, w kolejności `runAfter`, jak przy
- *   jednym workerze, bo rdzeń, kolejka wFirmy i poczta liczą na kolejność przebiegów firmy;
- * - tło (`RODZAJE_TLA`): najwyżej jedno naraz, obok krótkiego; nie startuje, gdy którakolwiek aktywna firma czeka na
- *   zadanie na wyłączność (inaczej seria zdjęć innej firmy trzymałaby miejsce długie, a import czekałby bez końca na
- *   chwilę, gdy jego firma jest pusta; jak przy jednym workerze: import przed zdjęciami);
- * - na wyłączność (`RODZAJE_WYLACZNE`): tylko gdy w firmie nic nie trwa, i nic obok niego.
+ * - krótkie (wszystko poza tłem, importem i zadaniami na wyłączność): najwyżej jedno naraz, w kolejności `runAfter`,
+ *   jak przy jednym workerze, bo rdzeń, kolejka wFirmy i poczta liczą na kolejność przebiegów firmy; obok importu tak;
+ * - import (`RODZAJE_IMPORTU`): najwyżej jeden naraz, obok krótkiego, nie obok tła ani zadania na wyłączność;
+ * - tło (`RODZAJE_TLA`): najwyżej jedno naraz, obok krótkiego, nie obok importu; nie startuje, gdy którakolwiek aktywna
+ *   firma czeka na import albo zadanie na wyłączność (inaczej seria zdjęć innej firmy trzymałaby miejsce długie, a import
+ *   czekałby bez końca; jak przy jednym workerze: import przed zdjęciami);
+ * - na wyłączność (`RODZAJE_WYLACZNE`): tylko gdy w firmie nic nie trwa, i nic obok niego (także znacznik zapisu
+ *   katalogu, `zapisNaWylacznosc`).
  * Zadanie wykonawcy bez sygnału życia liczy się do „trwa” tylko przez `ZAJECIE_BEZ_SYGNALU_MS` od pobrania.
  * Między firmami sprawiedliwie: wśród zadań tej samej pilności decyduje kolejność obsłużenia firm w danym torze
  * (`ostatnia`, podaje pula: lista od najdawniej do ostatnio obsłużonej, `zapamietajObsluzona`). Firma spoza listy idzie
@@ -135,17 +151,19 @@ export async function claimNext(
 ): Promise<ClaimedJob | null> {
   const tlo = [...RODZAJE_TLA]
   const wyl = [...RODZAJE_WYLACZNE]
+  const imp = [...RODZAJE_IMPORTU]
   const dlugie = opts.dlugie ?? true
   const ostKrotkie = listaFirm(opts.ostatnia?.krotkie)
   const ostTlo = listaFirm(opts.ostatnia?.tlo)
   const [, rows] = await db.$transaction([
-    db.$queryRaw`SELECT 1 AS ok FROM (SELECT pg_advisory_xact_lock(hashtextextended('kolejka-job:pobranie', 0))) AS blokada`,
+    db.$queryRaw`SELECT 1 AS ok FROM (SELECT pg_advisory_xact_lock(hashtextextended(${BLOKADA_POBRANIA}, 0))) AS blokada`,
     db.$queryRaw<ClaimedJob[]>`
     WITH zajete AS (
       SELECT "organizationId",
              bool_or(kind = ANY(${wyl}::text[])) AS wyl,
              bool_or(kind = ANY(${tlo}::text[])) AS tlo,
-             bool_or(NOT (kind = ANY(${wyl}::text[]) OR kind = ANY(${tlo}::text[]))) AS krotkie
+             bool_or(kind = ANY(${imp}::text[])) AS imp,
+             bool_or(NOT (kind = ANY(${wyl}::text[]) OR kind = ANY(${tlo}::text[]) OR kind = ANY(${imp}::text[]))) AS krotkie
       FROM "Job" WHERE status = 'RUNNING'
         -- wykonawca bez sygnału życia (znacznik bez #) zajmuje tor tylko przez ZAJECIE_BEZ_SYGNALU_MS
         AND ("lockedBy" LIKE '%#%' OR "lockedAt" >= now() - ${ZAJECIE_BEZ_SYGNALU_MS}::float8 * INTERVAL '1 millisecond')
@@ -153,7 +171,7 @@ export async function claimNext(
     ),
     czeka_wyl AS (
       SELECT 1 FROM "Job"
-      WHERE status = 'PENDING' AND "runAfter" <= now() AND kind = ANY(${wyl}::text[])
+      WHERE status = 'PENDING' AND "runAfter" <= now() AND (kind = ANY(${wyl}::text[]) OR kind = ANY(${imp}::text[]))
         AND "organizationId" IN (SELECT o.id FROM "Organization" o WHERE o.active)
       LIMIT 1
     )
@@ -165,10 +183,11 @@ export async function claimNext(
       WHERE j.status = 'PENDING' AND j."runAfter" <= now()
         -- zadania firmy wyłączonej czekają na jej włączenie
         AND j."organizationId" IN (SELECT o.id FROM "Organization" o WHERE o.active)
-        AND (${dlugie}::boolean OR NOT (j.kind = ANY(${wyl}::text[]) OR j.kind = ANY(${tlo}::text[])))
+        AND (${dlugie}::boolean OR NOT (j.kind = ANY(${wyl}::text[]) OR j.kind = ANY(${tlo}::text[]) OR j.kind = ANY(${imp}::text[])))
         AND CASE
           WHEN j.kind = ANY(${wyl}::text[]) THEN z."organizationId" IS NULL
-          WHEN j.kind = ANY(${tlo}::text[]) THEN (z."organizationId" IS NULL OR NOT (z.wyl OR z.tlo))
+          WHEN j.kind = ANY(${imp}::text[]) THEN z."organizationId" IS NULL OR NOT (z.wyl OR z.tlo OR z.imp)
+          WHEN j.kind = ANY(${tlo}::text[]) THEN (z."organizationId" IS NULL OR NOT (z.wyl OR z.tlo OR z.imp))
             AND NOT EXISTS (SELECT 1 FROM czeka_wyl)
           ELSE z."organizationId" IS NULL OR NOT (z.wyl OR z.krotkie)
         END
@@ -184,6 +203,68 @@ export async function claimNext(
     RETURNING id, "organizationId", kind, payload, attempts, "maxAttempts", "lockedBy"`,
   ])
   return rows[0] ?? null
+}
+
+/** Klucz blokady doradczej pobrania: pod nią `claimNext` i zakładanie znacznika zapisu (`zapisNaWylacznosc`). */
+const BLOKADA_POBRANIA = 'kolejka-job:pobranie'
+
+/** Co ile zapis na wyłączność sprawdza, czy reszta firmy skończyła, i co ile odświeża swój znacznik. */
+export const ZAPIS_SPRAWDZANIE_MS = 250
+export const ZAPIS_ODSWIEZANIE_MS = 20_000
+/** Po tylu ms czekania na koniec zadań firmy zapis rezygnuje (znacznik zdjęty, błąd zadania; następny przebieg z harmonogramu). */
+export const ZAPIS_CZEKANIE_MS = 10 * 60_000
+
+/**
+ * Wykonuje `zapis` (zapis katalogu z importu) na wyłączność firmy, choć samo zadanie importu trwa obok krótkich zadań
+ * firmy. Zakłada wiersz-znacznik `ZAPIS_IMPORTU_JOB` (RUNNING, rodzaj na wyłączność) pod tą samą blokadą doradczą co
+ * `claimNext`: każde wcześniejsze pobranie jest już widoczne jako RUNNING, każde późniejsze widzi znacznik i nie bierze
+ * dla firmy nic. Potem czeka, aż zadania firmy w toku (poza tym importem) się skończą, liczone jak w `claimNext`
+ * (wykonawca bez sygnału życia najwyżej przez `ZAJECIE_BEZ_SYGNALU_MS`), i dopiero wtedy zapisuje. Znacznik:
+ * - ma znacznik wykonawcy importu (`lockedBy`), więc przy zatrzymaniu workera wraca do kolejki razem z importem
+ *   (`oddajZadaniaWykonawcy`), a worker kończy go bez skutku;
+ * - odświeża `lockedAt` co `ZAPIS_ODSWIEZANIE_MS` (do przerwania `signal`), a po śmierci procesu kolejka zamyka go jak
+ *   każde porzucone zadanie (`reapStale`, jedna próba = FAILED), więc firma nie zostaje zablokowana na stałe;
+ * - znika po zapisie, po błędzie zapisu i po rezygnacji z czekania (przerwany `signal`, `ZAPIS_CZEKANIE_MS`).
+ * `db` to klient firmy (RLS: widzi i zakłada tylko wiersze tej firmy).
+ */
+export async function zapisNaWylacznosc<T>(
+  db: PrismaClient,
+  zadanie: { id: string },
+  zapis: () => Promise<T>,
+  opts: { signal?: AbortSignal; sprawdzanieMs?: number; odswiezanieMs?: number; czekanieMs?: number } = {},
+): Promise<T> {
+  const wlasne = await db.job.findUnique({ where: { id: zadanie.id }, select: { lockedBy: true } })
+  // bez znacznika wykonawcy (zadanie wykonane poza pulą): znacznik bez „#” liczy się tylko świeżo odświeżony
+  const lockedBy = wlasne?.lockedBy ?? ZAPIS_IMPORTU_JOB
+  const id = `zapis-${randomUUID()}`
+  await db.$executeRaw`
+    INSERT INTO "Job" (id, kind, status, "runAfter", attempts, "maxAttempts", "lockedAt", "lockedBy", "updatedAt")
+    SELECT ${id}, ${ZAPIS_IMPORTU_JOB}, 'RUNNING'::"JobStatus", now(), 1, 1, now(), ${lockedBy}, now()
+    FROM (SELECT pg_advisory_xact_lock(hashtextextended(${BLOKADA_POBRANIA}, 0))) AS blokada`
+  const odswiez = setInterval(() => {
+    if (opts.signal?.aborted) return
+    // błąd sieci: następna próba za chwilę; znacznik wygasa dopiero po progu porzucenia
+    void db.$executeRaw`UPDATE "Job" SET "lockedAt" = now() WHERE id = ${id} AND status = 'RUNNING'`.catch(() => undefined)
+  }, opts.odswiezanieMs ?? ZAPIS_ODSWIEZANIE_MS)
+  try {
+    const t0 = Date.now()
+    for (;;) {
+      opts.signal?.throwIfAborted()
+      const [w] = await db.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM "Job"
+        WHERE status = 'RUNNING' AND id <> ${zadanie.id} AND id <> ${id}
+          AND ("lockedBy" LIKE '%#%' OR "lockedAt" >= now() - ${ZAJECIE_BEZ_SYGNALU_MS}::float8 * INTERVAL '1 millisecond')`
+      if (!w?.n) break
+      if (Date.now() - t0 > (opts.czekanieMs ?? ZAPIS_CZEKANIE_MS))
+        throw new Error(`zapis katalogu: zadania firmy w toku dłużej niż ${Math.round((opts.czekanieMs ?? ZAPIS_CZEKANIE_MS) / 60_000)} min, zapis odłożony do następnego przebiegu`)
+      await new Promise((r) => setTimeout(r, opts.sprawdzanieMs ?? ZAPIS_SPRAWDZANIE_MS))
+    }
+    return await zapis()
+  } finally {
+    clearInterval(odswiez)
+    // błąd usunięcia nie przykrywa wyniku zapisu: pozostawiony znacznik zamknie `reapStale` po progu porzucenia
+    await db.job.deleteMany({ where: { id } }).catch(() => undefined)
+  }
 }
 
 /**

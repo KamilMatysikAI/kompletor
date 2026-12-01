@@ -800,7 +800,11 @@ export async function porownanieSprzedazy(db: PrismaClient, q: ZakresyPorownania
   const poczatki = prev
     ? await poczatkiDanych(db, doOceny ? [...new Set([...doOceny, ...kontaLP.keys(), ...kontaZP.keys()])] : null, [...accs.map((x) => accountKey(x.channel, x.channelAccountId)), ...kontaLP.keys(), ...kontaZP.keys()])
     : new Map<string, IsoDay>()
-  const kontaDanych = doOceny ?? [...poczatki.keys()]
+  // zamówienia ręczne powstają w panelu, więc ich „początek danych” to pierwsze wpisane zamówienie, a nie luka w
+  // odczycie kanału: nie robią porównania niepełnym dla sklepów i marketplace’ów (same w raporcie oceniają się jak dotąd)
+  const doOcenyDanych = doOceny ?? [...poczatki.keys()]
+  const bezRecznych = doOcenyDanych.filter((k) => !k.startsWith('RECZNE:'))
+  const kontaDanych = bezRecznych.length ? bezRecznych : doOcenyDanych
   const starty = kontaDanych.map((k) => poczatki.get(k)).filter((d): d is IsoDay => !!d)
   const najpozniejszyStart = starty.length ? starty.reduce((x, y) => (y > x ? y : x)) : null
 

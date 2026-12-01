@@ -51,7 +51,13 @@ export interface PozycjaKarty {
 export interface KartaZamowieniaDane {
   /** logo firmy (JPEG ≤ 64 KB z `plikLogo(…, 'druk')`); brak = karta bez logo. */
   logo?: Buffer | null
+  /** Numer i przedrostek do kodu kreskowego karty (same cyfry). */
   zamowienie: NumerZamowienia
+  /**
+   * Numer zamówienia w nagłówku karty, np. „EMP 40102452771670-A”: numer z kanału, jak w panelu. Brak = tekst z
+   * `zamowienie` (np. „SD 48213”). Kod kreskowy i jego treść w stopce zawsze z `zamowienie`.
+   */
+  numerTekst?: string | null
   /** Nazwa kanału do wyświetlenia, np. Sklep Przyprawowy, Allegro, Empik. */
   kanal: string
   /** Data złożenia zamówienia. */
