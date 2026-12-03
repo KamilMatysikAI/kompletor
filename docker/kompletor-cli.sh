@@ -8,7 +8,7 @@ KOMPLETOR_ENTRYPOINT_TYLKO_FUNKCJE=1 . /usr/local/bin/entrypoint.sh
 zbuduj_adresy
 
 CMD="${1:-}"
-UZYCIE="Użycie: kompletor org | sekret | uzytkownik | cien | import-katalogu | przelicz-zamowienia | uzupelnij-walute | klienci | migracja-bazowa-wykonana [argumenty]
+UZYCIE="Użycie: kompletor org | sekret | uzytkownik | cien | import-katalogu | przelicz-zamowienia | uzupelnij-walute | uzupelnij-opcje-pozycji | klienci | migracja-bazowa-wykonana [argumenty]
   pomoc polecenia: kompletor <polecenie> --help (nic nie uruchamia)"
 case "$CMD" in
   -h|--help|--pomoc)
@@ -27,7 +27,7 @@ case "$CMD" in
     cd /opt/migrate
     exec node node_modules/prisma/build/index.js migrate resolve --applied 00000000000000_baza
     ;;
-  org|sekret|uzytkownik|cien|import-katalogu|przelicz-zamowienia|uzupelnij-walute|klienci) shift ;;
+  org|sekret|uzytkownik|cien|import-katalogu|przelicz-zamowienia|uzupelnij-walute|uzupelnij-opcje-pozycji|klienci) shift ;;
   *)
     echo "$UZYCIE" >&2
     echo "  np. kompletor uzytkownik lista, kompletor org list, kompletor sekret --firma <slug> --lista" >&2

@@ -213,6 +213,20 @@ export function wskazowkaPol(pola: readonly string[]): string {
   return opisy.length ? ` Popraw na karcie zamówienia („Popraw adres albo punkt odbioru przed nadaniem”): ${opisy.join(', ')}.` : ''
 }
 
+/**
+ * Odmowa „Dla wybranego przewoźnika należy dodać ubezpieczenie o wartości pobrania”: przewoźnik wymaga `cover` równego
+ * pobraniu, a firma nie ustawiła `ubezpieczenie`. To sprawdzenie parametrów oferty (`CourierSearch`), więc zamówienie nie
+ * powstaje (jak przy `validationErrors`). Rozpoznanie po treści: słowo o ubezpieczeniu i o pobraniu w jednym zdaniu.
+ */
+export const ODMOWA_UBEZPIECZENIE_POBRANIA_RE = /ubezpiecze\p{L}*[^.]*pobra\p{L}*/iu
+export const WSKAZOWKA_UBEZPIECZENIE_POBRANIA =
+  ' Ten przewoźnik wymaga ubezpieczenia na kwotę pobrania: w Ustawienia → Wysyłka i druk → Przewoźnicy → Konta przewoźników, na koncie Base Courier, wpisz w polu „ubezpieczenie” słowo „pobranie”, zapisz i utwórz przesyłkę ponownie.'
+
+/** Wskazówka po ludzku do znanej treści odmowy; pusty tekst, gdy treści nie rozpoznajemy. */
+export function wskazowkaOdmowy(komunikat: string): string {
+  return ODMOWA_UBEZPIECZENIE_POBRANIA_RE.test(komunikat) ? WSKAZOWKA_UBEZPIECZENIE_POBRANIA : ''
+}
+
 /** Klucze wysłanej treści (`CourierSearch`, `Cart[0].Order`): słownik nazw pól do odczytu z tekstów komunikatów. */
 function kluczeTresci(payload: Record<string, unknown>): string[] {
   const cs = isObj(payload['CourierSearch']) ? Object.keys(payload['CourierSearch']) : []
@@ -385,14 +399,19 @@ export class BaseCourierZapis {
     const pola = polaWalidacji(data, kluczeTresci(payload), json)
     if (pola.length || maWalidacje(data, json))
       return trwaly(
-        `Base Courier odrzucił przesyłkę${komunikat ? `: ${komunikat}` : ''}${pola.length ? ` (pola: ${pola.join(', ')})` : ' (API nie podało nazw pól: sprawdź telefon, e-mail, kod pocztowy i punkt odbioru odbiorcy)'}.${wskazowkaPol(pola)}`,
+        `Base Courier odrzucił przesyłkę${komunikat ? `: ${komunikat}` : ''}${pola.length ? ` (pola: ${pola.join(', ')})` : ' (API nie podało nazw pól: sprawdź telefon, e-mail, kod pocztowy i punkt odbioru odbiorcy)'}.${wskazowkaPol(pola)}${wskazowkaOdmowy(komunikat)}`,
       )
     if (!json) return nj(`HTTP ${r.status}, pusta albo nieczytelna odpowiedź`)
     if (ok2xx && json['success'] !== false) return nj('odpowiedź bez numeru zamówienia Base Courier')
     // odmowa bez walidacji i bez śladu (np. brak środków) albo inny 4xx
+    // wyjątek wąski: HTTP 400 z odmową o brakującym ubezpieczeniu pobrania to sprawdzenie parametrów oferty przed koszykiem
+    // i płatnością (ten sam rodzaj co `validationErrors`), więc przesyłka na pewno nie powstała; po ustawieniu
+    // „ubezpieczenie” wystarczy utworzyć ją ponownie. Inne odmowy bez walidacji (skarbonka, płatność) zostają niejasne.
+    if (r.status === 400 && json['success'] === false && ODMOWA_UBEZPIECZENIE_POBRANIA_RE.test(komunikat))
+      return trwaly(`Base Courier odrzucił przesyłkę: ${komunikat.replace(/\.\s*$/, '')}.${WSKAZOWKA_UBEZPIECZENIE_POBRANIA}`)
     if (this.odmowaPewna) return trwaly(`Base Courier odrzucił przesyłkę${komunikat ? `: ${komunikat}` : ` (HTTP ${r.status})`}`)
     return nj(
-      `${ok2xx ? '' : `HTTP ${r.status}, `}odmowa bez błędów walidacji${komunikat ? `: ${komunikat}` : ''}. Nie wiadomo, czy zamówienie nie zostało w Base Courier: sprawdź w panelu przesyłkę z referencją z „Zawartość przesyłki”, a jeśli jej nie ma, wybierz „nie powstała”.`,
+      `${ok2xx ? '' : `HTTP ${r.status}, `}odmowa bez błędów walidacji${komunikat ? `: ${komunikat}` : ''}. Nie wiadomo, czy zamówienie nie zostało w Base Courier: sprawdź w panelu przesyłkę z referencją z „Zawartość przesyłki”, a jeśli jej nie ma, wybierz „nie powstała”.${wskazowkaOdmowy(komunikat)}`,
     )
   }
 

@@ -10,6 +10,7 @@ import { Baner, Karta, NaglowekStrony, Odznaka, PrzyciskLink, PustyStan, Tabela 
 import { Miniatura } from '../../_komponenty/miniatura'
 import { PrzypiszKoszyki } from '../koszyki/formularze'
 import { DrukujListe } from './drukuj'
+import { opcjeTekst } from '@/lib/zamowienia/opcje-pozycji'
 import { SkanKolejki } from '../skan-kolejki'
 
 export const metadata = { title: 'Lista zbierania' }
@@ -88,8 +89,8 @@ export default async function ListaZbierania({ searchParams }: Props) {
                   razem: <b className="num zb-razem">{ile(p.razem, p.jednostka)}</b>,
                   koszyki: (
                     <ul className="zb-koszyki">
-                      {p.doKoszykow.map((d) => (
-                        <li key={d.orderId}>
+                      {p.doKoszykow.map((d, i) => (
+                        <li key={`${d.orderId}:${i}`}>
                           {d.koszyk ? (
                             <Odznaka ton="info">Koszyk {d.koszyk}</Odznaka>
                           ) : (
@@ -98,6 +99,7 @@ export default async function ListaZbierania({ searchParams }: Props) {
                             </Link>
                           )}{' '}
                           <b>× {p.jednostka === 'g' ? ile(d.ilosc, 'g') : d.ilosc}</b>
+                          {d.opcje?.length ? <span className="zb-opcje">{opcjeTekst(d.opcje)}</span> : null}
                         </li>
                       ))}
                     </ul>

@@ -414,6 +414,20 @@ export interface ChannelOrderLine {
   name?: string | null
   sku?: string | null
   ean?: string | null
+  /**
+   * wybory klienta przy pozycji tak, jak pokazał je kanał (np. „Mielenie kawy” = „Zmielona do filiżanki”,
+   * „Pojemność” = „50g”), w kolejności z kanału. Pole opisowe dla magazynu: rdzeń nic na nim nie liczy.
+   * Brak pola (undefined) = adapter nie czyta opcji i rdzeń nie rusza zapisanych; null albo pusta lista =
+   * kanał nie podał opcji przy tej pozycji (zapisane zostają wyczyszczone). Może nieść tekst klienta
+   * (pole wtyczki, np. dedykacja), więc anonimizacja zamówienia je czyści.
+   */
+  options?: readonly ChannelLineOption[] | null
+}
+
+/** Jedna opcja pozycji: nazwa i wartość jako czysty tekst (bez HTML), przycięte do limitów adaptera. */
+export interface ChannelLineOption {
+  name: string
+  value: string
 }
 
 /** Zamówienie znormalizowane przez adapter. Bez danych osobowych klienta. */
@@ -931,6 +945,11 @@ export interface ShipmentCreateRequest {
    * Host podaje je zawsze; przewoźnik, który go nie potrzebuje, pomija pole.
    */
   orderExternalId?: string
+  /**
+   * Numer zamówienia do pokazania na etykiecie (numer widoczny w kanale, inaczej id z kanału; dosyłka z „-N”).
+   * Tylko opisowy: przewoźnik, który pisze numer w polu „zawartość/uwagi”, bierze go stąd, nie z `orderExternalId`.
+   */
+  orderNumber?: string
   /**
    * Waluta zamówienia (ISO 4217, `Order.currency`): w niej jest `parcel.codAmount`. Brak = PLN. Używa jej
    * moduł, który przekazuje walutę pobrania przewoźnikowi (Wysyłam z Allegro); pozostałe pobierają tylko w złotych.

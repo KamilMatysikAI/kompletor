@@ -13,6 +13,7 @@
 // „wyłączony”, który dalej sprzedaje się w sklepie i rezerwuje stan. Stan > 0 nie blokuje (uwaga: stan zostaje).
 // Masowo: produkty bez przeszkód zmieniają się, reszta wraca z powodem (jeden zły nie blokuje pozostałych).
 import type { OrderStatus, Prisma, PrismaClient } from '@prisma/client'
+import { numerDoPokazania } from '@/lib/panel/format'
 
 type Db = PrismaClient | Prisma.TransactionClient
 export type Wynik<T> = { ok: true; value: T } | { ok: false; error: string }
@@ -59,7 +60,7 @@ async function przeszkodyWlasne(db: Db, ids: readonly string[], out: Map<string,
     db.channelOffer.findMany({ where: { productId: { in: [...ids] }, active: true }, select: { productId: true, channel: true, channelAccountId: true } }),
     db.reservation.groupBy({ by: ['productId'], where: { productId: { in: [...ids] }, state: { in: ['ACTIVE', 'CONSUMING'] } }, _count: { _all: true } }),
     // pozycja zdjęta w kanale (`removed`) ma już zwolnioną rezerwację i nie blokuje
-    db.orderLine.findMany({ where: { productId: { in: [...ids] }, removed: false, order: { status: { notIn: ZAMKNIETE_DLA_WYLACZENIA } } }, select: { productId: true, order: { select: { externalId: true } } } }),
+    db.orderLine.findMany({ where: { productId: { in: [...ids] }, removed: false, order: { status: { notIn: ZAMKNIETE_DLA_WYLACZENIA } } }, select: { productId: true, order: { select: { externalId: true, channelNumber: true } } } }),
   ])
   const po = <T extends { productId: string | null }>(xs: T[]) => {
     const m = new Map<string, T[]>()
@@ -68,7 +69,7 @@ async function przeszkodyWlasne(db: Db, ids: readonly string[], out: Map<string,
   }
   for (const [id, xs] of po(oferty)) dodaj(out, id, `ma aktywną ofertę w kanale (${lista(xs.map((o) => `${o.channel} ${o.channelAccountId}`))}): odłącz ją na karcie produktu (Powiązania) albo wyłącz w sklepie`)
   for (const r of rezerwacje) dodaj(out, r.productId, `ma rezerwację w toku (${r._count._all}): poczekaj na spakowanie albo anulowanie zamówienia`)
-  for (const [id, xs] of po(linie)) dodaj(out, id, `jest w otwartym zamówieniu (${lista(xs.map((l) => l.order.externalId))})`)
+  for (const [id, xs] of po(linie)) dodaj(out, id, `jest w otwartym zamówieniu (${lista(xs.map((l) => numerDoPokazania(l.order)))})`)
 }
 
 /** Składniki aktywnego zestawu spoza `razem` (zestaw wyłączany w tym samym zapisie nie blokuje składnika). */

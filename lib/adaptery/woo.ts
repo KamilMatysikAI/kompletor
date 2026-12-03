@@ -17,6 +17,7 @@ import {
   type AdapterContext,
   type AdapterDefinition,
   type AdapterManifest,
+  type ChannelLineOption,
   type ChannelAdapter,
   type ChannelBehavior,
   type ChannelOrder,
@@ -49,6 +50,7 @@ import {
   UnreadableDataError,
 } from './kontrakt'
 import { tekst as str } from '../pomocniki/json'
+import { listaOpcji, OPCJE_MAX_LICZBA, OPCJE_MAX_NAZWA, OPCJE_MAX_WARTOSC, opcjaPozycji, tekstZHtml } from './opcje-pozycji'
 
 export const META_KEY_RE = /^[A-Za-z0-9_-]{1,100}$/
 
@@ -157,7 +159,38 @@ function lineOf(l: Record<string, unknown>, i: number, warnings: string[]): Chan
     unitPriceGross: round2((total + tax) / qty),
     vatRate: null,
     ...opisLinii(optText(l['name']), optText(l['sku'], 200), null),
+    // Woo zawsze podaje pole (pusta lista → null), żeby zmiana pozycji w sklepie czyściła stare opcje.
+    options: opcjePozycjiWoo(l['meta_data']),
   }
+}
+
+/** limity opcji pozycji (nazwa, wartość, liczba); wspólne dla adapterów (lib/adaptery/opcje-pozycji.ts). */
+export const WOO_OPCJE_MAX_NAZWA = OPCJE_MAX_NAZWA
+export const WOO_OPCJE_MAX_WARTOSC = OPCJE_MAX_WARTOSC
+export const WOO_OPCJE_MAX_LICZBA = OPCJE_MAX_LICZBA
+
+/** tekst z HTML sklepu — wspólna funkcja `tekstZHtml` (lib/adaptery/opcje-pozycji.ts), nazwa zostaje dla zgodności. */
+export const tekstZHtmlWoo = tekstZHtml
+
+/**
+ * opcje pozycji Woo z `line_items[].meta_data` (wybory klienta: atrybuty wariantu, pola wtyczek typu „Mielenie
+ * kawy”). Pomija klucze techniczne (`_…`), wartości niebędące tekstem ani liczbą i puste. Nazwa z `display_key`
+ * (inaczej `key`), wartość z `display_value` (inaczej `value`). Nigdy nie rzuca: opcje są opisowe. Brak opcji = null.
+ */
+export function opcjePozycjiWoo(meta: unknown): ChannelLineOption[] | null {
+  if (!Array.isArray(meta)) return null
+  return listaOpcji(
+    (meta as unknown[]).map((m) => {
+      if (!m || typeof m !== 'object') return null
+      const r = m as Record<string, unknown>
+      const klucz = typeof r['key'] === 'string' ? r['key'] : ''
+      if (!klucz || klucz.startsWith('_')) return null
+      const surowaNazwa = typeof r['display_key'] === 'string' && r['display_key'].trim() ? r['display_key'] : klucz
+      const dv = r['display_value']
+      const surowaWartosc = typeof dv === 'string' && dv.trim() ? dv : typeof dv === 'number' && Number.isFinite(dv) ? String(dv) : r['value']
+      return opcjaPozycji(surowaNazwa, surowaWartosc)
+    }),
+  )
 }
 
 /** Wartość brutto pozycji Woo w groszach (`total` + `total_tax`); pola już sprawdzone przez `lineOf`. */

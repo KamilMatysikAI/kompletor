@@ -27,6 +27,8 @@ export interface ChannelRef {
   channel: Channel
   channelAccountId: string
   externalId: string
+  /** Numer widoczny w kanale (Woo z numeracją wtyczki); do pokazania przez `numerDoPokazania`. */
+  channelNumber: string | null
   /** Zamówienie u nas; null = kopia sprzed pierwszego odczytu (bez linku). */
   orderId: string | null
 }
@@ -59,7 +61,7 @@ export interface OwnReturnRow {
   reason: string | null
   source: string
   createdAt: Date
-  order: { id: string; channel: Channel; channelAccountId: string; externalId: string }
+  order: { id: string; channel: Channel; channelAccountId: string; externalId: string; channelNumber: string | null }
   /** Liczba pozycji (ilości są w różnych jednostkach bazowych, więc ich nie sumujemy). */
   lines: number
 }
@@ -112,12 +114,12 @@ export async function zwrotyPanel(db: Db, list: ZwrotyLista, opts: { orderId?: s
       where,
       orderBy: [{ revisionSeenAt: { sort: 'desc', nulls: 'last' } }, { lastSeenAt: 'desc' }, { id: 'asc' }],
       take: ZWROTY_LIMIT,
-      select: { id: true, channel: true, channelAccountId: true, externalId: true, orderId: true, channelStatus: true, totalGross: true, revisionSeenAt: true, lastSeenAt: true },
+      select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, orderId: true, channelStatus: true, totalGross: true, revisionSeenAt: true, lastSeenAt: true },
     })
     for (const r of rows) {
       const signal = sygnalZwrotu(r.channel, r.channelStatus)
       if (!signal) continue // zapytanie i klasyfikacja mają te same listy; tu tylko dla typu
-      out.signals.push({ id: r.id, channel: r.channel, channelAccountId: r.channelAccountId, externalId: r.externalId, orderId: r.orderId, signal, channelStatus: r.channelStatus, totalGross: r.totalGross.toString(), at: r.revisionSeenAt ?? r.lastSeenAt })
+      out.signals.push({ id: r.id, channel: r.channel, channelAccountId: r.channelAccountId, externalId: r.externalId, channelNumber: r.channelNumber, orderId: r.orderId, signal, channelStatus: r.channelStatus, totalGross: r.totalGross.toString(), at: r.revisionSeenAt ?? r.lastSeenAt })
     }
   }
 
@@ -129,11 +131,11 @@ export async function zwrotyPanel(db: Db, list: ZwrotyLista, opts: { orderId?: s
       ? await db.channelOrderSnapshot.findMany({
           where: { blOrderId: { in: ids } },
           orderBy: [{ lastSeenAt: 'desc' }, { id: 'asc' }],
-          select: { blOrderId: true, channel: true, channelAccountId: true, externalId: true, orderId: true },
+          select: { blOrderId: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, orderId: true },
         })
       : []
     const byBl = new Map<number, ChannelRef>()
-    for (const c of copies) if (!byBl.has(c.blOrderId!)) byBl.set(c.blOrderId!, { channel: c.channel, channelAccountId: c.channelAccountId, externalId: c.externalId, orderId: c.orderId })
+    for (const c of copies) if (!byBl.has(c.blOrderId!)) byBl.set(c.blOrderId!, { channel: c.channel, channelAccountId: c.channelAccountId, externalId: c.externalId, channelNumber: c.channelNumber, orderId: c.orderId })
     out.complaints = page.map((c) => ({ ...c, statusName: c.statusName!, totalGross: str(c.totalGross), channelCopy: byBl.get(c.blOrderId) ?? null }))
     if (opts.orderId) {
       out.complaints = out.complaints.filter((c) => c.channelCopy?.orderId === opts.orderId)
@@ -153,7 +155,7 @@ export async function zwrotyPanel(db: Db, list: ZwrotyLista, opts: { orderId?: s
         reason: true,
         source: true,
         createdAt: true,
-        order: { select: { id: true, channel: true, channelAccountId: true, externalId: true } },
+        order: { select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true } },
         lines: { select: { id: true } },
       },
     })

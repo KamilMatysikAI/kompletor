@@ -10,7 +10,8 @@ import { ReadOnlyViolation } from '../zrodla/http'
 import { IdoSellOdczyt, IdoSellSesja, IdoSellZapis, idosellApiBase } from '../zrodla/idosell'
 import { IdoSellAtrapa, type IdoSellAtrapaOpts } from '../../tests/idosell-atrapa'
 import { defaultRegistry } from './domyslne'
-import { IDOSELL_BEHAVIOR, IDOSELL_STATUS, idosellMinIntervalMs, idosellOffersFromApi, idosellOrderFromApi, parseOfferId, ZAPIS_WYLACZONY } from './idosell'
+import { OPCJE_MAX_LICZBA, OPCJE_MAX_WARTOSC } from './opcje-pozycji'
+import { IDOSELL_BEHAVIOR, IDOSELL_STATUS, idosellMinIntervalMs, opcjePozycjiIdoSell, idosellOffersFromApi, idosellOrderFromApi, parseOfferId, ZAPIS_WYLACZONY } from './idosell'
 import { type ChannelAdapter, type ChannelOrder, hasOrderStatusWriter, hasStockWriter, type OfferReader, type OrderFeed, type OrderStatusWriter, type StockWriter, UnreadableDataError } from './kontrakt'
 import { AdapterConfigError, manifestProblems } from './rejestr'
 import { type ContractHarness, PII_SENTINELS, runAdapterContract } from './suita-kontraktowa'
@@ -271,7 +272,7 @@ describe('idosell: mapowanie zamówienia', () => {
   it('kwoty, waluta, pozycja (oferta z rozmiarem), numer zamówienia i NIP tylko jako tak/nie', () => {
     const o = map({ productsResults: [{ productId: 20, sizeId: 'M', productQuantity: 1, productOrderPrice: 30, productVat: 8, productSizeCodeExternal: 'SKU-20-M', basketPosition: 3 }] }, { clientResult: { clientBillingAddress: { clientNip: PII_SENTINELS[4] } } })
     expect(o).toMatchObject({ externalId: '500', number: 'sklep-1-500', totalGross: 37.59, currency: 'PLN', shippingCostGross: 12.99, deliveryMethod: 'InPost Paczkomaty', wantInvoiceNip: true })
-    expect(o.lines).toEqual([{ externalLineId: '3', offerExternalId: '20/M', qty: 1, unitPriceGross: 30, vatRate: '8', sku: 'SKU-20-M' }])
+    expect(o.lines).toEqual([{ externalLineId: '3', offerExternalId: '20/M', qty: 1, unitPriceGross: 30, vatRate: '8', sku: 'SKU-20-M', options: null }])
     expect(map().lines[0]!.offerExternalId).toBe('10')
     expect(map().wantInvoiceNip).toBe(false)
     for (const p of PII_SENTINELS) expect(JSON.stringify(o)).not.toContain(p)
@@ -515,5 +516,58 @@ describe('idosell: kafel w kreatorze i Pomoc', () => {
     expect(docFiles()).toContain('integracje/idosell.md')
     expect(slugOf('integracje/idosell.md')).toBe('integracje-idosell')
     expect(dozwolony('integracje-idosell')).toBe(true)
+  })
+})
+
+// ─── Opcje pozycji ────────────────────────────────────────────────────────────
+
+describe('idosell: opcje pozycji', () => {
+  it('wariant, rozmiar i parametry konfiguratora w kolejności z kanału', () => {
+    expect(
+      opcjePozycjiIdoSell({
+        versionName: 'Niebieski',
+        sizeId: '2',
+        sizePanelName: 'L',
+        priceFormulaParameters: [{ parameterId: '1', parameterName: 'Grawer', parameterValues: [{ valueId: '1', valueName: 'Tak' }] }, { parameterName: 'Dodatki', parameterValues: [{ valueName: 'A' }, { valueName: 'B' }] }],
+      }),
+    ).toEqual([
+      { name: 'Wariant', value: 'Niebieski' },
+      { name: 'Rozmiar', value: 'L' },
+      { name: 'Grawer', value: 'Tak' },
+      { name: 'Dodatki', value: 'A, B' },
+    ])
+  })
+
+  it('rozmiar uniwersalny i brak pól = null; uwagi klienta nie są czytane', () => {
+    expect(opcjePozycjiIdoSell({ sizeId: 'uniw', sizePanelName: 'uniwersalny' })).toBeNull()
+    expect(opcjePozycjiIdoSell({ sizePanelName: 'L' })).toBeNull()
+    expect(opcjePozycjiIdoSell({ remarksToProduct: PII_SENTINELS[0] })).toBeNull()
+    expect(opcjePozycjiIdoSell({})).toBeNull()
+  })
+
+  it('śmieci w polach nie rzucają i są pomijane', () => {
+    for (const v of [null, undefined, 'x', 5, []]) expect(opcjePozycjiIdoSell(v)).toBeNull()
+    expect(
+      opcjePozycjiIdoSell({
+        versionName: { a: 1 },
+        sizeId: '2',
+        sizePanelName: '   ',
+        priceFormulaParameters: [null, 'x', { parameterName: 'P' }, { parameterName: 'Q', parameterValues: 'zle' }, { parameterName: '', parameterValues: [{ valueName: 'x' }] }, { parameterName: 'R', parameterValues: [null, { valueName: 7 }, { valueName: ' ' }] }],
+      }),
+    ).toEqual([{ name: 'R', value: '7' }])
+    expect(opcjePozycjiIdoSell({ priceFormulaParameters: { parameterName: 'P' } })).toBeNull()
+  })
+
+  it('limit długości i liczby opcji', () => {
+    const [o] = opcjePozycjiIdoSell({ versionName: 'w'.repeat(1000) }) ?? []
+    expect(o!.value).toHaveLength(OPCJE_MAX_WARTOSC)
+    const params = Array.from({ length: 30 }, (_, i) => ({ parameterName: `Cecha ${i}`, parameterValues: [{ valueName: String(i) }] }))
+    expect(opcjePozycjiIdoSell({ priceFormulaParameters: params })).toHaveLength(OPCJE_MAX_LICZBA)
+  })
+
+  it('zamówienie: pozycja niesie opcje albo null', () => {
+    const z = map({ productsResults: [{ productId: 10, sizeId: '2', sizePanelName: 'XL', productQuantity: 1, productOrderPrice: 24.6, productName: 'Kubek testowy', basketPosition: 1 }] })
+    expect(z.lines[0]!.options).toEqual([{ name: 'Rozmiar', value: 'XL' }])
+    expect(map().lines[0]!.options).toBeNull()
   })
 })

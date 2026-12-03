@@ -127,3 +127,19 @@ describe('przycisk „Popraw pole …” przy odmowie i ostrzeżeniu z polem odb
     expect(html).not.toContain('Popraw pole Firma')
   })
 })
+
+describe('przesyłka do sprawdzenia: „Rozstrzygnij ręcznie” widoczne jako akcja', () => {
+  const przesylka = { id: 's2', stan: 'DO_SPRAWDZENIA', przewoznik: 'BASECOURIER', gabaryt: null, numer: null, etykieta: false, etykietaBlad: null, blad: 'HTTP 400', uwaga: null, moznaAnulowac: false, doSprawdzenia: true, referencja: 'r', rozstrzygniecie: { etykietaNumeru: 'Numer przesyłki', wskazowka: 'w' }, utworzono: new Date(), proba: 1, uKuriera: null } as const
+
+  it('sekcja jest rozwinięta od razu: wybór wariantu i przycisk zapisu widać bez klikania', () => {
+    const t = render(stan({ przesylka: przesylka as unknown as StanNadania['przesylka'], mozeRozstrzygnac: true }))
+    expect(t).toMatch(/<details class="ui-zaawansowane" open="">\s*<summary>Rozstrzygnij ręcznie/)
+    expect(t).toContain('Zapisz rozstrzygnięcie')
+    expect(t).toContain('Sprawdź u przewoźnika')
+  })
+
+  it('bez uprawnienia do rozstrzygania sekcji nie ma', () => {
+    const t = render(stan({ przesylka: przesylka as unknown as StanNadania['przesylka'], mozeRozstrzygnac: false }))
+    expect(t).not.toContain('Rozstrzygnij ręcznie')
+  })
+})

@@ -180,9 +180,10 @@ describe('wyszukiwarka okna „Zamień produkt”', () => {
     const dla = { sku: 'A139-HERB-1', jednostka: 'SZT' as const, potrzeba: 2 }
     const r = await szukajZamiennika(db, 'herb', dla)
     expect(r.blad).toBeNull()
+    // nadające się na zamiennik na górze, dalej po SKU
     expect(r.produkty.map((p) => [p.sku, p.powod])).toEqual([
-      ['A139-HERB-1', 'to ten sam produkt'],
       ['A139-HERB-2', null],
+      ['A139-HERB-1', 'to ten sam produkt'],
       ['A139-HERB-3', 'za mało na stanie (potrzeba 2)'],
       ['A139-HERB-G', 'inna jednostka (sztuki i gramy)'],
     ])

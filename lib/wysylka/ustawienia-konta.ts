@@ -132,3 +132,23 @@ export async function zmienUstawieniaKont(
   if (wynik.length) await tx.organization.update({ where: { id: organizationId }, data: { settings: { ...s, przewoznicy: { ...p, ustawienia: wszystkie } } as Prisma.InputJsonValue } })
   return wynik
 }
+
+/**
+ * Podpowiedź przy polu karty konta, w którym reguły konta mają różne wartości (a konto nie ma własnego wpisu):
+ * karta pokazuje wtedy pole puste, a podpowiedź wylicza wartości reguł. `undefined`, gdy różnic nie ma.
+ * Moduł bez importów serwerowych, więc wolno go użyć w komponencie klienta.
+ */
+export function podpowiedzRoznychWartosci(p: {
+  typ: string
+  opcje?: readonly { value: string; label: string }[]
+  rozne?: readonly string[]
+}): string | undefined {
+  if (!p.rozne || p.rozne.length < 2) return undefined
+  const wybor = p.typ === 'boolean' || !!p.opcje
+  const etykieta = (v: string): string => {
+    if (v === '') return wybor ? 'domyślnie' : 'puste'
+    if (p.typ === 'boolean') return v === 'true' ? 'tak' : v === 'false' ? 'nie' : v
+    return p.opcje?.find((o) => o.value === v)?.label ?? v
+  }
+  return `Reguły tego konta mają tu różne wartości: ${p.rozne.map(etykieta).join(', ')}. ${wybor ? 'Wybranie' : 'Wpisanie'} wartości ustawi ją dla wszystkich.`
+}

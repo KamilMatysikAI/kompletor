@@ -14,7 +14,7 @@
 // zamówienia) albo paczka w realizacji. Paczka niewysłana i nieanulowana zachowuje dane odbiorcy, bo bez nich nie da
 // się jej nadać; kopia odchodzi w pierwszym przebiegu po wysyłce albo anulowaniu.
 import { ETYKIETA_USUNIETA } from './etykieta'
-import type { OrderStatus, PrismaClient } from '@prisma/client'
+import { Prisma, type OrderStatus, type PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import type { Env } from '../sekrety'
 import { PUSTY_REKORD } from './rekord'
@@ -264,6 +264,9 @@ export async function usunDaneKlientow(
     for (const r of rows) {
       try {
         const s = zaszyfrujKlienta(ring, organizationId, r.orderId, PUSTY_REKORD)
+        // opcje pozycji z kanału mogą nieść tekst klienta (pole wtyczki, np. dedykacja): znikają razem z danymi klienta.
+        // Przed zapisem `purgedAt`: gdy ten krok padnie, zamówienie zostaje kandydatem i następny przebieg je powtórzy.
+        await db.orderLine.updateMany({ where: { orderId: r.orderId, channelOptions: { not: Prisma.DbNull } }, data: { channelOptions: Prisma.DbNull } })
         await db.orderCustomer.update({ where: { id: r.id }, data: { ...s, emailHash: null, phoneHash: null, nipHash: null, buyerLoginHash: null, buyerIdHash: null, country: null, searchName: null, purgedAt: o.now } })
         // etykieta przewoźnika ma adres odbiorcy: znika razem z danymi klienta (numer nadania zostaje)
         await db.shipment.updateMany({ where: { orderId: r.orderId, labelCiphertext: { not: null } }, data: { labelCiphertext: null, labelIv: null, labelAuthTag: null, labelKeyVersion: null, labelError: ETYKIETA_USUNIETA } })

@@ -536,7 +536,7 @@ export async function productDetail(db: Db, id: string) {
 
 export async function shortagesData(db: Db) {
   assertOrg(db)
-  const zamowienie = { select: { id: true, channel: true, channelAccountId: true, externalId: true, status: true, paymentMethod: true } }
+  const zamowienie = { select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, status: true, paymentMethod: true } }
   const [open, manual, overcommit, refunds, reported, decisions] = await Promise.all([
     db.shortage.findMany({
       where: OPEN_SHORTAGE,

@@ -32,7 +32,7 @@ import { odbiorcaPrzesylki } from '../klienci/wejscia'
 import { wersjaRekorduKlienta } from '../klienci/zapis'
 import { BladOdczytuOdbiorcy, BrakZamowieniaOdbiorcy, OdmowaOdczytuOdbiorcy } from '../odbiorca/pobierz'
 import { kontoZamowienia, pracaDostepna } from '../praca/wlacznik'
-import { moveOrder } from '../rdzen/przejscia'
+import { moveOrder, wznowRegulyDoreczonych } from '../rdzen/przejscia'
 import { kluczBlokadyPrzesylki } from '../rdzen/brakuje'
 import { regulaDlaZamowienia } from '../rdzen/przewoznicy'
 import { flagsOf } from '../rdzen/rezerwacja'
@@ -57,10 +57,22 @@ import { odciskReferencji } from './zlecenie-orlenpaczka'
 import { odciskGls } from './gls'
 import { konfiguracjaZKontem } from './ustawienia-konta'
 import { problemTelefonu } from './telefon'
-import { CARRIER_LABEL } from '../panel/format'
+import { CARRIER_LABEL, numerDoPokazaniaPelny } from '../panel/format'
 import { nazwyOsobFirmy } from '../panel/ustawienia-rezerwacji'
 
 type Db = PrismaClient
+
+/**
+ * Numer zamówienia na etykietę przewoźnika (pole „zawartość”): ten sam numer, który widzi klient w sklepie
+ * (`numerDoPokazaniaPelny`: numer widoczny w kanale, inaczej id z kanału), nie wewnętrzny id wpisu sklepu.
+ * Dosyłka: numer zamówienia nadrzędnego z numerem paczki („48213-2”), jak na karcie i liście wysyłkowej.
+ * Zmienia tylko nowe zlecenia; etykiety już wydrukowane zostają.
+ */
+export async function numerNaEtykiete(db: Db, o: { externalId: string; channelNumber: string | null; parentOrderId: string | null; packageNo: number }): Promise<string> {
+  if (!o.parentOrderId) return numerDoPokazaniaPelny(o)
+  const p = await db.order.findUnique({ where: { id: o.parentOrderId }, select: { externalId: true, channelNumber: true } })
+  return p ? `${numerDoPokazaniaPelny(p)}-${o.packageNo}` : numerDoPokazaniaPelny(o)
+}
 
 export interface DepsNadania {
   registry?: AdapterRegistry
@@ -327,7 +339,7 @@ export function potwierdzoneZgodnieZTekstem(problemy: readonly { kod: string; te
 export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNadania = {}): Promise<WynikNadania> {
   const organizationId = organizationIdOf(db)
   // sposób wysyłki odczytany PRZED bramką: rezerwacja pod blokadą porównuje go ze świeżym
-  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, carrier: true, shippingModule: true, flags: true, paymentState: true, parentOrderId: true } })
+  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, channelNumber: true, carrier: true, shippingModule: true, flags: true, paymentState: true, parentOrderId: true } })
   if (!o) return { wynik: 'ODMOWA', powod: 'Nie ma takiego zamówienia.' }
   // pozycje odczytane PRZED parametrami przesyłki: rezerwacja pod blokadą porównuje je ze świeżymi (zmiana pozycji na karcie)
   const pozycjePrzed = await podpisPozycji(db, o.id)
@@ -446,8 +458,9 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
   const podjazd = await propozycjaPodjazduFirmy(db, b.carrier!, teraz(deps))
   // waluta kwoty pobrania (`Order.currency`); tylko przy pobraniu, bez pobrania nikt jej nie czyta
   const waluta = p.parcel.codAmount !== null ? await walutaZamowieniaPoId(db, o.id) : null
+  const numerEtykiety = await numerNaEtykiete(db, o)
   const out = await executeWrite(adapter, s.reference, () =>
-    adapter.createShipment({ parcel: p.parcel, carrier: b.carrier!, recipient: odb.recipient!, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, ponowienie, podjazd, ...(waluta ? { waluta } : {}) }, s.reference),
+    adapter.createShipment({ parcel: p.parcel, carrier: b.carrier!, recipient: odb.recipient!, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie, podjazd, ...(waluta ? { waluta } : {}) }, s.reference),
   )
   return zapiszWynik(db, s, adapter, out, { userId: z.userId, deps })
 }
@@ -785,7 +798,7 @@ export interface ZlecenieDodatkowej {
 export async function utworzDodatkowa(db: Db, z: ZlecenieDodatkowej, deps: DepsNadania = {}): Promise<WynikNadania> {
   const organizationId = organizationIdOf(db)
   if (!Number.isInteger(z.numer) || z.numer < 1 || z.numer > 99) return { wynik: 'ODMOWA', powod: 'Odśwież kartę zamówienia i dodaj przesyłkę ponownie.' }
-  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, carrier: true } })
+  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, channelNumber: true, parentOrderId: true, carrier: true } })
   if (!o) return { wynik: 'ODMOWA', powod: 'Nie ma takiego zamówienia.' }
   const istniejaca = await db.shipment.findFirst({ where: { orderId: o.id, packageNo: o.packageNo, extraNo: z.numer } })
   // ponowne kliknięcie tego samego okna: przesyłka o tym numerze już jest (BLAD wraca do ponowienia tą samą referencją)
@@ -875,8 +888,9 @@ export async function utworzDodatkowa(db: Db, z: ZlecenieDodatkowej, deps: DepsN
     return zapiszBlad(db, s, { kind: 'TRWALY', reference: s.reference, message: `Konfiguracja przewoźnika: ${m}` })
   }
   if (!hasShipmentCreator(adapter)) return zapiszBlad(db, s, { kind: 'TRWALY', reference: s.reference, message: 'Moduł przewoźnika nie tworzy przesyłek.' })
+  const numerEtykiety = await numerNaEtykiete(db, o)
   const out = await executeWrite(adapter, s.reference, () =>
-    adapter.createShipment({ parcel, carrier: regula.carrier, recipient: odb.recipient!, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, ponowienie }, s.reference),
+    adapter.createShipment({ parcel, carrier: regula.carrier, recipient: odb.recipient!, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie }, s.reference),
   )
   return zapiszWynik(db, s, adapter, out, { userId: z.userId, deps })
 }
@@ -1218,6 +1232,8 @@ export async function rozstrzygnijRecznie(db: Db, shipmentId: string, r: Rozstrz
       await tx.auditLog.create({ data: { entity: ROZSTRZYGNIECIE_AUDIT, entityId: s.id, actorId, after: { wariant: 'NIE_POWSTALA', orderId: s.orderId, reference: s.reference, poprzedniStan: s.state } } })
       await tx.orderEvent.create({ data: { orderId: s.orderId, kind: 'PRZESYLKA_ANULOWANA', actorId, data: { przesylka: s.id, przewoznik: s.carrier, rozstrzygniecie: 'RECZNE' } } })
       await zamknijAlert(tx, s.id, teraz(deps))
+      // dosyłka, która nie powstała, nie wstrzymuje już „Odebrane”: doręczone przesyłki paczki sprawdzą to jeszcze raz
+      if (s.extraNo > 0) await wznowRegulyDoreczonych(tx, { orderId: s.orderId, packageNo: s.packageNo })
       return true
     })
     if (!ok) return zmienione
@@ -1304,6 +1320,8 @@ export async function anulujPrzesylke(db: Db, shipmentId: string, o: { userId: s
       },
     })
     await tx.auditLog.create({ data: { entity: ANULOWANIE_AUDIT, entityId: s.id, actorId, after: { orderId: s.orderId, reference: s.reference, adapterKey: s.adapterKey } } })
+    // anulowana dosyłka nie wstrzymuje już „Odebrane”: doręczone przesyłki paczki sprawdzą to jeszcze raz
+    if (s.extraNo > 0) await wznowRegulyDoreczonych(tx, { orderId: s.orderId, packageNo: s.packageNo })
     return true
   })
   return zapisano ? { wynik: 'ANULOWANA', komunikat: 'Przesyłka anulowana u przewoźnika. Możesz utworzyć nową.' } : { wynik: 'ANULOWANA', komunikat: 'Przesyłka była już anulowana.' }

@@ -26,6 +26,7 @@ export interface ZamowienieDoZwrotu {
   channel: string
   channelAccountId: string
   externalId: string
+  channelNumber: string | null
   status: string
   pozycje: PozycjaDoZwrotu[]
   /** Stan prowadzi Kompletor (zwrot kończy się przy odbiorze) albo wFirma (po odbiorze korekta faktury). */
@@ -37,7 +38,7 @@ const nazwaPozycji = (l: { channelName: string | null }, p: { nameAccounting: st
 /** Zamówienie z pozycjami, które jeszcze można zwrócić (wydane minus inne zwroty bez odrzuconych). */
 export async function zamowienieDoZwrotu(db: Db, orderId: string): Promise<ZamowienieDoZwrotu | null> {
   organizationIdOf(db)
-  const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, channel: true, channelAccountId: true, externalId: true, status: true, lines: { select: { id: true, channelName: true } } } })
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, status: true, lines: { select: { id: true, channelName: true } } } })
   if (!o) return null
   const zostalo = await pozostaloDoZwrotu(db, o.id)
   const produkty = new Map((await db.product.findMany({ where: { id: { in: zostalo.map((x) => x.productId) } }, select: { id: true, sku: true, nameAccounting: true, unit: true } })).map((p) => [p.id, p]))
@@ -48,6 +49,7 @@ export async function zamowienieDoZwrotu(db: Db, orderId: string): Promise<Zamow
     channel: o.channel,
     channelAccountId: o.channelAccountId,
     externalId: o.externalId,
+    channelNumber: o.channelNumber,
     status: o.status,
     stanKompletora: wh?.stockSource === 'KOMPLETOR',
     pozycje: zostalo.map((z) => {
@@ -85,7 +87,7 @@ export interface KartaZwrotu {
   maZdjecie: boolean
   /** Bez faktury z rozchodem: stan prowadzi Kompletor, zwrot kończy się przy odbiorze paczki. */
   stanKompletora: boolean
-  order: { id: string; channel: string; channelAccountId: string; externalId: string }
+  order: { id: string; channel: string; channelAccountId: string; externalId: string; channelNumber: string | null }
   pozycje: PozycjaZwrotu[]
   korekta: MozliwoscKorekty
   historia: WpisHistorii[]
@@ -112,7 +114,7 @@ export async function kartaZwrotu(db: Db, returnId: string): Promise<KartaZwrotu
       lastError: true,
       invoiceDocId: true,
       photo: { select: { returnId: true } },
-      order: { select: { id: true, channel: true, channelAccountId: true, externalId: true } },
+      order: { select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true } },
       lines: { orderBy: { id: 'asc' }, select: { id: true, orderLineId: true, productId: true, qty: true, disposition: true } },
     },
   })

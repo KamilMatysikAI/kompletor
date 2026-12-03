@@ -3,7 +3,7 @@
 // „Do wyjaśnienia”. Konto w CIENIU: wydruk niczego nie zmienia w zamówieniu. Dane wyłącznie testowe.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { cancelPicking, finishPicking } from '@/lib/rdzen/przejscia'
-import { PackError, packOrder } from '@/lib/rdzen/rozchod'
+import { packOrder } from '@/lib/rdzen/rozchod'
 import { cancelOrder, ingestOrder, resolveClarification, type IncomingOrder } from '@/lib/rdzen/zamowienia'
 import { sprawdzSkan } from '@/lib/stanowisko/cwiczenie'
 import { drukujKarty } from '@/lib/stanowisko/karty'
@@ -121,7 +121,7 @@ describe('T7: zbieranie od wydruku karty', () => {
 })
 
 describe('3.7: edycja w kanale po wydruku karty', () => {
-  it('ZBIERANIE: różnica rezerwacji + „karta nieaktualna”, bez „Do wyjaśnienia”; spakować dopiero po nowym wydruku, który zdejmuje flagę', async () => {
+  it('ZBIERANIE: różnica rezerwacji + „karta nieaktualna” jako informacja, bez „Do wyjaśnienia”; starsza karta otwiera się, a spakowanie nie czeka na nowy wydruk', async () => {
     const a = await product(db, 'A', 5)
     const b = await product(db, 'B', 5)
     const { id, o } = await zamowienie([{ productId: a, qty: 2 }])
@@ -132,12 +132,22 @@ describe('3.7: edycja w kanale po wydruku karty', () => {
     expect(await stockOf(db, a)).toMatchObject({ reserved: 1 })
     expect(await stockOf(db, b)).toMatchObject({ reserved: 1 })
     expect((await db.orderEvent.findFirstOrThrow({ where: { orderId: id, kind: 'EDYCJA' } })).data).toMatchObject({ kartaNieaktualna: true })
-    await expect(packOrder(db, id, { now: at(3 * M) })).rejects.toThrow(PackError)
-    expect(await sprawdzSkan(db, k1.kod)).toMatchObject({ typ: 'blokada', blokada: { rodzaj: 'zmienione' } })
-    const k2 = (await drukujKarty(db, [id], KTO, at(4 * M))).wydruki[0]!
+    // zmiana po wydruku nie blokuje: skan starej karty idzie do sesji, „Spakowano” przechodzi według pozycji z systemu
+    expect(await sprawdzSkan(db, k1.kod)).toMatchObject({ typ: 'do_sesji', karta: { printNo: 1 } })
+    expect((await packOrder(db, id, { now: at(3 * M) })).status).toBe('SPAKOWANE')
+    await expectInvariants(db)
+  })
+
+  it('nowy wydruk po edycji w kanale zdejmuje flagę „karta nieaktualna”', async () => {
+    const a = await product(db, 'A', 5)
+    const { id, o } = await zamowienie([{ productId: a, qty: 2 }])
+    await drukujKarty(db, [id], KTO, at(M))
+    await ingestOrder(db, { ...o, externalRevision: '2', lines: [{ ...o.lines[0]!, qty: 1 }] }, { now: at(2 * M) })
+    expect(await flagi(id)).toMatchObject({ kartaNieaktualna: true })
+    const k2 = (await drukujKarty(db, [id], KTO, at(3 * M))).wydruki[0]!
     expect(k2).toMatchObject({ printNo: 2, zbieranie: false })
     expect((await flagi(id)).kartaNieaktualna).toBeUndefined()
-    expect((await packOrder(db, id, { now: at(5 * M) })).status).toBe('SPAKOWANE')
+    expect((await packOrder(db, id, { now: at(4 * M) })).status).toBe('SPAKOWANE')
     await expectInvariants(db)
   })
 

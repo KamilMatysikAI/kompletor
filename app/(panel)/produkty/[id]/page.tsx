@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
 import { notFound } from 'next/navigation'
 import { accountName, accounts, productDetail } from '@/lib/panel/dane'
-import { channelPrefix, money, qty, SHORTAGE_LABEL, shortExternalId, STATUS_LABEL, when } from '@/lib/panel/format'
+import { channelPrefix, money, qty, SHORTAGE_LABEL, numerDoPokazania, STATUS_LABEL, when } from '@/lib/panel/format'
 import { requireSession } from '@/lib/panel/kontekst'
 import { bezCenyZakupu, widziCeneZakupu } from '@/lib/produkty/cena-zakupu'
 import { productZoneInfo } from '@/lib/pakowanie/dane'
@@ -387,7 +387,7 @@ export default async function Produkt({ params, searchParams }: Props) {
               {p.reservations.map((r) => (
                 <li key={r.id}>
                   <Link href={`/zamowienia/${r.order.id}`}>
-                    {channelPrefix(r.order.channel, accountName(accs, r.order.channel, r.order.channelAccountId))} {shortExternalId(r.order.externalId)}
+                    {channelPrefix(r.order.channel, accountName(accs, r.order.channel, r.order.channelAccountId))} {numerDoPokazania(r.order)}
                   </Link>{' '}
                   · {qty(r.qtyBase, p.unit)} · {STATUS_LABEL[r.order.status]}
                   {r.state === 'CONSUMING' && ' · faktura w drodze'}
@@ -396,7 +396,7 @@ export default async function Produkt({ params, searchParams }: Props) {
               {p.shortages.map((s) => (
                 <li key={s.id}>
                   <Link href={`/zamowienia/${s.order.id}`}>
-                    {channelPrefix(s.order.channel, accountName(accs, s.order.channel, s.order.channelAccountId))} {shortExternalId(s.order.externalId)}
+                    {channelPrefix(s.order.channel, accountName(accs, s.order.channel, s.order.channelAccountId))} {numerDoPokazania(s.order)}
                   </Link>{' '}
                   · <span className="chip red">{SHORTAGE_LABEL[s.state]}: {qty(s.qtyBase, p.unit)}</span>
                 </li>

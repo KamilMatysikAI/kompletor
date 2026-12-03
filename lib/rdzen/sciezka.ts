@@ -71,7 +71,7 @@ export const KODY_ZATRZYMANIA = [
   'SPRZECZNY_CEL', // np. „Do wysłania” przy odbiorze osobistym, sama usługa bez paczki
   'OKNO_STANOWISKA', // CZEKA: zamówienie otwarte na stanowisku pakowania (< 30 min)
   'BRAKI', // otwarte braki, bez `zBrakami`
-  'ODMOWA_PAKOWANIA', // `packOrder` odmówił (karta nieaktualna, faktura z BaseLinkera, nic do spakowania)
+  'ODMOWA_PAKOWANIA', // `packOrder` odmówił (faktura z BaseLinkera, nic do spakowania)
   'FAKTURA_W_DRODZE', // CZEKA: wydanie czeka na fakturę z kolejki faktur
   'BLAD_FAKTURY', // flaga błędu faktury: „Ponów fakturę” na karcie
   'ODMOWA_PRZEJSCIA', // `moveOrder` odmówił z innego powodu (tekst w `powod`)

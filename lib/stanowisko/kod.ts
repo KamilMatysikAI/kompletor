@@ -2,7 +2,7 @@
 // Treść kodu buduje lib/wydruki (kodKarty: SD48213/1, dosyłka SD48213-2/1); tu: odczyt skanu z tolerancją na to,
 // co dokleja czytnik, i zamiana zamówienia na kod karty (przedrostek konta + numer liczbowy).
 import type { Channel } from '@prisma/client'
-import { channelPrefix, shortExternalId } from '@/lib/panel/format'
+import { channelPrefix, numerDoPokazania } from '@/lib/panel/format'
 import { kodKarty, odczytajKodKarty, type NumerZamowienia } from '@/lib/wydruki'
 
 /** Kod karty po odczycie: kod zamówienia bez numeru wydruku (klucz rejestru wydruków) i numer wydruku. */
@@ -110,15 +110,12 @@ export function numerKartyZamowienia(z: {
   return numer ? { przedrostek: przedrostekKodu(z.channel, z.nazwaKonta), numer, podzamowienie: z.podzamowienie } : null
 }
 
-/** Id z kanału bez numeru liczbowego (Empik z sufiksem): w całości, skrócony tylko UUID Allegro (uwaga właściciela 28.10). */
-const numerEkranowy = (id: string) => (id.length > 24 ? shortExternalId(id) : id)
-
 /**
  * Numer zamówienia na ekranie stanowiska, karcie i liście wysyłkowej: numer widoczny w kanale (Woo z numeracją wtyczki),
  * inaczej id z kanału (Empik „40102452771670-A” w całości, UUID Allegro skrócony). Jak tytuł karty w panelu
  * (lib/karta/opis.ts numerKarty); numer BL i numer karty Kompletora są tylko w kodzie kreskowym.
  */
 export function numerZKanalu(channelNumber: string | null | undefined, externalId: string): string {
-  return channelNumber?.trim() || numerEkranowy(externalId)
+  return numerDoPokazania({ channelNumber, externalId })
 }
 

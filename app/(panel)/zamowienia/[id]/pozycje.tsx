@@ -24,6 +24,8 @@ import { czyZamiennik } from '@/lib/rdzen/zamiana'
 import { money, qty, SHORTAGE_LABEL, when } from '@/lib/panel/format'
 import { VAT_LABEL, VAT_STAWKI } from '@/lib/produkty/karta'
 import { DECYZJE, ETYKIETA_DECYZJI } from '@/lib/stanowisko/decyzje'
+import { decyzjeNaKarcie } from '@/lib/stanowisko/decyzje-karta'
+import { opcjePozycjiZKolumny } from '@/lib/zamowienia/opcje-pozycji'
 import { Miniatura } from '../../_komponenty/miniatura'
 import { odswiezOpisKarta, powiazKarta } from './akcje-opis'
 import { jednakJestKarta, podzielKarta, wyszedlKompletKarta, zapiszDecyzjeKarta, zapiszPozycjeKarta } from './akcje-pozycje'
@@ -34,9 +36,6 @@ import { DodajPozycje } from './dodaj-pozycje'
 import { PotwierdzUsuniecie } from './potwierdz-usuniecie'
 
 const RES_LABEL = { ACTIVE: 'zarezerwowane', CONSUMING: 'faktura w drodze', CONSUMED: 'wydane (faktura)', RELEASED: 'zwolnione' } as const
-
-/** Statusy, w których paczka jeszcze nie wyszła: wtedy wolno każdą decyzję o braku, potem tylko „Dośle później”. */
-const PRZED_SPAKOWANIEM = ['NOWE', 'DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE', 'DO_WYJASNIENIA']
 
 function Ukryte({ orderId, lineId }: { orderId: string; lineId?: string }) {
   return (
@@ -97,6 +96,21 @@ function Powiaz({ orderId, lineId, offerId, mozna, jest, przelicza, poZbieraniu 
   )
 }
 
+/** wybory klienta przy produkcie w kanale (mielenie kawy, pojemność) pod nazwą pozycji, „Nazwa: wartość”. */
+function OpcjePozycji({ v }: { v: unknown }) {
+  const opcje = opcjePozycjiZKolumny(v)
+  if (!opcje.length) return null
+  return (
+    <span className="kz-poz-opcje">
+      {opcje.map((o, i) => (
+        <span key={i}>
+          {o.name}: <b>{o.value}</b>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 export function Pozycje({
   d,
   uprawnienia,
@@ -141,7 +155,19 @@ export function Pozycje({
         return { unitPriceGross: l.unitPriceGross, qty: l.qty, qtyRejected: l.qtyRejected, naOferte: d.naOferte.get(l.id) ?? 1, przesuniecie: d.przesuniecie.get(l.id) ?? 0, stawka: l.vatRate ?? p?.vatRate ?? null }
       }),
   )
-  const tylkoDoslanie = o.mode === 'PRACA' && !PRZED_SPAKOWANIEM.includes(o.status)
+  // decyzje możliwe per pozycja: etap jak w rdzeniu („Do wyjaśnienia” po spakowaniu = po spakowaniu) i otwarty brak
+  const decyzjePozycji = new Map(
+    o.lines
+      .filter((l) => doDecyzji.has(l.id))
+      .map((l) => [
+        l.id,
+        decyzjeNaKarcie(o, {
+          otwartyBrak: o.shortages.some((s) => s.orderLineId === l.id && s.state === 'OPEN'),
+          zapisana: o.decisions.find((x) => x.orderLineId === l.id)?.action ?? null,
+        }),
+      ]),
+  )
+  const jakakolwiekZamiana = [...decyzjePozycji.values()].some((x) => x.zamiana)
   const akcja = edycja ? zapiszPozycjeKarta : decyduje ? zapiszDecyzjeKarta : null
   const decyzjeWFormularzu = decyduje && !!akcja
   const bezProduktu = o.lines.filter((l) => !l.productId && !l.removed)
@@ -236,6 +262,7 @@ export function Pozycje({
                       )}
                     </span>
                     {product && nazwaWKanaleInna(product.title, l.channelName) && <span className="sub">w kanale: {l.channelName}</span>}
+                    <OpcjePozycji v={l.channelOptions} />
                     {znaczniki && (
                     <span className="kz-poz-znaczniki">
                       {!product && !l.removed && (
@@ -375,10 +402,11 @@ export function Pozycje({
                       key={`${dec?.action ?? ''}|${zamiennik?.sku ?? ''}`}
                       lineId={l.id}
                       tytul={title}
-                      opcje={DECYZJE.filter((x) => !tylkoDoslanie || x.akcja === 'DOSLIJ' || x.akcja === dec?.action)}
+                      opcje={DECYZJE.filter((x) => decyzjePozycji.get(l.id)?.akcje.includes(x.akcja) ?? true)}
                       zapisana={dec?.action ?? null}
                       zamiennik={zamiennik ? { sku: zamiennik.sku, nazwa: zamiennik.title } : null}
-                      pokazZamiane={!tylkoDoslanie}
+                      pokazZamiane={decyzjePozycji.get(l.id)?.zamiana ?? true}
+                      powod={decyzjePozycji.get(l.id)?.powod ?? null}
                       naSucho={!!dec?.dryRun}
                       orderId={o.id}
                       sposob={sposobNowejPaczki}
@@ -497,7 +525,7 @@ export function Pozycje({
       {o.mode === 'CIEN' ? 'Konto w trybie „Tylko podgląd”: zapisujemy samą decyzję, zamówienie, rezerwacje i stan zostają bez zmian. ' : ''}
       {doDecyzji.size > 0 && (
         <>
-          {tylkoDoslanie ? 'Paczka już wyszła: zostaje tylko „Dośle później”. ' : '„Zamień produkt” otwiera wyszukiwarkę zamiennika (SKU, nazwa albo EAN, ze stanem dostępnym). '}
+          {jakakolwiekZamiana ? '„Zamień produkt” otwiera wyszukiwarkę zamiennika (SKU, nazwa albo EAN, ze stanem dostępnym). ' : ''}
           Zwrot pieniędzy i korekta faktury za brak to zadania obsługi: lista Braki towaru → „Do zwrotu”.
         </>
       )}
@@ -649,6 +677,7 @@ export function Pozycje({
               <p className="small kz-bez-marginesu">
                 <b>{l.channelName ?? 'pozycja bez nazwy z kanału'}</b>
               </p>
+              <OpcjePozycji v={l.channelOptions} />
               <Powiaz orderId={o.id} lineId={l.id} offerId={l.offerId} mozna={uprawnienia.has('ustawienia')} jest={d.powiazaniaPozycji.get(l.id)} przelicza={przelicza} poZbieraniu={poZbieraniu} />
             </div>
           ))}

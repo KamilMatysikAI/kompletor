@@ -1,7 +1,7 @@
 // stanowisko pakowania „na sucho”.
 //  1. ćwiczenie nie zmienia rdzenia: Order (status, flags), Reservation, Stock, Shortage, PendingMovement, InvoiceAttempt
 //     (i pozostałe tabele rdzenia) identyczne przed i po; zapis tylko w PackDrill / PackDrillFix / OrderCardPrint;
-//  2. karta nieaktualna po ponownym wydruku i po zmianie pozycji w kanale; anulowane, „Do wyjaśnienia”, brak, PRACA;
+//  2. starsza karta i zmiana pozycji w kanale po wydruku = ostrzeżenie w oknie (nie blokada); anulowane, „Do wyjaśnienia”, brak, PRACA;
 //  3. izolacja dwóch firm (RLS): kod karty firmy B w firmie A = nieznany kod, rejestry i listy osobno;
 //  4. dostęp: POST /api/wydruki/karty bez sesji = 401, bez uprawnienia = 404, magazyn = PDF.
 // Dane wyłącznie testowe (zmyślone produkty, numery zamówień i adresy e-mail w domenie .test).
@@ -179,7 +179,7 @@ describe('ćwiczenie na sucho nie zmienia rdzenia', () => {
 })
 
 describe('komunikaty skanu karty', () => {
-  it('nieznany kod, karta nieaktualna (nowszy wydruk, zmiana w kanale), anulowane po wydruku', async () => {
+  it('nieznany kod; starsza karta i zmiana w kanale po wydruku otwierają okno z ostrzeżeniem (nie blokada); anulowane po wydruku', async () => {
     const p1 = await product(a, 'HERB-1', 10)
     const o1 = await zamowienie(a, '1001', [{ productId: p1, qty: 2 }])
     for (const s of ['', 'śmieci', '5901234123457', 'SD999999/1']) {
@@ -189,18 +189,25 @@ describe('komunikaty skanu karty', () => {
     const k1 = (await drukujKarty(a, [o1], KTO)).wydruki[0]!.kod
     const k2 = (await drukujKarty(a, [o1], KTO)).wydruki[0]!.kod
     expect(k2).toBe(k1.replace(/\/1$/, '/2'))
-    const stara = await rozpoznajSkan(a, k1, KTO)
-    expect(stara.typ === 'blokada' && stara.blokada).toMatchObject({ rodzaj: 'nieaktualna', komunikat: expect.stringContaining('weź kartę nr 2') })
     expect((await rozpoznajSkan(a, k1.replace(/\/1$/, '/3'), KTO)).typ).toBe('blokada') // wydruku 3 nie było
     expect(await a.packDrill.count()).toBe(0)
-    expect(ok(await rozpoznajSkan(a, k2, KTO)).zamowienie.id).toBe(o1)
+    // decyzja właściciela 02.12.2026: starsza karta nie blokuje, okno ostrzega i pakuje się według ekranu
+    const stara = ok(await rozpoznajSkan(a, k1, KTO))
+    expect(stara.zamowienie.id).toBe(o1)
+    expect(stara.cwiczenie.ostrzezenie).toMatchObject({ rodzaj: 'starsza_karta', komunikat: expect.stringContaining('jest nowszy wydruk nr 2'), pozycje: [], usuniete: 0 })
+    const aktualna = ok(await rozpoznajSkan(a, k2, KTO))
+    expect(aktualna.cwiczenie.ostrzezenie ?? null).toBeNull()
 
-    // pozycje zmienione w kanale po wydruku → karta nieaktualna
+    // pozycje zmienione w kanale po wydruku → okno z ostrzeżeniem i zaznaczoną pozycją
     await a.orderLine.updateMany({ where: { orderId: o1 }, data: { qty: 3 } })
-    const zm = await rozpoznajSkan(a, k2, KTO)
-    expect(zm.typ === 'blokada' && zm.blokada.rodzaj).toBe('zmienione')
+    const zm = ok(await rozpoznajSkan(a, k2, KTO))
+    expect(zm.zamowienie.pozycje[0]!.ilosc).toBe(3)
+    expect(zm.cwiczenie.ostrzezenie).toMatchObject({ rodzaj: 'zmienione', komunikat: expect.stringContaining('pakuj według ekranu'), pozycje: [zm.zamowienie.pozycje[0]!.orderLineId], usuniete: 0 })
+    // ponowny wydruk zostaje możliwy: nowa karta zgadza się z zamówieniem, bez ostrzeżenia
     const k3 = (await drukujKarty(a, [o1], KTO)).wydruki[0]!.kod
-    expect(ok(await rozpoznajSkan(a, k3, KTO)).zamowienie.pozycje[0]!.ilosc).toBe(3)
+    const nowa = ok(await rozpoznajSkan(a, k3, KTO))
+    expect(nowa.zamowienie.pozycje[0]!.ilosc).toBe(3)
+    expect(nowa.cwiczenie.ostrzezenie ?? null).toBeNull()
 
     // anulowane po wydruku → czerwona karta
     await a.order.update({ where: { id: o1 }, data: { status: 'ANULOWANE' } })

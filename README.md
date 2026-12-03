@@ -703,8 +703,8 @@ zamykanie listy „Do poprawy” – `pakowanie.do_poprawy` (Właściciel, Biuro
   NA SUCHO). Kod karty: przedrostek konta (jak w panelu, tylko A–Z) + numer liczbowy (id z kanału → numer w kanale z
   cienia → numer zamówienia BL); zamówienie bez numeru liczbowego (Allegro przed porównaniem z BL) = 422.
 - `/stanowisko?z=<id,id…>` (bez menu panelu): pole skanu, sesja, okno pakowania. Skan karty rozpoznaje zamówienie po
-  rejestrze wydruków (karta innej firmy = nieznany kod, RLS); karta nieaktualna (nowszy wydruk albo zmiana pozycji w
-  kanale), anulowane, „Do wyjaśnienia”/brak (czerwona karta), konto w PRACY („Ścieżka »naprawdę« po scaleniu
+  rejestrze wydruków (karta innej firmy = nieznany kod, RLS). Starszy wydruk albo zmiana pozycji po wydruku nie
+  blokują: okno otwiera się z ostrzeżeniem „pakuj według ekranu”. Blokady: anulowane, „Do wyjaśnienia”/brak (czerwona karta), konto w PRACY („Ścieżka »naprawdę« po scaleniu
   ”, bez zapisu), już spakowane. Logika: `lib/stanowisko/` (`cwiczenie.ts`, `zamowienia.ts`, `karty.ts`, `kod.ts`).
 - „Na półce nie było” od razu zakłada pozycję listy „Do poprawy w wFirmie – z ćwiczenia” (`PackDrillFix`), nic więcej.
   Wynik ćwiczenia (`PackDrill`): spakowane z gabarytem albo „nie spakowano”, pozycje zebrane i braki.

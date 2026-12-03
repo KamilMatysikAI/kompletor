@@ -1,7 +1,7 @@
 // ustawienia konta przewoźnika nakładane na konfigurację reguły (czyste funkcje, bez bazy).
 import { describe, expect, it } from 'vitest'
 import { defaultRegistry } from '../adaptery/domyslne'
-import { idKontaPrzewoznika, konfiguracjaZKontem, maKontoPrzewoznika, nalozUstawieniaKonta, ustawieniaKont } from './ustawienia-konta'
+import { idKontaPrzewoznika, konfiguracjaZKontem, maKontoPrzewoznika, nalozUstawieniaKonta, podpowiedzRoznychWartosci, ustawieniaKont } from './ustawienia-konta'
 
 const settings = (ustawienia: unknown) => ({ przewoznicy: { testy: {}, ustawienia } })
 
@@ -44,5 +44,18 @@ describe('ustawienia konta przewoźnika', () => {
     expect(konfiguracjaZKontem(s, 'dpd.services.zapis.v1', { sekretyKonta: 'EMPIK' })).toEqual({ sekretyKonta: 'EMPIK', payerFid: '7' })
     expect(konfiguracjaZKontem(s, 'allegro.wysylam.zapis.v1', { defaultWeightKg: 1 })).toEqual({ defaultWeightKg: 1 })
     expect(konfiguracjaZKontem(s, null, { a: 1 })).toEqual({ a: 1 })
+  })
+
+  it('podpowiedź przy polu, w którym reguły konta mają różne wartości: tekst, lista i tak/nie; bez różnic nic', () => {
+    expect(podpowiedzRoznychWartosci({ typ: 'number', rozne: ['2', '3'] })).toBe('Reguły tego konta mają tu różne wartości: 2, 3. Wpisanie wartości ustawi ją dla wszystkich.')
+    expect(podpowiedzRoznychWartosci({ typ: 'string', rozne: ['5555', ''] })).toBe('Reguły tego konta mają tu różne wartości: 5555, puste. Wpisanie wartości ustawi ją dla wszystkich.')
+    const opcje = [
+      { value: 'demo', label: 'testowe' },
+      { value: 'produkcja', label: 'produkcyjne' },
+    ]
+    expect(podpowiedzRoznychWartosci({ typ: 'string', opcje, rozne: ['demo', 'produkcja', ''] })).toBe('Reguły tego konta mają tu różne wartości: testowe, produkcyjne, domyślnie. Wybranie wartości ustawi ją dla wszystkich.')
+    expect(podpowiedzRoznychWartosci({ typ: 'boolean', rozne: ['true', 'false'] })).toBe('Reguły tego konta mają tu różne wartości: tak, nie. Wybranie wartości ustawi ją dla wszystkich.')
+    expect(podpowiedzRoznychWartosci({ typ: 'string' })).toBeUndefined()
+    expect(podpowiedzRoznychWartosci({ typ: 'string', rozne: ['1'] })).toBeUndefined()
   })
 })

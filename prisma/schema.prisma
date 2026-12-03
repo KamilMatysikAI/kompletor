@@ -728,6 +728,9 @@ model OrderLine {
   channelName    String?
   channelSku     String?
   channelEan     String?
+  // wybory klienta przy pozycji z kanału: JSON lista `{ name, value }` w kolejności z kanału, np.
+  // „Mielenie kawy” = „Pełne ziarna”. Opisowe dla magazynu; może nieść tekst klienta (pole wtyczki), więc anonimizacja czyści.
+  channelOptions Json?
   removed        Boolean      @default(false) // pozycja usunięta w kanale (3.7)
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt

@@ -142,21 +142,32 @@ describe('zgodność wstecz: konto ustawione przez reguły', () => {
     expect(payerFid()).toBe(Number(DPD_FID))
   })
 
-  it('Base Courier z dwiema regułami o różnych wartościach: karta pokazuje pierwszą, zapis karty ustawia ją kontu dla obu reguł', async () => {
+  it('Base Courier z dwiema regułami o różnych wartościach: karta pokazuje pole puste z wartościami reguł, zapis innych pól go nie rusza', async () => {
     const bc = await a.carrierRule.findMany({ where: { shippingModule: 'BASE_COURIER' }, orderBy: { priority: 'asc' } })
     expect(bc.length).toBeGreaterThan(1)
     await a.carrierRule.update({ where: { id: bc[0]!.id }, data: { config: { baseUrl: 'https://sandbox.basecourier.com/api', defaultWeightKg: 2 } } })
-    await a.carrierRule.update({ where: { id: bc[1]!.id }, data: { config: { baseUrl: 'https://sandbox.basecourier.com/api', defaultWeightKg: 3 } } })
-    expect(await pole('basecourier', 'defaultWeightKg')).toBe('2')
-    // zapis bez zmian: pole, w którym reguły się rozjeżdżają, trafia do konta z wartością z karty (jak dawniej zapis
-    // do wszystkich reguł konta); pola zgodne zostają w regułach, configi reguł nietknięte
+    // pozostałe reguły Base Courier z danych testowych z wagą 3 (reguła bez wagi to też inna wartość: „puste”)
+    for (const r of bc.slice(1)) await a.carrierRule.update({ where: { id: r.id }, data: { config: { baseUrl: 'https://sandbox.basecourier.com/api', defaultWeightKg: 3 } } })
     const k = (await kontaPrzewoznikow(a, registry)).find((x) => x.id === 'basecourier')!
-    expect(await zapiszPola('basecourier', Object.fromEntries(k.pola.map((p) => [p.key, p.wartosc])))).toEqual({ klucze: 0, reguly: 0, konta: 1 })
+    const waga = k.pola.find((p) => p.key === 'defaultWeightKg')!
+    expect(waga.wartosc).toBe('')
+    expect(waga.rozne).toEqual(['2', '3'])
+    // zapis bez zmian: nic nie trafia do konta, configi reguł nietknięte (każda reguła zostaje przy swojej wartości)
+    const bezZmian = Object.fromEntries(k.pola.map((p) => [p.key, p.wartosc]))
+    expect(await zapiszPola('basecourier', bezZmian)).toEqual({ klucze: 0, reguly: 0, konta: 0 })
+    expect(ustawieniaKont((await sys.organization.findUniqueOrThrow({ where: { id: ORG_A } })).settings)).toEqual({})
     expect(await config(bc[0]!.id)).toEqual({ baseUrl: 'https://sandbox.basecourier.com/api', defaultWeightKg: 2 })
     expect(await config(bc[1]!.id)).toEqual({ baseUrl: 'https://sandbox.basecourier.com/api', defaultWeightKg: 3 })
-    expect(ustawieniaKont((await sys.organization.findUniqueOrThrow({ where: { id: ORG_A } })).settings)).toEqual({ basecourier: { defaultWeightKg: 2 } })
-    // drugi zapis bez zmian: nic
-    expect(await zapiszPola('basecourier', Object.fromEntries(k.pola.map((p) => [p.key, p.wartosc])))).toEqual({ klucze: 0, reguly: 0, konta: 0 })
+    // zmiana innego pola: do konta trafia tylko ono, waga zostaje w regułach
+    expect(await zapiszPola('basecourier', { ...bezZmian, ubezpieczenie: 'pobranie' })).toEqual({ klucze: 0, reguly: 0, konta: 1 })
+    expect(ustawieniaKont((await sys.organization.findUniqueOrThrow({ where: { id: ORG_A } })).settings)).toEqual({ basecourier: { ubezpieczenie: 'pobranie' } })
+    expect((await kontaPrzewoznikow(a, registry)).find((x) => x.id === 'basecourier')!.pola.find((p) => p.key === 'defaultWeightKg')!.rozne).toEqual(['2', '3'])
+    // wpisana waga trafia do konta i obowiązuje obie reguły
+    expect(await zapiszPola('basecourier', { ...bezZmian, ubezpieczenie: 'pobranie', defaultWeightKg: '4' })).toEqual({ klucze: 0, reguly: 0, konta: 1 })
+    expect(ustawieniaKont((await sys.organization.findUniqueOrThrow({ where: { id: ORG_A } })).settings)).toEqual({ basecourier: { ubezpieczenie: 'pobranie', defaultWeightKg: 4 } })
+    const po = (await kontaPrzewoznikow(a, registry)).find((x) => x.id === 'basecourier')!.pola.find((p) => p.key === 'defaultWeightKg')!
+    expect(po.wartosc).toBe('4')
+    expect(po.rozne).toBeUndefined()
   })
 
   it('reguła dołącza do konta, którego ustawienia są tylko w innej regule: nadaje na tych samych ustawieniach', async () => {
@@ -185,21 +196,22 @@ describe('zgodność wstecz: konto ustawione przez reguły', () => {
     expect((await zapiszPola('dpd', Object.fromEntries(k.pola.map((p) => [p.key, p.wartosc])))).konta).toBe(0)
   })
 
-  it('stan zastany (dwie reguły konta, ustawienia tylko w jednej): zapis karty bez zmian ustawia je kontu', async () => {
+  it('stan zastany (dwie reguły konta, ustawienia tylko w jednej): karta pokazuje pole puste z wartościami reguł, zapis bez zmian niczego nie przenosi', async () => {
     const empik = await a.carrierRule.findFirstOrThrow({ where: { carrier: 'DPD_EMPIK' } })
     await a.carrierRule.update({ where: { id: empik.id }, data: { shippingModule: 'DPD_BEZPOSREDNIO', adapterKey: 'dpd.services.zapis.v1', config: { payerFid: '5555', srodowisko: 'demo' } } })
     const kurier = (await a.carrierRule.findMany({ where: { carrier: 'DPD' }, orderBy: { priority: 'asc' } }))[0]!
     // stan po starym kodzie albo ręcznej zmianie: druga reguła konta bez ustawień
     await a.carrierRule.update({ where: { id: kurier.id }, data: { shippingModule: 'DPD_BEZPOSREDNIO', adapterKey: 'dpd.services.zapis.v1', config: {} } })
     const k = (await kontaPrzewoznikow(a, registry)).find((x) => x.id === 'dpd')!
-    const pierwsza = k.reguly[0]!.id === empik.id
-    const pokazane = k.pola.find((p) => p.key === 'payerFid')!.wartosc
-    expect(pokazane).toBe(pierwsza ? '5555' : '')
-    await zapiszPola('dpd', Object.fromEntries(k.pola.map((p) => [p.key, p.wartosc])))
-    const u = ustawieniaKont((await sys.organization.findUniqueOrThrow({ where: { id: ORG_A } })).settings)['dpd'] ?? {}
-    // wartość pokazana w karcie obowiązuje teraz obie reguły (konto ma wpis dla pola)
-    expect(Object.hasOwn(u, 'payerFid')).toBe(true)
-    expect(u['payerFid'] ?? '').toBe(pokazane)
+    const fid = k.pola.find((p) => p.key === 'payerFid')!
+    // wartość karty nie zależy od kolejności reguł: pole puste, podpowiedź wylicza wartości obu reguł
+    expect(fid.wartosc).toBe('')
+    expect([...(fid.rozne ?? [])].sort()).toEqual(['', '5555'])
+    expect(await zapiszPola('dpd', Object.fromEntries(k.pola.map((p) => [p.key, p.wartosc])))).toEqual({ klucze: 0, reguly: 0, konta: 0 })
+    // konto bez wpisu, reguła bez ustawień zostaje pusta (nie dziedziczy wartości drugiej reguły)
+    expect(ustawieniaKont((await sys.organization.findUniqueOrThrow({ where: { id: ORG_A } })).settings)['dpd'] ?? {}).toEqual({})
+    expect(await config(kurier.id)).toEqual({})
+    expect(await config(empik.id)).toEqual({ payerFid: '5555', srodowisko: 'demo' })
   })
 })
 

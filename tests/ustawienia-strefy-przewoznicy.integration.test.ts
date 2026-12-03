@@ -316,7 +316,7 @@ describe('braki towaru: lista „Brakuje”, grupy po produkcie, decyzja masowa'
       qtyBase: 1,
       state: 'OPEN',
       createdAt: new Date(2026, 10, 1, 0, i),
-      order: { id: `o${i}`, channel: 'WOO' as const, channelAccountId: 'sd', externalId: String(i), status: 'DO_REALIZACJI' as const },
+      order: { id: `o${i}`, channel: 'WOO' as const, channelAccountId: 'sd', externalId: String(i), channelNumber: null, status: 'DO_REALIZACJI' as const },
       title: `Produkt ${i % 12}`,
       sku: `P${i % 12}`,
       unit: 'SZT',

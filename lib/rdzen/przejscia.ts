@@ -26,6 +26,19 @@ export interface MoveCtx extends Ctx {
   printNo?: number
 }
 
+/**
+ * Reguły osi statusów doręczonych, aktywnych przesyłek paczki wracają do kolejki zaległych (od najnowszego zdarzenia):
+ * same sprawdzą, czy wszystkie przesyłki paczki są doręczone, i dadzą „Odebrane”. `ids` zawęża do wskazanych przesyłek.
+ */
+export async function wznowRegulyDoreczonych(tx: Tx, w: { orderId: string; packageNo: number; ids?: readonly string[] }): Promise<number> {
+  if (w.ids && !w.ids.length) return 0
+  const u = await tx.shipment.updateMany({
+    where: { orderId: w.orderId, packageNo: w.packageNo, ...(w.ids ? { id: { in: [...w.ids] } } : {}), trackState: 'DORECZONA', trackRulesPending: false, state: { in: ['TWORZENIE', 'UTWORZONA', 'NIEJEDNOZNACZNA'] } },
+    data: { trackRulesPending: true, trackRulesAt: null, trackRulesFailures: 0 },
+  })
+  return u.count
+}
+
 export async function lockOrder(tx: Tx, orderId: string): Promise<Order> {
   const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
   await advisoryLock(tx, orderLockKey(o))
@@ -204,12 +217,10 @@ export async function moveOrderInTx(tx: Tx, orderId: string, to: OrderStatus, ct
   // „Wysłane” po doręczeniu odczytanym wcześniej (odmowa przy pierwszym podejściu, ręczna zmiana później): reguły osi
   // statusów przesyłki wracają do kolejki zaległych, inaczej „Odebrane” nie nastąpi, bo stan paczki już się nie zmieni.
   // Jedno miejsce dla każdej drogi do „Wysłane” (przyjazd kuriera, śledzenie, karta, akcja masowa, automat). Bez
-  // śledzenia do doręczenia stan przesyłki jest pusty, więc nic się nie dzieje.
+  // śledzenia do doręczenia stan przesyłki jest pusty, więc nic się nie dzieje. Wszystkie doręczone przesyłki (główna
+  // i dosyłki): „Odebrane” wymaga doręczenia każdej, a zmienia status tylko pierwsza z nich (potem nie jest „Wysłane”).
   if (to === 'WYSLANE') {
-    await tx.shipment.updateMany({
-      where: { orderId, extraNo: 0, trackState: 'DORECZONA', trackRulesPending: false, state: { in: ['TWORZENIE', 'UTWORZONA', 'NIEJEDNOZNACZNA'] } },
-      data: { trackRulesPending: true, trackRulesAt: null, trackRulesFailures: 0 },
-    })
+    await wznowRegulyDoreczonych(tx, { orderId, packageNo: o.packageNo })
   }
   return to
 }

@@ -32,7 +32,19 @@ const LIMIT_TESTU_MS = 30_000
 
 export { POLA_UKRYTE }
 
-export class KontoPrzewoznikaError extends Error {}
+export class KontoPrzewoznikaError extends Error {
+  /** nazwa pola formularza kont (`k-<konto>-p-<pole>`), przy którym panel pokazuje błąd; brak = błąd ogólny */
+  constructor(
+    message: string,
+    readonly pole?: string,
+  ) {
+    super(message)
+  }
+}
+
+/** Wartość pola karty tak, jak pokazuje i odsyła ją formularz kont (pola tak/nie jako „tak”/„nie”, puste = domyślnie). */
+export const wartoscWFormularzu = (p: Pick<KontoPrzewoznika['pola'][number], 'typ' | 'wartosc'>): string =>
+  p.typ === 'boolean' ? (p.wartosc === 'true' ? 'tak' : p.wartosc === 'false' ? 'nie' : '') : p.wartosc
 
 
 export interface KontoPrzewoznika {
@@ -44,7 +56,7 @@ export interface KontoPrzewoznika {
   adapterKey: string
   /** `zrodlo`: zapisany w panelu (szyfrowany w bazie), z konfiguracji serwera (env, tylko self-host) albo brak */
   sekrety: { name: string; nazwa: string; opis: string; wymagany: boolean; ustawiony: boolean; zrodlo: 'panel' | 'serwer' | null }[]
-  pola: { key: string; opis: string; typ: ConfigField['type']; wymagane: boolean; opcje?: readonly { value: string; label: string }[]; wartosc: string }[]
+  pola: { key: string; opis: string; typ: ConfigField['type']; wymagane: boolean; opcje?: readonly { value: string; label: string }[]; wartosc: string; rozne?: string[] }[]
   reguly: { id: string; priority: number; carrier: string; adapterKey: string | null; nadawanie: boolean | null }[]
   test: { ok: boolean; message: string; at: string } | null
   /** id konta głównego tej rodziny (np. `dpd`); dla konta głównego = `id` */
@@ -184,9 +196,10 @@ export async function kontaPrzewoznikow(db: PrismaClient, registry: AdapterRegis
       }
     }
   }
-  // wartości pól z reguł (zgodność wstecz): pole bez wpisu konta bierze wartość z pierwszej reguły konta,
-  // której adapter je ma; kolejność pól jak w adapterach reguł (wersja z zapisem ma ich więcej)
-  const zRegul = new Map<string, Map<string, { f: ConfigField; v: unknown }>>()
+  // wartości pól z reguł (zgodność wstecz): pole bez wpisu konta bierze wartość z reguł konta, których adapter je
+  // ma; gdy reguły mają w nim różne wartości, karta pokazuje pole puste z listą tych wartości (`rozne`), zamiast
+  // wartości pierwszej reguły. Definicja pola i kolejność pól jak w adapterach reguł (wersja z zapisem ma ich więcej)
+  const zRegul = new Map<string, Map<string, { f: ConfigField; v: unknown[] }>>()
   for (const rule of rules) {
     const key = kluczReguly(rule)
     const def = key ? registry.get(key) : undefined
@@ -197,22 +210,29 @@ export async function kontaPrzewoznikow(db: PrismaClient, registry: AdapterRegis
     const k = dodaj(r, sufiks)
     const maWylacznik = def.manifest.config.some((f) => f.key === 'zapisWlaczony')
     k.reguly.push({ id: rule.id, priority: rule.priority, carrier: rule.carrier, adapterKey: key, nadawanie: maWylacznik ? cfg['zapisWlaczony'] === true : null })
-    const pola = zRegul.get(k.id) ?? new Map<string, { f: ConfigField; v: unknown }>()
+    const pola = zRegul.get(k.id) ?? new Map<string, { f: ConfigField; v: unknown[] }>()
     zRegul.set(k.id, pola)
-    for (const f of def.manifest.config) if (!POLA_UKRYTE.has(f.key) && !pola.has(f.key)) pola.set(f.key, { f, v: cfg[f.key] })
+    for (const f of def.manifest.config) {
+      if (POLA_UKRYTE.has(f.key)) continue
+      const p = pola.get(f.key)
+      if (p) p.v.push(cfg[f.key])
+      else pola.set(f.key, { f, v: [cfg[f.key]] })
+    }
   }
   // pola konta = pola wszystkich modułów przewoźnika (także bez reguły); wartość z ustawień konta
-  // (`settings.przewoznicy.ustawienia`), a gdy konto jej nie ma, z reguły
+  // (`settings.przewoznicy.ustawienia`), a gdy konto jej nie ma, z reguł (różne wartości reguł = pole puste + `rozne`)
   const ustawienia = ustawieniaKont(org?.settings)
   for (const k of konta.values()) {
     const pola = new Map(zRegul.get(k.id) ?? [])
     for (const key of [k.adapterKey, ...k.moduly.filter((m) => m !== k.adapterKey)]) {
-      for (const f of registry.get(key)?.manifest.config ?? []) if (!POLA_UKRYTE.has(f.key) && !pola.has(f.key)) pola.set(f.key, { f, v: undefined })
+      for (const f of registry.get(key)?.manifest.config ?? []) if (!POLA_UKRYTE.has(f.key) && !pola.has(f.key)) pola.set(f.key, { f, v: [] })
     }
     const u = ustawienia[k.id] ?? {}
     k.pola = [...pola.values()].map(({ f, v }) => {
-      const w = Object.hasOwn(u, f.key) ? u[f.key] : v
-      return { key: f.key, opis: f.description, typ: f.type, wymagane: f.required, ...(f.options ? { opcje: f.options } : {}), wartosc: tekstPola(w) }
+      const baza = { key: f.key, opis: f.description, typ: f.type, wymagane: f.required, ...(f.options ? { opcje: f.options } : {}) }
+      if (Object.hasOwn(u, f.key)) return { ...baza, wartosc: tekstPola(u[f.key]) }
+      const rozne = [...new Set(v.map(tekstPola))]
+      return rozne.length > 1 ? { ...baza, wartosc: '', rozne } : { ...baza, wartosc: rozne[0] ?? '' }
     })
   }
   // Wysyłam z Allegro: reguły i wyłącznik nadawania (moduł bez nadawania = reguła bez wyłącznika), bez kluczy; z pól
@@ -266,6 +286,9 @@ export interface ZapisKonta {
  * typu, wzorca i listy z manifestu), wyłączniki nadawania (per reguła, w regule). Najpierw cała walidacja, potem zapis;
  * zmiany w AuditLog (bez wartości kluczy). Do ustawień konta trafia tylko pole, którego wartość różni się od
  * pokazanej w karcie: konto ustawione dawniej przez reguły i zapisane bez zmian zostaje przy wartościach reguł.
+ * Pole, w którym reguły konta mają różne wartości, karta pokazuje puste (z listą wartości reguł): zapis bez zmian
+ * go nie rusza (każda reguła zostaje przy swojej wartości), a wpisana albo wybrana wartość trafia do konta i
+ * obowiązuje wszystkie reguły.
  * Zwraca liczbę zapisanych kluczy, zmienionych reguł (wyłącznik nadawania) i kont z nowymi ustawieniami.
  */
 export async function zapiszKontaPrzewoznikow(db: PrismaClient, registry: AdapterRegistry, zmiany: ZapisKonta[], o: { actorId: string; env: Env }): Promise<{ klucze: number; reguly: number; konta: number }> {
@@ -274,7 +297,6 @@ export async function zapiszKontaPrzewoznikow(db: PrismaClient, registry: Adapte
   const planKont: { id: string; pola: UstawieniaKonta }[] = []
   const sekrety: { name: string; value: string }[] = []
   const rules = new Map((await db.carrierRule.findMany({ select: { id: true, config: true } })).map((r) => [r.id, obiekt(r.config)]))
-  const ustawienia = ustawieniaKont((await db.organization.findFirst({ select: { settings: true } }))?.settings)
   const tekst = (v: unknown) => (v === undefined || v === null ? '' : String(v))
   for (const z of zmiany) {
     const k = konta.find((x) => x.id === z.id)
@@ -291,15 +313,20 @@ export async function zapiszKontaPrzewoznikow(db: PrismaClient, registry: Adapte
       if (!(p.key in z.pola)) continue
       const f = poleKonta(registry, k, p.key)
       if (!f) continue
-      const v = wartoscPola(k.nazwa, f, z.pola[p.key]!.trim())
-      // bez zmiany względem karty: pole konta ustawione zgodnie we wszystkich regułach zostaje przy regułach; przegląd
-      // gdy konto nie ma wpisu dla pola, a któraś reguła konta ma w nim inną wartość niż karta (np. dołączyła bez
-      // ustawień), wartość z karty trafia do konta i obowiązuje wszystkie reguły (jak dawny zapis do każdej reguły)
-      const zKonta = Object.hasOwn(ustawienia[k.id] ?? {}, p.key)
-      const rozjazd =
-        !zKonta &&
-        k.reguly.some((r) => !!r.adapterKey && !!registry.get(r.adapterKey)?.manifest.config.some((x) => x.key === p.key) && tekst(rules.get(r.id)?.[p.key]) !== p.wartosc)
-      if (tekst(v) === p.wartosc && !rozjazd) continue
+      const raw = z.pola[p.key]!.trim()
+      // bez zmiany względem karty pole zostaje przy regułach: zgodna wartość reguł albo, gdy reguły mają różne wartości
+      // (karta pokazuje wtedy pole puste), wartość każdej reguły osobno. Walidacja tylko tego, co osoba zmieniła w
+      // karcie: stara wartość spoza dzisiejszego wzorca (wpisana kiedyś do reguły innym torem) wraca z formularza bez
+      // zmian i nie może blokować zapisu całego ekranu, bo wtedy żadne inne pole (np. „ubezpieczenie”) się nie zapisze
+      const bezZmian = raw === wartoscWFormularzu(p).trim()
+      if (bezZmian) continue
+      let v: ReturnType<typeof wartoscPola>
+      try {
+        v = wartoscPola(k.nazwa, f, raw)
+      } catch (e) {
+        throw e instanceof KontoPrzewoznikaError ? new KontoPrzewoznikaError(e.message, `k-${k.id}-p-${p.key}`) : e
+      }
+      if (tekst(v) === p.wartosc && !p.rozne) continue
       pola[p.key] = v
     }
     if (Object.keys(pola).length) planKont.push({ id: k.id, pola })

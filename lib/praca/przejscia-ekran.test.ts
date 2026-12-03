@@ -60,9 +60,10 @@ describe('dostepnePrzejscia: mapa statusów', () => {
     expect(p.find((x) => x.akcja === 'bez_faktury')?.powod).toMatch(/Odbiór osobisty/)
   })
 
-  it('powody z rdzenia: „Najpierw faktura”, mieszane bez zbierania, karta nieaktualna, anulowanie w toku', () => {
+  it('powody z rdzenia: „Najpierw faktura”, mieszane bez zbierania, anulowanie w toku; zmiana po wydruku karty nie wstrzymuje „Spakowano”', () => {
     expect(dostepnePrzejscia(zam('SPAKOWANE'), TOWAR, WSZYSTKO).find((x) => x.akcja === 'wydanie')?.powod).toMatch(/^Najpierw faktura/)
-    expect(dostepnePrzejscia(zam('DO_REALIZACJI', { kartaNieaktualna: true }), TOWAR, WSZYSTKO).find((x) => x.akcja === 'spakuj')?.powod).toMatch(/Karta nieaktualna/)
+    // decyzja właściciela 02.12.2026: wydruk karty to pomoc, nie warunek realizacji
+    expect(dostepnePrzejscia(zam('DO_REALIZACJI', { kartaNieaktualna: true }), TOWAR, WSZYSTKO).find((x) => x.akcja === 'spakuj')?.powod).toBeNull()
     expect(dostepnePrzejscia(zam('ZBIERANIE', { pendingAction: 'CANCEL:CANCELLED' }), TOWAR, WSZYSTKO).find((x) => x.akcja === 'zebrane')?.powod).toMatch(/Anulowanie w toku/)
     expect(dostepnePrzejscia(zam('DO_REALIZACJI', { pendingAction: 'CANCEL:CANCELLED' }), TOWAR, WSZYSTKO).find((x) => x.akcja === 'anuluj')?.powod).toMatch(/czeka/)
   })

@@ -22,7 +22,8 @@ import {
   type StockWriter,
   UnreadableDataError,
 } from './kontrakt'
-import { prestaOrderFromApi, type PrestaSlowniki, utcToLocal, prestaZdjecie } from './prestashop'
+import { opcjePozycjiPresta, prestaOrderFromApi, type PrestaSlowniki, utcToLocal, prestaZdjecie } from './prestashop'
+import { OPCJE_MAX_LICZBA, OPCJE_MAX_NAZWA, OPCJE_MAX_WARTOSC } from './opcje-pozycji'
 import { AdapterConfigError } from './rejestr'
 import { type ContractHarness, PII_SENTINELS, runAdapterContract } from './suita-kontraktowa'
 
@@ -180,7 +181,7 @@ describe('prestashop: mapowanie zamówienia', () => {
         order_rows: [row(), row({ id: '5002', product_attribute_id: '55', product_quantity: '1', unit_price_tax_incl: '9.99' }), row({ id: '5003', product_id: '0' })],
       },
     })
-    expect(o.lines[0]).toEqual({ externalLineId: '5001', offerExternalId: '10', qty: 2, unitPriceGross: 12.3, vatRate: null, name: 'Przyprawa', sku: 'SKU-10' })
+    expect(o.lines[0]).toEqual({ externalLineId: '5001', offerExternalId: '10', qty: 2, unitPriceGross: 12.3, vatRate: null, name: 'Przyprawa', sku: 'SKU-10', options: null })
     expect(o.lines[1]).toMatchObject({ offerExternalId: '10/55', qty: 1, unitPriceGross: 9.99 })
     expect(o.lines[2]!.offerExternalId).toBeNull()
     expect(o.warnings.join(' ')).toContain('product_id 0')
@@ -648,5 +649,68 @@ describe('prestashop: rejestr', () => {
     expect(r.get(READ)!.manifest.config.find((f) => f.key === 'zapisWlaczony')).toBeUndefined()
     const { adapter } = make(READ)
     expect(hasOrderFeed(adapter)).toBe(true)
+  })
+})
+
+// ─── Opcje pozycji ────────────────────────────────────────────────────────────
+
+describe('prestashop: opcje pozycji z nazwy kombinacji', () => {
+  it('format 8.x/9.x z separatorem domyślnym „ - ” i z przecinkiem', () => {
+    expect(opcjePozycjiPresta('Kubek testowy (Rozmiar: L - Kolor: Niebieski)', 7)).toEqual([
+      { name: 'Rozmiar', value: 'L' },
+      { name: 'Kolor', value: 'Niebieski' },
+    ])
+    expect(opcjePozycjiPresta('Kubek testowy (Rozmiar: L, Kolor: Niebieski)', 7)).toEqual([
+      { name: 'Rozmiar', value: 'L' },
+      { name: 'Kolor', value: 'Niebieski' },
+    ])
+  })
+
+  it('nawias w nazwie produktu i myślnik w wartości nie psują odczytu', () => {
+    expect(opcjePozycjiPresta('Zestaw (duży) (Waga: 50 g)', 3)).toEqual([{ name: 'Waga', value: '50 g' }])
+    expect(opcjePozycjiPresta('Kawa testowa (Mielenie: drobne - do kawiarki)', 3)).toEqual([{ name: 'Mielenie', value: 'drobne - do kawiarki' }])
+    expect(opcjePozycjiPresta('Kubek testowy (Wymiar (cm): 10 x 8)', 3)).toEqual([{ name: 'Wymiar (cm)', value: '10 x 8' }])
+  })
+
+  it('nawias bez „grupa: wartość” to część nazwy produktu, nie opcja', () => {
+    expect(opcjePozycjiPresta('Kubek testowy (L - Niebieski)', 7)).toBeNull()
+    expect(opcjePozycjiPresta('Napar testowy (50 g)', 5)).toBeNull()
+  })
+
+  it('stary format bez nawiasu (PrestaShop 1.7.0–1.7.6) nie daje opcji ani uciętej wartości', () => {
+    expect(opcjePozycjiPresta('Kubek testowy - Rozmiar : S, Kolor : Bialy', 5)).toBeNull()
+    expect(opcjePozycjiPresta('Kubek testowy - Kolor : Czerwony (mat)', 5)).toBeNull()
+  })
+
+  it('niezbilansowany nawias w wartości = null, bez wyjątku', () => {
+    expect(opcjePozycjiPresta('Kubek testowy (Znak: :-))', 5)).toBeNull()
+  })
+
+  it('brak kombinacji albo brak nawiasu = null', () => {
+    expect(opcjePozycjiPresta('Kubek testowy (Rozmiar: L)', 0)).toBeNull()
+    expect(opcjePozycjiPresta('Kubek testowy', 7)).toBeNull()
+    expect(opcjePozycjiPresta('Kubek testowy ()', 7)).toBeNull()
+    expect(opcjePozycjiPresta('(Rozmiar: L)', 7)).toBeNull()
+    expect(opcjePozycjiPresta('Kubek testowy Rozmiar: L)', 7)).toBeNull()
+  })
+
+  it('śmieci w polu nie rzucają', () => {
+    for (const v of [null, undefined, 5, {}, [], true, '', ')', '((()))']) expect(() => opcjePozycjiPresta(v, 7)).not.toThrow()
+    expect(opcjePozycjiPresta({ a: 1 }, 7)).toBeNull()
+    expect(opcjePozycjiPresta('Kubek (<b>Kolor</b>: Niebieski&nbsp;jasny)', 7)).toEqual([{ name: 'Kolor', value: 'Niebieski jasny' }])
+  })
+
+  it('limit długości nazwy, wartości i liczby opcji', () => {
+    const [o] = opcjePozycjiPresta(`Kubek (${'n'.repeat(500)}: ${'w'.repeat(1000)})`, 7) ?? []
+    expect(o!.name).toHaveLength(OPCJE_MAX_NAZWA)
+    expect(o!.value).toHaveLength(OPCJE_MAX_WARTOSC)
+    const duzo = Array.from({ length: 30 }, (_, i) => `Cecha ${i}: ${i}`).join(' - ')
+    expect(opcjePozycjiPresta(`Kubek (${duzo})`, 7)).toHaveLength(OPCJE_MAX_LICZBA)
+  })
+
+  it('zamówienie: pozycja z kombinacją niesie opcje, prosta ma null', () => {
+    const z = map({ associations: { order_rows: [row({ product_attribute_id: '4', product_name: 'Kubek testowy (Rozmiar: L - Kolor: Niebieski)' }), row({ id: '5002' })] } })
+    expect(z.lines[0]!.options).toEqual([{ name: 'Rozmiar', value: 'L' }, { name: 'Kolor', value: 'Niebieski' }])
+    expect(z.lines[1]!.options).toBeNull()
   })
 })

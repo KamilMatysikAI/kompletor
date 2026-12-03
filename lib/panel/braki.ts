@@ -12,6 +12,7 @@ import { organizationIdOf } from '@/lib/db'
 import { BladStanowiska } from '@/lib/stanowisko/cwiczenie'
 import { zdecydujOBraku } from '@/lib/stanowisko/decyzje'
 import { productInfo } from './dane'
+import { numerDoPokazaniaPelny } from './format'
 
 type Db = PrismaClient
 
@@ -29,7 +30,7 @@ export interface PozycjaBraku {
   qtyBase: number
   state: string
   createdAt: Date
-  order: { id: string; channel: Channel; channelAccountId: string; externalId: string; status: OrderStatus }
+  order: { id: string; channel: Channel; channelAccountId: string; externalId: string; channelNumber: string | null; status: OrderStatus }
   title: string
   sku: string
   unit: string
@@ -70,7 +71,7 @@ async function warunekBrakow(db: Db, f: Pick<FiltryBrakow, 'q' | 'zamkniete'>): 
   if (!q) return where
   const zawiera = { contains: q, mode: 'insensitive' as const }
   const produkty = await db.product.findMany({ where: { OR: [{ title: zawiera }, { sku: zawiera }, { nameAccounting: zawiera }] }, select: { id: true }, take: 5000 })
-  return { AND: [where, { OR: [{ productId: { in: produkty.map((x) => x.id) } }, { order: { externalId: zawiera } }] }] }
+  return { AND: [where, { OR: [{ productId: { in: produkty.map((x) => x.id) } }, { order: { externalId: zawiera } }, { order: { channelNumber: zawiera } }] }] }
 }
 
 /** Liczba braków do decyzji (te same filtry co lista, bez limitu listy). */
@@ -93,7 +94,7 @@ export async function pozycjeBrakow(db: Db, f: Pick<FiltryBrakow, 'q' | 'zamknie
     where,
     orderBy: { createdAt: 'asc' },
     take: LIMIT_LISTY,
-    select: { id: true, orderLineId: true, productId: true, qtyBase: true, state: true, createdAt: true, order: { select: { id: true, channel: true, channelAccountId: true, externalId: true, status: true } } },
+    select: { id: true, orderLineId: true, productId: true, qtyBase: true, state: true, createdAt: true, order: { select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true, status: true } } },
   })
   const [info, decyzje] = await Promise.all([
     productInfo(db, rows.map((r) => r.productId)),
@@ -135,7 +136,7 @@ export function sortujGrupy(g: GrupaBrakow[], sort: { klucz: string; kierunek: K
 }
 
 export function sortujPozycje(p: PozycjaBraku[], sort: { klucz: string; kierunek: Kierunek }): PozycjaBraku[] {
-  const k = (x: PozycjaBraku): number | string => (sort.klucz === 'produkt' ? x.title : sort.klucz === 'brakuje' ? x.qtyBase : sort.klucz === 'zamowienie' ? x.order.externalId : x.createdAt.getTime())
+  const k = (x: PozycjaBraku): number | string => (sort.klucz === 'produkt' ? x.title : sort.klucz === 'brakuje' ? x.qtyBase : sort.klucz === 'zamowienie' ? numerDoPokazaniaPelny(x.order) : x.createdAt.getTime())
   const s = [...p].sort((a, b) => cmp(k(a), k(b)) || a.id.localeCompare(b.id))
   return sort.kierunek === 'malejaco' ? s.reverse() : s
 }

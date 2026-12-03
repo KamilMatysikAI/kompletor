@@ -303,6 +303,21 @@ export function shortExternalId(id: string): string {
 }
 
 /**
+ * Numer zamówienia do pokazania człowiekowi i klientowi (ekran, wydruk, etykieta, wiadomość): numer widoczny w kanale
+ * (`channelNumber`, Woo z numeracją wtyczki, PrestaShop reference), a gdy go nie ma — id z kanału (Empik „…-A”
+ * w całości, skrócony tylko długi UUID Allegro). Wewnętrzny id wpisu sklepu (Woo: id wpisu inne niż numer z wtyczki numeracji) nie trafia
+ * na ekran. Identyfikacja techniczna (API kanału, klucze, dopasowania) zostaje na `externalId`.
+ */
+export function numerDoPokazania(o: { channelNumber?: string | null; externalId: string }): string {
+  return o.channelNumber?.trim() || (o.externalId.length > 24 ? shortExternalId(o.externalId) : o.externalId)
+}
+
+/** Ten sam numer w pełnej postaci (bez skracania UUID): etykieta przewoźnika, eksport, wyszukiwanie. */
+export function numerDoPokazaniaPelny(o: { channelNumber?: string | null; externalId: string }): string {
+  return o.channelNumber?.trim() || o.externalId
+}
+
+/**
  * Nazwa konta kanału do pokazania w panelu (dodatek właściciela): nazwa z konfiguracji konta
  * (`ChannelConfig.name`), a gdy jej nie ma albo jest tylko numerem/identyfikatorem z BaseLinkera — nazwa rodzaju
  * kanału. Surowe id konta (numer z BaseLinkera) nigdy nie trafia na ekran.

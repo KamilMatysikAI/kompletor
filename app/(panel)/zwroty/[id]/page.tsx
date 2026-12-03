@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation'
 import type { Channel } from '@prisma/client'
 import { Baner, Karta, ListaOpisowa, NaglowekStrony, Odznaka, ToastZAdresuZapisu } from '@/app/ui'
 import { accountName, accounts } from '@/lib/panel/dane'
-import { channelPrefix, shortExternalId, when } from '@/lib/panel/format'
+import { channelPrefix, numerDoPokazania, when } from '@/lib/panel/format'
 import { requireSession } from '@/lib/panel/kontekst'
 import { kartaZwrotu } from '@/lib/zwroty/karta'
 import { etykietaPowodu, OPIS_STATUSU, RODZAJ_ZWROTU, STATUS_ZWROTU, TON_STATUSU, ZRODLO_ZWROTU } from '@/lib/zwroty/statusy'
@@ -30,7 +30,7 @@ export default async function KartaZwrotu({ params }: { params: Promise<{ id: st
   const kor = k.korekta.szkicKsef ? await ctx.db.ksefInvoiceDraft.findFirst({ where: { returnId: k.id }, select: { status: true, numer: true, ksefNumer: true, lastError: true } }) : null
   const korKsef = kor ? { ...stanKsef(kor.status, kor.ksefNumer), numer: kor.numer, blad: kor.lastError } : null
   const powodKor = k.korekta.szkicKsef ? await powodBrakuWysylki(ctx.db, k.order.id) : null
-  const nr = `${channelPrefix(k.order.channel as Channel, accountName(accs, k.order.channel as Channel, k.order.channelAccountId))} ${shortExternalId(k.order.externalId)}`
+  const nr = `${channelPrefix(k.order.channel as Channel, accountName(accs, k.order.channel as Channel, k.order.channelAccountId))} ${numerDoPokazania(k.order)}`
   const przyjecie = ctx.permissions.has('zwroty.przyjecie')
   const brakPrzyjecia = przyjecie ? null : 'Brak uprawnienia „Zwroty i reklamacje: odbiór paczki”'
   const otwarty = k.status === 'ZGLOSZONY' || k.status === 'PRZYJETY'

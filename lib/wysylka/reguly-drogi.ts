@@ -1,12 +1,14 @@
 // Reguły firmy na osi statusów przesyłki (po „Wysłane”), czyste funkcje. Host: lib/pakowanie/wyslane-po-przyjezdzie.ts
 // (`wykonajRegulyDrogi`), który wykonuje skutki pod blokadą zamówienia, raz na wiersz historii przesyłki.
 //   - doręczona: zamówienie „Wysłane” przechodzi w „Odebrane” (przełącznik „Doręczona paczka = Odebrane”), gdy każda
-//     aktywna przesyłka zamówienia jest doręczona; alert problemu tej przesyłki się zamyka;
+//     aktywna (niezanulowana) przesyłka bieżącej paczki zamówienia, główna i dosyłki, jest doręczona; doręczenie
+//     ostatniej z nich (także dosyłki) odpala zmianę; alert problemu tej przesyłki się zamyka;
 //   - zwrot do nadawcy, problem (zaginięcie, reklamacja, odmowa w jednym kodzie): powiadomienie dla biura (przełącznik
 //     „Powiadamiaj o zwrocie i problemie z paczką”), status zamówienia bez zmian, decyzję podejmuje człowiek;
 //   - reszta stanów: tylko historia.
 // Każdy skutek wymaga trybu pracy konta zamówienia (jak „Wysłane” ze śledzenia) i przewoźnika z listy objętych
 // regułami (domyślnie tylko moduły z potwierdzonymi kodami końcowymi: InPost, Poczta Polska, Wysyłam z Allegro).
+import type { ShipmentState } from '@prisma/client'
 import type { StanDrogi } from './stany-przesylki'
 
 export const ALERT_ZWROT_PRZESYLKI = 'PRZESYLKA_ZWROT'
@@ -47,13 +49,30 @@ export function skutkiDrogi(stan: StanDrogi, u: UstawieniaRegulDrogi): SkutekDro
   return NIC
 }
 
-/**
- * Każda aktywna przesyłka zamówienia doręczona (pusta lista = nie: bez przesyłki nie ma czego doręczyć). Host podaje
- * aktywne przesyłki bieżącej paczki zamówienia, a indeks `Shipment_aktywna_paczka` dopuszcza najwyżej jedną taką
- * przesyłkę, więc dziś lista ma zero albo jeden element; funkcja zostaje ogólna na wypadek kilku przesyłek do paczki.
- */
+/** Każda podana przesyłka doręczona (pusta lista = nie: bez przesyłki nie ma czego doręczyć). */
 export function wszystkieDoreczone(przesylki: readonly { trackState: StanDrogi | null }[]): boolean {
   return przesylki.length > 0 && przesylki.every((s) => s.trackState === 'DORECZONA')
+}
+
+/** Przesyłki, które liczą się do „Odebrane”: niezanulowane i nie zakończone błędem utworzenia. */
+export const AKTYWNE_PRZESYLKI: readonly ShipmentState[] = ['TWORZENIE', 'UTWORZONA', 'NIEJEDNOZNACZNA']
+
+/**
+ * Zamówienie odebrane przez klienta: każda aktywna przesyłka bieżącej paczki (główna i dosyłki, ten sam `packageNo`)
+ * ma na osi „doręczona”. Dosyłka w drodze wstrzymuje „Odebrane”, anulowana nie; aktywna dosyłka bez odczytu stanu
+ * (np. przewoźnik bez śledzenia) też wstrzymuje, wtedy „Odebrane” zostaje ręczne.
+ */
+export function zamowienieOdebrane(przesylki: readonly { state: ShipmentState; trackState: StanDrogi | null }[]): boolean {
+  return wszystkieDoreczone(przesylki.filter((s) => AKTYWNE_PRZESYLKI.includes(s.state)))
+}
+
+/**
+ * Doręczenie przesyłki, której reguły nie dają „Odebrane” (moduł przewoźnika spoza listy objętych), przy włączonym
+ * „Doręczona paczka = Odebrane” i trybie pracy: host wznawia reguły doręczonych, objętych przesyłek tej samej paczki,
+ * żeby one sprawdziły „wszystkie doręczone”. Bez tego ostatnia doręczona dosyłka spoza listy zostawia „Wysłane” na stałe.
+ */
+export function wznowicRegulyPaczki(stan: StanDrogi, u: UstawieniaRegulDrogi): boolean {
+  return stan === 'DORECZONA' && u.praca && u.odebrane && !u.przewoznikObjety
 }
 
 /** Treść powiadomienia dla biura: numer zamówienia, numer nadania i kod przewoźnika, bez danych odbiorcy. */

@@ -102,7 +102,7 @@ export function toIncoming(acc: Pick<ChannelAccountSettings, 'channel' | 'channe
     wantInvoiceNip: o.wantInvoiceNip,
     channelNumber: o.number ?? null,
     shippingCostGross: o.shippingCostGross ?? null,
-    lines: o.lines.map((l) => ({ externalLineId: l.externalLineId, offerExternalId: l.offerExternalId, qty: l.qty, unitPriceGross: l.unitPriceGross, vatRate: l.vatRate, name: l.name ?? null, sku: l.sku ?? null, ean: l.ean ?? null })),
+    lines: o.lines.map((l) => ({ externalLineId: l.externalLineId, offerExternalId: l.offerExternalId, qty: l.qty, unitPriceGross: l.unitPriceGross, vatRate: l.vatRate, name: l.name ?? null, sku: l.sku ?? null, ean: l.ean ?? null, ...(l.options !== undefined ? { options: l.options?.length ? l.options.map((o) => ({ name: o.name, value: o.value })) : null } : {}) })),
   }
 }
 

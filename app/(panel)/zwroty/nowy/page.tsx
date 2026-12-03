@@ -2,7 +2,7 @@ import Link from 'next/link'
 import type { Channel } from '@prisma/client'
 import { Baner, Karta, NaglowekStrony, PustyStan } from '@/app/ui'
 import { accountName, accounts } from '@/lib/panel/dane'
-import { channelPrefix, shortExternalId } from '@/lib/panel/format'
+import { channelPrefix, numerDoPokazania } from '@/lib/panel/format'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { zamowienieDoZwrotu } from '@/lib/zwroty/karta'
 import { FormularzZwrotu } from './formularz'
@@ -25,9 +25,9 @@ export default async function NowyZwrot({ searchParams }: Props) {
   const numer = (jeden(sp.numer) ?? '').trim().slice(0, 60)
   const znalezione =
     !z && numer.length >= 2
-      ? await ctx.db.order.findMany({ where: { externalId: { contains: numer, mode: 'insensitive' } }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, channel: true, channelAccountId: true, externalId: true } })
+      ? await ctx.db.order.findMany({ where: { OR: [{ externalId: { contains: numer, mode: 'insensitive' } }, { channelNumber: { contains: numer, mode: 'insensitive' } }] }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true } })
       : []
-  const nr = (o: { channel: string; channelAccountId: string; externalId: string }) => `${channelPrefix(o.channel as Channel, accountName(accs, o.channel as Channel, o.channelAccountId))} ${shortExternalId(o.externalId)}`
+  const nr = (o: { channel: string; channelAccountId: string; externalId: string; channelNumber: string | null }) => `${channelPrefix(o.channel as Channel, accountName(accs, o.channel as Channel, o.channelAccountId))} ${numerDoPokazania(o)}`
   const tytul = typ === 'reklamacja' ? 'Nowa reklamacja' : 'Stwórz zwrot'
 
   return (

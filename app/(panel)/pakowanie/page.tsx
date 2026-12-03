@@ -31,6 +31,7 @@ import { opisZlecenia, stanZamawianiaKuriera, type StanKuriera } from '@/lib/wys
 import { AKTYWNE_ZLECENIA_KURIERA, domyslnyTerminKuriera, terminWzgledemZlecen } from '@/lib/wysylka/kurier-widok'
 import { Baner, NaglowekStrony, Odznaka, PrzyciskLink, PustyStan, StatusZamowienia, Zakladki } from '@/app/ui'
 import { SLOWNIK } from '@/lib/panel/slownik'
+import { opcjeTekst } from '@/lib/zamowienia/opcje-pozycji'
 
 export const metadata = { title: 'Pakowanie' }
 
@@ -45,12 +46,13 @@ function shortTitle(t: string): string {
 
 function Produkt({ l }: { l: QueueRow['lines'][number] }) {
   return (
-    <span className="pi" title={[l.title, l.sku, l.lokalizacja ? `półka ${l.lokalizacja}` : null].filter(Boolean).join(' · ')}>
+    <span className="pi" title={[l.title, l.sku, l.lokalizacja ? `półka ${l.lokalizacja}` : null, opcjeTekst(l.opcje) || null].filter(Boolean).join(' · ')}>
       <Miniatura title={l.title} zdjecie={l.zdjecie} />
       <span className="pn">
         {l.lokalizacja && <span className="lok mono">{l.lokalizacja}</span>} {shortTitle(l.title)}{' '}
         <b className="nowrap">× {l.unit === 'SZT' ? l.qty : qty(l.qty, l.unit)}{l.bundle ? ' (zestaw)' : ''}</b>
       </span>
+      {l.opcje?.length ? <span className="opc">{l.opcje.length === 1 ? l.opcje[0]!.value : `${l.opcje.length} opcje`}</span> : null}
     </span>
   )
 }

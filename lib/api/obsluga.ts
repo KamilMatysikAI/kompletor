@@ -17,9 +17,11 @@ import { readJsonBody } from './zapis'
 import { ApiInputError, apiError } from './odpowiedzi'
 import { linkSledzeniaDoMaila } from '@/lib/wysylka/link-sledzenia'
 import { NAZWA_STANU } from '@/lib/wysylka/status-kuriera'
+import { jestKoncowy, OPIS_STANU_DROGI, STANY_DROGI, type StanDrogi } from '@/lib/wysylka/stany-przesylki'
 import { SLEDZENIE_PO_WYSYLCE_CO_MS } from '@/lib/pakowanie/wyslane-po-przyjezdzie'
 import { CHANNELS, money, ORDER_STATUSES, rodzajApi, trackingNumbers, type RodzajPrzesylkiApi } from './zamowienia'
 import { isObj } from '../pomocniki/json'
+import { opcjePozycjiZKolumny } from '../zamowienia/opcje-pozycji'
 
 export const OBSLUGA_PER_MINUTE = 30
 export const OBSLUGA_PER_HOUR = 600
@@ -51,18 +53,18 @@ export const OBSLUGA_ORDER_FIELDS = [
   'przesylki',
   'faktury',
 ] as const
-export const OBSLUGA_LINE_FIELDS = ['nazwa', 'ilosc'] as const
+export const OBSLUGA_LINE_FIELDS = ['nazwa', 'ilosc', 'opcje'] as const
 export const HISTORIA_FIELDS = ['status', 'statusNazwa', 'kiedy'] as const
 export const FAKTURA_FIELDS = ['numer', 'wystawiono'] as const
 export const SHIPMENT_FIELDS = ['przewoznik', 'numerNadania', 'stan', 'stanNazwa', 'stanOd', 'sprawdzono', 'sledzona', 'linkSledzenia', 'rodzaj'] as const
 /** Najwięcej przesyłek jednego zamówienia w odpowiedzi (od najstarszej). */
 export const MAX_SHIPMENTS = 10
 /**
- * Stan paczki w API obsługi. Nazwy jak stany drogi paczki na main (`ShipmentTrackState`), żeby kontrakt nie zmienił się
- * po wejściu pełnego śledzenia na produkcję; dziś produkcja zna cztery stany śledzenia (`StanPrzesylki`).
+ * Stan paczki w API obsługi = stan osi przesyłki (`ShipmentTrackState`, lib/wysylka/stany-przesylki.ts). Przesyłka bez
+ * odczytu osi dostaje jeden z czterech stanów śledzenia (`StanPrzesylki` → UTWORZONA, PRZEKAZANA, DORECZONA, NIEZNANY).
  */
-export const STANY_PRZESYLKI_OBSLUGI = ['UTWORZONA', 'PRZEKAZANA', 'DORECZONA', 'NIEZNANY'] as const
-export type StanPrzesylkiObslugi = (typeof STANY_PRZESYLKI_OBSLUGI)[number]
+export const STANY_PRZESYLKI_OBSLUGI: readonly StanDrogi[] = STANY_DROGI
+export type StanPrzesylkiObslugi = StanDrogi
 /** Kompletor uznaje paczkę za śledzoną, gdy sprawdzał ją u przewoźnika nie dawniej niż dwa cykle śledzenia po wysyłce. */
 export const SLEDZONA_GDY_SPRAWDZONA_MS = 2 * SLEDZENIE_PO_WYSYLCE_CO_MS
 
@@ -117,7 +119,8 @@ export interface ObslugaOrderOut {
   przewoznik: Carrier | null
   sposobDostawy: string | null
   numerNadania: string | null
-  pozycje: { nazwa: string | null; ilosc: number }[]
+  /** `opcje`: wybory klienta przy pozycji w sklepie (np. „Mielenie kawy”), pusta lista = brak. */
+  pozycje: { nazwa: string | null; ilosc: number; opcje: { nazwa: string; wartosc: string }[] }[]
   przesylki: ShipmentOut[]
   faktury: FakturaOut[]
 }
@@ -216,7 +219,7 @@ const SELECT = {
   updatedAt: true,
   lines: {
     where: { removed: false },
-    select: { productId: true, qty: true, channelName: true },
+    select: { productId: true, qty: true, channelName: true, channelOptions: true },
     orderBy: [{ createdAt: 'asc' }, { externalLineId: 'asc' }],
   },
 } satisfies Prisma.OrderSelect
@@ -309,14 +312,32 @@ export function sledzonaObslugi(
   p: { stan: StanPrzesylkiObslugi | null; sprawdzono: Date | null; statusZamowienia: OrderStatus | null | undefined },
   now: Date = new Date(),
 ): boolean {
-  if (!p.stan || !p.sprawdzono || p.stan === 'DORECZONA') return false
+  if (!p.stan || !p.sprawdzono || jestKoncowy(p.stan)) return false
   if (now.getTime() - p.sprawdzono.getTime() > SLEDZONA_GDY_SPRAWDZONA_MS) return false
   if (p.stan === 'UTWORZONA' && p.statusZamowienia && ZAMOWIENIE_WYSLANE.has(p.statusZamowienia)) return false
   return true
 }
 
 /**
- * Przesyłki zamówień utworzone u przewoźnika (anulowane pomijamy) ze stanem paczki: ostatnie zdarzenie
+ * Stan paczki dla obsługi: oś przesyłki (`trackState`, ten sam słownik opisów co karta), a gdy osi jeszcze nie ma,
+ * ostatnie zdarzenie PRZESYLKA_STATUS. `stanOd` z osi to chwila wejścia w stan, dla starych wierszy chwila odczytu.
+ */
+export function stanPaczkiObslugi(
+  s: { trackState: StanDrogi | null; trackStateSince: Date | null; trackedAt: Date | null },
+  zdarzenie: { stan: string | null; createdAt: Date } | undefined,
+): { stan: StanPrzesylkiObslugi | null; stanNazwa: string | null; stanOd: string | null } {
+  if (s.trackState) {
+    const od = s.trackStateSince ?? s.trackedAt
+    return { stan: s.trackState, stanNazwa: OPIS_STANU_DROGI[s.trackState] ?? null, stanOd: od ? od.toISOString() : null }
+  }
+  if (!zdarzenie) return { stan: null, stanNazwa: null, stanOd: null }
+  const stan = stanObslugi(zdarzenie.stan)
+  const kod = stan === 'UTWORZONA' ? 'PRZED_NADANIEM' : stan
+  return { stan, stanNazwa: NAZWA_STANU[kod] ?? null, stanOd: zdarzenie.createdAt.toISOString() }
+}
+
+/**
+ * Przesyłki zamówień utworzone u przewoźnika (anulowane pomijamy) ze stanem paczki: oś przesyłki, a bez niej ostatnie zdarzenie
  * PRZESYLKA_STATUS tej przesyłki (`data.przesylka`, zapis śledzenia w lib/pakowanie/wyslane-po-przyjezdzie.ts).
  * Z bazy wychodzą tylko kod stanu i czas zdarzenia; opis przewoźnika i surowy kod zostają w panelu.
  */
@@ -332,7 +353,7 @@ export async function przesylkiObslugi(
     db.shipment.findMany({
       where: { orderId: { in: orderIds }, state: 'UTWORZONA' },
       orderBy: [{ orderId: 'asc' }, { packageNo: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, orderId: true, carrier: true, trackingNumber: true, trackedAt: true, extraNo: true, extraKind: true },
+      select: { id: true, orderId: true, carrier: true, trackingNumber: true, trackedAt: true, trackState: true, trackStateSince: true, extraNo: true, extraKind: true },
     }),
     db.$queryRaw<{ przesylka: string; stan: string | null; createdAt: Date }[]>`
       SELECT DISTINCT ON (data->>'przesylka') data->>'przesylka' AS przesylka, data->>'stan' AS stan, "createdAt"
@@ -344,16 +365,14 @@ export async function przesylkiObslugi(
   for (const s of rows) {
     const lista = out.get(s.orderId) ?? []
     if (lista.length >= MAX_SHIPMENTS) continue
-    const st = stanPaczki.get(s.id)
-    const stan = st ? stanObslugi(st.stan) : null
-    const kod = stan === 'UTWORZONA' ? 'PRZED_NADANIEM' : stan
+    const { stan, stanNazwa, stanOd } = stanPaczkiObslugi(s, stanPaczki.get(s.id))
     // allowlista: każde pole wypisane jawnie, kolejność jak w SHIPMENT_FIELDS
     lista.push({
       przewoznik: s.carrier,
       numerNadania: s.trackingNumber ? s.trackingNumber.slice(0, 100) : null,
       stan,
-      stanNazwa: kod ? (NAZWA_STANU[kod] ?? null) : null,
-      stanOd: st ? st.createdAt.toISOString() : null,
+      stanNazwa,
+      stanOd,
       sprawdzono: s.trackedAt ? s.trackedAt.toISOString() : null,
       sledzona: sledzonaObslugi({ stan, sprawdzono: s.trackedAt, statusZamowienia: statusZamowien.get(s.orderId) }, now),
       linkSledzenia: linkSledzeniaDoMaila(s.carrier, s.trackingNumber),
@@ -402,7 +421,7 @@ export async function zamowieniaObslugi(db: PrismaClient, orderIds: string[]): P
       przewoznik: r.carrier,
       sposobDostawy: r.deliveryMethod,
       numerNadania: tracking.get(r.id) ?? null,
-      pozycje: r.lines.map((l) => ({ nazwa: (l.productId ? tytuly.get(l.productId) : undefined) ?? l.channelName?.slice(0, 200) ?? null, ilosc: l.qty })),
+      pozycje: r.lines.map((l) => ({ nazwa: (l.productId ? tytuly.get(l.productId) : undefined) ?? l.channelName?.slice(0, 200) ?? null, ilosc: l.qty, opcje: opcjePozycjiZKolumny(l.channelOptions).map((o) => ({ nazwa: o.name, wartosc: o.value })) })),
       przesylki: shipments.get(r.id) ?? [],
       faktury: faktury.get(r.id) ?? [],
     }

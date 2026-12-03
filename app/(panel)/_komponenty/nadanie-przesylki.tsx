@@ -398,7 +398,10 @@ export function NadaniePrzesylki({
         </div>
       )}
       {p?.doSprawdzenia && stan.mozeRozstrzygnac && (
-        <Zaawansowane tytul="Rozstrzygnij ręcznie (po sprawdzeniu w panelu przewoźnika)">
+        // rozwinięte od razu: przy przesyłce do sprawdzenia to jedyna droga wyjścia, gdy „Sprawdź u przewoźnika” nic nie rozstrzyga;
+        // zwinięta sekcja wyglądała jak nagłówek i ludzie uznawali, że nic więcej nie da się zrobić
+        <Zaawansowane otwarte tytul="Rozstrzygnij ręcznie (po sprawdzeniu w panelu przewoźnika)">
+          <p className="small">Gdy „Sprawdź u przewoźnika” nie daje odpowiedzi, sprawdź przesyłkę w panelu przewoźnika i zapisz tutaj, co tam jest.</p>
           <form action={rozstrzygnij} className="stack">
             <WyborJednej
               legenda="Co jest w panelu przewoźnika?"

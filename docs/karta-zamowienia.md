@@ -12,7 +12,9 @@ Układ od góry (pozycje przed danymi klienta):
 2. **Stany trwałe** (banery): konto w trybie „Tylko podgląd”, „Do wyjaśnienia” z powodem, „Brakuje towaru”, „Bez
    paczki”, a po nieudanym zapisie „Nie zapisano.” z treścią błędu (zostaje do następnego wejścia na kartę).
 3. **Pozycje** na całą szerokość, z decyzjami o brakach i podsumowaniem netto, VAT i brutto: najpierw widać, co jest
-   w paczce.
+   w paczce. Pod nazwą pozycji widać wybory klienta ze sklepu (np. „Mielenie kawy: Zmielona do filiżanki”,
+   „Pojemność: 50g”); magazyn widzi je też na stanowisku pakowania i wydrukach. Wybory przychodzą ze sklepów
+   WooCommerce, PrestaShop (od wersji 1.7.7) i IdoSell; zamówienia z Shopera, Allegro i Empiku ich nie mają.
 4. **Trzy równe karty danych**: **Wysyłka** (odbiorca, adres, punkt odbioru, telefon, e-mail, uwagi klienta, sposób
    wysyłki, przewoźnik, koszt wysyłki), **Dane do faktury**, **Szczegóły zamówienia** (kanał i konto, numer w sklepie
    albo w BaseLinkerze, paczki, data złożenia i ostatniej zmiany, źródło, stan i sposób płatności, pobranie).
@@ -330,13 +332,16 @@ produkt i ilość, więc sama zmiana ceny w kanale nie wysyła zamówienia do �
 Gdy czegoś brakuje (brak z przyjęcia, ze zmiany ilości albo zgłoszony na stanowisku), tabela ma kolumnę **Decyzja
 o braku** przy brakujących pozycjach: „Wyślij resztę” (domyślnie), „Dośle później”, „Poczekaj na towar”, „Zamień
 produkt”. Po wybraniu „Zamień produkt” otwiera się okno **Zamień produkt** z wyszukiwarką: wpisz co najmniej 2 znaki
-SKU albo nazwy, albo pełny EAN, i kliknij „Szukaj” (albo Enter). Lista pokazuje nazwę, SKU, EAN i stan dostępny
-(na półce minus rezerwacje); przycisk „Wybierz” mają tylko produkty, które nadają się na zamiennik, a przy reszcie
-stoi powód: „to ten sam produkt”, „inna jednostka (sztuki i gramy)”, „za mało na stanie (potrzeba 2)”. Szukamy wśród
+SKU albo nazwy, albo pełny EAN, i kliknij „Szukaj” (albo Enter). Nazwę szukasz po słowach w dowolnej kolejności
+(„czerwony kubek” znajdzie też „Kubek czerwony”; wielkość liter i polskie znaki bez znaczenia). Lista pokazuje
+nazwę, SKU, EAN i stan dostępny (na półce minus rezerwacje), najwyżej 15 pozycji: najpierw produkty, które nadają się
+na zamiennik (mają przycisk „Wybierz”), niżej reszta z powodem: „to ten sam produkt”, „inna jednostka (sztuki i gramy)”, „za mało na stanie (potrzeba 2)”. Szukamy wśród
 aktywnych produktów magazynowych (bez zestawów). Wybrany zamiennik widać w kolumnie („zamiennik: … SKU …”, przycisk
-„Zmień zamiennik…”); zapisuje się dopiero przyciskiem pod tabelą, a „Anuluj” na pasku zapisu cofa wybór. Inny zamiennik
+„Zmień zamiennik…”); bez wybranego zamiennika decyzja się nie zapisze (przy polu „Wybierz zamiennik z listy”).
+Zapisuje się dopiero przyciskiem pod tabelą, a „Anuluj” na pasku zapisu cofa wybór. Inny zamiennik
 przy tej samej decyzji też jest zmianą. Decyzję wybierasz bez „Edytuj” i zapisujesz przyciskiem „Zapisz decyzje”;
-w trybie edycji pozycji decyzje zapisuje ten sam przycisk co ilości („Zapisz pozycje”). Po spakowaniu zostaje tylko „Dośle później”. Na koncie w trybie „Tylko
+w trybie edycji pozycji decyzje zapisuje ten sam przycisk co ilości („Zapisz pozycje”). Po spakowaniu (także gdy spakowane zamówienie trafiło do „Do wyjaśnienia”) i przy braku już
+rozliczonym zostaje tylko „Dośle później”, z powodem przy polu; zamiany produktu wtedy nie ma. Na koncie w trybie „Tylko
 podgląd” zapisuje się sama decyzja („na sucho” przy decyzji), zamówienie, rezerwacje i stan zostają bez zmian. Uprawnienie: „Braki: decyzje”.
 Zwrot pieniędzy i korekta faktury za brak to zadania obsługi (lista Braki towaru → „Do zwrotu”).
 
@@ -468,7 +473,7 @@ prowadzi Kompletor) przycisku nie ma: dofakturuj ręcznie, a brak zamknij zwrote
   czyta zamówienie z kanału i dopisuje nazwę, SKU i EAN pozycji, numer zamówienia i koszt wysyłki. Nie zmienia statusu
   ani rezerwacji. Uprawnienie jak przy edycji pozycji.
 - **Dodaj pozycję**: w okienku wpisz co najmniej 2 znaki SKU, nazwy albo pełny EAN i kliknij **Szukaj** (albo Enter).
-  Lista pokazuje aktywne produkty z katalogu z nazwą, SKU, stanem dostępnym (na półce minus rezerwacje) i ceną
+  Nazwę szukasz po słowach w dowolnej kolejności, jak w oknie „Zamień produkt”. Lista pokazuje aktywne produkty z katalogu z nazwą, SKU, stanem dostępnym (na półce minus rezerwacje) i ceną
   z katalogu. **Wybierz** wpisuje SKU i cenę do formularza (cenę możesz zmienić, puste pole = cena z katalogu), potem
   ilość i **Dodaj pozycję**. SKU możesz też wpisać ręcznie. Pozycja dostaje rezerwację od razu (czego nie ma na stanie,
   to „brakuje”), kwota zamówienia rośnie o cenę razy ilość.

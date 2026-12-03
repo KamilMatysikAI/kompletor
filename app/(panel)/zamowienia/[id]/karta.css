@@ -18,6 +18,8 @@
 
 /* pozycje */
 .kz-poz-znaczniki { display: flex; flex-wrap: wrap; gap: var(--odstep-1); margin-top: 2px; }
+/* wybory klienta przy produkcie (mielenie kawy, pojemność), „Nazwa: wartość” pod nazwą pozycji */
+.kz-poz-opcje { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; font-size: 13px; overflow-wrap: anywhere; }
 .kz-ilosc { display: inline-flex; flex-direction: column; align-items: flex-end; gap: var(--odstep-1); }
 .kz-ilosc input[type='number'] { width: 9ch; min-height: var(--wys-kontrolki); text-align: right; }
 .kz-usun { display: inline-flex; align-items: center; gap: var(--odstep-1); min-height: var(--wys-kontrolki-sm); color: var(--kolor-tekst-2); cursor: pointer; }

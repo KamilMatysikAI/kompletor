@@ -66,6 +66,57 @@ export interface ProductSearchQuery {
   category?: string
   limit: number
   after: string | null
+  /**
+   * Tylko wyszukiwarki karty zamówienia (lib/karta/szukaj-produktu.ts): słowa frazy w nazwie w dowolnej kolejności
+   * (każde musi wystąpić). SKU (fragment) i EAN (dokładnie) dopasowują się do całej frazy jak dotąd. API v1 i MCP tego
+   * pola nie ustawiają, więc ich wyniki zostają bez zmian (cała fraza jako jeden fragment).
+   */
+  slowa?: boolean
+}
+
+/** Najwięcej słów frazy brane do warunku (dłuższa fraza: reszta pominięta, żeby zapytanie zostało krótkie). */
+export const MAX_SLOW_FRAZY = 8
+
+/** Słowa frazy do szukania w nazwie: rozdzielone białymi znakami, bez powtórzeń (wielkość liter bez znaczenia). */
+export function slowaFrazy(fraza: string): string[] {
+  const widziane = new Set<string>()
+  const out: string[] = []
+  for (const s of fraza.split(/\s+/)) {
+    const k = s.toLocaleLowerCase('pl')
+    if (!s || widziane.has(k)) continue
+    widziane.add(k)
+    out.push(s)
+    if (out.length >= MAX_SLOW_FRAZY) break
+  }
+  return out
+}
+
+/**
+ * Warianty wielkości liter słowa do ILIKE. ILIKE składa wielkość liter według lc_ctype bazy: przy lokalizacji C/POSIX
+ * składa tylko ASCII, więc „świąteczna” nie znalazłoby „Świąteczna”. Słowo z literami spoza ASCII dostaje więc też
+ * postać małymi, wielkimi i z wielką pierwszą literą; słowo czysto ASCII zostaje jednym wariantem (ILIKE wystarcza).
+ */
+export function wariantyWielkosci(slowo: string): string[] {
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x00-\x7f]*$/.test(slowo)) return [slowo]
+  const male = slowo.toLocaleLowerCase('pl')
+  const wielkie = slowo.toLocaleUpperCase('pl')
+  const zWielkiej = male.charAt(0).toLocaleUpperCase('pl') + male.slice(1)
+  return [...new Set([slowo, male, wielkie, zWielkiej])]
+}
+
+function slowoWNazwie(s: string): Prisma.ProductWhereInput {
+  const w = wariantyWielkosci(s)
+  const warunek = (v: string): Prisma.ProductWhereInput => ({ title: { contains: v, mode: 'insensitive' } })
+  return w.length === 1 ? warunek(w[0]!) : { OR: w.map(warunek) }
+}
+
+function phraseWhere(q: ProductSearchQuery): Prisma.ProductWhereInput {
+  const phrase = q.phrase!
+  const slowa = q.slowa ? slowaFrazy(phrase) : []
+  // bez `slowa` (API v1, MCP): cała fraza jako jeden fragment, dokładnie jak przed szukaniem po słowach
+  const nazwa: Prisma.ProductWhereInput = slowa.length ? { AND: slowa.map(slowoWNazwie) } : { title: { contains: phrase, mode: 'insensitive' as const } }
+  return { OR: [{ sku: { contains: phrase, mode: 'insensitive' as const } }, nazwa, { ean: phrase }] }
 }
 
 export function encodeSkuCursor(sku: string): string {
@@ -136,7 +187,7 @@ export async function searchProducts(db: PrismaClient, q: ProductSearchQuery): P
       AND: [
         ...(q.active === null ? [] : [{ active: q.active }]),
         ...(q.kinds ? [{ kind: { in: q.kinds } }] : []),
-        ...(q.phrase ? [{ OR: [{ sku: { contains: q.phrase, mode: 'insensitive' as const } }, { title: { contains: q.phrase, mode: 'insensitive' as const } }, { ean: q.phrase }] }] : []),
+        ...(q.phrase ? [phraseWhere(q)] : []),
         ...(q.after ? [{ sku: { gt: q.after } }] : []),
         ...(kat ? [kat] : []),
       ],

@@ -84,8 +84,8 @@ export async function otworzZListy(orderId: string, printId: string | null): Pro
   return wynik(await otworzZSesji(ctx.db, String(orderId ?? ''), printId ? String(printId) : null, kto(ctx)))
 }
 
-/** 19.11.2026: podgląd spakowanego zamówienia w oknie pakowania (tylko odczyt: pozycje, przesyłka, etykieta). */
-export async function podgladSpakowanego(orderId: string): Promise<ZamowienieEkranu | null> {
+/** 19.11.2026: podgląd zamówienia w oknie pakowania, tylko odczyt: spakowanego (pozycje, przesyłka, etykieta) i od 02.12.2026 zablokowanego („NIE PAKUJ”, uwaga). */
+export async function podgladZamowienia(orderId: string): Promise<ZamowienieEkranu | null> {
   const ctx = await requirePermission('pakowanie.stanowisko')
   const id = String(orderId ?? '')
   if (!id) return null

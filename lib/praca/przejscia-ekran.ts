@@ -34,7 +34,7 @@ export interface ZamowienieEkranu {
   carrier: Carrier | null
   pendingAction: string | null
   paymentState: PaymentState
-  /** Flaga „karta nieaktualna” (3.7): spakowanie odmawia, póki nie ma nowego wydruku. */
+  /** Flaga „karta nieaktualna” (3.7): zamówienie zmieniło się po wydruku karty. Tylko informacja: spakowania nie wstrzymuje. */
   kartaNieaktualna: boolean
 }
 
@@ -105,7 +105,6 @@ export function celAkcji(akcja: AkcjaPracy, o: Pick<ZamowienieEkranu, 'carrier'>
 
 /** Ten sam warunek co `packOrderInTx` (lib/rdzen/rozchod.ts), bez zmiany rozchodu. */
 function powodSpakowania(o: ZamowienieEkranu, f: FaktyEkranu): string | null {
-  if (o.kartaNieaktualna) return 'Karta nieaktualna: zamówienie zmieniło się w kanale po wydruku. Wydrukuj kartę ponownie.'
   if (f.fakturaBl) return `Zamówienie ma fakturę ${f.fakturaBl} z BaseLinkera: kończy je BaseLinker. Pakowanie w Kompletorze tylko po „Pakuj mimo faktury z BaseLinkera”.`
   if (!f.aktywne && !(f.otwarteBraki === 0 && f.uslugi > 0)) return f.otwarteBraki ? 'Nic do spakowania: towar czeka na dostawę.' : 'Nic do spakowania: brak zarezerwowanych pozycji.'
   return null

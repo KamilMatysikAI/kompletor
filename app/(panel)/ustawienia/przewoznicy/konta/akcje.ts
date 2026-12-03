@@ -16,6 +16,8 @@ const PATH = '/ustawienia/przewoznicy/konta'
 export interface StanKont {
   ok?: boolean
   komunikat?: string
+  /** pole formularza (`k-<konto>-p-<pole>`), przy którym panel pokazuje błąd zapisu */
+  pole?: string
 }
 
 export async function zapiszKonta(_prev: StanKont, form: FormData): Promise<StanKont> {
@@ -48,7 +50,7 @@ export async function zapiszKonta(_prev: StanKont, form: FormData): Promise<Stan
     if (!co.length) return { ok: true, komunikat: 'Nic się nie zmieniło.' }
     return { ok: true, komunikat: `Zapisano: ${co.join(', ')}.` }
   } catch (e) {
-    if (e instanceof KontoPrzewoznikaError) return { ok: false, komunikat: e.message }
+    if (e instanceof KontoPrzewoznikaError) return { ok: false, komunikat: e.message, ...(e.pole ? { pole: e.pole } : {}) }
     if (e instanceof SecretError) return { ok: false, komunikat: 'Nie udało się zaszyfrować klucza: serwer nie ma klucza szyfrowania (administrator).' }
     return { ok: false, komunikat: 'Nie udało się zapisać — spróbuj ponownie' }
   }

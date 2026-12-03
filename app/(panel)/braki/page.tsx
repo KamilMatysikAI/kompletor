@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { accountName, accounts, shortagesData } from '@/lib/panel/dane'
-import { channelPrefix, money, qty, SHORTAGE_LABEL, shortExternalId, STATUS_LABEL, when } from '@/lib/panel/format'
+import { channelPrefix, money, qty, SHORTAGE_LABEL, numerDoPokazania, STATUS_LABEL, when } from '@/lib/panel/format'
 import { requireSession } from '@/lib/panel/kontekst'
 import { firmaMaWfirme } from '@/lib/kanaly/firma'
 import { ETYKIETA_DECYZJI } from '@/lib/stanowisko/decyzje'
@@ -58,8 +58,8 @@ export default async function Braki({ searchParams }: Props) {
     wzOd ? (await ctx.db.alert.findMany({ where: { closedAt: null, kind: { in: ALERTY_BLEDU_WZ }, ref: { in: d.manual.flatMap((m) => (m.orderId ? [m.orderId] : [])) } }, select: { ref: true } })).map((x) => x.ref) : [],
   )
   const powodPozycji = (m: (typeof d.manual)[number]) => powodPoprawione ?? (automatWzObejmie(m, wzOd) && !zBledemWz.has(m.orderId!) ? POWOD_AUTOMAT_WZ : null)
-  const numer = (o: { channel: Parameters<typeof channelPrefix>[0]; channelAccountId: string; externalId: string }) =>
-    `${channelPrefix(o.channel, accountName(accs, o.channel, o.channelAccountId))} ${shortExternalId(o.externalId)}`
+  const numer = (o: { channel: Parameters<typeof channelPrefix>[0]; channelAccountId: string; externalId: string; channelNumber: string | null }) =>
+    `${channelPrefix(o.channel, accountName(accs, o.channel, o.channelAccountId))} ${numerDoPokazania(o)}`
   const decyzja = (lineId: string) => {
     const x = d.decisions.get(lineId)
     return x ? `${ETYKIETA_DECYZJI[x.action]}${x.dryRun ? ' (próbnie)' : ''}` : 'domyślnie: wyślij resztę'

@@ -208,7 +208,10 @@ export async function oslonAdapter<A extends ChannelAdapter>(db: PrismaClient, a
       const ktory = r.zakres === '*' ? `limit konta ${r.perMinute}/min` : `limit „${r.zakres}” ${r.perMinute}/min`
       // zapis z tła: odłożony od razu (zadanie ponowi bez kliknięcia); zapis z panelu i odczyt: krótkie czekanie
       const maxCzekania = zapis ? (opts.interaktywne ? CZEKANIE_ZAPISU_MS : 0) : CZEKANIE_ODCZYTU_MS
-      if (zegarStoi || Math.max(Date.now() - start, czekano) + r.retryAfterMs > maxCzekania)
+      // pierwszy obrót jeszcze na nic nie czekał: do progu idzie sam czas do żetonu (milisekundy zapytania o limit nie
+      // mogą odłożyć wywołania, którego żeton jest dokładnie na progu); realny upływ liczy się od pierwszego snu
+      const uplynelo = poprzedni === null ? 0 : Math.max(Date.now() - start, czekano)
+      if (zegarStoi || uplynelo + r.retryAfterMs > maxCzekania)
         throw new LimitTempaError(`${konto.nazwa}: ${ktory} wyczerpany (${metoda}); nic nie wysłano, ponowienie za ${Math.ceil(r.retryAfterMs / 1000)} s`, r.retryAfterMs)
       poprzedni = t.getTime()
       czekano += r.retryAfterMs

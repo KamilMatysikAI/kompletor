@@ -4,7 +4,7 @@
 // Konto w cieniu: wyłącznie wiersz ShortageDecision (dryRun), rdzeń nietknięty, bo BL jest źródłem prawdy i cień liczy
 // rozjazdy. Konto w PRACY: decyzję wykonuje rdzeń (lib/rdzen/brakuje.ts). Zwrotu pieniędzy i korekty faktury system nie
 // robi sam: zostają zadaniem obsługi (lista „Do zwrotu” na /braki, alert przy spakowaniu).
-import { Prisma, type OrderStatus, type PrismaClient, type ShortageAction } from '@prisma/client'
+import { Prisma, type PrismaClient, type ShortageAction } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
 import { brakJednakWPaczceInTx, cofnijBrakNaPolceInTx, shipLater, ShortageActionError, swapProduct, type WynikJednakWPaczce } from '@/lib/rdzen/brakuje'
 import { cancelPicking } from '@/lib/rdzen/przejscia'
@@ -14,6 +14,7 @@ import { TransitionError } from '@/lib/rdzen/statusy'
 import { kwotyZwrotuBrakow } from '@/lib/zwroty/kwota-braku'
 import { type SposobNowejPaczki, sprawdzSposobNowejPaczki, ustawSposobNowejPaczki } from '@/lib/wysylka/zmiana-sposobu'
 import { BladStanowiska, ZAPIS_PRACA } from './cwiczenie'
+import { przedSpakowaniem } from './decyzje-karta'
 
 type Db = PrismaClient
 
@@ -33,8 +34,6 @@ export const ETYKIETA_DECYZJI: Record<ShortageAction, string> = {
 
 const isAkcja = (v: unknown): v is ShortageAction => DECYZJE.some((d) => d.akcja === v)
 
-/** Przed spakowaniem: poczekać, zamienić i wybrać „wyślij resztę” można tylko, dopóki paczka nie wyszła. */
-const PRZED_SPAKOWANIEM = new Set<OrderStatus>(['NOWE', 'DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE', 'DO_WYJASNIENIA'])
 
 export interface DecyzjaBraku {
   orderLineId: string
@@ -85,7 +84,8 @@ export async function zdecydujOBraku(db: Db, a: DecyzjaBraku): Promise<{ zmiana:
   if (!dryRun) {
     if (poprzednia && !poprzednia.dryRun && (poprzednia.action === 'DOSLIJ' || poprzednia.action === 'ZAMIEN')) throw new BladStanowiska('Ta decyzja jest już wykonana')
     const otwarty = line.shortages.some((s) => s.state === 'OPEN')
-    if (a.akcja !== 'DOSLIJ' && !PRZED_SPAKOWANIEM.has(line.order.status)) throw new BladStanowiska('Paczka już wyszła: zostaje zwrot albo dosłanie')
+    // etap jak na karcie (decyzje-karta.ts): „Do wyjaśnienia” po spakowaniu to dalej po spakowaniu
+    if (a.akcja !== 'DOSLIJ' && !przedSpakowaniem(line.order)) throw new BladStanowiska('Paczka już wyszła: zostaje zwrot albo dosłanie')
     if (a.akcja !== 'DOSLIJ' && !otwarty) throw new BladStanowiska('Na tej pozycji nie ma otwartego braku')
     // inny sposób wysyłki dosyłki: sprawdzony na danych zamówienia, zanim dosyłka powstanie (odmowa = nic nie tworzymy)
     const sposob = a.akcja === 'DOSLIJ' && a.sposob ? await sprawdzSposobNowejPaczki(db, line.orderId, a.sposob, { actorId: a.userId }) : null

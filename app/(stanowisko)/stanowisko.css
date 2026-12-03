@@ -83,6 +83,10 @@
 .st-thumb { width: 96px; height: 96px; border-radius: 6px; background: var(--kolor-neutralny-tlo); border: 1px dashed var(--line-2); display: grid; place-items: center; font: 600 13px var(--f-mono); color: var(--ink-2); }
 .st-poz-lok { font: 600 24px var(--f-mono); text-align: center; }
 .st-poz-nazwa { font-weight: 700; font-size: 18px; line-height: 1.3; }
+/* wybory klienta przy produkcie (mielenie kawy, pojemność): ten sam akcent co uwagi klienta, bo od nich zależy, co włożyć do paczki */
+.st-poz-opcje { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.st-poz-opcje li { padding: 3px 10px; background: var(--amber-bg); border-left: 4px solid var(--amber-ink); border-radius: 4px; font-size: 16px; line-height: 1.35; }
+.st-poz-opcje li b { font-weight: 700; }
 .st-poz-brak { margin-top: 6px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--red-ink); font-weight: 600; }
 .st-poz-brak .btn { min-height: 48px; }
 .st-poz-ster { display: flex; align-items: center; gap: 6px; }

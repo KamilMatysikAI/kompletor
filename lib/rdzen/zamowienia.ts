@@ -1,9 +1,10 @@
 // Przyjęcie zamówienia z dowolnego kanału, płatność, anulowanie, edycja, wygasanie nieopłaconych
 // (spec 3.1–3.3, 3.5, 3.7, 5.2, 5.3, 7.3). Bez wywołań zewnętrznych w transakcjach: maile, kanały i faktury
 // idą przez outbox / osobne zadania. Dane osobowe nie wchodzą do rdzenia (OrderContact to adaptery, F2).
-import type { Carrier, Channel, Order, OrderStatus, PaymentState, ShippingModule } from '@prisma/client'
+import { Prisma, type Carrier, type Channel, type Order, type OrderStatus, type PaymentState, type ShippingModule } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { zapisKlientaWlaczony, zaplanujZapisKlienta } from '../klienci/kolejka'
+import { daneKlientaUsuniete } from '../klienci/usuniete'
 import { isLocalLine } from './brakuje'
 import { POWOD_ZMIANY_W_KANALE, zmianyWKanale } from './edycja'
 import { addBusinessDays } from './kalendarz'
@@ -85,6 +86,11 @@ export interface IncomingLine {
   name?: string | null
   sku?: string | null
   ean?: string | null
+  /**
+   * wybory klienta przy pozycji (np. „Mielenie kawy” = „Pełne ziarna”); opisowe jak `name`. Brak pola = kanał nie
+   * czyta opcji (zapisanych nie ruszamy), null/pusta lista = brak opcji w kanale (zapisane czyścimy).
+   */
+  options?: readonly { name: string; value: string }[] | null
 }
 
 export interface IncomingOrder {
@@ -248,6 +254,39 @@ export function opisPozycji(l: Pick<IncomingLine, 'name' | 'sku' | 'ean'> | unde
   return { channelName: tekstOpisu(l?.name), channelSku: tekstOpisu(l?.sku, 200), channelEan: tekstOpisu(l?.ean, 20) }
 }
 
+/** Opcja pozycji zapisana w `OrderLine.channelOptions` (JSON: lista `{ name, value }` w kolejności z kanału). */
+export type OpcjaPozycji = { name: string; value: string }
+
+/**
+ * opcje pozycji do zapisu: tylko pary tekstów niepustych, przycięte (nazwa 100, wartość 300 znaków, najwyżej 20).
+ * undefined = kanał nie podał pola (nie ruszamy zapisanych); null = brak opcji.
+ */
+export function opcjePozycji(l: Pick<IncomingLine, 'options'> | undefined): OpcjaPozycji[] | null | undefined {
+  const o = l?.options
+  if (o === undefined) return undefined
+  if (!Array.isArray(o)) return null
+  const wynik: OpcjaPozycji[] = []
+  for (const x of o as unknown[]) {
+    if (wynik.length >= 20) break
+    if (!x || typeof x !== 'object') continue
+    const name = tekstOpisu((x as Record<string, unknown>)['name'] as string, 100)
+    const value = tekstOpisu((x as Record<string, unknown>)['value'] as string, 300)
+    if (name && value) wynik.push({ name, value })
+  }
+  return wynik.length ? wynik : null
+}
+
+/** zapisane `channelOptions` jako lista opcji (śmieci w JSON = null); do porównań i widoków. */
+export function opcjeZapisane(v: unknown): OpcjaPozycji[] | null {
+  return Array.isArray(v) ? opcjePozycji({ options: v as OpcjaPozycji[] }) ?? null : null
+}
+
+/** pole `channelOptions` przy tworzeniu pozycji: tylko gdy są opcje (Json? bez wartości = NULL w bazie). */
+export function opcjeDoUtworzenia(l: Pick<IncomingLine, 'options'> | undefined): { channelOptions?: OpcjaPozycji[] } {
+  const o = opcjePozycji(l)
+  return o ? { channelOptions: o } : {}
+}
+
 export interface OpisZKanalu {
   channelNumber?: string | null
   shippingCostGross?: number | null
@@ -257,7 +296,7 @@ export interface OpisZKanalu {
    */
   totalGross?: number | null
   /** `unitPriceGross` = cena brutto za sztukę oferty w kanale (jak przy przyjęciu); brak = cena nieznana, bez porównania. */
-  lines: { externalLineId: string; name?: string | null; sku?: string | null; ean?: string | null; unitPriceGross?: number | null }[]
+  lines: { externalLineId: string; name?: string | null; sku?: string | null; ean?: string | null; options?: readonly { name: string; value: string }[] | null; unitPriceGross?: number | null }[]
 }
 
 /** Zdarzenie w historii: cena pozycji poprawiona odczytem z kanału przy otwartych kwotach. */
@@ -397,7 +436,7 @@ async function zapiszOpisICeny(tx: Tx, orderId: string, opis: OpisZKanalu, opcje
       channelNumber: true,
       shippingCostGross: true,
       flags: true,
-      lines: { select: { id: true, externalLineId: true, channelName: true, channelSku: true, channelEan: true, unitPriceGross: true, removed: true, qtyRejected: true } },
+      lines: { select: { id: true, externalLineId: true, channelName: true, channelSku: true, channelEan: true, channelOptions: true, unitPriceGross: true, removed: true, qtyRejected: true } },
     },
   })
   if (!o) return { zmian: 0, doWyjasnienia: false }
@@ -485,14 +524,21 @@ async function zapiszOpisICeny(tx: Tx, orderId: string, opis: OpisZKanalu, opcje
     zmian++
   }
   if (kwoty) await tx.orderEvent.create({ data: { orderId, kind: ZDARZENIE_KWOTY_Z_KANALU, actorId: aktor, data: kwoty } })
-  const byExt = new Map(opis.lines.map((l) => [l.externalLineId, opisPozycji(l)]))
+  const byExt = new Map(opis.lines.map((l) => [l.externalLineId, { ...opisPozycji(l), opcje: opcjePozycji(l) }]))
+  // opcje mogą nieść tekst klienta (pole wtyczki): po usunięciu danych klienta nie wracają z kanału (jak dane odbiorcy)
+  const opcjeZablokowane = opis.lines.some((l) => l.options !== undefined) && (await daneKlientaUsuniete(tx, orderId))
   for (const l of o.lines) {
     const n = byExt.get(l.externalLineId)
     if (!n) continue
-    const data: Partial<Record<'channelName' | 'channelSku' | 'channelEan', string>> = {}
+    const data: Partial<Record<'channelName' | 'channelSku' | 'channelEan', string>> & { channelOptions?: OpcjaPozycji[] | typeof Prisma.DbNull } = {}
     if (n.channelName && n.channelName !== l.channelName) data.channelName = n.channelName
     if (n.channelSku && n.channelSku !== l.channelSku) data.channelSku = n.channelSku
     if (n.channelEan && n.channelEan !== l.channelEan) data.channelEan = n.channelEan
+    // opcje: kanał bez pola (undefined) nie kasuje zapisanych; null przy zapisanych = czyszczenie (zmiana w kanale)
+    if (n.opcje !== undefined && !opcjeZablokowane) {
+      const zapisane = opcjeZapisane(l.channelOptions)
+      if (JSON.stringify(n.opcje) !== JSON.stringify(zapisane)) data.channelOptions = n.opcje ?? Prisma.DbNull
+    }
     if (Object.keys(data).length) {
       await tx.orderLine.update({ where: { id: l.id }, data })
       zmian++
@@ -735,6 +781,7 @@ async function createOrder(tx: Tx, input: IncomingOrder, now: Date, wh: string):
         unitPriceGross: l.unitPriceGross.toFixed(2),
         vatRate: l.vatRate,
         ...opisPozycji(input.lines.find((x) => x.externalLineId === l.externalLineId)),
+        ...opcjeDoUtworzenia(input.lines.find((x) => x.externalLineId === l.externalLineId)),
       },
     })
     const entry = l.productId ? cat.get(l.productId) : undefined
@@ -860,6 +907,8 @@ async function updateOrder(
   if (compareRevision(input.externalRevision, order.externalRevision) < 0)
     return { orderId: order.id, outcome: 'PRZESTARZALE', reservedUnits: 0, shortUnits: 0 }
   const incoming = await resolveLines(tx, input)
+  // opcje pozycji mogą nieść tekst klienta: po usunięciu danych klienta (retencja, RODO) nie wracają z kanału
+  const opcjeOk = !(await daneKlientaUsuniete(tx, order.id))
   const cat = await loadCatalog(tx, [...order.lines.map((l) => l.productId), ...incoming.map((l) => l.productId)].filter((x): x is string => !!x))
   assertManualFromCatalog(input, cat)
   const book = await StockBook.lock(tx, wh, [...partIds(cat, order.lines.map((l) => l.productId)), ...partIds(cat, incoming.map((l) => l.productId)), ...(await productsOfOrder(tx, order.id))])
@@ -961,6 +1010,7 @@ async function updateOrder(
           unitPriceGross: inc.unitPriceGross.toFixed(2),
           vatRate: inc.vatRate,
           ...opisPozycji(input.lines.find((x) => x.externalLineId === inc.externalLineId)),
+          ...(opcjeOk ? opcjeDoUtworzenia(input.lines.find((x) => x.externalLineId === inc.externalLineId)) : {}),
         },
       })
       if (!entry) patch = { ...patch, ...setClarify({ ...order, ...patch } as Order, 'niezmapowana oferta') }
@@ -1008,6 +1058,7 @@ async function updateOrder(
           unitPriceGross: inc.unitPriceGross.toFixed(2),
           vatRate: inc.vatRate,
           ...opisPozycji(input.lines.find((x) => x.externalLineId === inc.externalLineId)),
+          ...(opcjeOk ? opcjeDoUtworzenia(input.lines.find((x) => x.externalLineId === inc.externalLineId)) : {}),
         },
       })
       if (!entry) {

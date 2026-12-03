@@ -247,7 +247,7 @@ class BaseCourierZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
     try {
       payload = buildCreateOrderPayload(req.parcel, r, req.potwierdzoneOstrzezenia ?? [], {
         nadawca: n,
-        zawartosc: zawartoscPrzesylki(reference, req.orderExternalId),
+        zawartosc: zawartoscPrzesylki(reference, req.orderNumber ?? req.orderExternalId),
         kontoPobran: tylkoTekst(this.config['kontoPobran']),
         platnosc,
         bezPodjazdu: !zPodjazdem,

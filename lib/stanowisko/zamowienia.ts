@@ -15,6 +15,7 @@ import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { numerZamowieniaTekst, sortujPoLokalizacji, type NumerZamowienia } from '@/lib/wydruki'
 import { kodZamowieniaKarty, numerKartyZamowienia, numerZKanalu } from './kod'
 import { MAX_ZAMOWIEN } from './stale'
+import { opcjeLinii, type OpcjaPozycjiWidok } from '@/lib/zamowienia/opcje-pozycji'
 
 export { MAX_ZAMOWIEN }
 
@@ -52,6 +53,8 @@ export interface PozycjaZbierania {
   nazwa: string
   /** Np. „z zestawu Zestaw prezentowy” — składnik zestawu. */
   dopisek: string | null
+  /** wybory klienta przy produkcie w sklepie (mielenie kawy, pojemność); brak = pole pominięte. */
+  opcje?: OpcjaPozycjiWidok[]
   sku: string | null
   lokalizacja: string | null
   ilosc: number
@@ -70,6 +73,8 @@ export interface BrakujacaPozycja {
   orderLineId: string
   nazwa: string
   dopisek: string | null
+  /** wybory klienta przy produkcie w sklepie (jak w PozycjaZbierania). */
+  opcje?: OpcjaPozycjiWidok[]
   sku: string | null
   ilosc: number
   jednostka: 'szt' | 'g'
@@ -106,7 +111,7 @@ export interface ZamowienieStanowiska {
   komentarzKlienta: string | null
   uwagiBiura: string | null
   doWyjasnienia: string | null
-  /** Edycja z kanału po wydruku (flaga rdzenia): spakować można dopiero z nowej karty. */
+  /** Edycja z kanału po wydruku (flaga rdzenia): tylko informacja, okno ostrzega (`ostrzezenieKarty`), pakowania nie wstrzymuje. */
   kartaNieaktualna: boolean
   /** Otwarte braki („brakuje”, dośle później, do zwrotu) albo flaga „brakuje”. */
   maBrak: boolean
@@ -325,7 +330,7 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
     /** Pozycja podzielona: reszta do zebrania i brakująca część osobno. */
     const dodaj = (p: PozycjaZbierania) => {
       const brak = Math.min(brakPoz.get(p.klucz) ?? 0, p.ilosc)
-      if (brak) brakujace.push({ klucz: p.klucz, orderLineId: p.orderLineId, nazwa: p.nazwa, dopisek: p.dopisek, sku: p.sku, ilosc: brak, jednostka: p.jednostka, productId: p.productId, lokalizacja: p.lokalizacja })
+      if (brak) brakujace.push({ klucz: p.klucz, orderLineId: p.orderLineId, nazwa: p.nazwa, dopisek: p.dopisek, ...(p.opcje ? { opcje: p.opcje } : {}), sku: p.sku, ilosc: brak, jednostka: p.jednostka, productId: p.productId, lokalizacja: p.lokalizacja })
       if (p.ilosc > brak) pozycje.push({ ...p, ilosc: p.ilosc - brak })
     }
     const pozycjeBezStanu: BrakujacaPozycja[] = []
@@ -333,13 +338,14 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
       const q = l.qty - l.qtyRejected
       if (l.removed || q <= 0) continue
       const p = l.productId ? lineProd.get(l.productId) : undefined
+      const opcje = opcjeLinii(l.channelOptions)
       if (!p) {
-        pozycje.push({ klucz: `${l.id}:`, orderLineId: l.id, productId: null, nazwa: 'Pozycja bez powiązania z produktem', dopisek: null, sku: null, lokalizacja: null, ilosc: q, jednostka: 'szt' })
+        pozycje.push({ klucz: `${l.id}:`, orderLineId: l.id, productId: null, nazwa: 'Pozycja bez powiązania z produktem', dopisek: null, ...opcje, sku: null, lokalizacja: null, ilosc: q, jednostka: 'szt' })
         continue
       }
       // produkt bez stanu (e-book): bez rezerwacji, nie do zebrania — poza kartą i oknem pakowania
       if (p.kind === 'DIGITAL') {
-        pozycjeBezStanu.push({ klucz: `${l.id}:${p.id}`, orderLineId: l.id, nazwa: p.title, dopisek: null, sku: p.sku, ilosc: q, jednostka: jednostka(p.unit) })
+        pozycjeBezStanu.push({ klucz: `${l.id}:${p.id}`, orderLineId: l.id, nazwa: p.title, dopisek: null, ...opcje, sku: p.sku, ilosc: q, jednostka: jednostka(p.unit) })
         continue
       }
       if (p.kind === 'BUNDLE' && p.bundleComponents.length) {
@@ -351,6 +357,7 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
             productId: bc.componentId,
             nazwa: cp?.title ?? 'Składnik zestawu',
             dopisek: `z zestawu ${p.title}`,
+            ...opcje,
             sku: cp?.sku ?? null,
             lokalizacja: loc.get(bc.componentId) ?? null,
             ilosc: q * bc.qtyBase,
@@ -360,7 +367,7 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
         }
         continue
       }
-      dodaj({ klucz: `${l.id}:${p.id}`, orderLineId: l.id, productId: p.id, nazwa: p.title, dopisek: null, sku: p.sku, lokalizacja: loc.get(p.id) ?? null, ilosc: q, jednostka: jednostka(p.unit), ...paczka(p) })
+      dodaj({ klucz: `${l.id}:${p.id}`, orderLineId: l.id, productId: p.id, nazwa: p.title, dopisek: null, ...opcje, sku: p.sku, lokalizacja: loc.get(p.id) ?? null, ilosc: q, jednostka: jednostka(p.unit), ...paczka(p) })
     }
 
     out.push({

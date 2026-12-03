@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { Baner, PasekFiltrow, PustyStan, Przycisk, Tabela, ZaznaczoneUkryte } from '@/app/ui'
 import { DECYZJE_MASOWE, grupujPoProdukcie, liczbaBrakow, LIMIT_LISTY, pozycjeBrakow, sortujGrupy, sortujPozycje, ukrytePrzyZamknietych, type WidokBrakow } from '@/lib/panel/braki'
 import { accountName, type accounts } from '@/lib/panel/dane'
-import { channelPrefix, qty, shortExternalId, STATUS_LABEL, when } from '@/lib/panel/format'
+import { channelPrefix, qty, numerDoPokazania, STATUS_LABEL, when } from '@/lib/panel/format'
 import { adresZ, sortZ, stronaZ } from '@/lib/panel/tabela'
 import { ETYKIETA_DECYZJI } from '@/lib/stanowisko/decyzje'
 import { zdecydujWWierszu, zdecydujZaznaczone } from './akcje'
@@ -49,7 +49,7 @@ export async function ListaBrakuje({ db, sp, accs, canDecide }: { db: Parameters
   const blad = one(sp.blad)?.slice(0, 400)
   // ton wyniku z akcji: bez parametru zielony (zapisano), „ostrzezenie”/„info” dla wyniku bez zmiany
   const tonWyniku = one(sp.ton) === 'ostrzezenie' ? 'ostrzezenie' : one(sp.ton) === 'info' ? 'info' : 'sukces'
-  const numer = (o: (typeof poz)[number]['order']) => `${channelPrefix(o.channel, accountName(accs, o.channel, o.channelAccountId))} ${shortExternalId(o.externalId)}`
+  const numer = (o: (typeof poz)[number]['order']) => `${channelPrefix(o.channel, accountName(accs, o.channel, o.channelAccountId))} ${numerDoPokazania(o)}`
 
   const filtry = (
     <PasekFiltrow

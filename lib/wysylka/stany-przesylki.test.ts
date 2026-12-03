@@ -201,6 +201,7 @@ describe('DPD (businessCode) → oś: ostatnie zdarzenie ze znanym znaczeniem', 
     ['200300', 'NIEUDANE_DORECZENIE'],
     ['500411', 'NIEUDANE_DORECZENIE'],
     ['200602', 'W_PUNKCIE'],
+    ['612001', 'W_PUNKCIE'], // przyjęcie do punktu Pickup
     ['230403', 'ZWROT'],
     ['500610', 'ZWROT'],
     ['230309', 'PROBLEM'],

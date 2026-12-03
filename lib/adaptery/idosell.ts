@@ -30,6 +30,7 @@ import {
   type ChannelBehavior,
   type ChannelOfferRow,
   type ChannelOrder,
+  type ChannelLineOption,
   type ChannelOrderLine,
   type ConfigField,
   type ConnectionTest,
@@ -58,6 +59,7 @@ import { AdapterConfigError } from './rejestr'
 import { sinceLocal } from './shoper'
 import { parseWooCursor } from './woo'
 import { isObj, obiekt as obj, tekst as str } from '../pomocniki/json'
+import { listaOpcji, opcjaPozycji, tekstOpcji } from './opcje-pozycji'
 
 // ─── Statusy ─────────────────────────────────────────────────────────────────
 
@@ -297,7 +299,38 @@ function lineOf(p: Record<string, unknown>, i: number, orderId: string, warnings
     unitPriceGross: readNumber(p['productOrderPrice'], `cena pozycji ${i + 1} zamówienia ${orderId}`),
     vatRate: str(p['productVat']),
     ...opisLinii(optText(p['productName']), optText(p['productSizeCodeExternal'] ?? p['productCode'], 200), null),
+    // zawsze podane (brak = null), żeby zmiana pozycji w sklepie czyściła stare opcje, jak w Woo
+    options: opcjePozycjiIdoSell(p),
   }
+}
+
+/**
+ * opcje pozycji IdoSell z `orderDetails.productsResults[]` (Admin API v8, orders/orders/search, idosell.readme.io):
+ * `versionName` („Name of the parameter value, e.g. orange, green, red”) jako „Wariant”, `sizePanelName` („Size
+ * name”) jako „Rozmiar” (bez rozmiaru uniwersalnego), `priceFormulaParameters[]` („selected parameters in the
+ * configurator”: `parameterName` = `parameterValues[].valueName` po przecinku). `remarksToProduct` („Client's
+ * remarks on product”) nie jest czytane: uwagi klienta są poza adapterem (nagłówek pliku). [NIEPEWNE] Pola
+ * sprawdzone tylko w dokumentacji, nie na koncie testowym. Nigdy nie rzuca; brak opcji = null.
+ */
+export function opcjePozycjiIdoSell(p: unknown): ChannelLineOption[] | null {
+  if (!isObj(p)) return null
+  const opcje: (ChannelLineOption | null)[] = [opcjaPozycji('Wariant', p['versionName'])]
+  const rozmiar = str(p['sizeId'])
+  if (rozmiar && rozmiar !== ROZMIAR_UNIW) opcje.push(opcjaPozycji('Rozmiar', p['sizePanelName']))
+  const parametry = p['priceFormulaParameters']
+  if (Array.isArray(parametry)) {
+    for (const par of parametry as unknown[]) {
+      if (!isObj(par)) continue
+      const wartosci = Array.isArray(par['parameterValues'])
+        ? (par['parameterValues'] as unknown[])
+            .map((w) => (isObj(w) ? tekstOpcji(w['valueName']) : null))
+            .filter((w): w is string => !!w && !!w.trim())
+            .join(', ')
+        : ''
+      opcje.push(opcjaPozycji(par['parameterName'], wartosci))
+    }
+  }
+  return listaOpcji(opcje)
 }
 
 /** Kwoty zamówienia w walucie zamówienia (jak ceny pozycji); bez niej waluta rozliczeniowa sklepu. */

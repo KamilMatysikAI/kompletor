@@ -15,7 +15,15 @@ describe('DPD: stan przesyłki ze zdarzeń', () => {
       z('040101', '2026-11-20T14:32:40.534', 'Przesyłka odebrana przez Kuriera'),
       z('030103', '2026-11-20T11:46:37.848', 'Zarejestrowano dane przesyłki, przesyłka jeszcze nie nadana'),
     ])
-    expect(w).toEqual({ stan: 'PRZEKAZANA', status: '330135', opis: 'Przyjęcie przesyłki w oddziale DPD', czas: '2026-11-20T18:41:12.067' })
+    expect(w).toEqual({
+      stan: 'PRZEKAZANA',
+      status: '330135',
+      opis: 'Przyjęcie przesyłki w oddziale DPD',
+      czas: '2026-11-20T18:41:12.067',
+      stanDrogi: 'W_DRODZE',
+      kod: '330135',
+      przekazanaO: '2026-11-20T14:32:40.534',
+    })
   })
 
   it('sama rejestracja danych (030103) = PRZED_NADANIEM', () => {
@@ -39,6 +47,9 @@ describe('DPD: stan przesyłki ze zdarzeń', () => {
       status: '190101',
       opis: 'Przesyłka doręczona',
       czas: '2026-11-21T12:10',
+      stanDrogi: 'DORECZONA',
+      kod: '190101',
+      przekazanaO: '2026-11-20T14:32',
     })
     for (const kod of ['190101', '190102', '190104', '190201', '410135', '501300']) expect(stanZdarzenDpd([z(kod, '2026-11-21T12:10')]).stan).toBe('DORECZONA')
     // nieznany kod z przedrostkiem 19 nie jest doręczeniem
@@ -62,6 +73,54 @@ describe('DPD: stan przesyłki ze zdarzeń', () => {
 
   it('przy równym czasie wygrywa zdarzenie podane wcześniej w odpowiedzi (DPD: najnowsze pierwsze)', () => {
     expect(stanZdarzenDpd([z('330135', '2026-11-20T18:41'), z('330137', '2026-11-20T18:41')]).status).toBe('330135')
+  })
+})
+
+describe('DPD: stan na osi ze zdarzeń (produkcyjna droga śledzenia)', () => {
+  const odbior = z('040101', '2026-11-27T14:00:00', 'Przesyłka odebrana przez Kuriera')
+  const oddzial = z('330137', '2026-11-27T20:00:00', 'Przyjęcie przesyłki w oddziale DPD')
+
+  it('najnowsze 612001 (przyjęcie do punktu Pickup) = W_PUNKCIE, stan kontraktu dalej PRZEKAZANA', () => {
+    const pickup = z('612001', '2026-11-28T10:15:00', 'Przyjęcie przesyłki do punktu Pickup')
+    expect(stanZdarzenDpd([pickup, oddzial, odbior])).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'W_PUNKCIE', kod: '612001', przekazanaO: '2026-11-27T14:00:00' })
+  })
+
+  it('najnowsze 330137 (przyjęcie w oddziale) = w drodze, stan kontraktu PRZEKAZANA', () => {
+    expect(stanZdarzenDpd([oddzial, odbior])).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'W_DRODZE', kod: '330137' })
+    expect(stanZdarzenDpd([odbior])).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'PRZEKAZANA', kod: '040101' })
+  })
+
+  it('190101 = DORECZONA także na osi', () => {
+    expect(stanZdarzenDpd([odbior, oddzial, z('190101', '2026-11-29T12:00:00', 'Przesyłka doręczona')])).toMatchObject({ stan: 'DORECZONA', stanDrogi: 'DORECZONA', kod: '190101' })
+  })
+
+  it('najnowsze zdarzenie liczone po czasie, nie po kolejności w odpowiedzi', () => {
+    const pickup = z('612001', '2026-11-28T10:15:00')
+    expect(stanZdarzenDpd([odbior, pickup, oddzial]).stanDrogi).toBe('W_PUNKCIE')
+    expect(stanZdarzenDpd([z('612001', '2026-11-27T21:00:00'), z('190101', '2026-11-29T12:00:00'), odbior]).stanDrogi).toBe('DORECZONA')
+  })
+
+  it('370101 (przekazanie do doręczenia w punkcie Pickup) nie zmienia osi: zostaje w drodze', () => {
+    expect(stanZdarzenDpd([z('370101', '2026-11-28T08:00:00'), oddzial, odbior]).stanDrogi).toBe('W_DRODZE')
+  })
+
+  it('czas = ostatnie zdarzenie (bez neutralnych), jak dotąd; nie czas zdarzenia osi', () => {
+    const w = stanZdarzenDpd([odbior, oddzial, z('370101', '2026-11-28T08:00:00')])
+    expect(w).toMatchObject({ status: '370101', czas: '2026-11-28T08:00:00', stanDrogi: 'W_DRODZE', kod: '330137' })
+  })
+
+  it('remis czasu: DPD oddaje od najnowszego, więc doręczenie przed wydaniem do doręczenia w odpowiedzi wygrywa', () => {
+    const T = '2026-11-29T12:00'
+    expect(stanZdarzenDpd([z('190101', T), z('170101', T)])).toMatchObject({ stan: 'DORECZONA', stanDrogi: 'DORECZONA', kod: '190101' })
+    expect(stanZdarzenDpd([z('190101', T), z('330137', T), odbior])).toMatchObject({ stan: 'DORECZONA', stanDrogi: 'DORECZONA', kod: '190101' })
+  })
+
+  it('bezpiecznik: po doręczeniu późniejsze zdarzenie niekońcowe nie cofa osi', () => {
+    expect(stanZdarzenDpd([odbior, z('190101', '2026-11-29T12:00:00'), z('330137', '2026-11-29T15:00:00')])).toMatchObject({
+      stan: 'DORECZONA',
+      stanDrogi: 'DORECZONA',
+      kod: '190101',
+    })
   })
 })
 

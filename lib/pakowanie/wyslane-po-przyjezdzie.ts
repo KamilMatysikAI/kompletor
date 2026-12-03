@@ -27,7 +27,7 @@ import { ALLEGRO_WYSYLAM_ZAPIS_KEY } from '../adaptery/allegro-wysylam-zapis'
 import { BASE_COURIER_ZAPIS_KEY } from '../adaptery/basecourier-zapis'
 import type { AdapterRegistry } from '../adaptery/rejestr'
 import { kontoZamowienia, pracaDostepna } from '../praca/wlacznik'
-import { lockOrder, moveOrderInTx } from '../rdzen/przejscia'
+import { lockOrder, moveOrderInTx, wznowRegulyDoreczonych } from '../rdzen/przejscia'
 import { runTx } from '../rdzen/stan'
 import { TransitionError } from '../rdzen/statusy'
 import { enqueue } from '../worker/kolejka'
@@ -36,13 +36,15 @@ import { adapterDlaPrzesylki, type DepsNadania, progZawieszenia, zrodloSekretow 
 import { SledzenieDpdPrzebiegu } from '../wysylka/sledzenie-dpd'
 import { alert } from '../rdzen/stan'
 import {
+  AKTYWNE_PRZESYLKI,
   ALERT_PROBLEM_PRZESYLKI,
   ALERT_ZWROT_PRZESYLKI,
   kluczAlertuProblemu,
   kluczAlertuZwrotu,
   skutkiDrogi,
   trescAlertuDrogi,
-  wszystkieDoreczone,
+  wznowicRegulyPaczki,
+  zamowienieOdebrane,
 } from '../wysylka/reguly-drogi'
 import { czasPrzewoznika, jestKoncowy, odstepSledzenia, OPIS_STANU_DROGI, potwierdzaPrzekazanie, SLEDZENIE_DO_KONCA_DNI, STANY_DROGI, stanDrogiZeStanu, type StanDrogi } from '../wysylka/stany-przesylki'
 
@@ -621,7 +623,6 @@ const REGULY_DROGI_ZALEGLE = 50
  * schodzi: przesyłka nie wraca w każdym przebiegu bez końca, a następna zmiana stanu paczki daje reguły od nowa.
  */
 export const REGULY_DROGI_PROB = 8
-const AKTYWNE_PRZESYLKI: Shipment['state'][] = ['TWORZENIE', 'UTWORZONA', 'NIEJEDNOZNACZNA']
 
 interface KontekstRegulDrogi {
   automaty: AutomatyWysylki
@@ -676,12 +677,13 @@ async function wykonajRegulyDrogi(db: Db, shipmentId: string, k: KontekstRegulDr
         poprzedni = e.state
       }
       const stan = s.trackState ?? ostatni.state
-      const sk = skutkiDrogi(stan, {
+      const ustawienia = {
         odebrane: k.automaty.odebranePoDoreczeniu,
         powiadomienia: k.automaty.powiadomieniaODrodze,
         przewoznikObjety: regulyDrogiModulu(s.adapterKey, k.przewoznicy),
         praca,
-      })
+      }
+      const sk = skutkiDrogi(stan, ustawienia)
       const nr = teraz.channelNumber ?? teraz.externalId
       if (sk.zamknijProblem) await tx.alert.updateMany({ where: { dedupeKey: kluczAlertuProblemu(s.id), closedAt: null }, data: { closedAt: k.now } })
       // zwrot tego zamówienia już przyjęty w magazynie (paczka wróciła przed odczytem): powiadomienie nic nie wnosi
@@ -689,10 +691,12 @@ async function wykonajRegulyDrogi(db: Db, shipmentId: string, k: KontekstRegulDr
       if (sk.alert === 'ZWROT' && !zwrotPrzyjety) await alert(tx, ALERT_ZWROT_PRZESYLKI, teraz.id, trescAlertuDrogi('ZWROT', { nr, numerNadania: s.trackingNumber, kod: ostatni.carrierCode }), kluczAlertuZwrotu(s.id))
       if (sk.alert === 'PROBLEM') await alert(tx, ALERT_PROBLEM_PRZESYLKI, teraz.id, trescAlertuDrogi('PROBLEM', { nr, numerNadania: s.trackingNumber, kod: ostatni.carrierCode }), kluczAlertuProblemu(s.id))
       let powod: string | null = null
-      // „Odebrane” liczy się od głównej przesyłki: doręczenie dosyłki go nie daje, a niedoręczona dosyłka go nie wstrzymuje
-      if (sk.odebrane && teraz.status === 'WYSLANE' && s.extraNo === 0) {
-        const aktywne = await tx.shipment.findMany({ where: { orderId: teraz.id, packageNo: teraz.packageNo, extraNo: 0, state: { in: AKTYWNE_PRZESYLKI } }, select: { trackState: true } })
-        if (wszystkieDoreczone(aktywne)) {
+      // „Odebrane” dopiero, gdy doręczone są wszystkie aktywne przesyłki bieżącej paczki (główna i dosyłki): dosyłka
+      // w drodze je wstrzymuje, a doręczenie ostatniej z nich (także dosyłki) je daje. Raz: pod blokadą zamówienia, a po
+      // zmianie status nie jest już „Wysłane”, więc reguły kolejnej przesyłki tego zamówienia nic nie zmieniają.
+      if (sk.odebrane && teraz.status === 'WYSLANE') {
+        const przesylki = await tx.shipment.findMany({ where: { orderId: teraz.id, packageNo: teraz.packageNo }, select: { state: true, trackState: true } })
+        if (zamowienieOdebrane(przesylki)) {
           try {
             await moveOrderInTx(tx, teraz.id, 'ODEBRANE', { actorId: AKTOR_SLEDZENIA, now: k.now })
           } catch (e) {
@@ -701,6 +705,16 @@ async function wykonajRegulyDrogi(db: Db, shipmentId: string, k: KontekstRegulDr
             powod = `${s.reference}: „Odebrane” po doręczeniu pominięte (${krotko(e.message)})`
           }
         }
+      }
+      // przesyłka spoza objętych doręczona (często ostatnia dosyłka): reguły doręczonych, objętych przesyłek tej paczki
+      // wracają do kolejki i same sprawdzą „wszystkie doręczone”; tylko objęte, więc dwie spoza listy nie budzą się w kółko
+      if (teraz.status === 'WYSLANE' && wznowicRegulyPaczki(stan, ustawienia)) {
+        const inne = await tx.shipment.findMany({
+          where: { orderId: teraz.id, packageNo: teraz.packageNo, id: { not: s.id }, trackState: 'DORECZONA', trackRulesPending: false, state: { in: [...AKTYWNE_PRZESYLKI] } },
+          select: { id: true, adapterKey: true },
+        })
+        const objete = inne.filter((x) => regulyDrogiModulu(x.adapterKey, k.przewoznicy)).map((x) => x.id)
+        await wznowRegulyDoreczonych(tx, { orderId: teraz.id, packageNo: teraz.packageNo, ids: objete })
       }
       await tx.shipment.update({ where: { id: s.id }, data: { trackRulesPending: false, trackRulesAt: ostatni.observedAt, trackRulesFailures: 0 } })
       return powod

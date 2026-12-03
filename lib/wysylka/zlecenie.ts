@@ -19,7 +19,7 @@
 // cenę). `foreign: '0'` jak formularz wtyczki (wycena przyjmuje `'0'` i `'local'`; dokumentacja ma enum `local`/`foreign`).
 // Wycena: pobranie 5 001 zł przechodzi bez `cover`, DPD do drzwi przy 10 001 zł chce `cover` ≥ pobrania. Bez `auth`:
 // to dokłada klient HTTP.
-import type { PreparedParcel } from '../adaptery/kontrakt'
+import type { PreparedParcel, ShipmentProblem } from '../adaptery/kontrakt'
 
 /**
  * Odbiorca przesyłki. Ulica, numer domu, kod i miasto mogą być null tylko przy dostawie do punktu odbioru
@@ -86,6 +86,21 @@ export function parseUbezpieczenie(v: unknown): UbezpieczenieBaseCourier {
   return /^\d+([.,]\d{1,2})?$/.test(t) && n > 0 ? n : null
 }
 
+/**
+ * Podgląd przesyłki Base Courier za pobraniem bez ustawienia `ubezpieczenie`: część przewoźników (np. paczkomaty) odrzuca
+ * wtedy zlecenie („należy dodać ubezpieczenie o wartości pobrania”). Tylko informacja (INFO): nie blokuje i nie włącza
+ * ubezpieczenia samo, bo ubezpieczenie może podnieść cenę, a nie każdy przewoźnik go wymaga.
+ */
+export function problemUbezpieczeniaPobrania(adapterKey: string | null | undefined, codAmount: number | null, ubezpieczenie: unknown): ShipmentProblem | null {
+  if (adapterKey !== 'basecourier.zapis.v1' || codAmount === null || !(codAmount > 0) || parseUbezpieczenie(ubezpieczenie) !== null) return null
+  return {
+    kod: 'ubezpieczenie_pobrania',
+    poziom: 'INFO',
+    tekst:
+      'Przesyłka za pobraniem bez ubezpieczenia: część przewoźników w Base Courier (np. paczkomaty) wymaga ubezpieczenia na kwotę pobrania i odrzuci zlecenie. Ustawisz je w Ustawienia → Wysyłka i druk → Przewoźnicy → Konta przewoźników, na koncie Base Courier: pole „ubezpieczenie” = „pobranie”.',
+  }
+}
+
 /** Rachunek PL do zwrotu pobrań: 26 cyfr (spacje i „PL” wolno). */
 export function kontoPobranPoprawne(v: string | null | undefined): string | null {
   if (typeof v !== 'string') return null
@@ -96,10 +111,11 @@ export function kontoPobranPoprawne(v: string | null | undefined): string | null
 /**
  * „Zawartość przesyłki” z referencją Kompletora: po niej człowiek znajdzie przesyłkę w panelu Base Courier, gdy
  * odpowiedź API zginęła (API nie ma wyszukiwania po referencji). Referencja NA POCZĄTKU: limit
- * długości pola nie jest znany, a obcięty koniec nie może zabrać referencji. Numer zamówienia z kanału po niej, gdy krótki.
+ * długości pola nie jest znany, a obcięty koniec nie może zabrać referencji. Po niej numer zamówienia do pokazania
+ * (numer widoczny w kanale, `numerNaEtykiete` w lib/wysylka/nadanie.ts), gdy krótki.
  */
-export function zawartoscPrzesylki(reference: string, orderExternalId?: string | null): string {
-  const nr = orderExternalId && /^[0-9A-Za-z_/-]{1,30}$/.test(orderExternalId) ? `; zam. ${orderExternalId}` : ''
+export function zawartoscPrzesylki(reference: string, numerZamowienia?: string | null): string {
+  const nr = numerZamowienia && /^[0-9A-Za-z_/-]{1,30}$/.test(numerZamowienia) ? `; zam. ${numerZamowienia}` : ''
   return `ref. ${reference}${nr}`
 }
 

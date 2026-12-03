@@ -205,7 +205,9 @@ export function osDpd(kod: string): StanDrogi | null {
   if (DPD_ZWROT.has(kod)) return 'ZWROT'
   if (kod.startsWith('04')) return 'PRZEKAZANA'
   if (kod === '170101' || kod === '170102') return 'W_DORECZENIU'
-  if (kod === '200602') return 'W_PUNKCIE'
+  // 612001 „przyjęcie przesyłki do punktu Pickup” (paczki do punktów, odczyt produkcji 29.11.2026); 370101 „przekazanie
+  // do doręczenia w punkcie Pickup” zostaje bez znaczenia dla osi (paczka jeszcze jedzie do punktu)
+  if (kod === '200602' || kod === '612001') return 'W_PUNKCIE'
   if (kod === '230309' || kod === '230310') return 'PROBLEM'
   if (kod.startsWith('20') || kod.startsWith('500')) return 'NIEUDANE_DORECZENIE'
   if (DPD_PRZEKAZANA.has(kod)) return 'W_DRODZE'
@@ -227,7 +229,11 @@ export interface OsZeZdarzen {
  * znaczenia = nieznany (czas i kod ostatniego zdarzenia). `przekazanaO` = pierwsze zdarzenie „u DPD”.
  */
 export function stanDrogiDpd(zdarzenia: readonly ZdarzenieDpd[]): OsZeZdarzen {
-  const wg = [...zdarzenia].sort((a, b) => (a.czas ?? '').localeCompare(b.czas ?? ''))
+  // Ta sama kolejność co w ostatnieZdarzenie: przy równym czasie wcześniejsze w odpowiedzi = nowsze (DPD od najnowszego).
+  const wg = zdarzenia
+    .map((z, i) => ({ z, i }))
+    .sort((a, b) => (a.z.czas ?? '').localeCompare(b.z.czas ?? '') || b.i - a.i)
+    .map((x) => x.z)
   if (!wg.length) return { stanDrogi: 'UTWORZONA', czas: null, kod: null, przekazanaO: null }
   const przekazanaO = wg.find((z) => DPD_PRZEKAZANA.has(z.kod))?.czas ?? null
   const zwrot = wg.find((z) => osDpd(z.kod) === 'ZWROT')
@@ -600,13 +606,34 @@ function ostatnieZdarzenie(zdarzenia: readonly ZdarzenieDpd[]): ZdarzenieDpd | u
  * zdarzenie „u DPD” = PRZEKAZANA; same rejestracje danych i kody neutralne (w tym 170310) = PRZED_NADANIEM; inny kod =
  * NIEZNANY (host nic nie zmienia). `status` = kod ostatniego zdarzenia (bez neutralnych, gdy są inne), `opis` = jego opis oczyszczony jak w Base
  * Courier (`opisStatusu`), `czas` = czas zdarzenia u DPD. Pusta lista: tu PRZED_NADANIEM bez statusu (host traktuje ją
- * jako brak danych i pyta drogą modułu przesyłki).
+ * jako brak danych i pyta drogą modułu przesyłki). Do tego stan na osi (`stanDrogiDpd`: `stanDrogi`, `kod` zdarzenia,
+ * z którego go wyliczono, `przekazanaO`), żeby host nie wstawiał zgrubnego PRZEKAZANA ze stanu kontraktu;
+ * `czas` zostaje czasem ostatniego zdarzenia, jak wyżej.
  */
-export function stanZdarzenDpd(zdarzenia: readonly ZdarzenieDpd[]): { stan: StanPrzesylki; status: string | null; opis: string | null; czas: string | null } {
+export function stanZdarzenDpd(zdarzenia: readonly ZdarzenieDpd[]): {
+  stan: StanPrzesylki
+  status: string | null
+  opis: string | null
+  czas: string | null
+  stanDrogi: StanDrogi
+  kod: string | null
+  przekazanaO: string | null
+} {
   const ost = ostatnieZdarzenie(zdarzenia)
-  const o = { status: ost?.kod ?? null, opis: opisStatusu(ost?.opis ?? null), czas: ost?.czas ?? null }
+  let os = stanDrogiDpd(zdarzenia)
   const zwrot = zdarzenia.some((z) => DPD_ZWROT.has(z.kod))
-  if (!zwrot && zdarzenia.some((z) => DPD_DORECZONA.has(z.kod))) return { stan: 'DORECZONA', ...o }
+  const doreczona = !zwrot && zdarzenia.some((z) => DPD_DORECZONA.has(z.kod))
+  // Stan końcowy kontraktu nie może dać niekońcowego stanu osi (np. zdarzenie po doręczeniu): oś = doręczenie.
+  if (doreczona && os.stanDrogi !== 'DORECZONA') {
+    const d = zdarzenia
+      .map((z, i) => ({ z, i }))
+      .filter((x) => DPD_DORECZONA.has(x.z.kod))
+      .sort((a, b) => (a.z.czas ?? '').localeCompare(b.z.czas ?? '') || b.i - a.i)
+      .at(-1)!.z
+    os = { ...os, stanDrogi: 'DORECZONA', kod: d.kod, czas: d.czas }
+  }
+  const o = { status: ost?.kod ?? null, opis: opisStatusu(ost?.opis ?? null), czas: ost?.czas ?? null, stanDrogi: os.stanDrogi, kod: os.kod, przekazanaO: os.przekazanaO }
+  if (doreczona) return { stan: 'DORECZONA', ...o }
   if (zdarzenia.some((z) => DPD_PRZEKAZANA.has(z.kod))) return { stan: 'PRZEKAZANA', ...o }
   if (zdarzenia.every((z) => DPD_PRZED_NADANIEM.has(z.kod) || DPD_NEUTRALNE.has(z.kod))) return { stan: 'PRZED_NADANIEM', ...o }
   return { stan: 'NIEZNANY', ...o }

@@ -15,6 +15,9 @@ import type { StanSposobuNowejPaczki } from '@/lib/wysylka/zmiana-sposobu'
 import { szukajZamiennikaKarta } from './akcje-szukaj'
 import { SposobNowejPaczki } from './sposob-nowej-paczki'
 
+/** Komunikat przy liście decyzji, gdy wybrano „Zamień produkt” bez zamiennika (formularz się wtedy nie wysyła). */
+export const KOMUNIKAT_BEZ_ZAMIENNIKA = 'Wybierz zamiennik z listy'
+
 export interface OpcjaDecyzji {
   akcja: string
   etykieta: string
@@ -31,6 +34,7 @@ export function DecyzjaBraku({
   naSucho,
   orderId,
   sposob = null,
+  powod = null,
 }: {
   lineId: string
   tytul: string
@@ -38,13 +42,15 @@ export function DecyzjaBraku({
   /** Zapisana decyzja (akcja) albo null = domyślnie „wyślij resztę”. */
   zapisana: string | null
   zamiennik: { sku: string; nazwa: string } | null
-  /** Po spakowaniu zostaje tylko „Dośle później”: bez zamiany i bez pola SKU. */
+  /** Po spakowaniu (także „Do wyjaśnienia” ze spakowanego) albo bez otwartego braku: bez zamiany i bez pola SKU. */
   pokazZamiane: boolean
   naSucho: boolean
   /** Zamówienie karty (wyszukiwarka punktów i dane odbiorcy okna sposobu wysyłki dosyłki). */
   orderId?: string
   /** Wybór sposobu wysyłki dosyłki; null = bez wyboru (brak uprawnień, konto w podglądzie): dosyłka jak zamówienie. */
   sposob?: StanSposobuNowejPaczki | null
+  /** Dlaczego część decyzji jest niedostępna (lib/stanowisko/decyzje-karta.ts); null = wszystkie dostępne. */
+  powod?: string | null
 }) {
   const ref = useRef<HTMLSpanElement>(null)
   const select = useRef<HTMLSelectElement>(null)
@@ -83,6 +89,12 @@ export function DecyzjaBraku({
   }
 
   const zamiana = pokazZamiane && akcja === 'ZAMIEN'
+  const bezZamiennika = zamiana && !wybrany
+  // „Zamień produkt” bez wybranego zamiennika: przeglądarka nie wyśle formularza (walidacja pola, także przy
+  // requestSubmit) i pokaże komunikat przy liście; błąd rdzenia „Podaj SKU zamiennika” zostaje jako bezpiecznik
+  useEffect(() => {
+    select.current?.setCustomValidity(bezZamiennika ? KOMUNIKAT_BEZ_ZAMIENNIKA : '')
+  }, [bezZamiennika])
   // wybór przewoźnika tylko przy tworzeniu dosyłki; wykonana dosyłka zmienia sposób na swojej karcie
   const wyborSposobu = !!sposob && !!orderId && akcja === 'DOSLIJ' && zapisana !== 'DOSLIJ'
   return (
@@ -106,7 +118,9 @@ export function DecyzjaBraku({
           </option>
         ))}
       </select>
-      {pokazZamiane && <input ref={ukryte} type="hidden" name={`sku_${lineId}`} defaultValue={zamiennik?.sku ?? ''} />}
+      {/* pole sterowane stanem `wybrany`: przy `defaultValue` React przy każdym renderze wpisywał z powrotem wartość
+          domyślną (dla type=hidden `.value` to atrybut), więc wybrany zamiennik znikał z formularza przed zapisem */}
+      {pokazZamiane && <input ref={ukryte} type="hidden" name={`sku_${lineId}`} value={wybrany?.sku ?? ''} />}
       {zamiana && (
         <span className="kz-zamiennik-wybor">
           {wybrany ? (
@@ -114,7 +128,9 @@ export function DecyzjaBraku({
               zamiennik: <b>{wybrany.nazwa}</b> <span className="mono">SKU {wybrany.sku}</span>
             </span>
           ) : (
-            <span className="small kz-zamiennik-brak">wybierz zamiennik przed zapisem</span>
+            <span className="small kz-zamiennik-brak" role="alert">
+              {KOMUNIKAT_BEZ_ZAMIENNIKA}
+            </span>
           )}
           <Przycisk rozmiar="sm" onClick={() => setOkno(true)}>
             {wybrany ? 'Zmień zamiennik…' : 'Wybierz zamiennik…'}
@@ -150,6 +166,7 @@ export function DecyzjaBraku({
           </Modal>
         </span>
       )}
+      {powod && <span className="sub">{powod}</span>}
       {naSucho && <span className="sub">zapisane próbnie (konto „Tylko podgląd”)</span>}
       {pokazZamiane && <OknoZamiany otwarte={okno} lineId={lineId} tytul={tytul} onZamknij={() => setOkno(false)} onWybierz={wybierz} />}
     </span>

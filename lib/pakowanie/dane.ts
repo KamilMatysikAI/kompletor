@@ -22,6 +22,7 @@ import { buildQueue, pageOfQueue, QUEUE_STATUSES, type QueueGroup, type QueueOrd
 import { idsKurieraPozaStrona } from './zaznaczenie'
 import { matchesZone, orderZone, parseZoneFilter, productZone, sortZones, zoneCounts, type ZoneCounts, type ZoneDefT, type ZoneFilter, type ZoneOfProduct, type ZoneRuleT } from './strefy'
 import { WALUTA_DOMYSLNA, walutyZamowien } from '../rdzen/waluta'
+import { opcjeLinii, type OpcjaPozycjiWidok } from '../zamowienia/opcje-pozycji'
 
 type Db = PrismaClient
 
@@ -67,6 +68,8 @@ export interface QueueLine {
   bundle: boolean
   /** miejsce na półce (np. C-4-2) z katalogu; null = bez lokalizacji. */
   lokalizacja?: string | null
+  /** wybory klienta przy produkcie w sklepie (mielenie kawy, pojemność); brak = pole pominięte. */
+  opcje?: OpcjaPozycjiWidok[]
 }
 
 export interface QueueRow extends QueueOrder {
@@ -192,7 +195,7 @@ async function queueRows(
         blOrderId: true,
         parentOrderId: true,
         flags: true,
-        lines: { where: { removed: false }, orderBy: { createdAt: 'asc' }, select: { productId: true, qty: true, channelName: true, channelSku: true } },
+        lines: { where: { removed: false }, orderBy: { createdAt: 'asc' }, select: { productId: true, qty: true, channelName: true, channelSku: true, channelOptions: true } },
         events: { where: { kind: 'SPAKOWANE' }, orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
       },
     }),
@@ -261,7 +264,7 @@ async function queueRows(
       cwiczenie: cwiczenia.get(o.id) ?? null,
       koszyk: koszyki.get(o.id) ?? null,
       karta: kartaZamowienia.get(o.id) ?? null,
-      lines: lines.map(({ l, p }) => ({ lokalizacja: p ? (lok.get(p.id) ?? null) : null, zdjecie: p ? (zdj.get(p.id) ?? null) : null, title: p?.title ?? (l.channelName ? `${l.channelName} (bez powiązania z produktem)` : 'pozycja bez powiązania z produktem'), sku: p?.sku ?? l.channelSku ?? null, qty: l.qty, unit: p?.unit ?? 'SZT', bundle: p?.kind === 'BUNDLE' })),
+      lines: lines.map(({ l, p }) => ({ lokalizacja: p ? (lok.get(p.id) ?? null) : null, zdjecie: p ? (zdj.get(p.id) ?? null) : null, title: p?.title ?? (l.channelName ? `${l.channelName} (bez powiązania z produktem)` : 'pozycja bez powiązania z produktem'), sku: p?.sku ?? l.channelSku ?? null, qty: l.qty, unit: p?.unit ?? 'SZT', bundle: p?.kind === 'BUNDLE', ...opcjeLinii(l.channelOptions) })),
     }
   })
   return { rows, truncated, hidden, konczyBl }

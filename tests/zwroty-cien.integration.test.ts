@@ -136,7 +136,7 @@ describe('zwroty i reklamacje w cieniu', () => {
     expect(da.counts.reklamacje).toBe(3)
     const byId = new Map(da.complaints.map((c) => [c.blOrderId, c]))
     expect([...byId.keys()].sort()).toEqual([501, 502, 503])
-    expect(byId.get(501)!.channelCopy).toEqual({ channel: 'EMPIK', channelAccountId: 'empik', externalId: 'E-10', orderId: oid })
+    expect(byId.get(501)!.channelCopy).toEqual({ channel: 'EMPIK', channelAccountId: 'empik', externalId: 'E-10', channelNumber: null, orderId: oid })
     expect(byId.get(502)!.channelCopy).toBeNull()
     expect(byId.get(502)!.externalRef).toBe('E-12')
     expect(byId.get(503)!.channelCopy?.orderId).toBeNull()

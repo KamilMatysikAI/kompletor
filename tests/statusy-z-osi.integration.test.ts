@@ -503,7 +503,7 @@ describe('przypadki brzegowe reguł na osi', () => {
     a.shipx.ustawStatus(Number(glowne.ref), 'delivered')
     a.shipx.ustawStatus(Number(pod.ref), 'out_for_delivery')
     expect((await a.przebieg()).bledy).toEqual([])
-    // dziś bez warunku na podzamówienia: główne „Odebrane”, zanim dojdzie dosyłka
+    // dziś bez warunku na podzamówienia: główne „Odebrane”, zanim dojdzie paczka podzamówienia (podzamówienie to osobne zamówienie, nie dosyłka)
     expect(await status(glowne.id)).toBe('ODEBRANE')
     expect(await status(pod.id)).toBe('WYSLANE')
     a.dalej()
@@ -582,9 +582,14 @@ describe('dodatkowa przesyłka (dosyłka) na osi statusów', () => {
     expect((await a.przebieg()).bledy).toEqual([])
     expect((await przesylka(d.sid)).trackState).toBe('DORECZONA')
     expect(await status(p.id)).toBe('WYSLANE')
+    // doręczenie głównej jako ostatniej: „Odebrane”
+    a.dalej()
+    a.shipx.ustawStatus(Number(p.ref), 'delivered')
+    expect((await a.przebieg()).bledy).toEqual([])
+    expect(await status(p.id)).toBe('ODEBRANE')
   })
 
-  it('doręczona główna przy niedoręczonej dosyłce: „Odebrane” (dosyłka nie wstrzymuje)', async () => {
+  it('doręczona główna przy dosyłce w drodze: „Wysłane”; doręczenie dosyłki daje „Odebrane” raz', async () => {
     await ustaw({ odebrane: true })
     const p = await paczka('PACZKOMATY')
     const d = await dosylka(p)
@@ -592,7 +597,60 @@ describe('dodatkowa przesyłka (dosyłka) na osi statusów', () => {
     a.shipx.ustawStatus(Number(p.ref), 'delivered')
     a.shipx.ustawStatus(Number(d.ref), 'out_for_delivery')
     expect((await a.przebieg()).bledy).toEqual([])
+    expect((await przesylka(p.sid)).trackState).toBe('DORECZONA')
+    expect(await status(p.id)).toBe('WYSLANE')
+    a.dalej()
+    a.shipx.ustawStatus(Number(d.ref), 'delivered')
+    expect((await a.przebieg()).bledy).toEqual([])
     expect(await status(p.id)).toBe('ODEBRANE')
+    // kolejny przebieg nic nie zmienia: jedno przejście w „Odebrane”
+    a.dalej()
+    expect((await a.przebieg()).bledy).toEqual([])
+    expect(await status(p.id)).toBe('ODEBRANE')
+    expect(await db.orderEvent.count({ where: { orderId: p.id, kind: 'ODEBRANE' } })).toBe(1)
+  })
+
+  it('anulowana dosyłka nie wstrzymuje „Odebrane” po doręczeniu głównej', async () => {
+    await ustaw({ odebrane: true })
+    const p = await paczka('PACZKOMATY')
+    const d = await dosylka(p)
+    await db.shipment.update({ where: { id: d.sid }, data: { state: 'ANULOWANA' } })
+    const a = inpost()
+    a.shipx.ustawStatus(Number(p.ref), 'delivered')
+    expect((await a.przebieg()).bledy).toEqual([])
+    expect(await status(p.id)).toBe('ODEBRANE')
+  })
+
+  it('główna InPost doręczona, dosyłka DPD (poza listą reguł) doręczona później: „Odebrane” raz', async () => {
+    await ustaw({ odebrane: true })
+    await regulaDpd()
+    const p = await paczka('PACZKOMATY')
+    // główna doręczona wcześniej, jej reguły już zeszły (dosyłka w drodze wstrzymała „Odebrane”); jak na produkcji
+    // doręczenie ma swój wiersz historii przesyłki, od którego wznowione reguły liczą stan
+    const doreczonaO = new Date('2026-11-12T16:00:00Z')
+    const wiersz = await db.shipmentTrackEvent.create({ data: { shipmentId: p.sid, state: 'DORECZONA', carrierCode: 'delivered', carrierStatus: 'delivered', occurredAt: doreczonaO, observedAt: doreczonaO } })
+    await db.shipment.update({ where: { id: p.sid }, data: { trackState: 'DORECZONA', trackStateSince: doreczonaO, trackRulesPending: false, trackRulesAt: wiersz.observedAt } })
+    const regula = await db.carrierRule.findFirstOrThrow({ where: { carrier: 'DPD' }, select: { id: true } })
+    const ref = `0000${300000 + ++nr}U`
+    const d = await db.shipment.create({
+      data: { orderId: p.id, packageNo: 1, extraNo: 1, extraKind: 'DOSYLKA', extraReason: 'reklamacja testowa', extraRuleId: regula.id, reference: `refd-${p.id}`, state: 'UTWORZONA', adapterKey: DPD_ZAPIS_KEY, carrier: 'DPD', externalRef: ref, trackingNumber: `NRD${nr}`, createdAt: new Date('2026-11-12T06:00:00Z') },
+    })
+    const at = dpdSledzenieAtrapa()
+    at.zdarzenia.set(ref, [
+      { kod: '040101', opis: 'Przesyłka odebrana przez Kuriera', czas: '2026-11-12T14:00:00' },
+      { kod: '190101', opis: 'Przesyłka doręczona', czas: '2026-11-13T11:40:00' },
+    ])
+    let t = new Date('2026-11-13T12:00:00Z')
+    const deps = { fetch: at.fetchImpl, env: ENV, secrets: { env: ENV, envFallback: true }, now: () => t, http: { minIntervalMs: 0 } }
+    expect((await sledzeniePrzesylek(db, deps)).bledy).toEqual([])
+    expect((await przesylka(d.id)).trackState).toBe('DORECZONA')
+    // wznowione reguły głównej wykonują się w tym albo następnym przebiegu
+    t = new Date(t.getTime() + 7 * H)
+    expect((await sledzeniePrzesylek(db, deps)).bledy).toEqual([])
+    expect(await status(p.id)).toBe('ODEBRANE')
+    t = new Date(t.getTime() + 7 * H)
+    expect((await sledzeniePrzesylek(db, deps)).bledy).toEqual([])
+    expect(await db.orderEvent.count({ where: { orderId: p.id, kind: 'ODEBRANE' } })).toBe(1)
   })
 
   it('zwrot dosyłki: alert dla tej przesyłki, status bez zmian', async () => {
@@ -606,8 +664,8 @@ describe('dodatkowa przesyłka (dosyłka) na osi statusów', () => {
     const al = await alerty(ALERT_ZWROT_PRZESYLKI)
     expect(al).toHaveLength(1)
     expect(al[0]).toMatchObject({ ref: p.id, dedupeKey: `przesylka-zwrot:${d.sid}` })
-    // „Odebrane” z głównej zostaje, zwrot dosyłki go nie cofa
-    expect(await status(p.id)).toBe('ODEBRANE')
+    // dosyłka wraca, a nie jest doręczona: „Odebrane” wstrzymane, decyzję podejmuje biuro
+    expect(await status(p.id)).toBe('WYSLANE')
   })
 
   it('kolejka „Wysłane”: odbiór dosyłki przez kuriera nie daje „Wysłane” spakowanemu zamówieniu', async () => {

@@ -154,7 +154,7 @@ export async function packOrderInTx(tx: Tx, orderId: string, ctx: Ctx = {}): Pro
   const now = ctx.now ?? new Date()
   const o = await lockOrder(tx, orderId)
   if (!['DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE'].includes(o.status)) throw new PackError(`Nie można spakować zamówienia w statusie ${o.status}`)
-  if (flagsOf(o).kartaNieaktualna) throw new PackError('Karta nieaktualna: zamówienie zmieniło się w kanale po wydruku — wydrukuj kartę ponownie i zbierz według nowej')
+  // flaga `kartaNieaktualna` (zmiana po wydruku karty) to tylko informacja: wydruk nie warunkuje spakowania, pakuje się według pozycji z systemu
   // konto w trybie pracy, zamówienie z fakturą BL = kończy je BaseLinker; pakowanie tylko po świadomej
   // decyzji z karty („Pakuj mimo faktury z BaseLinkera”). Podgląd i firma bez BL: bez zmian (null).
   const fakturaBl = await blokadaPakowaniaFakturaBl(tx, o)

@@ -622,6 +622,8 @@ td.with-img > span > .mono.small { white-space: nowrap; }
 .pi { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 210px; }
 .pi img { width: 24px; height: 24px; object-fit: cover; border-radius: 3px; border: 1px solid var(--line); flex: none; }
 .pi .pn { overflow: hidden; text-overflow: ellipsis; }
+/* znacznik wyboru klienta przy produkcie (mielenie kawy, pojemność); pełna treść w podpowiedzi */
+.pi .opc { flex: none; padding: 0 5px; border-radius: 3px; background: var(--amber-bg); color: var(--amber-ink); font-size: 11px; font-weight: 600; }
 .pmore { display: inline; }
 .pmore summary { display: inline-flex; min-height: 0; cursor: pointer; font-weight: 700; font-size: 12px; padding: 1px 6px; border-radius: 10px; background: var(--grey-bg); }
 .pmore[open] summary { margin-right: 6px; }
@@ -1235,6 +1237,7 @@ output.input { display: flex; align-items: center; }
 .zb-koszyki, .zb-zamowienia { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--odstep-1) var(--odstep-3); }
 .zb-zamowienia { flex-direction: column; }
 .zb-koszyki li + li::before { content: '·'; color: var(--ink-2); margin-right: var(--odstep-3); }
+.zb-opcje { margin-left: var(--odstep-1); padding: 0 5px; border-radius: 3px; background: var(--amber-bg); color: var(--amber-ink); font-weight: 600; }
 @media (max-width: 760px) {
   /* lista zbierania na telefonie: półka jako nagłówek karty, bez etykiety */
   .ui-tabela[data-tabela='lista-zbierania'] td[data-kol='polka'] { grid-template-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line); padding-bottom: var(--odstep-2); }

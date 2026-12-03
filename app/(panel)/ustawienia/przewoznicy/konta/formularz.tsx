@@ -11,6 +11,7 @@ import { startTransition, useActionState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { Karta, Odznaka, PasekZapisu, PoleHasla, PoleTekstowe, Przelacznik, Przycisk, ToastPoAkcji, Wybor, Zaawansowane } from '@/app/ui'
 import type { KontoPrzewoznika } from '@/lib/wysylka/konta'
+import { podpowiedzRoznychWartosci } from '@/lib/wysylka/ustawienia-konta'
 import { dodajKonto, zapiszKonta, type StanKont } from './akcje'
 
 const kiedy = (iso: string) => new Date(iso).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -65,8 +66,12 @@ export function FormularzKont({ konta, przewoznicy, priorytety }: { konta: Konto
         const reszta = k.pola.filter((p) => !p.wymagane)
         const pole = (p: KontoPrzewoznika['pola'][number]) => {
           const id = `k-${k.id}-p-${p.key}`
+          // błąd zapisu tego pola (zły format, spoza listy) przy polu, nie tylko w komunikacie u góry
+          const blad = stan.ok === false && stan.pole === id ? stan.komunikat : undefined
+          // reguły konta z różnymi wartościami w tym polu: pole puste, podpowiedź wylicza wartości reguł
+          const pomoc = podpowiedzRoznychWartosci(p)
           if (p.opcje)
-            return <Wybor key={p.key} id={id} name={id} etykieta={etykietaPola(p.opis)} defaultValue={p.wartosc} opcje={[{ wartosc: '', etykieta: 'domyślnie' }, ...p.opcje.map((o) => ({ wartosc: o.value, etykieta: o.label }))]} />
+            return <Wybor key={p.key} id={id} name={id} etykieta={etykietaPola(p.opis)} pomoc={pomoc} blad={blad} defaultValue={p.wartosc} opcje={[{ wartosc: '', etykieta: 'domyślnie' }, ...p.opcje.map((o) => ({ wartosc: o.value, etykieta: o.label }))]} />
           if (p.typ === 'boolean')
             return (
               <Wybor
@@ -74,6 +79,8 @@ export function FormularzKont({ konta, przewoznicy, priorytety }: { konta: Konto
                 id={id}
                 name={id}
                 etykieta={etykietaPola(p.opis)}
+                pomoc={pomoc}
+                blad={blad}
                 defaultValue={p.wartosc === 'true' ? 'tak' : p.wartosc === 'false' ? 'nie' : ''}
                 opcje={[
                   { wartosc: '', etykieta: 'domyślnie' },
@@ -82,7 +89,7 @@ export function FormularzKont({ konta, przewoznicy, priorytety }: { konta: Konto
                 ]}
               />
             )
-          return <PoleTekstowe key={p.key} id={id} name={id} etykieta={etykietaPola(p.opis)} defaultValue={p.wartosc} inputMode={p.typ === 'number' ? 'decimal' : undefined} opcjonalne={!p.wymagane} />
+          return <PoleTekstowe key={p.key} id={id} name={id} etykieta={etykietaPola(p.opis)} pomoc={pomoc} blad={blad} defaultValue={p.wartosc} inputMode={p.typ === 'number' ? 'decimal' : undefined} opcjonalne={!p.wymagane} />
         }
         return (
           <Karta
@@ -152,7 +159,7 @@ export function FormularzKont({ konta, przewoznicy, priorytety }: { konta: Konto
               </div>
             )}
             {reszta.length > 0 && (
-              <Zaawansowane>
+              <Zaawansowane otwarte={stan.ok === false && reszta.some((p) => stan.pole === `k-${k.id}-p-${p.key}`) ? true : undefined}>
                 <div className="konto-pola">{reszta.map(pole)}</div>
               </Zaawansowane>
             )}

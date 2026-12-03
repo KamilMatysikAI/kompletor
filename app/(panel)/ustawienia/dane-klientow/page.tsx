@@ -7,7 +7,7 @@ import { dziennikPodgladow } from '@/lib/klienci/odczyt'
 import { stanKluczyKlientow } from '@/lib/klienci/szyfr'
 import { licznikiKlientow, RETENCJA_BEZ_FAKTURY_MIESIECY, RETENCJA_Z_FAKTURA_LAT, ustawieniaKlientow } from '@/lib/klienci/ustawienia'
 import { accountName, accounts } from '@/lib/panel/dane'
-import { channelPrefix, shortExternalId } from '@/lib/panel/format'
+import { channelPrefix, numerDoPokazania } from '@/lib/panel/format'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { nazwyOsobFirmy } from '@/lib/panel/ustawienia-rezerwacji'
 import { fromWarsaw } from '@/lib/rdzen/kalendarz'
@@ -64,9 +64,9 @@ export default async function DaneKlientow({ searchParams }: Props) {
   ])
   const nazwy = await nazwyOsobFirmy(ctx.db, [...new Set([...czlonkowie.map((m) => m.userId), ...wpisy.map((w) => w.kto)])])
   const zamowienia = new Map(
-    (await ctx.db.order.findMany({ where: { id: { in: wpisy.map((w) => w.orderId) } }, select: { id: true, channel: true, channelAccountId: true, externalId: true } })).map((o) => [
+    (await ctx.db.order.findMany({ where: { id: { in: wpisy.map((w) => w.orderId) } }, select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true } })).map((o) => [
       o.id,
-      `${channelPrefix(o.channel, accountName(accs, o.channel, o.channelAccountId))} ${shortExternalId(o.externalId)}`,
+      `${channelPrefix(o.channel, accountName(accs, o.channel, o.channelAccountId))} ${numerDoPokazania(o)}`,
     ]),
   )
   // wpisy kluczy API (obsługa klienta): nazwa klucza z listy firmy, bez treści klucza

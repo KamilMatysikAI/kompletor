@@ -33,6 +33,7 @@ import {
   type ChannelAdapter,
   type ChannelOfferRow,
   type ChannelOrder,
+  type ChannelLineOption,
   type ChannelOrderLine,
   type ConfigField,
   type ConnectionTest,
@@ -57,6 +58,7 @@ import {
 } from './kontrakt'
 import { AdapterConfigError } from './rejestr'
 import { tekst } from '../pomocniki/json'
+import { listaOpcji, opcjaPozycji, tekstZHtml } from './opcje-pozycji'
 
 // ─── Manifesty ───────────────────────────────────────────────────────────────
 
@@ -147,7 +149,49 @@ function lineOf(l: Record<string, unknown>, i: number, warnings: string[]): Chan
     unitPriceGross: readNumber(l['unit_price_tax_incl'], `cena pozycji ${id}`),
     vatRate: null,
     ...opisLinii(optText(l['product_name']), optText(l['product_reference'], 200), optText(l['product_ean13'], 20)),
+    // zawsze podane (brak = null), żeby zmiana pozycji w sklepie czyściła stare opcje, jak w Woo
+    options: opcjePozycjiPresta(l['product_name'], attr),
   }
+}
+
+/**
+ * opcje pozycji PrestaShop z `order_rows[].product_name` — jedyne miejsce, w którym zamówienie niesie wybraną
+ * kombinację bez dodatkowych zapytań. Sklep (classes/order/OrderDetail.php, PrestaShop 8.x i 9.x) zapisuje nazwę
+ * jako „<produkt> (<atrybuty>)”, a atrybuty (classes/Cart.php, cacheSomeAttributesLists) jako „<grupa>: <wartość>”
+ * łączone separatorem z ustawienia PS_ATTRIBUTE_ANCHOR_SEPARATOR („ - ” domyślnie albo „, ”). Czytamy tylko przy
+ * kombinacji (`product_attribute_id` > 0) i tylko końcowy nawias. Nawias bez „grupa: wartość” to część nazwy
+ * produktu („Kubek (duży)”), nie wybór klienta: wtedy null. Format z nawiasem jest od PrestaShop 1.7.7; starsze
+ * (1.7.0–1.7.6: „<produkt> - <atrybuty>”, bez nawiasu) opcji nie podają i dostają null. Personalizacji
+ * (customizations) nie czytamy: wymaga osobnych zapytań. Nigdy nie rzuca; brak opcji = null.
+ */
+export function opcjePozycjiPresta(nazwaProduktu: unknown, kombinacja: number): ChannelLineOption[] | null {
+  if (!(kombinacja > 0) || typeof nazwaProduktu !== 'string') return null
+  const s = tekstZHtml(nazwaProduktu)
+  if (!s.endsWith(')')) return null
+  let glebokosc = 0
+  let start = -1
+  for (let i = s.length - 1; i >= 0; i--) {
+    if (s[i] === ')') glebokosc++
+    else if (s[i] === '(' && --glebokosc === 0) {
+      start = i
+      break
+    }
+  }
+  if (start <= 0) return null // brak pary nawiasów albo sam nawias bez nazwy produktu
+  const wnetrze = s.slice(start + 1, -1).trim()
+  if (!wnetrze) return null
+  const para = (czesc: string) => {
+    const k = czesc.indexOf(':')
+    return k > 0 ? opcjaPozycji(czesc.slice(0, k), czesc.slice(k + 1)) : null
+  }
+  for (const sep of [' - ', ', ']) {
+    const czesci = wnetrze.split(sep)
+    if (czesci.length < 2) continue
+    const opcje = czesci.map(para)
+    if (opcje.every((o) => o !== null)) return listaOpcji(opcje)
+  }
+  const jedna = para(wnetrze)
+  return jedna ? listaOpcji([jedna]) : null
 }
 
 /** Id oferty jak w Woo (lib/adaptery/woo.ts, lineOf): „<produkt>” albo „<produkt>/<wariant>”. */

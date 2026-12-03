@@ -21,6 +21,7 @@ import { STATUS_LABEL } from '@/lib/panel/format'
 import { nazwyOsobFirmy } from '@/lib/panel/ustawienia-rezerwacji'
 import { daneKlientaDoWydruku, type KlientNaWydruku } from '@/lib/klienci/wydruk'
 import { nadajNumeryKart } from './numer-karty'
+import { opcjeTekst, type OpcjaPozycjiWidok } from '@/lib/zamowienia/opcje-pozycji'
 import { MAX_ZAMOWIEN, migawkaPozycji, takaSamaMigawka, wczytajZamowienia, zKomentarzemKlienta, type ZamowienieStanowiska } from './zamowienia'
 
 type Db = PrismaClient
@@ -122,6 +123,8 @@ export interface PozycjaWydruku {
   productId: string | null
   nazwa: string
   dopisek: string | null
+  /** wybory klienta przy produkcie w sklepie (mielenie kawy, pojemność); brak = pole pominięte. */
+  opcje?: OpcjaPozycjiWidok[]
   sku: string | null
   lokalizacja: string | null
   ilosc: number
@@ -129,13 +132,19 @@ export interface PozycjaWydruku {
   brak: boolean
 }
 
-type ZrodloWiersza = Pick<PozycjaWydruku, 'klucz' | 'nazwa' | 'dopisek' | 'sku' | 'ilosc' | 'jednostka'> & { productId?: string | null; lokalizacja?: string | null }
+type ZrodloWiersza = Pick<PozycjaWydruku, 'klucz' | 'nazwa' | 'dopisek' | 'opcje' | 'sku' | 'ilosc' | 'jednostka'> & { productId?: string | null; lokalizacja?: string | null }
+
+/** linia „Wariant” na wydruku: dopisek (np. „z zestawu …”) i wybory klienta („Mielenie kawy: drobno”). */
+export function wariantWydruku(p: Pick<PozycjaWydruku, 'dopisek' | 'opcje'>): string | null {
+  return [p.dopisek, opcjeTekst(p.opcje)].filter(Boolean).join(' · ') || null
+}
 
 const wierszWydruku = (p: ZrodloWiersza, brak: boolean): PozycjaWydruku => ({
   klucz: p.klucz,
   productId: p.productId ?? null,
   nazwa: p.nazwa,
   dopisek: p.dopisek,
+  ...(p.opcje?.length ? { opcje: p.opcje } : {}),
   sku: p.sku,
   lokalizacja: p.lokalizacja ?? null,
   ilosc: p.ilosc,
@@ -302,14 +311,14 @@ export function daneInformacyjne(z: ZamowienieStanowiska, powod: string, drukuja
   const pozycje: PozycjaInformacyjna[] = [
     ...pozycjeWydruku(z).map((p) => ({
       nazwa: p.nazwa,
-      wariant: p.dopisek,
+      wariant: wariantWydruku(p),
       sku: p.sku,
       lokalizacja: p.lokalizacja,
       ilosc: p.ilosc,
       jednostka: p.jednostka,
       oznaczenie: p.brak ? ('brak' as const) : null,
     })),
-    ...z.pozycjeBezStanu.map((p) => ({ nazwa: p.nazwa, wariant: p.dopisek, sku: p.sku, ilosc: p.ilosc, jednostka: p.jednostka, oznaczenie: 'bez stanu' as const })),
+    ...z.pozycjeBezStanu.map((p) => ({ nazwa: p.nazwa, wariant: wariantWydruku(p), sku: p.sku, ilosc: p.ilosc, jednostka: p.jednostka, oznaczenie: 'bez stanu' as const })),
   ]
   return {
     informacyjna: true,
@@ -332,7 +341,7 @@ export function daneInformacyjne(z: ZamowienieStanowiska, powod: string, drukuja
 
 /** Uwagi magazynu na karcie: lista braków „NIE PAKOWAĆ” (te same pozycje stoją też w tabeli z oznaczeniem BRAK). */
 export function uwagiKarty(z: ZamowienieStanowiska): string | null {
-  const braki = z.brakujace.map((b) => `${b.nazwa}${b.dopisek ? ` (${b.dopisek})` : ''}: ${b.ilosc}${b.jednostka === 'g' ? ' g' : ' szt.'}`)
+  const braki = z.brakujace.map((b) => `${b.nazwa}${wariantWydruku(b) ? ` (${wariantWydruku(b)})` : ''}: ${b.ilosc}${b.jednostka === 'g' ? ' g' : ' szt.'}`)
   const tekst = braki.length ? `BRAK, NIE PAKOWAĆ: ${braki.join('; ')}` : null
   return [tekst, z.uwagiBiura].filter(Boolean).join('\n') || null
 }
@@ -371,7 +380,7 @@ function daneKarty(z: ZamowienieStanowiska, w: WydrukKarty, drukujacy: string, n
     pozycje: pozycjeWydruku(z).map((p) => ({
       lokalizacja: p.lokalizacja,
       nazwa: p.nazwa,
-      wariant: p.dopisek,
+      wariant: wariantWydruku(p),
       sku: p.sku,
       ilosc: p.ilosc,
       jednostka: p.jednostka,

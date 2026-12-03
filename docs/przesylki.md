@@ -56,7 +56,7 @@ Czerwony komunikat znaczy, że przesyłki nie da się utworzyć, i mówi, co pop
 
 ## Rozstrzygnij ręcznie
 
-Gdy „Sprawdź u przewoźnika” nie daje odpowiedzi (DPD nie pozwala pewnie odszukać przesyłki po referencji, więc u DPD to zwykła droga), przesyłkę rozstrzyga człowiek po sprawdzeniu w panelu przewoźnika. Szukaj po referencji z alertu albo po odbiorcy i dacie.
+Gdy „Sprawdź u przewoźnika” nie daje odpowiedzi (DPD nie pozwala pewnie odszukać przesyłki po referencji, więc u DPD to zwykła droga), przesyłkę rozstrzyga człowiek po sprawdzeniu w panelu przewoźnika. Szukaj po referencji z alertu albo po odbiorcy i dacie. Sekcja stoi na karcie rozwinięta od razu pod „Sprawdź u przewoźnika”, z wyborem „istnieje / nie powstała” i przyciskiem „Zapisz rozstrzygnięcie”.
 
 - **Przesyłka istnieje u przewoźnika**: wpisz numer listu przewozowego (DPD), id przesyłki (InPost, same cyfry) albo numer przesyłki z panelu Allegro (Wysyłam z Allegro). Base Courier: numer zamówienia albo numer listu z panelu Base Courier ([Base Courier](integracje/basecourier.md)). Zanim cokolwiek się zapisze, Kompletor sprawdza wpisany numer u przewoźnika:
   - InPost musi znać przesyłkę o tym id, z referencją tej przesyłki i z numerem nadania (bez numeru: „spróbuj za kilka minut”). Przesyłka bez referencji Kompletora (założona np. w Managerze Paczek) daje odmowę: Kompletor zawsze wysyła referencję, więc to nie jest ta paczka.

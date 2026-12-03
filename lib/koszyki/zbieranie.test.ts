@@ -49,3 +49,21 @@ describe('lista zbierania', () => {
     expect(listaZbierania([{ id: 'o1', numer: 'SH 1', koszyk: null, pozycje: [] }])).toEqual([])
   })
 })
+
+describe('lista zbierania: wybory klienta przy pozycji', () => {
+  const mielona = [{ name: 'Mielenie kawy', value: 'drobno' }]
+  it('z opcjami: przy koszyku, inny wybór w tym samym zamówieniu = osobny wiersz', () => {
+    const [w] = listaZbierania([
+      { id: 'o1', numer: 'SH 1', koszyk: 'A', pozycje: [poz({ orderLineId: 'l1', productId: 'p1', ilosc: 1, opcje: mielona }), poz({ orderLineId: 'l2', productId: 'p1', ilosc: 2 }), poz({ orderLineId: 'l3', productId: 'p1', ilosc: 1, opcje: mielona })] },
+    ])
+    expect(w!.razem).toBe(4)
+    expect(w!.doKoszykow).toEqual([
+      { orderId: 'o1', numer: 'SH 1', koszyk: 'A', ilosc: 2, opcje: mielona },
+      { orderId: 'o1', numer: 'SH 1', koszyk: 'A', ilosc: 2 },
+    ])
+  })
+  it('bez opcji: bez pola opcje (jak dotąd)', () => {
+    const [w] = listaZbierania([{ id: 'o1', numer: 'SH 1', koszyk: null, pozycje: [poz({ productId: 'p1', ilosc: 1, opcje: [] })] }])
+    expect(w!.doKoszykow[0]).not.toHaveProperty('opcje')
+  })
+})

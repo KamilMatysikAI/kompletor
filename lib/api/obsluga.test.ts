@@ -4,7 +4,8 @@ vi.mock('server-only', () => ({}))
 const { scopeRefusal } = await import('./klucze')
 import { kontaktObslugi, warunekKont, warunekNumeru } from '@/lib/klienci/obsluga'
 import { ApiInputError } from './odpowiedzi'
-import { OBSLUGA_PER_HOUR, OBSLUGA_PER_MINUTE, obslugaLimit, parseObslugaWejscie, resetObslugaLimiters, SLEDZONA_GDY_SPRAWDZONA_MS, sledzonaObslugi, stanObslugi, STANY_PRZESYLKI_OBSLUGI } from './obsluga'
+import { OBSLUGA_PER_HOUR, OBSLUGA_PER_MINUTE, obslugaLimit, parseObslugaWejscie, resetObslugaLimiters, SLEDZONA_GDY_SPRAWDZONA_MS, sledzonaObslugi, stanObslugi, stanPaczkiObslugi, STANY_PRZESYLKI_OBSLUGI } from './obsluga'
+import { OPIS_STANU_DROGI, STANY_DROGI } from '@/lib/wysylka/stany-przesylki'
 import { parseApiKeyInput } from './zarzadzanie'
 import { ALL_API_SCOPES, KOLEJNOSC_ZAKRESOW, OBSLUGA_SCOPE, type ApiScope } from './zakresy'
 
@@ -145,5 +146,35 @@ describe('obsługa klienta: stan paczki', () => {
     expect(sledzonaObslugi({ stan: 'PRZEKAZANA', sprawdzono: dawno, statusZamowienia: 'WYSLANE' }, now)).toBe(false)
     expect(sledzonaObslugi({ stan: 'PRZEKAZANA', sprawdzono: null, statusZamowienia: 'WYSLANE' }, now)).toBe(false)
     expect(sledzonaObslugi({ stan: 'DORECZONA', sprawdzono: swiezo, statusZamowienia: 'WYSLANE' }, now)).toBe(false)
+  })
+
+  it('stan z osi przesyłki (trackState) wygrywa z ostatnim zdarzeniem śledzenia; opis z tego samego słownika co karta', () => {
+    const zdarzenie = { stan: 'PRZEKAZANA', createdAt: new Date('2026-11-20T08:00:00Z') }
+    const od = new Date('2026-11-20T12:00:00Z')
+    expect(stanPaczkiObslugi({ trackState: 'DORECZONA', trackStateSince: od, trackedAt: new Date('2026-11-20T13:00:00Z') }, zdarzenie)).toEqual({
+      stan: 'DORECZONA',
+      stanNazwa: OPIS_STANU_DROGI.DORECZONA,
+      stanOd: od.toISOString(),
+    })
+    expect(stanPaczkiObslugi({ trackState: 'W_PUNKCIE', trackStateSince: od, trackedAt: null }, zdarzenie)).toEqual({ stan: 'W_PUNKCIE', stanNazwa: 'Czeka na odbiór w punkcie', stanOd: od.toISOString() })
+    // oś bez chwili wejścia w stan (stare wiersze): chwila ostatniego odczytu
+    const odczyt = new Date('2026-11-20T14:00:00Z')
+    expect(stanPaczkiObslugi({ trackState: 'W_DRODZE', trackStateSince: null, trackedAt: odczyt }, undefined).stanOd).toBe(odczyt.toISOString())
+    // każdy stan osi jest stanem API obsługi (bot obsługi klienta zna te same nazwy)
+    for (const s of STANY_DROGI) expect(STANY_PRZESYLKI_OBSLUGI, s).toContain(stanPaczkiObslugi({ trackState: s, trackStateSince: od, trackedAt: od }, undefined).stan)
+  })
+
+  it('bez osi: dotychczasowa ścieżka z ostatniego zdarzenia PRZESYLKA_STATUS; bez zdarzenia = pusto', () => {
+    const at = new Date('2026-11-20T08:00:00Z')
+    expect(stanPaczkiObslugi({ trackState: null, trackStateSince: null, trackedAt: at }, { stan: 'PRZEKAZANA', createdAt: at })).toEqual({ stan: 'PRZEKAZANA', stanNazwa: 'U przewoźnika, w drodze', stanOd: at.toISOString() })
+    expect(stanPaczkiObslugi({ trackState: null, trackStateSince: null, trackedAt: at }, { stan: 'PRZED_NADANIEM', createdAt: at })).toEqual({ stan: 'UTWORZONA', stanNazwa: 'Etykieta utworzona, paczka czeka na kuriera', stanOd: at.toISOString() })
+    expect(stanPaczkiObslugi({ trackState: null, trackStateSince: null, trackedAt: at }, undefined)).toEqual({ stan: null, stanNazwa: null, stanOd: null })
+  })
+
+  it('śledzona: stany końcowe osi (doręczona, zwrot, anulowana) nie są śledzone, niekońcowe jak dotąd po świeżości', () => {
+    const now = new Date('2026-11-23T12:00:00Z')
+    const swiezo = new Date(now.getTime() - 60_000)
+    for (const s of ['DORECZONA', 'ZWROT', 'ANULOWANA'] as const) expect(sledzonaObslugi({ stan: s, sprawdzono: swiezo, statusZamowienia: 'WYSLANE' }, now), s).toBe(false)
+    for (const s of ['W_PUNKCIE', 'W_DRODZE', 'W_DORECZENIU', 'NIEUDANE_DORECZENIE', 'PROBLEM'] as const) expect(sledzonaObslugi({ stan: s, sprawdzono: swiezo, statusZamowienia: 'WYSLANE' }, now), s).toBe(true)
   })
 })

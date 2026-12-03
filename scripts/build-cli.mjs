@@ -45,6 +45,8 @@ const result = await build({
     'przelicz-zamowienia': 'scripts/przelicz-zamowienia.ts',
     // waluta zamówień po wydaniu z migracją 20261201110000: node dist/uzupelnij-walute.cjs --wszystkie-firmy [--zapisz]
     'uzupelnij-walute': 'scripts/uzupelnij-walute.ts',
+    // opcje pozycji Woo po wydaniu z migracją 20261201220000: node dist/uzupelnij-opcje-pozycji.cjs --firma <slug> [--zapisz]
+    'uzupelnij-opcje-pozycji': 'scripts/uzupelnij-opcje-pozycji.ts',
     // rotacja kluczy danych klienta w obrazie (klon stagingu → produkcja, docs/dane-klienta.md
     // „Klucze i ich zmiana”): node dist/klienci.cjs stan | przeszyfruj [--wszystkie-firmy] [--skroty]
     klienci: 'scripts/klienci.ts',

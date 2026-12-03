@@ -2,6 +2,43 @@
 
 Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
 
+## 2026.12.03
+
+Zmiany od wydania 2026.12.01. Dwa dni pracy z magazynem: wybory klienta przy pozycji zamówienia, kilka miejsc, w których panel niepotrzebnie zatrzymywał pakowanie, i poprawki przy przewoźnikach.
+
+### Aktualizacja
+
+- 1 nowa migracja bazy (opcje pozycji z kanału sprzedaży). Kontener wykonuje ją sam przy starcie (`prisma migrate deploy`).
+- Po aktualizacji warto raz uzupełnić opcje w otwartych zamówieniach: `kompletor uzupelnij-opcje-pozycji --firma <firma>` pokazuje, ilu zamówień to dotyczy, a z `--zapisz` odczytuje je ze sklepu i zapisuje. Nowe zamówienia dostają opcje same.
+
+### Opcje pozycji z kanału sprzedaży
+
+- **Kompletor czyta wybory klienta przy pozycji** i pokazuje je magazynowi: wariant, rozmiar, pola z wtyczek sklepu (sposób mielenia, grawer, dedykacja). Nie trzeba niczego konfigurować, panel bierze to, co sklep pokazał klientowi przy pozycji.
+- Skąd przychodzą: WooCommerce, PrestaShop (od wersji 1.7.7) i IdoSell. Shoper, Allegro i Empik na razie ich nie podają.
+- Gdzie je widać: karta zamówienia, kolejka pakowania, stanowisko pakowania (wyróżnione pod nazwą pozycji), wydruk karty, karta informacyjna i lista zbierania. Na liście zbierania ten sam produkt z innym wyborem to osobny wiersz.
+- API obsługi zwraca je przy pozycji jako `opcje: [{nazwa, wartosc}]`.
+- Opcje są opisowe: panel niczego na nich nie liczy (stany, ceny, mapowanie bez zmian). Usunięcie danych klienta czyści je razem z resztą zamówienia, bo może w nich być tekst wpisany przez kupującego.
+- Odczyt z PrestaShop i IdoSell powstał na podstawie dokumentacji i kodu tych platform, bez próby na działającym sklepie. Jeśli coś u Ciebie wygląda inaczej, zgłoś to z przykładem pozycji.
+
+### Zamówienia i pakowanie
+
+- **Zmiana zamówienia po wydruku karty nie blokuje już pakowania.** Stanowisko pokazuje ostrzeżenie o zmianie i pozwala pakować dalej. To samo przy starszej karcie.
+- **Podgląd zablokowanego zamówienia** z listy pakowania, tylko do odczytu. Po pominiętych zamówieniach stanowisko pokazuje pasek z informacją, co zostało pominięte i dlaczego.
+- Skan przy otwartym podglądzie otwiera zamówienie, zamiast kończyć się komunikatem o trwającym zapisie.
+- **„Zamień produkt” na karcie:** zamiennik wybrany w oknie dochodzi do zapisu, formularz bez zamiennika się nie wysyła, a zamiana nie jest oferowana po spakowaniu ani przy rozliczonym braku. Wyszukiwarki na karcie szukają po słowach w nazwie, a produkty nadające się na zamiennik są na górze.
+- Numer zamówienia ze sklepu jest na etykiecie, liście braków i przy zwrotach.
+
+### Przewoźnicy
+
+- **Stan przesyłki w API obsługi** bierze się z osi zdarzeń przesyłki, z osobnym stanem „w punkcie odbioru”. Zamówienie przechodzi na „Odebrane” dopiero po doręczeniu wszystkich jego przesyłek.
+- **DPD:** stan liczony ze zdarzeń, także przy zdarzeniach o tym samym czasie.
+- **Base Courier:** odmowa z powodu braku ubezpieczenia przy pobraniu jest pokazana jako pewna odmowa ze wskazówką, gdzie ustawić ubezpieczenie. „Rozstrzygnij ręcznie” przy przesyłce do sprawdzenia jest rozwinięte od razu.
+- **Karta konta przewoźnika:** zapis sprawdza tylko zmienione pola i pokazuje błąd przy polu, a pole nie jest nadpisywane wartością pierwszej reguły.
+
+### Testy i narzędzia
+
+- Osłona limitu tempa w testach nie liczy realnego zegara przed pierwszym czekaniem.
+
 ## 2026.12.01
 
 Zmiany od wydania 2026.11.30.2. Dzień pracy na produkcji po poprzednim wydaniu: wgrywanie plików osobną trasą, kilka poprawek kolejki zadań i parę rzeczy, o które prosił magazyn.

@@ -4,12 +4,15 @@
 // po odjęciu braków, zestaw rozbity na składniki, bez produktów bez stanu).
 import { sortujPoLokalizacji } from '@/lib/wydruki'
 import type { ZamowienieStanowiska } from '@/lib/stanowisko/zamowienia'
+import { opcjeTekst, type OpcjaPozycjiWidok } from '@/lib/zamowienia/opcje-pozycji'
 
 export interface DoKoszyka {
   orderId: string
   numer: string
   koszyk: string | null
   ilosc: number
+  /** wybory klienta przy produkcie (mielenie kawy, pojemność): przy koszyku, bo każde zamówienie może chcieć inaczej. */
+  opcje?: OpcjaPozycjiWidok[]
 }
 
 export interface PozycjaListyZbierania {
@@ -38,9 +41,11 @@ export function listaZbierania(zamowienia: readonly Zamowienie[]): PozycjaListyZ
         poProdukcie.set(klucz, w)
       }
       w.razem += p.ilosc
-      const juz = w.doKoszykow.find((d) => d.orderId === z.id)
+      // ten sam produkt w jednym zamówieniu z innym wyborem (kawa ziarnista i mielona) = osobne wiersze koszyka
+      const wybor = opcjeTekst(p.opcje)
+      const juz = w.doKoszykow.find((d) => d.orderId === z.id && opcjeTekst(d.opcje) === wybor)
       if (juz) juz.ilosc += p.ilosc
-      else w.doKoszykow.push({ orderId: z.id, numer: z.numer, koszyk: z.koszyk, ilosc: p.ilosc })
+      else w.doKoszykow.push({ orderId: z.id, numer: z.numer, koszyk: z.koszyk, ilosc: p.ilosc, ...(p.opcje?.length ? { opcje: p.opcje } : {}) })
     }
   }
   return sortujPoLokalizacji([...poProdukcie.values()])

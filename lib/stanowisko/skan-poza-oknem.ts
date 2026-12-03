@@ -35,7 +35,8 @@ function koszykKomunikat(r: Extract<RozpoznanyKod, { typ: 'koszyk' }>): string {
 
 /**
  * Pakowanie: skan karty zamówienia, koszyka albo numeru nadania → zamówienie do otwarcia w oknie pakowania albo
- * komunikat jak na stanowisku (spakowane, wysłane, anulowane, „Do wyjaśnienia”, karta nieaktualna). Samo otwarcie
+ * komunikat jak na stanowisku (spakowane, wysłane, anulowane, „Do wyjaśnienia”). Zmiana po wydruku karty i starsza karta
+ * nie blokują: ostrzeżenie pokazuje dopiero okno pakowania. Samo otwarcie
  * robi okno pakowania (`otworzZListy`), które sprawdza zamówienie jeszcze raz.
  */
 export async function skanDoPakowania(db: Db, tekst: string): Promise<WynikSkanuKolejki> {

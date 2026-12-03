@@ -202,6 +202,22 @@ describe('odczyt w tle zostawia rezerwę konta dla zapisów', () => {
     expect(licz.track).toBe(1)
   })
 
+  it('żeton dokładnie na progu czekania przechodzi także wtedy, gdy realny zegar ruszy przed pierwszym snem', async () => {
+    const { adapter, licz } = atrapa({ ...RATE_30, requestsPerMinute: 6 }) // do progu rezerwy 30 s = cały próg czekania odczytu
+    const c = zegar()
+    pusty(c.z.teraz)
+    let realny = 5_000
+    const szpieg = vi.spyOn(Date, 'now').mockImplementation(() => (realny += 7)) // wolny serwer: każdy odczyt realnego czasu to +7 ms
+    try {
+      const tlo = (await oslonAdapter(db, adapter, konto, { now: c.now, sleep: c.sleep })) as Wolajacy
+      expect(await tlo.trackShipment('S1')).toBeTruthy()
+    } finally {
+      szpieg.mockRestore()
+    }
+    expect(licz.track).toBe(1)
+    expect(c.z.sny).toEqual([30_000])
+  })
+
   it('odczyt z panelu bierze z całego kubełka (30 od razu)', async () => {
     const { adapter, licz } = atrapa(RATE_30)
     const c = zegar()

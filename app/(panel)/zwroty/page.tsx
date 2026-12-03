@@ -2,7 +2,7 @@ import Link from 'next/link'
 import type { Channel, ReturnStatus } from '@prisma/client'
 import { NaglowekStrony, Odznaka, PrzyciskLink, PustyStan, Zakladki } from '@/app/ui'
 import { accountName, accounts, type AccountRef } from '@/lib/panel/dane'
-import { channelPrefix, int, money, shortExternalId, when } from '@/lib/panel/format'
+import { channelPrefix, int, money, numerDoPokazania, when } from '@/lib/panel/format'
 import { requireSession } from '@/lib/panel/kontekst'
 import { firmaMaBlWPanelu } from '@/lib/kanaly/firma'
 import { ZWROTY_LIMIT, ZWROTY_LISTS, type ZwrotyLista, zwrotyPanel } from '@/lib/panel/zwroty'
@@ -18,8 +18,8 @@ export const metadata = { title: 'Zwroty i reklamacje' }
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> }
 
-function orderNo(accs: AccountRef[], channel: Channel, channelAccountId: string, externalId: string): string {
-  return `${channelPrefix(channel, accountName(accs, channel, channelAccountId))} ${shortExternalId(externalId)}`
+function orderNo(accs: AccountRef[], channel: Channel, channelAccountId: string, externalId: string, channelNumber: string | null = null): string {
+  return `${channelPrefix(channel, accountName(accs, channel, channelAccountId))} ${numerDoPokazania({ channelNumber, externalId })}`
 }
 
 const jeden = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)
@@ -33,7 +33,7 @@ export default async function Zwroty({ searchParams }: Props) {
   const status = rawStatus && (STATUSY_ZWROTU as readonly string[]).includes(rawStatus) ? (rawStatus as ReturnStatus) : undefined
   // ekran otwarty z karty zamówienia pokazuje tylko to zamówienie (?zamowienie=<id>)
   const rawZam = jeden(sp.zamowienie)
-  const zam = rawZam && /^[a-z0-9]{1,40}$/i.test(rawZam) ? await ctx.db.order.findUnique({ where: { id: rawZam }, select: { id: true, channel: true, channelAccountId: true, externalId: true } }) : null
+  const zam = rawZam && /^[a-z0-9]{1,40}$/i.test(rawZam) ? await ctx.db.order.findUnique({ where: { id: rawZam }, select: { id: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true } }) : null
   const [d, accs, hasBl] = await Promise.all([zwrotyPanel(ctx.db, list, { orderId: zam?.id, ...(list === 'wlasne' && status ? { status } : {}) }), accounts(ctx.db), firmaMaBlWPanelu(ctx.db)])
   // zakładka reklamacji z kopii BaseLinkera tylko dla firmy z BL (albo gdy kopia ma reklamacje)
   const pokazReklamacjeBl = !zam && (hasBl || d.counts.reklamacje > 0)
@@ -67,7 +67,7 @@ export default async function Zwroty({ searchParams }: Props) {
       {zam && (
         <div className="banner blue">
           <div>
-            Zamówienie <Link href={`/zamowienia/${zam.id}`}>{orderNo(accs, zam.channel, zam.channelAccountId, zam.externalId)}</Link>: tylko jego zwroty i reklamacje. <Link href="/zwroty">Wszystkie zwroty</Link>
+            Zamówienie <Link href={`/zamowienia/${zam.id}`}>{orderNo(accs, zam.channel, zam.channelAccountId, zam.externalId, zam.channelNumber)}</Link>: tylko jego zwroty i reklamacje. <Link href="/zwroty">Wszystkie zwroty</Link>
           </div>
         </div>
       )}
@@ -119,7 +119,7 @@ export default async function Zwroty({ searchParams }: Props) {
                 </thead>
                 <tbody>
                   {d.own.map((r) => {
-                    const nr = orderNo(accs, r.order.channel, r.order.channelAccountId, r.order.externalId)
+                    const nr = orderNo(accs, r.order.channel, r.order.channelAccountId, r.order.externalId, r.order.channelNumber)
                     const href = `/zwroty/${r.id}`
                     return (
                       <tr key={r.id} className="orow" data-href={href} tabIndex={0} aria-label={`${RODZAJ_ZWROTU[r.kind]} do ${nr}: otwórz`}>
@@ -169,7 +169,7 @@ export default async function Zwroty({ searchParams }: Props) {
                   </thead>
                   <tbody>
                     {d.signals.map((s) => {
-                      const nr = orderNo(accs, s.channel, s.channelAccountId, s.externalId)
+                      const nr = orderNo(accs, s.channel, s.channelAccountId, s.externalId, s.channelNumber)
                       const href = s.orderId ? `/zamowienia/${s.orderId}` : null
                       return (
                         <tr key={s.id} className="orow" {...(href ? { 'data-href': href, tabIndex: 0, 'aria-label': `${nr}: otwórz zamówienie` } : {})}>
@@ -224,7 +224,7 @@ export default async function Zwroty({ searchParams }: Props) {
                   <tbody>
                     {d.complaints.map((c) => {
                       const cc = c.channelCopy
-                      const nr = cc ? orderNo(accs, cc.channel, cc.channelAccountId, cc.externalId) : orderNo(accs, c.channel, c.channelAccountId, c.externalRef ?? `BL ${c.blOrderId}`)
+                      const nr = cc ? orderNo(accs, cc.channel, cc.channelAccountId, cc.externalId, cc.channelNumber) : orderNo(accs, c.channel, c.channelAccountId, c.externalRef ?? `BL ${c.blOrderId}`)
                       const href = cc?.orderId ? `/zamowienia/${cc.orderId}` : null
                       return (
                         <tr key={c.blOrderId} className="orow" {...(href ? { 'data-href': href, tabIndex: 0, 'aria-label': `${nr}: otwórz zamówienie` } : {})}>

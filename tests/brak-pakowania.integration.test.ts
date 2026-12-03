@@ -284,8 +284,10 @@ describe('PRACA: brak w rdzeniu, spakowanie reszty', () => {
     expect(Number(linie[1]!.unitPriceGross)).toBe(12.5)
     expect((await stan(z1)).reserved).toBe(2)
     expect(await a.shortage.count({ where: { orderId: id, state: 'OPEN' } })).toBe(0)
-    const stara = await rozpoznajSkan(a, wydruki[0]!.kod, KTO)
-    expect(stara.typ === 'blokada' && stara.blokada.rodzaj).toBe('zmienione')
+    // zmiana po wydruku to ostrzeżenie: okno się otwiera, zamiennik zaznaczony jako inny niż na kartce
+    const stara = ok(await rozpoznajSkan(a, wydruki[0]!.kod, KTO))
+    expect(stara.cwiczenie.ostrzezenie).toMatchObject({ rodzaj: 'zmienione' })
+    expect(stara.cwiczenie.ostrzezenie!.pozycje).toContain(linie[1]!.id)
 
     await ingestOrder(a, { ...wej, externalRevision: '2' })
     expect((await a.order.findUniqueOrThrow({ where: { id } })).status).not.toBe('DO_WYJASNIENIA')
@@ -507,7 +509,6 @@ describe('poprawki po przeglądzie', () => {
 describe('integracja: karta, T7 i brak przy pakowaniu', () => {
   const status = async (id: string) => (await a.order.findUniqueOrThrow({ where: { id } })).status
   const flagi = async (id: string) => (await a.order.findUniqueOrThrow({ where: { id } })).flags as Record<string, unknown>
-  const blokada = (w: WynikSkanu) => (w.typ === 'blokada' ? w.blokada.rodzaj : null)
   const skan = (kod: string) => rozpoznajSkan(a, kod, KTO)
 
   it('brak i ponowne otwarcie okna tą samą kartą: bez „wydrukuj ponownie”, reszta wychodzi', async () => {
@@ -538,13 +539,15 @@ describe('integracja: karta, T7 i brak przy pakowaniu', () => {
     expect(await status(id)).toBe('SPAKOWANE')
   })
 
-  it('zamiana: w paczce jest nowa pozycja, więc stara karta odpada; nowy wydruk bez flagi i spakowanie z zamiennikiem', async () => {
+  it('zamiana: w paczce jest nowa pozycja, stara karta otwiera okno z ostrzeżeniem; nowy wydruk bez flagi i spakowanie z zamiennikiem', async () => {
     const { id, drillId, kl1, kod } = await otwartePraca()
     const z = await product(a, 'ZAMIENNIK', 5)
     await naPolceNieBylo(a, { drillId, klucz: kl1, ilosc: 1, userId: KTO.userId })
     await zdecydujOBraku(a, { orderLineId: kl1.split(':')[0]!, akcja: 'ZAMIEN', sku: 'ZAMIENNIK', userId: BIURO })
-    expect(blokada(await skan(kod))).toBe('zmienione')
-    await zakonczCwiczenie(a, { drillId, wynik: 'NIE_SPAKOWANO', zebrane: {}, userId: KTO.userId })
+    const w0 = ok(await skan(kod))
+    expect(w0.cwiczenie.ostrzezenie).toMatchObject({ rodzaj: 'zmienione' })
+    expect(w0.cwiczenie.ostrzezenie!.pozycje.length).toBeGreaterThan(0)
+    await zakonczCwiczenie(a, { drillId: w0.cwiczenie.drillId, wynik: 'NIE_SPAKOWANO', zebrane: {}, userId: KTO.userId })
     const { wydruki } = await drukujKarty(a, [id], KTO)
     expect((await flagi(id)).kartaNieaktualna).toBeUndefined()
     const w = ok(await skan(wydruki[0]!.kod))
@@ -554,7 +557,7 @@ describe('integracja: karta, T7 i brak przy pakowaniu', () => {
     expect(await status(id)).toBe('SPAKOWANE')
   })
 
-  it('ochrona zostaje: edycja z kanału po zgłoszonym braku (ta sama pozycja) blokuje skan i pakowanie do nowego wydruku', async () => {
+  it('edycja z kanału po zgłoszonym braku (ta sama pozycja): ponowny skan tej samej karty z ostrzeżeniem, spakowanie według ekranu bez nowego wydruku', async () => {
     await praca()
     const p1 = await product(a, 'HERB-1', 5)
     const p2 = await product(a, 'KUBEK', 5)
@@ -566,25 +569,49 @@ describe('integracja: karta, T7 i brak przy pakowaniu', () => {
     await naPolceNieBylo(a, { drillId: w.cwiczenie.drillId, klucz: kl(p1), ilosc: 1, userId: KTO.userId })
     await ingestOrder(a, { ...wej, externalRevision: '2', lines: [{ ...wej.lines[0]!, qty: 2 }, wej.lines[1]!] })
     expect(await flagi(id)).toMatchObject({ kartaNieaktualna: true })
-    expect(blokada(await skan(k1.kod))).toBe('zmienione')
-    await expect(zakonczCwiczenie(a, { drillId: w.cwiczenie.drillId, wynik: 'SPAKOWANE', gabaryt, zebrane: { [kl(p1)]: 1, [kl(p2)]: 1 }, userId: KTO.userId })).rejects.toThrow(/zmieniło się w kanale/)
-    await expect(packOrder(a, id)).rejects.toThrow(/Karta nieaktualna/)
-    const k2 = (await drukujKarty(a, [id], KTO)).wydruki[0]!
-    expect((await flagi(id)).kartaNieaktualna).toBeUndefined()
-    const w2 = ok(await skan(k2.kod))
+    const w2 = ok(await skan(k1.kod))
+    expect(w2.cwiczenie.ostrzezenie).toMatchObject({ rodzaj: 'zmienione' })
+    expect((await flagi(id)).kartaNieaktualna).toBe(true)
     const zebrane = Object.fromEntries(w2.zamowienie.pozycje.map((p) => [p.klucz, p.ilosc]))
     await zakonczCwiczenie(a, { drillId: w2.cwiczenie.drillId, wynik: 'SPAKOWANE', gabaryt, zebrane, userId: KTO.userId })
     expect(await status(id)).toBe('SPAKOWANE')
   })
 
-  it('dostawa po wydruku z brakiem: do zebrania przybyło, więc karta nieaktualna mimo zgłoszonego braku', async () => {
+  it('dostawa po wydruku z brakiem: do zebrania przybyło, więc ostrzeżenie „zmienione” mimo zgłoszonego braku', async () => {
     const { id, p1, drillId, kl1 } = await otwartePraca()
     await naPolceNieBylo(a, { drillId, klucz: kl1, ilosc: 1, userId: KTO.userId })
     const { wydruki } = await drukujKarty(a, [id], KTO) // karta z brakiem
     await zakonczCwiczenie(a, { drillId, wynik: 'NIE_SPAKOWANO', zebrane: {}, userId: KTO.userId })
     await allocate(a, p1)
     expect(await a.shortage.count({ where: { orderId: id, state: 'OPEN' } })).toBe(0)
-    expect(blokada(await skan(wydruki[0]!.kod))).toBe('zmienione')
+    expect(ok(await skan(wydruki[0]!.kod)).cwiczenie.ostrzezenie).toMatchObject({ rodzaj: 'zmienione' })
+  })
+
+  it('zmiana w kanale przy otwartym oknie: dodana pozycja albo większa ilość = odmowa z bilansu, mniejsza ilość = odmowa „zmieniło się w trakcie”', async () => {
+    await praca()
+    const p1 = await product(a, 'SZT-1', 5)
+    const p2 = await product(a, 'SZT-2', 5)
+    const p3 = await product(a, 'SZT-3', 5)
+    const wej = order([{ productId: p1, qty: 2 }, { productId: p2, qty: 1 }], { externalId: '7951', channel: 'ALLEGRO', createdAtChannel: new Date() })
+    const id = (await ingestOrder(a, wej)).orderId!
+    const k1 = (await drukujKarty(a, [id], KTO)).wydruki[0]!
+    const w = ok(await skan(k1.kod))
+    expect(w.cwiczenie.ostrzezenie ?? null).toBeNull()
+    const stare = Object.fromEntries(w.zamowienie.pozycje.map((p) => [p.klucz, p.ilosc]))
+    // dodana pozycja i większa ilość: okno wysyła zebrane według starego ekranu, bilans się nie zgadza
+    await ingestOrder(a, { ...wej, externalRevision: '2', lines: [{ ...wej.lines[0]!, qty: 3 }, wej.lines[1]!, { externalLineId: 'L9', productId: p3, qty: 1, unitPriceGross: 10 }] })
+    expect(await flagi(id)).toMatchObject({ kartaNieaktualna: true })
+    await expect(zakonczCwiczenie(a, { drillId: w.cwiczenie.drillId, wynik: 'SPAKOWANE', gabaryt, zebrane: stare, userId: KTO.userId })).rejects.toThrow()
+    expect(await status(id)).not.toBe('SPAKOWANE')
+    // mniejsza ilość: zebrane według starego ekranu ponad nowy stan
+    await ingestOrder(a, { ...wej, externalRevision: '3', lines: [{ ...wej.lines[0]!, qty: 1 }, wej.lines[1]!] })
+    await expect(zakonczCwiczenie(a, { drillId: w.cwiczenie.drillId, wynik: 'SPAKOWANE', gabaryt, zebrane: stare, userId: KTO.userId })).rejects.toThrow(/zmieniło się w trakcie/)
+    expect(await status(id)).not.toBe('SPAKOWANE')
+    // ponowne otwarcie tą samą kartą: ostrzeżenie i spakowanie według ekranu
+    const w2 = ok(await skan(k1.kod))
+    expect(w2.cwiczenie.ostrzezenie).toMatchObject({ rodzaj: 'zmienione' })
+    await zakonczCwiczenie(a, { drillId: w2.cwiczenie.drillId, wynik: 'SPAKOWANE', gabaryt, zebrane: Object.fromEntries(w2.zamowienie.pozycje.map((p) => [p.klucz, p.ilosc])), userId: KTO.userId })
+    expect(await status(id)).toBe('SPAKOWANE')
   })
 
   it('T7 z wydruku i okno: jedno przejście; „Nie spakowano” cofa raz; powrót tą samą kartą bez błędu, znów zbieranie', async () => {

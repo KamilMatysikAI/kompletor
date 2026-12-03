@@ -6,12 +6,12 @@ import { zdjecieUrl } from '@/lib/produkty/zdjecia-url'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { krokCzytnika, poEsc, poleTekstowe, PUSTY_BUFOR, type BuforCzytnika } from '@/lib/stanowisko/czytnik'
 import { GABARYTY, gabarytyDla, ocenaGabarytu, type Gabaryt } from '@/lib/stanowisko/gabaryty'
-import { komunikatPrzelaczenia, nastepneWSesji, poBrakuWPracy, poCofnieciuWPracy, podsumowanieSesji, poPrzelaczeniu, poZapisie, poZmianieWTrakcie, type PozycjaSesji } from '@/lib/stanowisko/sesja'
+import { komunikatPrzelaczenia, nastepneWSesji, pasekInnegoZamowienia, pasekPominietych, poBrakuWPracy, poCofnieciuWPracy, podsumowanieSesji, poPrzelaczeniu, poZapisie, poZmianieWTrakcie, type PozycjaSesji } from '@/lib/stanowisko/sesja'
 import type { UstawieniaStanowiska } from '@/lib/stanowisko/ustawienia'
 import {
   dolozDoPaczki,
   otworzZListy,
-  podgladSpakowanego,
+  podgladZamowienia,
   przejmijZamowienie,
   skanujKarte,
   towarUzupelnionyNaStanowisku,
@@ -29,6 +29,7 @@ import { ogloszPrzeliczeniePrzesylki } from '@/app/(panel)/_komponenty/przelicze
 import { useStanowiskaDruku } from '@/app/(panel)/_komponenty/druk'
 import { etykietaOdbioruPoSpakowaniu, stanNadania, utworzPrzesylkeAkcja } from '@/app/(panel)/zamowienia/[id]/akcje-przesylka'
 import { PrzyciskiRegulStanowiska } from './przyciski-regul'
+import { opcjeTekst } from '@/lib/zamowienia/opcje-pozycji'
 
 type Ton = 'ok' | 'info' | 'blad' | 'czerwona'
 interface Pasek {
@@ -65,10 +66,19 @@ interface Okno {
   spakowane?: boolean
   /** 19.11.2026: okno otwarte ponownie dla już spakowanego zamówienia: sam podgląd, bez zapisu. */
   podglad?: boolean
+  /** 02.12.2026: podgląd zamówienia zablokowanego („NIE PAKUJ”, uwaga) klikniętego na liście: pozycje i powód, bez pakowania i nadania. */
+  zablokowane?: boolean
   /** „Towar uzupełniony”: sprawdzanie stanu w toku i ostatni wynik pokazany w ramce „Brakuje, nie pakuj”. */
   sprawdzam?: boolean
   towar?: Pasek | null
+  /** 02.12.2026: zamówienie zmienione po wydruku karty albo skan starszej karty: stały bursztynowy pasek, a pozycje z `pozycje` (orderLineId) trzeba odhaczyć osobno. */
+  ostrzezenie?: OstrzezenieOkna | null
 }
+
+type OstrzezenieOkna = NonNullable<Extract<WynikAkcji, { typ: 'ok' }>['cwiczenie']['ostrzezenie']>
+
+/** Pozycja inna niż na kartce (doszła, inna ilość albo produkt): nie zalicza jej „Wszystko w koszyku”. */
+const zmienionaPoWydruku = (o: Pick<Okno, 'ostrzezenie'>, p: { orderLineId: string }) => Boolean(o.ostrzezenie?.pozycje.includes(p.orderLineId))
 
 /** Stanowisko czeka na wynik „Towar uzupełniony” (odczyt wFirmy w workerze) najwyżej tyle, pytając co `TOWAR_CO_MS`. */
 const TOWAR_NAJDLUZEJ_MS = 5 * 60_000
@@ -178,7 +188,7 @@ export function Stanowisko({
       dodajDoSesji({ id: w.zamowienie.id, numer: w.zamowienie.numer, tryb: w.zamowienie.tryb, printId, stan: 'czeka', komunikat: null, czerwona: false, przejecie: undefined, ...(pojedynczy ? { pojedynczy } : {}) })
       setOdliczanie(null)
       setPrzejscie(null)
-      setOkno({ z: w.zamowienie, drillId: w.cwiczenie.drillId, zebrane: {}, braki, historia: [], uwagiOk: false, krok: 'pozycje', dialog: null, pasek, zapisano: null, zajety: false })
+      setOkno({ z: w.zamowienie, drillId: w.cwiczenie.drillId, zebrane: {}, braki, historia: [], uwagiOk: false, krok: 'pozycje', dialog: null, pasek, zapisano: null, zajety: false, ostrzezenie: w.cwiczenie.ostrzezenie ?? null })
     },
     [dodajDoSesji],
   )
@@ -275,14 +285,19 @@ export function Stanowisko({
 
   /** Przełączenie okna na inne zamówienie (skan jego karty albo koszyka): odłożone zostaje niespakowane na liście. */
   function przelacz(w: Extract<WynikAkcji, { typ: 'ok' }>, printId: string | null) {
-    const o = oknoTeraz.current
+    const otwarte = oknoTeraz.current
+    // 02.12.2026 (A-531): podgląd (spakowane, zablokowane) niczego nie edytuje — przełączenie jak otwarcie przy pustym
+    // stanowisku, bez paska o „niezapisanych” odhaczeniach; to samo zamówienie, teraz już do pakowania, otwiera się normalnie
+    const o = otwarte?.podglad ? null : otwarte
     if (o?.z.id === w.zamowienie.id) {
       ustawPasekOkna({ tekst: `${w.zamowienie.numer}: to zamówienie jest już otwarte.`, ton: 'info' })
       return
     }
     generacja.current++
     const nowa: PozycjaSesji = { id: w.zamowienie.id, numer: w.zamowienie.numer, tryb: w.zamowienie.tryb, printId, stan: 'czeka', komunikat: null, czerwona: false }
-    setSesja((s) => (o ? poPrzelaczeniu(s, o.z.id, nowa) : s))
+    // przy podglądzie zeskanowane staje na liście przed nim (jak przy zwykłym przełączeniu); ten sam = wpis bez przenoszenia
+    const odlozone = otwarte && otwarte.z.id !== w.zamowienie.id ? otwarte.z.id : null
+    setSesja((s) => (odlozone ? poPrzelaczeniu(s, odlozone, nowa) : s))
     const tekst = komunikatPrzelaczenia(
       w.zamowienie.numer,
       o
@@ -305,6 +320,8 @@ export function Stanowisko({
     const nieaktualne = () => nr !== skanNr.current || g !== generacja.current
     try {
       const o = oknoTeraz.current
+      if (o?.podglad) return await skanPrzyPodgladzie(t, o.z, nieaktualne)
+      // „zajety” poza podglądem = zapis „Spakowano” / „Nie spakowano” w toku
       if (o?.zajety) {
         ustawPasekOkna({ tekst: 'Chwila, zapisuję bieżące zamówienie. Zeskanuj jeszcze raz za moment.', ton: 'blad' })
         return
@@ -327,16 +344,48 @@ export function Stanowisko({
         const otw = await otworzZListy(w.zamowienie.id, w.printId)
         if (nieaktualne()) return
         if (otw.typ === 'ok') przelacz(otw, w.printId)
-        else if (otw.typ === 'blokada') ustawPasekOkna(pokazBlokade(otw))
+        else if (otw.typ === 'blokada') ustawPasekOkna(pasekDlaOkna(pokazBlokade(otw), otw.zamowienie?.id))
       } else if (w.typ === 'blokada') {
-        ustawPasekOkna(pokazBlokade(w))
+        ustawPasekOkna(pasekDlaOkna(pokazBlokade(w), w.zamowienie?.id))
       }
     } catch {
       ustawPasekOkna({ tekst: 'Brak połączenia z serwerem — zeskanuj jeszcze raz.', ton: 'blad' })
     }
   }
 
+  /**
+   * 02.12.2026 (A-531): skan przy otwartym podglądzie (spakowane albo zablokowane, `zajety` na stałe) działa jak skan przy
+   * pustym stanowisku: karta i koszyk idą bez bieżącego zamówienia (koszyk nie trafia do zamówienia z podglądu, tylko
+   * otwiera swoje), otwiera się zeskanowane zamówienie albo podgląd jego blokady. Ta sama karta = informacja, bez zmian.
+   */
+  async function skanPrzyPodgladzie(t: string, z: ZamowienieEkranu, nieaktualne: () => boolean) {
+    const w = await skanujKarte(t, false)
+    if (nieaktualne()) return
+    if (w.typ === 'koszyk') ustawPasekOkna({ tekst: w.tekst, ton: w.ton })
+    else if (w.typ === 'ok') przelacz(w, null)
+    else if (w.typ === 'blokada') {
+      const pk = pokazBlokade(w)
+      if (!w.zamowienie) ustawPasekOkna(pk)
+      else if (w.zamowienie.id === z.id) ustawPasekOkna({ tekst: `${z.numer}: to zamówienie jest już otwarte (podgląd).`, ton: 'info' })
+      else {
+        const p: PozycjaSesji = { id: w.zamowienie.id, numer: w.zamowienie.numer, tryb: w.zamowienie.tryb, printId: null, stan: w.blokada.rodzaj === 'spakowane' ? 'spakowane' : 'blokada', komunikat: w.blokada.komunikat, czerwona: w.blokada.czerwona, przejecie: w.blokada.przejecie }
+        const g = ++generacja.current
+        if (w.blokada.rodzaj === 'spakowane') await pokazSpakowane(p)
+        else await pokazZablokowane(p, pk, g)
+      }
+    }
+  }
+
   const ustawPasekOkna = (p: Pasek | null) => setOkno((o) => (o ? { ...o, pasek: p } : o))
+
+  /**
+   * 02.12.2026: komunikat o INNYM zamówieniu (skan jego karty, przejęcie, nieudany podgląd) nad otwartym oknem mówi wprost,
+   * że otwarte zostaje i że go nie dotyczy; ton bursztynowy zamiast czerwonego. Komunikat o samym otwartym bez zmian.
+   */
+  const pasekDlaOkna = (pk: Pasek, idZamowienia: string | undefined): Pasek => {
+    const o = oknoTeraz.current
+    return o && idZamowienia && o.z.id !== idZamowienia ? { ...pk, ton: 'blad', tekst: pasekInnegoZamowienia(pk.tekst, o.z.numer) } : pk
+  }
 
   async function otworzZSesji(p: PozycjaSesji) {
     if (okno?.z.id === p.id) return
@@ -352,7 +401,10 @@ export function Stanowisko({
       if (w.typ === 'ok') otworzOkno(w, p.printId)
       else if (w.typ === 'blokada') {
         const pk = pokazBlokade(w)
-        if (okno) ustawPasekOkna(pk)
+        // 02.12.2026: zablokowane zamówienie kliknięte na liście otwiera się w podglądzie (pozycje i powód), bez pakowania
+        if (w.zamowienie && w.blokada.rodzaj === 'spakowane') await pokazSpakowane(p)
+        else if (w.zamowienie) await pokazZablokowane(p, pk, g)
+        else if (okno) ustawPasekOkna(pk)
         else setPasek(pk)
       }
     } catch {
@@ -388,7 +440,7 @@ export function Stanowisko({
         otworzOkno(w, printId, wSesji ? Boolean(wSesji.pojedynczy) : !wNakladce, { tekst, ton: 'ok' })
       } else if (w.typ === 'blokada') {
         const pk = pokazBlokade(w)
-        if (okno) ustawPasekOkna(pk)
+        if (okno) ustawPasekOkna(pasekDlaOkna(pk, w.zamowienie?.id))
         else setPasek(pk)
         // w międzyczasie przejął ktoś inny: od razu nowe pytanie z nową osobą
         if (pk.przejmij) setPytanie(pk.przejmij)
@@ -424,25 +476,29 @@ export function Stanowisko({
    * Otwiera następne zamówienie „czeka” z listy. Zablokowane w międzyczasie (np. brak doszedł po wczytaniu sesji)
    * oznacza na liście i idzie dalej. `koniec` = nie ma już nic do pakowania, `przerwane` = w trakcie zapytania ktoś
    * zamknął okno albo wybrał coś innego (odpowiedź serwera porzucona). Sieć w połowie = wyjątek.
+   * 02.12.2026: pominięte po drodze (nie spakowane) nie znikają po cichu: otwarte okno dostaje bursztynowy pasek
+   * „Pominięte (N): … Teraz otwarte: …”, a przy `koniec` ten sam tekst wraca w `pasek` do wołającego.
    */
   const otworzNastepne = useCallback(
-    async (lista: PozycjaSesji[], odId: string | null): Promise<'otwarte' | 'koniec' | 'przerwane'> => {
+    async (lista: PozycjaSesji[], odId: string | null): Promise<{ co: 'otwarte' | 'koniec' | 'przerwane'; pasek: Pasek | null }> => {
       const g = generacja.current
       let l = lista
+      const pominiete: { numer: string; komunikat: string | null }[] = []
       for (let n = nastepneWSesji(l, odId); n; n = nastepneWSesji(l, odId)) {
         const id = n.id
         const w = await otworzZListy(id, n.printId)
-        if (g !== generacja.current) return 'przerwane'
+        if (g !== generacja.current) return { co: 'przerwane', pasek: null }
         if (w.typ === 'ok') {
-          otworzOkno(w, n.printId)
-          return 'otwarte'
+          otworzOkno(w, n.printId, false, pasekPominietych(pominiete, w.zamowienie.numer))
+          return { co: 'otwarte', pasek: null }
         }
-        if (w.typ !== 'blokada') return 'koniec'
+        if (w.typ !== 'blokada') return { co: 'koniec', pasek: pasekPominietych(pominiete, null) }
         const zmiana = { stan: (w.blokada.rodzaj === 'spakowane' ? 'spakowane' : 'blokada') as PozycjaSesji['stan'], komunikat: w.blokada.komunikat, czerwona: w.blokada.czerwona, przejecie: w.blokada.przejecie }
+        if (zmiana.stan === 'blokada') pominiete.push({ numer: n.numer, komunikat: w.blokada.komunikat })
         l = l.map((x) => (x.id === id ? { ...x, ...zmiana } : x))
         setSesja((s) => s.map((x) => (x.id === id ? { ...x, ...zmiana } : x)))
       }
-      return 'koniec'
+      return { co: 'koniec', pasek: pasekPominietych(pominiete, null) }
     },
     [otworzOkno],
   )
@@ -453,9 +509,13 @@ export function Stanowisko({
     if (!wNakladce || startNakladki.current) return
     startNakladki.current = true
     const g = generacja.current
-    otworzNastepne(sesjaStart, null).catch(() => {
-      if (g === generacja.current) setPasek({ tekst: 'Brak połączenia z serwerem — otwórz zamówienie z listy.', ton: 'blad' })
-    })
+    otworzNastepne(sesjaStart, null)
+      .then((r) => {
+        if (r.co === 'koniec' && r.pasek && g === generacja.current) setPasek(r.pasek)
+      })
+      .catch(() => {
+        if (g === generacja.current) setPasek({ tekst: 'Brak połączenia z serwerem — otwórz zamówienie z listy.', ton: 'blad' })
+      })
   }, [wNakladce, sesjaStart, otworzNastepne])
 
   // nowe okno w nakładce przejmuje fokus z przycisku na kolejce pod spodem
@@ -540,8 +600,20 @@ export function Stanowisko({
     setOkno((o) => {
       if (!o) return o
       const zebrane: Record<string, number> = {}
-      for (const p of o.z.pozycje) zebrane[p.klucz] = p.ilosc - (o.braki[p.klucz]?.ilosc ?? 0)
-      return { ...o, zebrane, historia: [...o.historia, { typ: 'wszystko', przed: o.zebrane }], pasek: { tekst: 'Wszystko w koszyku. Czego nie było na półce (kratka BRAK na karcie) — „Nie ma w koszyku” przy tej pozycji.', ton: 'info' } }
+      let pominiete = 0
+      for (const p of o.z.pozycje) {
+        // zmienione po wydruku: „Wszystko w koszyku” ich nie odhacza, bo kartka mówi co innego niż ekran (samo ostrzeżenie)
+        if (zmienionaPoWydruku(o, p) && (o.zebrane[p.klucz] ?? 0) + (o.braki[p.klucz]?.ilosc ?? 0) < p.ilosc) {
+          if (o.zebrane[p.klucz]) zebrane[p.klucz] = o.zebrane[p.klucz]!
+          pominiete++
+          continue
+        }
+        zebrane[p.klucz] = p.ilosc - (o.braki[p.klucz]?.ilosc ?? 0)
+      }
+      const tekst = pominiete
+        ? `Reszta w koszyku. Pozycje „zmienione po wydruku” (${pominiete}) sprawdź według ekranu.`
+        : 'Wszystko w koszyku. Czego nie było na półce (kratka BRAK na karcie) — „Nie ma w koszyku” przy tej pozycji.'
+      return { ...o, zebrane, historia: [...o.historia, { typ: 'wszystko', przed: o.zebrane }], pasek: { tekst, ton: pominiete ? 'blad' : 'info' } }
     })
   }
 
@@ -764,7 +836,7 @@ export function Stanowisko({
   /** Podgląd spakowanego zamówienia w oknie pakowania: pozycje, przesyłka i ponowny druk etykiety; niczego nie zapisuje. */
   async function pokazSpakowane(p: PozycjaSesji) {
     try {
-      const z = await podgladSpakowanego(p.id)
+      const z = await podgladZamowienia(p.id)
       if (!z) {
         setPasek({ tekst: `${p.numer}: nie udało się wczytać zamówienia, otwórz jego kartę.`, ton: 'blad' })
         return
@@ -774,6 +846,30 @@ export function Stanowisko({
     } catch {
       setPasek({ tekst: 'Brak połączenia z serwerem — spróbuj jeszcze raz.', ton: 'blad' })
     }
+  }
+
+  /**
+   * 02.12.2026: podgląd zamówienia zablokowanego („NIE PAKUJ”, uwaga, pakuje inna osoba) w oknie pakowania: pozycje,
+   * ramka „Brakuje, nie pakuj” i powód blokady u góry; przyciski pakowania wyłączone, bez nadania przesyłki.
+   * Gdy wczytanie się nie uda, powód zostaje paskiem jak dotąd (nad otwartym innym zamówieniem z dopiskiem, że go nie dotyczy).
+   */
+  async function pokazZablokowane(p: PozycjaSesji, pk: Pasek, g: number) {
+    let z: ZamowienieEkranu | null = null
+    try {
+      z = await podgladZamowienia(p.id)
+    } catch {
+      z = null
+    }
+    if (g !== generacja.current) return
+    if (!z) {
+      if (oknoTeraz.current) ustawPasekOkna(pasekDlaOkna(pk, p.id))
+      else setPasek(pk)
+      return
+    }
+    const wczytane = z
+    setOdliczanie(null)
+    setPrzejscie(null)
+    setOkno({ z: wczytane, drillId: '', zebrane: {}, braki: {}, historia: [], uwagiOk: false, krok: 'pozycje', dialog: null, pasek: { ...pk, tekst: `${pk.tekst.trim()} Podgląd: przyciski są zablokowane.` }, zapisano: null, zajety: true, gabaryt: null, spakowane: false, podglad: true, zablokowane: true })
   }
 
   async function zakoncz(wynik: 'SPAKOWANE' | 'NIE_SPAKOWANO', gabaryt: Gabaryt | null) {
@@ -830,9 +926,9 @@ export function Stanowisko({
     setOkno(zapisane)
     const g = generacja.current
     try {
-      const co = await otworzNastepne(lista, zapisane.z.id)
+      const { co, pasek } = await otworzNastepne(lista, zapisane.z.id)
       if (co === 'otwarte') setPrzejscie({ tekst, poprzednie: zapisane })
-      else if (co === 'koniec') setOkno({ ...zapisane, krok: 'podsumowanie' })
+      else if (co === 'koniec') setOkno({ ...zapisane, krok: 'podsumowanie', ...(pasek ? { pasek } : {}) })
     } catch {
       if (g === generacja.current) setOkno({ ...zapisane, pasek: { tekst: 'Brak połączenia z serwerem — następne zamówienie otwórz z listy.', ton: 'blad' } })
     }
@@ -1034,8 +1130,8 @@ export function Stanowisko({
               ) : (
                 <>
                   <Pozycje okno={okno} setOkno={setOkno} zmien={zmien} wszystko={wszystkoWKoszyku} jednakJest={jednakJest} jednakWPaczce={jednakWPaczce} towarUzupelniony={towarUzupelniony} />
-                  {/* 19.11.2026: podgląd spakowanego zamówienia: pod pozycjami przesyłka i ponowny druk etykiety */}
-                  {okno.podglad && <NadaniePrzesylki orderId={okno.z.id} gabarytZPakowania={null} podzialAdresu />}
+                  {/* 19.11.2026: podgląd spakowanego zamówienia: pod pozycjami przesyłka i ponowny druk etykiety; zablokowanego (02.12.2026) bez nadania */}
+                  {okno.podglad && !okno.zablokowane && <NadaniePrzesylki orderId={okno.z.id} gabarytZPakowania={null} podzialAdresu />}
                 </>
               )}
             </section>
@@ -1199,6 +1295,11 @@ function Pozycje({
           <span className="st-muted"> · {z.kanal}</span>
         </div>
       </div>
+      {okno.ostrzezenie && (
+        <div className="st-pasek blad st-ostrzezenie-karty" role="status" data-ostrzezenie={okno.ostrzezenie.rodzaj}>
+          {okno.ostrzezenie.komunikat}
+        </div>
+      )}
       <div className="st-pozycje-head">
         <h2>Pozycje ({z.pozycje.length})</h2>
         <button type="button" className="btn st-btn-duzy" onClick={wszystko} disabled={okno.zajety}>
@@ -1213,6 +1314,7 @@ function Pozycje({
               <li key={b.klucz}>
                 <b>{ilosc(b.ilosc, b.jednostka)}</b> {b.nazwa}
                 {b.dopisek ? <span className="st-muted"> {b.dopisek}</span> : null}
+                {b.opcje?.length ? <span className="st-muted"> ({opcjeTekst(b.opcje, ', ')})</span> : null}
                 {z.tryb === 'PRACA' && !okno.braki[b.klucz] && (
                   <button type="button" className="btn small" onClick={() => jednakWPaczce(b.orderLineId)} disabled={okno.zajety}>
                     Jednak jest w paczce
@@ -1260,6 +1362,22 @@ function Pozycje({
                 <div className="st-poz-nazwa">
                   <b>{p.jednostka === 'g' ? `${p.ilosc} g` : `${p.ilosc} ×`}</b> {p.nazwa}
                 </div>
+                {zmienionaPoWydruku(okno, p) && (
+                  <ul className="st-poz-opcje st-poz-zmienione" aria-label="Zmiana po wydruku">
+                    <li>
+                      <b>zmienione po wydruku</b>: pakuj według ekranu
+                    </li>
+                  </ul>
+                )}
+                {p.opcje?.length ? (
+                  <ul className="st-poz-opcje" aria-label="Wybór klienta">
+                    {p.opcje.map((o, i) => (
+                      <li key={i}>
+                        {o.name}: <b>{o.value}</b>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 {p.dopisek && <div className="st-muted st-small">{p.dopisek}</div>}
                 {p.sku && <div className="mono st-small st-muted">{p.sku}</div>}
                 {b && (
@@ -1306,8 +1424,11 @@ function Stopka({ okno, koszykWymagany, onWyczysc, onCofnij, onNie, onTak }: { o
   const cokolwiek = z.pozycje.some((p) => p.ilosc - (okno.braki[p.klucz]?.ilosc ?? 0) > 0)
   const uwagiBrak = Boolean(z.komentarzKlienta || z.uwagiBiura) && !okno.uwagiOk
   const bezKoszyka = koszykWymagany && !z.koszyk
+  // 03.12.2026: pozycje zmienione po wydruku karty to tylko ostrzeżenie; „Spakowano” działa bez ich odhaczania,
+  // a podpowiedź na przycisku przypomina, żeby sprawdzić je według ekranu
+  const zmienioneNieodhaczone = z.pozycje.some((p) => zmienionaPoWydruku(okno, p) && (okno.zebrane[p.klucz] ?? 0) + (okno.braki[p.klucz]?.ilosc ?? 0) < p.ilosc)
   const mozna = cokolwiek && !uwagiBrak && !bezKoszyka && !okno.zajety
-  const podpowiedz = okno.podglad ? 'Już spakowane' : !cokolwiek ? 'Nic do spakowania' : uwagiBrak ? 'Odhacz uwagi' : bezKoszyka ? 'Zeskanuj koszyk' : 'Wszystko w paczce'
+  const podpowiedz = okno.zablokowane ? 'Nie pakuj' : okno.podglad ? 'Już spakowane' : !cokolwiek ? 'Nic do spakowania' : uwagiBrak ? 'Odhacz uwagi' : bezKoszyka ? 'Zeskanuj koszyk' : zmienioneNieodhaczone ? 'Sprawdź zmienione pozycje' : 'Wszystko w paczce'
   return (
     <footer className="st-stopka">
       <button type="button" className="btn st-btn-duzy" onClick={onWyczysc} disabled={okno.zajety}>

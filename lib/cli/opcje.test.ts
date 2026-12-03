@@ -29,7 +29,7 @@ describe('sprawdzOpcje', () => {
 // Polecenia `kompletor …` (docker/kompletor-cli.sh): każde zaczyna `main()` od bramki opcji, zanim cokolwiek połączy się
 // z bazą albo źródłem, a lista opcji bramki obejmuje każdą opcję, którą polecenie czyta.
 const ROOT = path.resolve(__dirname, '..', '..')
-const POLECENIA = ['org', 'sekret', 'uzytkownik', 'cien', 'import-katalogu', 'przelicz-zamowienia', 'uzupelnij-walute', 'klienci']
+const POLECENIA = ['org', 'sekret', 'uzytkownik', 'cien', 'import-katalogu', 'przelicz-zamowienia', 'uzupelnij-walute', 'uzupelnij-opcje-pozycji', 'klienci']
 
 describe('polecenia kompletor: bramka opcji', () => {
   it('lista poleceń zgodna z docker/kompletor-cli.sh', () => {

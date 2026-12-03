@@ -527,6 +527,7 @@ describe('strażnik kodu: klient systemowy tylko w kodzie systemowym', () => {
     'scripts/konto-kanalu.ts', // konto kanału (CLI), jak sekret.ts — firma po slugu, dalej klient firmy
     'scripts/import-katalogu.ts',
     'scripts/uzupelnij-walute.ts', // tylko wybór firmy (--firma / --wszystkie-firmy); uzupełnienie klientem firmy
+    'scripts/uzupelnij-opcje-pozycji.ts', // tylko wybór firmy (--firma / --wszystkie-firmy); uzupełnienie klientem firmy
     'scripts/przelicz-zamowienia.ts', // tylko wybór firmy (--firma); przeliczenie klientem firmy, jak import-katalogu.ts
     'scripts/przeprowadzka.ts', // wybór firmy po slugu (jak import katalogu); zapis klientem firmy
     'scripts/cien.ts',

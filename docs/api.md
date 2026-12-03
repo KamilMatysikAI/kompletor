@@ -698,7 +698,8 @@ Jedno zamówienie po numerze, jeśli e-mail albo telefon zamówienia pasuje do p
 `kanal`, `konto`, `numer`, `numerWidoczny`, `numerBl`, `zlozono`, `zmieniono`, `status`, `statusNazwa`,
 `statusDlaKlienta` (nazwa dla klienta ze statusów firmy, `null`, gdy firma jej nie ustawiła), `historia[]` (`status`,
 `statusNazwa`, `kiedy`; same zmiany statusu, najwyżej 30 ostatnich), `platnosc`, `platnoscMetoda`, `sumaBrutto`,
-`przewoznik`, `sposobDostawy`, `numerNadania`, `pozycje[]` (`nazwa`, `ilosc`), `przesylki[]` (niżej), `faktury[]`
+`przewoznik`, `sposobDostawy`, `numerNadania`, `pozycje[]` (`nazwa`, `ilosc`, `opcje[]`: wybory klienta przy produkcie w sklepie, np. mielenie kawy albo pojemność,
+jako `{ nazwa, wartosc }`; pusta lista, gdy ich nie ma), `przesylki[]` (niżej), `faktury[]`
 (`numer`, `wystawiono`, najwyżej 5).
 
 `przesylki[]`: przesyłki utworzone u przewoźnika (anulowane pomijamy), od pierwszej paczki, najwyżej 10:
@@ -707,15 +708,15 @@ Jedno zamówienie po numerze, jeśli e-mail albo telefon zamówienia pasuje do p
 |------|------|
 | `przewoznik` | przewoźnik (jak `przewoznik` zamówienia) |
 | `numerNadania` | numer nadania tej paczki albo `null` |
-| `stan` | ostatni stan paczki u przewoźnika: `UTWORZONA` (etykieta, paczka czeka na kuriera) / `PRZEKAZANA` / `DORECZONA` / `NIEZNANY` albo `null` (Kompletor jeszcze jej nie sprawdzał) |
-| `stanNazwa` | stały tekst do stanu: „Etykieta utworzona, paczka czeka na kuriera” / „U przewoźnika, w drodze” / „Doręczona” / „Status nierozpoznany” albo `null`; opisu od przewoźnika (może zawierać dane odbiorcy) API nie oddaje |
-| `stanOd` | kiedy Kompletor zapisał ostatni odczyt tego stanu (ISO 8601 UTC) albo `null`; zmiana opisu u przewoźnika w tym samym stanie przesuwa ten czas |
+| `stan` | stan drogi paczki: `UTWORZONA`, `PRZEKAZANA`, `W_DRODZE`, `W_DORECZENIU`, `W_PUNKCIE`, `DORECZONA`, `NIEUDANE_DORECZENIE`, `ZWROT`, `PROBLEM`, `ANULOWANA`, `NIEZNANY` albo `null` (Kompletor jeszcze jej nie sprawdzał); paczka bez odczytu drogi dostaje jeden z czterech stanów `UTWORZONA` / `PRZEKAZANA` / `DORECZONA` / `NIEZNANY` |
+| `stanNazwa` | stały tekst do stanu, np. „Czeka na odbiór w punkcie”, „Doręczona” (ten sam opis co na karcie zamówienia) albo `null`; opisu od przewoźnika (może zawierać dane odbiorcy) API nie oddaje |
+| `stanOd` | kiedy paczka weszła w ten stan (ISO 8601 UTC) albo `null`; dla paczek bez odczytu drogi chwila ostatniego zapisanego odczytu stanu |
 | `sprawdzono` | ostatnia próba odczytu u przewoźnika (ISO 8601 UTC) albo `null`; próba nieudana też ją przesuwa, więc sama data nie znaczy, że stan jest świeży |
-| `sledzona` | `true` (stan jest świeży) tylko wtedy, gdy paczka ma odczytany stan, była sprawdzana w ostatnich 4 godzinach, nie jest doręczona i stan nie przeczy statusowi zamówienia (zamówienie wysłane, a paczka „czeka na kuriera” = `false`); `false` = pewny jest numer, aktualny stan sprawdź u przewoźnika |
+| `sledzona` | `true` (stan jest świeży) tylko wtedy, gdy paczka ma odczytany stan, była sprawdzana w ostatnich 4 godzinach, nie jest w stanie końcowym (doręczona, zwrot, anulowana) i stan nie przeczy statusowi zamówienia (zamówienie wysłane, a paczka „czeka na kuriera” = `false`); `false` = pewny jest numer, aktualny stan sprawdź u przewoźnika |
 | `linkSledzenia` | strona śledzenia u przewoźnika (InPost, DPD, Allegro) albo `null` |
 | `rodzaj` | `GLOWNA` |
 
-Lista stanów może się rozszerzyć (np. `W_DRODZE`, `W_PUNKCIE`, `ZWROT`); nieznany stan traktuj jak `NIEZNANY` i pokaż `stanNazwa`.
+Lista stanów może się rozszerzyć; nieznany stan traktuj jak `NIEZNANY` i pokaż `stanNazwa`.
 
 Odpowiedź **nie zawiera** adresu, imienia i nazwiska, e-maila, telefonu, NIP-u, notatek ani flag zamówienia.
 

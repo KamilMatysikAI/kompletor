@@ -23,7 +23,7 @@ export interface PozycjaSesji {
 
 /**
  * Następne zamówienie do otwarcia: pierwsze „czeka” za bieżącym, potem od początku listy. Spakowane, „nie spakowano”,
- * zablokowane („NIE PAKUJ”, karta nieaktualna) i pojedyncze skany pomija. `odId = null` = od początku listy.
+ * zablokowane („NIE PAKUJ”, już spakowane) i pojedyncze skany pomija. `odId = null` = od początku listy.
  */
 export function nastepneWSesji(sesja: PozycjaSesji[], odId: string | null): PozycjaSesji | null {
   const i = odId === null ? -1 : sesja.findIndex((s) => s.id === odId)
@@ -71,6 +71,30 @@ export function komunikatPrzelaczenia(nowy: string, odlozone: { numer: string; z
   ]
     .filter(Boolean)
     .join(' ')
+}
+
+const zKropka = (t: string) => (/[.!?…]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`)
+
+/**
+ * Pasek po automatycznym przejściu przez zablokowane zamówienia („NIE PAKUJ”, uwaga): każde pominięte z własnym
+ * komunikatem (żaden się nie gubi przy kilku pod rząd) i na końcu, co jest otwarte teraz. Ton bursztynowy, nie
+ * czerwony: czerwony pasek nad otwartym zamówieniem wyglądał, jakby dotyczył właśnie jego. `otwarte = null` = nic
+ * więcej do pakowania. Brak pominiętych = null.
+ */
+export function pasekPominietych(pominiete: { komunikat: string | null; numer: string }[], otwarte: string | null): { tekst: string; ton: 'blad' } | null {
+  if (!pominiete.length) return null
+  const lista = pominiete.map((p) => zKropka(p.komunikat ?? `${p.numer}: nie do pakowania`)).join(' ')
+  const naglowek = pominiete.length === 1 ? 'Pominięte' : `Pominięte (${pominiete.length})`
+  const teraz = otwarte ? `Teraz otwarte: ${otwarte}, pakuj normalnie.` : 'Nic więcej do pakowania w tej sesji.'
+  return { tekst: `${naglowek}: ${lista} ${teraz}`, ton: 'blad' }
+}
+
+/**
+ * Komunikat o innym zamówieniu (skan jego karty, przejęcie, otwarcie z listy) pokazany w oknie zamówienia `otwarte`:
+ * mówi wprost, że otwarte zostaje bez zmian. Czerwony ton zostaje tylko w oknie samego zablokowanego zamówienia.
+ */
+export function pasekInnegoZamowienia(komunikat: string, otwarte: string): string {
+  return `${zKropka(komunikat)} Otwarte zostaje ${otwarte}, ten komunikat go nie dotyczy.`
 }
 
 export interface PodsumowanieSesji {

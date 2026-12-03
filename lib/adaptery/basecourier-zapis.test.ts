@@ -2,11 +2,11 @@
 // API, wtyczki BLPaczka i odczytu konta). Przesyłki są płatne: zero połączeń z API Base Courier i sandboxem. Dane fikcyjne.
 import { describe, expect, it } from 'vitest'
 import { BC_ETYKIETA, BC_KEY, BC_LOGIN, BC_SANDBOX, bcAtrapa, bcJson } from '@/tests/basecourier-atrapa'
-import { assertBaseCourierZapis, BASE_COURIER_LISTA_STRONY, BASE_COURIER_LISTA_TIMEOUT_MS, BASE_COURIER_TIMEOUT_MS, BaseCourierZapis, bezDanych, ODMOWA_BEZ_ZAMOWIENIA_PEWNA, opisStatusu, polaWalidacji, sladZamowienia, wskazowkaPol } from '../zrodla/basecourier-zapis'
+import { assertBaseCourierZapis, BASE_COURIER_LISTA_STRONY, BASE_COURIER_LISTA_TIMEOUT_MS, BASE_COURIER_TIMEOUT_MS, BaseCourierZapis, bezDanych, ODMOWA_BEZ_ZAMOWIENIA_PEWNA, opisStatusu, polaWalidacji, sladZamowienia, wskazowkaOdmowy, wskazowkaPol, ODMOWA_UBEZPIECZENIE_POBRANIA_RE, WSKAZOWKA_UBEZPIECZENIE_POBRANIA } from '../zrodla/basecourier-zapis'
 // import statyczny: ładowanie drzewa modułów hosta przesyłek idzie przy zbieraniu pliku, nie w limicie 5 s testu
 // (w ciele testu `await import` tego modułu trwał 1,9 s osobno i ponad 5 s w pełnym przebiegu pod obciążeniem)
 import { TWORZENIE_ZAWIESZONE_MS } from '../wysylka/nadanie'
-import { parseUbezpieczenie, zawartoscMaReferencje, zawartoscPrzesylki } from '../wysylka/zlecenie'
+import { parseUbezpieczenie, problemUbezpieczeniaPobrania, zawartoscMaReferencje, zawartoscPrzesylki } from '../wysylka/zlecenie'
 import { ReadOnlyViolation } from '../zrodla/http'
 import { BASE_COURIER_URL_RE } from '../zrodla/basecourier'
 import { wyliczPrzesylke, ustawieniaPrzesylki } from '../wysylka/przesylka'
@@ -452,6 +452,12 @@ describe('rozstrzygnięcie ręczne: confirmManual', () => {
     await expect(ad.confirmManual!(String(z.id), 'ref-ok')).rejects.toThrow(/odmowa logowania/)
   })
 
+  it('„Zawartość” niesie numer zamówienia do pokazania (numer z kanału), nie id wpisu sklepu', async () => {
+    const a = bcAtrapa({})
+    await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: ODBIORCA, orderExternalId: '31007', orderNumber: '48213' }, 'ref-nr')
+    expect(a.zamowienia[0]!.package_content).toBe('ref. ref-nr; zam. 48213')
+  })
+
   it('referencja na początku „Zawartości”; pole obcięte przez Base Courier (40 znaków) dalej potwierdza tę przesyłkę, inna referencja = odmowa', async () => {
     const ref = '3f6c1a2b-9d4e-5f60-8a7b-1c2d3e4f5a6b'
     expect(zawartoscPrzesylki(ref, 'SD-123456')).toBe(`ref. ${ref}; zam. SD-123456`)
@@ -670,5 +676,54 @@ describe('podjazd kuriera', () => {
     expect(okno.pattern!.test('10:00-15:00')).toBe(true)
     expect(okno.pattern!.test('')).toBe(true)
     expect(okno.pattern!.test('rano')).toBe(false)
+  })
+})
+
+describe('odmowa: ubezpieczenie o wartości pobrania', () => {
+  const TRESC = 'Dla wybranego przewoźnika należy dodać ubezpieczenie o wartości pobrania.'
+  const klient = (a: ReturnType<typeof bcAtrapa>) => new BaseCourierZapis({ baseUrl: BC_SANDBOX, login: BC_LOGIN, apiKey: BC_KEY, wylacznik: true, fetchImpl: a.fetchImpl })
+
+  it('rozpoznanie po treści i wskazówka po ludzku; inna treść bez wskazówki', () => {
+    expect(ODMOWA_UBEZPIECZENIE_POBRANIA_RE.test(TRESC)).toBe(true)
+    expect(wskazowkaOdmowy(TRESC)).toBe(WSKAZOWKA_UBEZPIECZENIE_POBRANIA)
+    expect(WSKAZOWKA_UBEZPIECZENIE_POBRANIA).toContain('Konta przewoźników')
+    expect(WSKAZOWKA_UBEZPIECZENIE_POBRANIA).toContain('„pobranie”')
+    expect(wskazowkaOdmowy('Brak wystarczających środków w skarbonce')).toBe('')
+    expect(wskazowkaOdmowy('Pobranie jest za wysokie. Ubezpieczenie niedostępne')).toBe('')
+  })
+
+  it('HTTP 400, success:false, bez śladu i bez walidacji = TRWALY z wskazówką (przesyłka nie powstała), jedno żądanie', async () => {
+    expect(ODMOWA_BEZ_ZAMOWIENIA_PEWNA).toBe(false)
+    const a = bcAtrapa()
+    a.awarie['createOrderV2.json'] = [bcJson({ success: false, message: TRESC }, 400)]
+    const w = (await klient(a).createOrder({ CourierSearch: {}, Cart: [] }, 'r')).wynik
+    expect(w).toEqual({ kind: 'TRWALY', reference: 'r', message: `Base Courier odrzucił przesyłkę: ${TRESC}${WSKAZOWKA_UBEZPIECZENIE_POBRANIA}` })
+    expect(a.ile('createOrderV2.json')).toBe(1)
+  })
+
+  it('ta sama treść, ale ze śladem zamówienia albo przy innym statusie: dalej NIEJEDNOZNACZNY (z wskazówką)', async () => {
+    const a = bcAtrapa()
+    a.awarie['createOrderV2.json'] = [bcJson({ success: false, message: TRESC, data: { blpaczka_order_id: 123456 } }, 400), bcJson({ success: false, message: TRESC }, 422), bcJson({ success: false, message: TRESC })]
+    expect((await klient(a).createOrder({ CourierSearch: {}, Cart: [] }, 'r')).wynik.kind).toBe('NIEJEDNOZNACZNY')
+    const w422 = (await klient(a).createOrder({ CourierSearch: {}, Cart: [] }, 'r')).wynik
+    expect(w422).toMatchObject({ kind: 'NIEJEDNOZNACZNY', message: expect.stringContaining('Konta przewoźników') })
+    expect((await klient(a).createOrder({ CourierSearch: {}, Cart: [] }, 'r')).wynik.kind).toBe('NIEJEDNOZNACZNY')
+  })
+
+  it('odmowa z walidacją i tą treścią: TRWALY, wskazówka dopisana', async () => {
+    const a = bcAtrapa()
+    a.awarie['createOrderV2.json'] = [bcJson({ success: false, message: TRESC, data: { validationErrors: { CourierSearch: { cover: ['wymagane'] } } } }, 400)]
+    const w = (await klient(a).createOrder({ CourierSearch: { cover: 1 }, Cart: [] }, 'r')).wynik
+    expect(w).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining(WSKAZOWKA_UBEZPIECZENIE_POBRANIA) })
+  })
+
+  it('podgląd: INFO tylko dla Base Courier (zapis), pobranie > 0 i puste „ubezpieczenie”', () => {
+    expect(problemUbezpieczeniaPobrania('basecourier.zapis.v1', 89.9, undefined)).toMatchObject({ kod: 'ubezpieczenie_pobrania', poziom: 'INFO', tekst: expect.stringContaining('Konta przewoźników') })
+    expect(problemUbezpieczeniaPobrania('basecourier.zapis.v1', 89.9, '')).not.toBeNull()
+    expect(problemUbezpieczeniaPobrania('basecourier.zapis.v1', 89.9, 'pobranie')).toBeNull()
+    expect(problemUbezpieczeniaPobrania('basecourier.zapis.v1', 89.9, '100')).toBeNull()
+    expect(problemUbezpieczeniaPobrania('basecourier.zapis.v1', null, undefined)).toBeNull()
+    expect(problemUbezpieczeniaPobrania('basecourier.zapis.v1', 0, undefined)).toBeNull()
+    expect(problemUbezpieczeniaPobrania('dpd.v1', 89.9, undefined)).toBeNull()
   })
 })

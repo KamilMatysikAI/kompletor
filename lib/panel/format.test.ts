@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { channelPrefix, eventLabel, jednostkaWaluty, money, outsideCoreNote, qty, shortExternalId, when } from './format'
+import { channelPrefix, eventLabel, jednostkaWaluty, money, numerDoPokazania, numerDoPokazaniaPelny, outsideCoreNote, qty, shortExternalId, when } from './format'
 
 const N = ' '
 
@@ -99,5 +99,19 @@ describe('outsideCoreNote', () => {
     expect(outsideCoreNote(o({ cancelled: 1 }), false)).toBe('poza tym 1 anulowane')
     expect(outsideCoreNote(o({ cancelled: 5, beforeStart: 5 }), false)).toBe('w tym 5 zrealizowanych, zanim system zaczął czytać konto (nie ma ich w realizacji systemu) · poza tym 5 anulowanych')
     expect(outsideCoreNote(o({ cancelled: 3 }), true)).toBe('w tym 3 anulowane')
+  })
+})
+
+describe('numerDoPokazania', () => {
+  it('numer widoczny w kanale wygrywa z id wpisu sklepu', () => {
+    expect(numerDoPokazania({ channelNumber: '48213', externalId: '31007' })).toBe('48213')
+    expect(numerDoPokazaniaPelny({ channelNumber: ' 48213 ', externalId: '31007' })).toBe('48213')
+  })
+  it('bez numeru z kanału: id z kanału, Empik w całości, długi UUID skrócony tylko w wersji ekranowej', () => {
+    expect(numerDoPokazania({ channelNumber: null, externalId: '31007' })).toBe('31007')
+    expect(numerDoPokazania({ channelNumber: '', externalId: '40100000000001-A' })).toBe('40100000000001-A')
+    const uuid = '9b21aaaa-44e0-4aaa-bbbb-cccccccccccc'
+    expect(numerDoPokazania({ externalId: uuid })).toBe('9b21aaaa-…')
+    expect(numerDoPokazaniaPelny({ channelNumber: null, externalId: uuid })).toBe(uuid)
   })
 })

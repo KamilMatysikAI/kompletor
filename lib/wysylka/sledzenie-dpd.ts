@@ -18,7 +18,7 @@
 import type { Carrier, PrismaClient, Shipment } from '@prisma/client'
 import { adresDpd, DPD_PRODUKCJA, DPD_ZAPIS_MANIFEST, stanZdarzenDpd } from '../adaptery/dpd'
 import { withEnvInputs } from '../adaptery/konta'
-import type { StanPrzesylki } from '../adaptery/kontrakt'
+import type { StanDrogi, StanPrzesylki } from '../adaptery/kontrakt'
 import { organizationIdOf } from '../db'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import { DPD_INFO_URL, DpdInfoError, DpdSledzenie, type DpdInfoLogowanie } from '../zrodla/dpd-sledzenie'
@@ -45,6 +45,10 @@ export interface OdczytDpd {
   opis: string | null
   /** Czas ostatniego zdarzenia u DPD (bez strefy, czas polski z odpowiedzi DPD). */
   czas: string | null
+  /** Stan na osi wyliczony ze zdarzeń (`stanDrogiDpd`), kod zdarzenia, z którego go wyliczono, i czas przekazania DPD. */
+  stanDrogi: StanDrogi
+  kod: string | null
+  przekazanaO: string | null
 }
 
 /** Konto DPD gotowe do śledzenia: id konta (jak na ekranie kont) i dane logowania (tylko w pamięci). */

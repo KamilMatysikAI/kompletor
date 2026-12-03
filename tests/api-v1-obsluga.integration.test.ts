@@ -139,6 +139,8 @@ describe('zamówienia klienta po e-mailu albo telefonie', () => {
     await zKlientem(a, z1, ALA.imie, ALA.email, ALA.telefon)
     await zKlientem(a, z2, ALA.imie, ALA.email, ALA.telefon)
     await zKlientem(a, zOla, OLA.imie, OLA.email, OLA.telefon)
+    // wybór klienta przy pozycji (np. mielenie kawy) wychodzi jako `opcje`
+    await a.orderLine.updateMany({ where: { orderId: z1 }, data: { channelOptions: [{ name: 'Mielenie kawy', value: 'Ziarno' }] } })
     const { token } = await kluczObslugi(a, ORG_A)
 
     const r = await postSzukaj(token, { email: '  Ala.Fikcyjna@EXAMPLE.test ' })
@@ -154,7 +156,8 @@ describe('zamówienia klienta po e-mailu albo telefonie', () => {
     for (const o of body.zamowienia) {
       expect(Object.keys(o)).toEqual([...OBSLUGA_ORDER_FIELDS])
       for (const l of o.pozycje as Record<string, unknown>[]) expect(Object.keys(l)).toEqual([...OBSLUGA_LINE_FIELDS])
-      expect(o.pozycje).toEqual([{ nazwa: 'Towar testowy TEST-OBS-1', ilosc: 2 }])
+      const opcje = o.numer === nr.get(z1) ? [{ nazwa: 'Mielenie kawy', wartosc: 'Ziarno' }] : []
+      expect(o.pozycje).toEqual([{ nazwa: 'Towar testowy TEST-OBS-1', ilosc: 2, opcje }])
     }
     for (const zakazane of ['ala', 'Fikcyjna', '511', 'Testowo', '60-002', '5260001246', 'example.test', OLA.email]) expect(text.toLowerCase()).not.toContain(zakazane.toLowerCase())
 
@@ -238,11 +241,16 @@ describe('zamówienie po numerze z kontaktem', () => {
     await sys.shipment.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 5, reference: 'ref-obs-5', adapterKey: 'dpd', carrier: 'DPD', state: 'UTWORZONA', trackingNumber: 'TESTNR0005', trackedAt: teraz } })
     // odczyt niedawny, zamówienie wysłane, a ostatni stan paczki dalej „przed nadaniem”
     const s6 = await sys.shipment.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 6, reference: 'ref-obs-6', adapterKey: 'inpost', carrier: 'PACZKOMATY', state: 'UTWORZONA', trackingNumber: 'TESTNR0006', trackedAt: teraz } })
+    // stan z osi przesyłki wygrywa z ostatnim zdarzeniem PRZESYLKA_STATUS (zdarzenie mówi „przekazana”, oś już „doręczona”)
+    const s7 = await sys.shipment.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 7, reference: 'ref-obs-7', adapterKey: 'dpd', carrier: 'DPD', state: 'UTWORZONA', trackingNumber: 'TESTNR0007', trackedAt: teraz, trackState: 'DORECZONA', trackStateSince: new Date('2026-10-16T12:00:00Z') } })
+    // paczka czeka w punkcie odbioru: stan osi niekońcowy, odczyt świeży = śledzona
+    await sys.shipment.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 8, reference: 'ref-obs-8', adapterKey: 'dpd', carrier: 'DPD', state: 'UTWORZONA', trackingNumber: 'TESTNR0008', trackedAt: teraz, trackState: 'W_PUNKCIE', trackStateSince: new Date('2026-10-16T13:00:00Z') } })
     // stany paczek ze śledzenia: starszy i nowszy dla s1 (wygrywa nowszy), s2 przed nadaniem; opis przewoźnika z danymi odbiorcy nie wychodzi
     await ev('PRZESYLKA_STATUS', { przesylka: s1.id, status: 'KOD-PRZEWOZNIKA-0', stan: 'PRZED_NADANIEM' }, '2026-10-15T11:00:00Z')
     await ev('PRZESYLKA_STATUS', { przesylka: s1.id, status: 'KOD-PRZEWOZNIKA-1', stan: 'PRZEKAZANA', opis: 'Odebrał Odbiorca-Tajny, ul. Tajna 1' }, '2026-10-15T15:45:00Z')
     await ev('PRZESYLKA_STATUS', { przesylka: s2.id, status: 'KOD-PRZEWOZNIKA-2', stan: 'PRZED_NADANIEM' }, '2026-10-15T11:00:00Z')
     await ev('PRZESYLKA_STATUS', { przesylka: s6.id, status: 'KOD-PRZEWOZNIKA-6', stan: 'PRZED_NADANIEM' }, '2026-10-15T11:00:00Z')
+    await ev('PRZESYLKA_STATUS', { przesylka: s7.id, status: 'KOD-PRZEWOZNIKA-7', stan: 'PRZEKAZANA' }, '2026-10-16T08:00:00Z')
     await sys.invoiceAttempt.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 1, attemptNo: 1, idExternal: `${z}/1/1`, state: 'ISSUED', number: 'FV 1/10/2026' } })
     await sys.invoiceAttempt.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 1, attemptNo: 2, idExternal: `${z}/1/2`, state: 'FAILED', number: 'FV-NIEUDANA' } })
     const { token } = await kluczObslugi(a, ORG_A)
@@ -258,7 +266,7 @@ describe('zamówienie po numerze z kontaktem', () => {
     ])
     for (const h of o.historia as Record<string, unknown>[]) expect(Object.keys(h)).toEqual([...HISTORIA_FIELDS])
     const p = o.przesylki as Record<string, unknown>[]
-    expect(p).toHaveLength(5) // anulowana pominięta
+    expect(p).toHaveLength(7) // anulowana pominięta
     for (const x of p) expect(Object.keys(x)).toEqual([...SHIPMENT_FIELDS])
     expect(p[0]).toEqual({
       przewoznik: 'DPD',
@@ -279,6 +287,9 @@ describe('zamówienie po numerze z kontaktem', () => {
     expect(p[3]).toMatchObject({ numerNadania: 'TESTNR0005', stan: null, sprawdzono: teraz.toISOString(), sledzona: false })
     // zamówienie wysłane, paczka dalej przed nadaniem: stan nie jest pewny
     expect(p[4]).toMatchObject({ numerNadania: 'TESTNR0006', stan: 'UTWORZONA', sprawdzono: teraz.toISOString(), sledzona: false })
+    // oś przesyłki: stan, opis i chwila wejścia w stan z osi; stan końcowy nie jest już śledzony
+    expect(p[5]).toMatchObject({ numerNadania: 'TESTNR0007', stan: 'DORECZONA', stanNazwa: 'Doręczona', stanOd: '2026-10-16T12:00:00.000Z', sledzona: false })
+    expect(p[6]).toMatchObject({ numerNadania: 'TESTNR0008', stan: 'W_PUNKCIE', stanNazwa: 'Czeka na odbiór w punkcie', stanOd: '2026-10-16T13:00:00.000Z', sledzona: true })
     expect(o.faktury).toEqual([{ numer: 'FV 1/10/2026', wystawiono: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }])
     for (const f of o.faktury as Record<string, unknown>[]) expect(Object.keys(f)).toEqual([...FAKTURA_FIELDS])
     for (const zakazane of ['osoba-tajna', 'notatka', 'FV-NIEUDANA', 'wydruk', 'Odbiorca-Tajny', 'Tajna 1', 'KOD-PRZEWOZNIKA', 'TESTNR-ANUL']) expect(text).not.toContain(zakazane)

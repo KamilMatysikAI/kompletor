@@ -20,6 +20,7 @@ import { konfiguracjaZKontem } from './ustawienia-konta'
 import { KOD_PROBLEMU_TELEFONU, problemTelefonu } from './telefon'
 import { DPD_PICKUP } from './dpd'
 import { problemKraju } from './kraj'
+import { problemUbezpieczeniaPobrania } from './zlecenie'
 import { obiekt } from '../pomocniki/json'
 
 type Db = PrismaClient
@@ -220,6 +221,8 @@ export async function prepareForOrder(
   const kraj = opcje.odbiorca !== undefined ? (opcje.odbiorca?.kraj ?? null) : await krajDostawyZBazy(db, z.id)
   const kr = problemKraju(regula.adapterKey, kraj, { punkt: !!parcel.pickupPoint || parcel.courierCode === DPD_PICKUP || z.carrier === 'PACZKOMATY', pobranie: parcel.codAmount !== null, kodPocztowy: opcje.odbiorca?.kodPocztowy ?? null })
   if (kr) parcel.problems.push(kr)
+  const ubezp = problemUbezpieczeniaPobrania(regula.adapterKey, parcel.codAmount, regula.config['ubezpieczenie'])
+  if (ubezp) parcel.problems.push(ubezp)
   if (wybrany.zaDuze) parcel.problems.push({ kod: 'gabaryt_za_duzy', poziom: 'BLAD', tekst: wybrany.zaDuze })
   else if (wybrany.zPodpowiedzi) parcel.problems.push({ kod: 'gabaryt_podpowiedz', poziom: 'OSTRZEZENIE', tekst: `Gabaryt ${GABARYTY[wybrany.gabaryt]} to podpowiedź: paczka nie przeszła ćwiczenia pakowania.` })
 

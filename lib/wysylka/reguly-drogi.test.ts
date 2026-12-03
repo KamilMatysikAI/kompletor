@@ -1,7 +1,7 @@
 // Reguły firmy na osi statusów przesyłki (czyste funkcje): co robi stan drogi paczki po „Wysłane”.
 import { describe, expect, it } from 'vitest'
-import { STANY_DROGI } from './stany-przesylki'
-import { ALERT_PROBLEM_PRZESYLKI, ALERT_ZWROT_PRZESYLKI, KODY_ZAPOWIEDZI_ZWROTU, skutkiDrogi, trescAlertuDrogi, wszystkieDoreczone } from './reguly-drogi'
+import { STANY_DROGI, type StanDrogi } from './stany-przesylki'
+import { ALERT_PROBLEM_PRZESYLKI, ALERT_ZWROT_PRZESYLKI, KODY_ZAPOWIEDZI_ZWROTU, skutkiDrogi, trescAlertuDrogi, wszystkieDoreczone, wznowicRegulyPaczki, zamowienieOdebrane } from './reguly-drogi'
 import { groupOf } from '../powiadomienia/grupy'
 import { zdarzeniaZDziennika } from '../automaty/silnik'
 import { opisZdarzenia } from '../karta/historia'
@@ -41,6 +41,31 @@ describe('wszystkieDoreczone', () => {
   })
 })
 
+describe('zamowienieOdebrane (główna i dosyłki tej samej paczki)', () => {
+  const p = (state: 'TWORZENIE' | 'UTWORZONA' | 'NIEJEDNOZNACZNA' | 'BLAD' | 'ANULOWANA', trackState: StanDrogi | null) => ({ state, trackState })
+
+  it('główna doręczona, dosyłka w drodze: jeszcze nie „Odebrane”', () => {
+    expect(zamowienieOdebrane([p('UTWORZONA', 'DORECZONA'), p('UTWORZONA', 'PRZEKAZANA')])).toBe(false)
+    expect(zamowienieOdebrane([p('UTWORZONA', 'PRZEKAZANA'), p('UTWORZONA', 'DORECZONA')])).toBe(false)
+  })
+
+  it('główna i dosyłka doręczone: „Odebrane”', () => {
+    expect(zamowienieOdebrane([p('UTWORZONA', 'DORECZONA'), p('UTWORZONA', 'DORECZONA')])).toBe(true)
+  })
+
+  it('anulowana albo błędna dosyłka nie wstrzymuje; aktywna dosyłka bez odczytu stanu wstrzymuje', () => {
+    expect(zamowienieOdebrane([p('UTWORZONA', 'DORECZONA'), p('ANULOWANA', null)])).toBe(true)
+    expect(zamowienieOdebrane([p('UTWORZONA', 'DORECZONA'), p('BLAD', null)])).toBe(true)
+    expect(zamowienieOdebrane([p('UTWORZONA', 'DORECZONA'), p('UTWORZONA', null)])).toBe(false)
+    expect(zamowienieOdebrane([p('UTWORZONA', 'DORECZONA'), p('NIEJEDNOZNACZNA', null)])).toBe(false)
+  })
+
+  it('bez aktywnej przesyłki: nie', () => {
+    expect(zamowienieOdebrane([])).toBe(false)
+    expect(zamowienieOdebrane([p('ANULOWANA', 'DORECZONA')])).toBe(false)
+  })
+})
+
 describe('treść alertu', () => {
   it('zwrot z kodu „zapowiedzi” mówi, że paczka może jeszcze zostać odebrana', () => {
     expect(KODY_ZAPOWIEDZI_ZWROTU.has('pickup_time_expired')).toBe(true)
@@ -67,5 +92,17 @@ describe('zdarzenie zamówienia o stanie przesyłki', () => {
   it('w historii karty: opis stanu po polsku i kod przewoźnika', () => {
     expect(opisZdarzenia('PRZESYLKA_STAN', { stan: 'DORECZONA', kod: 'delivered' })).toBe('Przesyłka: Doręczona (kod przewoźnika: delivered)')
     expect(opisZdarzenia('PRZESYLKA_STAN', { stan: 'ZWROT', kod: '' })).toBe('Przesyłka: Zwrot do nadawcy')
+  })
+})
+
+describe('wznowicRegulyPaczki', () => {
+  it('doręczona przesyłka spoza listy objętych, przy włączonym „Odebrane” i trybie pracy: wznawia reguły paczki', () => {
+    expect(wznowicRegulyPaczki('DORECZONA', { ...WSZYSTKO, przewoznikObjety: false })).toBe(true)
+  })
+  it('objęta (sama sprawdza „wszystkie doręczone”), bez przełącznika, bez trybu pracy albo niedoręczona: nie', () => {
+    expect(wznowicRegulyPaczki('DORECZONA', WSZYSTKO)).toBe(false)
+    expect(wznowicRegulyPaczki('DORECZONA', { ...WSZYSTKO, przewoznikObjety: false, odebrane: false })).toBe(false)
+    expect(wznowicRegulyPaczki('DORECZONA', { ...WSZYSTKO, przewoznikObjety: false, praca: false })).toBe(false)
+    for (const st of STANY_DROGI.filter((x) => x !== 'DORECZONA')) expect(wznowicRegulyPaczki(st, { ...WSZYSTKO, przewoznikObjety: false })).toBe(false)
   })
 })

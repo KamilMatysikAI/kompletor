@@ -25,7 +25,7 @@ import { kartaZKodu } from './rozpoznaj-kod'
 import { ustawieniaStanowiska } from './ustawienia'
 import { gabarytyDla, isGabaryt, type Gabaryt } from './gabaryty'
 import type { PozycjaSesji } from './sesja'
-import { MAX_ZAMOWIEN, takaSamaMigawka, tylkoSkutkiBraku, wczytajZamowienia, zKomentarzemKlienta, zmianaWTrakcie, type ZamowienieStanowiska } from './zamowienia'
+import { MAX_ZAMOWIEN, takaSamaMigawka, tylkoSkutkiBraku, wczytajZamowienia, zKomentarzemKlienta, zmianaWTrakcie, type MigawkaPozycji, type ZamowienieStanowiska } from './zamowienia'
 
 type Db = PrismaClient
 
@@ -58,8 +58,7 @@ class OknoZamkniete extends BladStanowiska {
 
 export type RodzajBlokady =
   | 'nieznany' // nie karta albo karta innej firmy (nie zdradzamy, że istnieje)
-  | 'nieaktualna' // jest nowszy wydruk tej karty
-  | 'zmienione' // pozycje zmieniły się w kanale po wydruku
+  // zmiana po wydruku i starsza karta nie są blokadą (decyzja właściciela 02.12.2026): `OstrzezenieKarty` w otwartym oknie
   | 'anulowane'
   | 'status' // PRACA: status zamówienia nie pozwala pakować (nieopłacone, już spakowane, wysłane)
   | 'spakowane' // już spakowane w tym ćwiczeniu
@@ -90,6 +89,59 @@ export interface OtwarteCwiczenie {
   printNo: number | null
   /** „Na półce nie było” zapisane już w tym ćwiczeniu (ponowne otwarcie okna): klucz pozycji → brak. */
   braki: { fixId: string; klucz: string; ilosc: number }[]
+  /** Zamówienie różni się od wydruku karty albo zeskanowano starszą kartę: okno ostrzega, pakuje się według ekranu. */
+  ostrzezenie?: OstrzezenieKarty | null
+}
+
+/**
+ * Ostrzeżenie (nie blokada) w oknie pakowania: zamówienie zmieniło się po wydruku karty (w kanale albo edycją w panelu)
+ * albo zeskanowano starszą kartę. `pozycje` = id pozycji zamówienia (`orderLineId`) innych niż na tej karcie (doszły,
+ * inna ilość albo inny produkt): okno nie zalicza ich przyciskiem „Wszystko w koszyku”, trzeba je odhaczyć osobno.
+ * `usuniete` = ile pozycji z karty nie ma już w zamówieniu (nie pakować ich).
+ */
+export interface OstrzezenieKarty {
+  rodzaj: 'zmienione' | 'starsza_karta'
+  komunikat: string
+  pozycje: string[]
+  usuniete: number
+}
+
+/** Różnica pozycji między wydrukiem karty a zamówieniem teraz (produkt i ilość; braki ze stanowiska pomija). */
+export function roznicaZWydrukiem(wydruk: unknown, teraz: MigawkaPozycji[]): { pozycje: string[]; usuniete: number } {
+  const karta = Array.isArray(wydruk) ? (wydruk as MigawkaPozycji[]).filter((m) => m && typeof m.l === 'string') : []
+  const naKarcie = new Map(karta.map((m) => [m.l, m]))
+  const pozycje = teraz.filter((t) => {
+    const k = naKarcie.get(t.l)
+    return !k || (k.p ?? null) !== t.p || k.q !== t.q
+  }).map((t) => t.l)
+  const obecne = new Set(teraz.map((t) => t.l))
+  return { pozycje, usuniete: karta.filter((k) => !obecne.has(k.l)).length }
+}
+
+function opisRoznicy(r: { pozycje: string[]; usuniete: number }): string {
+  const czesci = [
+    r.pozycje.length ? `inne niż na kartce: ${r.pozycje.length} ${r.pozycje.length === 1 ? 'pozycja' : 'poz.'} (zaznaczone na ekranie)` : '',
+    r.usuniete ? `usunięte z zamówienia: ${r.usuniete} ${r.usuniete === 1 ? 'pozycja' : 'poz.'} (nie pakuj ich)` : '',
+  ].filter(Boolean)
+  return czesci.length ? ` Zmiany: ${czesci.join('; ')}.` : ''
+}
+
+/**
+ * Ostrzeżenie o wydruku dla otwieranego okna. `karta` = zeskanowany wydruk (null przy otwarciu z listy: porównanie
+ * z ostatnim wydrukiem). Starsza karta: porównanie z pozycjami tej karty, bo ją ma w ręku pakujący. Różnica, która jest
+ * wyłącznie skutkiem braku zgłoszonego na stanowisku (`kartaPoBraku`), nie ostrzega, chyba że rdzeń ustawił flagę.
+ */
+export async function ostrzezenieKarty(db: Db, z: ZamowienieStanowiska, karta: { printNo: number } | null): Promise<OstrzezenieKarty | null> {
+  const ostatni = await db.orderCardPrint.findFirst({ where: { orderId: z.id }, orderBy: { printNo: 'desc' }, select: { printNo: true, lines: true } })
+  if (karta && ostatni && karta.printNo < ostatni.printNo) {
+    const ta = await db.orderCardPrint.findFirst({ where: { orderId: z.id, printNo: karta.printNo }, select: { lines: true } })
+    const r = roznicaZWydrukiem(ta?.lines, z.migawka)
+    return { rodzaj: 'starsza_karta', komunikat: `Skan ze starszej karty (jest nowszy wydruk nr ${ostatni.printNo}): pakuj według ekranu.${opisRoznicy(r)}`, ...r }
+  }
+  const rozne = !!ostatni && !takaSamaMigawka(ostatni.lines, z.migawka) && !(await kartaPoBraku(db, z, ostatni.lines))
+  if (!z.kartaNieaktualna && !rozne) return null
+  const r = rozne && ostatni ? roznicaZWydrukiem(ostatni.lines, z.migawka) : { pozycje: [], usuniete: 0 }
+  return { rodzaj: 'zmienione', komunikat: `Zamówienie zmieniło się po wydruku karty: pakuj według ekranu, nie według kartki.${opisRoznicy(r)}`, ...r }
 }
 
 export type WynikSkanu =
@@ -118,22 +170,16 @@ const NIEZNANY: Blokada = {
 
 /**
  * Ocena zamówienia przed otwarciem w oknie pakowania. `karta` = zeskanowany wydruk (null przy otwarciu z listy
- * sesji bez skanu). Kolejność: anulowane (najważniejsze: odłóż koszyk) → karta nieaktualna → już spakowane → zmiana w
- * kanale (po spakowaniu z brakiem migawka i tak się różni) → „Do wyjaśnienia” → status w PRACY → faktura z BaseLinkera (PRACA) → „czeka na towar” → nie ma czego pakować. Brak części pozycji NIE
- * blokuje (spec 4.2): okno pokazuje go na czerwono, reszta się pakuje. Dotyczy też ponownego otwarcia po zgłoszeniu braku:
- * karta różni się wtedy od zamówienia tylko skutkiem tego braku, więc nowego wydruku nie trzeba (`kartaPoBraku`).
+ * sesji bez skanu; ocena go nie używa, zostaje w podpisie dla wywołań). Kolejność: anulowane (najważniejsze: odłóż koszyk)
+ * → już spakowane → „Do wyjaśnienia” → status w PRACY → faktura z BaseLinkera (PRACA) → „czeka na towar” → nie ma czego
+ * pakować. Brak części pozycji NIE blokuje (spec 4.2): okno pokazuje go na czerwono, reszta się pakuje.
+ * Zmiana po wydruku karty i skan starszej karty NIE blokują (decyzja właściciela 02.12.2026: wydruk to pomoc dla
+ * zbierającego, nie warunek realizacji): okno otwiera się z `ostrzezenieKarty` i pakuje według ekranu.
  */
-export async function ocenZamowienie(db: Db, z: ZamowienieStanowiska, karta: { printNo: number } | null): Promise<Blokada | null> {
-  const ostatni = await db.orderCardPrint.findFirst({ where: { orderId: z.id }, orderBy: { printNo: 'desc' }, select: { printNo: true, lines: true } })
+export async function ocenZamowienie(db: Db, z: ZamowienieStanowiska, _karta: { printNo: number } | null): Promise<Blokada | null> {
   if (z.status === 'ANULOWANE') return { rodzaj: 'anulowane', komunikat: `${z.numer}: zamówienie anulowane po wydruku — nie pakuj, odłóż koszyk.`, czerwona: true }
-  if (karta && ostatni && karta.printNo < ostatni.printNo) {
-    return { rodzaj: 'nieaktualna', komunikat: `${z.numer}: karta nieaktualna (jest nowszy wydruk) — weź kartę nr ${ostatni.printNo}.`, czerwona: false }
-  }
   const spakowane = await db.packDrill.findFirst({ where: { orderId: z.id, outcome: 'SPAKOWANE' }, select: { finishedAt: true } })
   if (spakowane) return { rodzaj: 'spakowane', komunikat: z.tryb === 'PRACA' ? `${z.numer}: już spakowane — odłóż kartę.` : `${z.numer}: już spakowane w tym ćwiczeniu — odłóż kartę.`, czerwona: false }
-  if (z.kartaNieaktualna || (ostatni && !takaSamaMigawka(ostatni.lines, z.migawka) && !(await kartaPoBraku(db, z, ostatni.lines)))) {
-    return { rodzaj: 'zmienione', komunikat: `${z.numer}: zamówienie zmieniło się w kanale po wydruku — wydrukuj kartę ponownie i zbierz według nowej.`, czerwona: false }
-  }
   if (z.status === 'DO_WYJASNIENIA') {
     return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer} jest w „Do wyjaśnienia”${z.doWyjasnienia ? `: ${z.doWyjasnienia}` : ''}. Odłóż koszyk.`, czerwona: true }
   }
@@ -291,7 +337,9 @@ export async function otworzZamowienie(
   }
   // komentarz klienta dopiero do otwartego okna (zamówienie zablokowane nie czyta danych klienta)
   const [zk] = await zKomentarzemKlienta(db, [z], { actorId: kto.userId, miejsce: 'OKNO' })
-  return { typ: 'ok', zamowienie: zk ?? z, cwiczenie }
+  // zmiana po wydruku albo starsza karta: ostrzeżenie w oknie, nie blokada
+  const ostrzezenie = await ostrzezenieKarty(db, z, karta)
+  return { typ: 'ok', zamowienie: zk ?? z, cwiczenie: ostrzezenie ? { ...cwiczenie, ostrzezenie } : cwiczenie }
 }
 
 /**
@@ -626,10 +674,8 @@ export async function zakonczCwiczenie(
   // uwag klienta zostaje tu, przed blokadami; odczyt pod blokadą (niżej) nie niesie komentarza klienta, więc wymóg
   // odhaczenia bierze komentarz z tego odczytu, a uwagi biura ze świeżego
   const przed = a.wynik === 'SPAKOWANE' ? ((await zKomentarzemKlienta(db, [otwarte.z], { actorId: a.userId, miejsce: 'ZAPIS' }))[0] ?? otwarte.z) : otwarte.z
-  // edycja z kanału przy otwartym oknie: czytelny powód zamiast bilansu „nie wszystko zebrane”; twardo pilnuje `packOrderInTx`
-  const kartaNieaktualna = (z: ZamowienieStanowiska) =>
-    new BladStanowiska(`${z.numer}: zamówienie zmieniło się w kanale po wydruku — wydrukuj kartę ponownie i zbierz według nowej.`)
-  if (a.wynik === 'SPAKOWANE' && przed.tryb === 'PRACA' && przed.kartaNieaktualna) throw kartaNieaktualna(przed)
+  // zmiana po wydruku karty nie wstrzymuje zapisu (decyzja właściciela 02.12.2026): bilans liczy pozycje z systemu, a zmianę
+  // przy otwartym oknie łapie bilans („Nie wszystko zebrane”) albo `zmianaWTrakcie` (zebrane ponad stan)
   await opcje.przedBlokada?.()
   return runTx(db, async (tx) => {
     await advisoryLock(tx, kluczBlokadyPakowania(organizationIdOf(db), d.orderId))
@@ -645,7 +691,6 @@ export async function zakonczCwiczenie(
     if (!z) throw new BladStanowiska('Nieznane zamówienie')
     const zmiana = zmianaWTrakcie(przed, z, a.zebrane)
     if (a.wynik === 'SPAKOWANE' && zmiana) throw new ZamowienieZmienione(d.orderId)
-    if (a.wynik === 'SPAKOWANE' && z.tryb === 'PRACA' && z.kartaNieaktualna) throw kartaNieaktualna(z)
     // PRACA: `z.pozycje` są już po odjęciu zgłoszonych braków (trafiły do rdzenia), więc do bilansu pozycji nie wchodzą
     const brak = new Map(z.tryb === 'PRACA' ? [] : teraz.fixes.map((f) => [`${f.orderLineId}:${f.productId}`, f.qtyBase]))
     const linie = z.pozycje.map((p) => {

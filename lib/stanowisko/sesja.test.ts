@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { komunikatPrzelaczenia, nastepneWSesji, poBrakuWPracy, poCofnieciuWPracy, podsumowanieSesji, poPrzelaczeniu, poZapisie, type PozycjaSesji } from './sesja'
+import { komunikatPrzelaczenia, nastepneWSesji, pasekInnegoZamowienia, pasekPominietych, poBrakuWPracy, poCofnieciuWPracy, podsumowanieSesji, poPrzelaczeniu, poZapisie, type PozycjaSesji } from './sesja'
 
 const poz = (id: string, stan: PozycjaSesji['stan'], extra: Partial<PozycjaSesji> = {}): PozycjaSesji => ({ id, numer: `SD ${id}`, tryb: 'CIEN', printId: null, stan, komunikat: null, czerwona: false, ...extra })
 
@@ -125,5 +125,33 @@ describe('poCofnieciuWPracy', () => {
       [{ klucz: 'a', ilosc: 1 }, { klucz: 'b', ilosc: 4 }],
     )
     expect(w).toEqual({ pozycje: [{ klucz: 'a', ilosc: 1 }, { klucz: 'b', ilosc: 4 }, { klucz: 'c', ilosc: 1 }], zebrane: { a: 0, b: 2, c: 0 } })
+  })
+})
+
+describe('pasekPominietych', () => {
+  it('kilka pominiętych: każdy komunikat osobno, licznik i co otwarte teraz; ton bursztynowy', () => {
+    const p = pasekPominietych(
+      [
+        { numer: 'SD 1', komunikat: 'SD 1: NIE PAKUJ, brakuje towaru' },
+        { numer: 'SD 2', komunikat: 'SD 2: uwaga biura do przeczytania.' },
+      ],
+      'SD 3',
+    )
+    expect(p).toEqual({ tekst: 'Pominięte (2): SD 1: NIE PAKUJ, brakuje towaru. SD 2: uwaga biura do przeczytania. Teraz otwarte: SD 3, pakuj normalnie.', ton: 'blad' })
+  })
+
+  it('jedno pominięte bez licznika; brak komunikatu = numer z opisem; koniec sesji', () => {
+    expect(pasekPominietych([{ numer: 'SD 1', komunikat: null }], null)).toEqual({ tekst: 'Pominięte: SD 1: nie do pakowania. Nic więcej do pakowania w tej sesji.', ton: 'blad' })
+  })
+
+  it('nic nie pominięte = brak paska', () => {
+    expect(pasekPominietych([], 'SD 3')).toBeNull()
+  })
+})
+
+describe('pasekInnegoZamowienia', () => {
+  it('dopisuje, że otwarte zostaje i komunikat go nie dotyczy', () => {
+    expect(pasekInnegoZamowienia('SD 1: NIE PAKUJ', 'SD 3')).toBe('SD 1: NIE PAKUJ. Otwarte zostaje SD 3, ten komunikat go nie dotyczy.')
+    expect(pasekInnegoZamowienia('SD 1: pakuje je inna osoba.', 'SD 3')).toBe('SD 1: pakuje je inna osoba. Otwarte zostaje SD 3, ten komunikat go nie dotyczy.')
   })
 })

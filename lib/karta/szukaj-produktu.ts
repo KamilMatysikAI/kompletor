@@ -10,7 +10,10 @@ import { readStock } from '@/lib/api/stany'
 type Db = PrismaClient
 
 export const MIN_FRAZY = 2
-const LIMIT = 15
+export const LIMIT_WYNIKOW = 15
+const LIMIT = LIMIT_WYNIKOW
+/** Ile produktów czyta wyszukiwarka zamiennika, zanim ułoży nadające się na górze i utnie do LIMIT. */
+const ODCZYT_ZAMIENNIKA = 60
 
 export interface ProduktZamiennika {
   sku: string
@@ -34,21 +37,27 @@ export interface DlaPozycji {
 export async function szukajZamiennika(db: Db, fraza: unknown, dla: DlaPozycji): Promise<{ produkty: ProduktZamiennika[]; blad: string | null }> {
   const f = String(fraza ?? '').trim().slice(0, 100)
   if (f.length < MIN_FRAZY) return { produkty: [], blad: 'Wpisz co najmniej 2 znaki SKU, nazwy albo EAN.' }
-  const { produkty } = await searchProducts(db, { phrase: f, active: true, kinds: ['STOCKED'], limit: LIMIT, after: null })
+  // szerszy odczyt niż lista: nadające się na zamiennik idą na górę, więc nie mogą przepaść za limitem tylko dlatego,
+  // że po SKU stoją za nienadającymi się
+  const { produkty } = await searchProducts(db, { phrase: f, active: true, kinds: ['STOCKED'], limit: ODCZYT_ZAMIENNIKA, after: null, slowa: true })
   if (!produkty.length) return { produkty: [], blad: null }
   const stany = await readStock(db, { skus: produkty.map((p) => p.sku), page: 1 })
   const stan = new Map(stany.pozycje.map((s) => [s.sku, 'bezStanu' in s ? null : s.dostepne]))
   const potrzeba = Math.max(1, Math.floor(dla.potrzeba))
   return {
     blad: null,
-    produkty: produkty.map((p) => {
+    produkty: produkty
+      .map((p) => {
       const dostepne = stan.get(p.sku) ?? null
       let powod: string | null = null
       if (p.sku === dla.sku) powod = 'to ten sam produkt'
       else if (dla.jednostka && p.jednostka !== dla.jednostka) powod = 'inna jednostka (sztuki i gramy)'
       else if (dostepne === null || dostepne < potrzeba) powod = `za mało na stanie (potrzeba ${potrzeba})`
       return { sku: p.sku, nazwa: p.nazwa, ean: p.ean, jednostka: p.jednostka, dostepne, powod }
-    }),
+      })
+      // sortowanie stabilne: w każdej grupie kolejność po SKU jak z wyszukiwarki
+      .sort((a, b) => Number(a.powod !== null) - Number(b.powod !== null))
+      .slice(0, LIMIT),
   }
 }
 
@@ -72,7 +81,7 @@ export interface ProduktKatalogu {
 export async function szukajProduktuDoZamowienia(db: Db, fraza: unknown): Promise<{ produkty: ProduktKatalogu[]; blad: string | null }> {
   const f = String(fraza ?? '').trim().slice(0, 100)
   if (f.length < MIN_FRAZY) return { produkty: [], blad: 'Wpisz co najmniej 2 znaki SKU, nazwy albo EAN.' }
-  const { produkty } = await searchProducts(db, { phrase: f, active: true, limit: LIMIT, after: null })
+  const { produkty } = await searchProducts(db, { phrase: f, active: true, limit: LIMIT, after: null, slowa: true })
   if (!produkty.length) return { produkty: [], blad: null }
   const skus = produkty.map((p) => p.sku)
   const [stany, wiersze] = await Promise.all([
