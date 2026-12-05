@@ -22,7 +22,8 @@ import { potrzebnyPodzialRekordu } from '@/lib/klienci/adres-ai'
 import { daneKlienta, powodBrakuKlienta, type DaneKlienta, type PowodBraku } from '@/lib/klienci/odczyt'
 import { imieNazwiskoMiasto, skrotTekst } from '@/lib/klienci/rekord'
 import { requireSession } from '@/lib/panel/kontekst'
-import { flagsOf } from '@/lib/rdzen/rezerwacja'
+import { flagsOf, trybPrzedsprzedazy } from '@/lib/rdzen/rezerwacja'
+import { zmienTrybPrzedsprzedazy } from './akcje-przedsprzedaz'
 import { sekcjaEdycji } from '@/lib/karta/uklad'
 import { informacjaOOtwarciu } from '@/lib/stanowisko/otwarcie'
 import { Dostawa } from './dostawa'
@@ -77,12 +78,21 @@ export default async function Zamowienie({ params, searchParams }: Props) {
   const komunikat = komunikatZAdresu({ get: (k) => (typeof sp[k] === 'string' ? (sp[k] as string) : null) }, szczegoly)
   // karta otwarta skanem, wklejeniem albo z „Szukaj” mówi, po czym ją otwarto
   const otwarte = informacjaOOtwarciu((k) => (typeof sp[k] === 'string' ? (sp[k] as string) : null))
-  const braki = o.shortages.some((s) => s.state === 'OPEN') || o.fixes.length > 0
+  // same braki z przedsprzedaży (bez zgłoszeń ze stanowiska) czekają na dostawę, nie na decyzję: ramka informacyjna
+  const otwarteBraki = o.shortages.filter((s) => s.state === 'OPEN' || s.state === 'SHIP_LATER')
+  const tylkoPrzedsprzedaz = otwarteBraki.length > 0 && otwarteBraki.every((s) => s.presale) && o.fixes.length === 0
+  const braki = !tylkoPrzedsprzedaz && (o.shortages.some((s) => s.state === 'OPEN') || o.fixes.length > 0)
   // „Towar uzupełniony”: przy otwartym braku (także „dośle później” czekające na towar), z uprawnieniem do decyzji o brakach
   const brakDoSprawdzenia = o.shortages.some((s) => s.state === 'OPEN' || s.state === 'SHIP_LATER')
   const sprawdzenie = brakDoSprawdzenia ? await stanSprawdzenia(ctx.db, o.id) : null
   const zWfirmy = brakDoSprawdzenia && (await zrodloStanu(ctx.db)) === 'WFIRMA'
   const mozeSprawdzic = brakDoSprawdzenia && ctx.permissions.has('braki.decyzje')
+  // tryb przedsprzedaży zamówienia głównego przed zbieraniem z otwartym brakiem z przedsprzedaży (ramka braków)
+  const przedsprzedazTryb =
+    o.parentOrderId === null && (o.status === 'NOWE' || o.status === 'DO_REALIZACJI') && o.shortages.some((s) => s.presale && s.state === 'OPEN')
+      ? await trybPrzedsprzedazy(ctx.db, o)
+      : null
+  const mozeZmienicTryb = przedsprzedazTryb !== null && d.praca && ctx.permissions.has('braki.decyzje')
   // „Napisz do klienta”: jeden powód nieaktywności dla przycisku w nagłówku i wysyłki w formularzu
   const mozeNapisac = ctx.permissions.has('zamowienia.wiadomosci')
   // wybór przewoźnika nowej paczki (dosyłka, podział): te same uprawnienia co „Zmień sposób wysyłki” (dane klienta
@@ -139,17 +149,40 @@ export default async function Zamowienie({ params, searchParams }: Props) {
             {flags.doWyjasnienia ?? 'System nie rozstrzygnął zamówienia sam.'}
           </Baner>
         )}
-        {(braki || (brakDoSprawdzenia && mozeSprawdzic)) && (
-          // sam „dośle później” (decyzja już podjęta): spokojniejsza ramka, tylko dla osób, które mogą kliknąć „Towar uzupełniony”
+        {(braki || tylkoPrzedsprzedaz || (brakDoSprawdzenia && mozeSprawdzic)) && (
+          // sam „dośle później” (decyzja już podjęta) albo sama przedsprzedaż: spokojniejsza ramka informacyjna
           <Baner
             ton={braki ? 'blad' : 'info'}
             rola="note"
-            tytul={braki ? 'Brakuje towaru.' : 'Paczka czeka na towar.'}
+            tytul={braki ? 'Brakuje towaru.' : tylkoPrzedsprzedaz ? 'Czeka na towar z przedsprzedaży.' : 'Paczka czeka na towar.'}
             akcja={mozeSprawdzic ? <TowarUzupelniony orderId={o.id} trwa={!!sprawdzenie?.trwa} zWfirmy={zWfirmy} /> : undefined}
           >
             {braki
               ? 'Decyzję dla każdej brakującej pozycji wybierasz w kolumnie „Decyzja o braku” w pozycjach (bez wchodzenia w edycję); reszta zamówienia może iść dalej.'
-              : 'Brakujące pozycje mają decyzję „dośle później”: wyjdą osobną paczką, gdy towar wróci.'}
+              : tylkoPrzedsprzedaz
+                ? przedsprzedazTryb === 'SPLIT'
+                  ? 'Dostępna część zamówienia wyjdzie od razu, gdy tylko da się wydzielić dosyłkę; inaczej całe zamówienie pójdzie do pakowania, gdy towar wejdzie na stan.'
+                  : 'Zamówienie pójdzie do pakowania samo, gdy towar wejdzie na stan.'
+                : 'Brakujące pozycje mają decyzję „dośle później”: wyjdą osobną paczką, gdy towar wróci.'}
+            {przedsprzedazTryb && (
+              // tryb przedsprzedaży: opis, powód czekania i jeden przycisk na drugi tryb (lib/rdzen/przedsprzedaz-split.ts)
+              <span className="kz-towar-wynik">
+                <span className="kz-towar-linia">
+                  <b>Tryb:</b> {przedsprzedazTryb === 'SPLIT' ? 'wyślij dostępne od razu, przedsprzedaż osobną paczką' : 'czeka całe zamówienie'}
+                </span>
+                {przedsprzedazTryb === 'SPLIT' && flags.przedsprzedazPowod && <span className="kz-towar-linia">Dlaczego czeka: {flags.przedsprzedazPowod}</span>}
+                {mozeZmienicTryb && (
+                  <form action={zmienTrybPrzedsprzedazy} className="kz-przedsprzedaz-tryb">
+                    <input type="hidden" name="zamowienie" value={o.id} />
+                    <input type="hidden" name="trybZamowienia" value={przedsprzedazTryb === 'SPLIT' ? 'WAIT_ALL' : 'SPLIT'} />
+                    <button className="btn" type="submit">
+                      {przedsprzedazTryb === 'SPLIT' ? 'Niech czeka całe' : 'Wyślij od razu to, co jest'}
+                    </button>
+                    {przedsprzedazTryb !== 'SPLIT' && <small className="kz-towar-linia">Druga paczka to dodatkowy koszt wysyłki po stronie firmy.</small>}
+                  </form>
+                )}
+              </span>
+            )}
             {mozeSprawdzic && (zWfirmy ? ' Brakujący towar już jest i jest przyjęty w wFirmie? Kliknij „Towar uzupełniony”: system od razu odczyta stan i przydzieli towar.' : ' Brakujący towar już jest na stanie? Kliknij „Towar uzupełniony”: system od razu przydzieli towar.')}
             {sprawdzenie?.trwa && (
               <>

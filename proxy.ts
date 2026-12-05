@@ -42,14 +42,21 @@ const PUBLIC = [
   // reset hasła mailem (prośba o link i ustawienie nowego hasła z linku), bez sesji
   /^\/nie-pamietam-hasla$/,
   /^\/nowe-haslo$/,
+  // link do pobrania treści cyfrowej z maila do klienta (bez konta i sesji); bramką jest token w adresie
+  // (lib/cyfrowe/pobranie.ts: termin, limit pobrań, unieważnienie, limit nieudanych prób z adresu IP)
+  /^\/pobierz\/[^/]+$/,
+  /^\/api\/pobierz\/[^/]+\/[^/]+$/,
 ]
+
+const TOKEN_W_ADRESIE = /^\/(api\/)?pobierz\//
 
 function pass(req: NextRequest): NextResponse {
   const headers = new Headers(req.headers)
   headers.set(PATH_HEADER, req.nextUrl.pathname)
   const res = NextResponse.next({ request: { headers } })
-  // /nowe-haslo niesie jednorazowy token w adresie — te same nagłówki co zaproszenie
-  if (req.nextUrl.pathname === '/zaproszenie' || req.nextUrl.pathname === '/nowe-haslo') {
+  // /nowe-haslo i /pobierz niosą token w adresie — te same nagłówki co zaproszenie (token nie wycieka w Referer
+  // do obcych zasobów, strona nie trafia do wyszukiwarek ani do pamięci podręcznej po drodze)
+  if (req.nextUrl.pathname === '/zaproszenie' || req.nextUrl.pathname === '/nowe-haslo' || TOKEN_W_ADRESIE.test(req.nextUrl.pathname)) {
     res.headers.set('Referrer-Policy', 'no-referrer')
     res.headers.set('X-Robots-Tag', 'noindex, nofollow')
     res.headers.set('Cache-Control', 'no-store')

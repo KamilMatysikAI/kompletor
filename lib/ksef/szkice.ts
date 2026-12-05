@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto'
 import { Prisma, type Carrier, type OrderStatus, type PrismaClient, type Product } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { addDays, fromWarsaw, toWarsaw } from '../rdzen/kalendarz'
-import { STATUSY_KSEF_WYSYLKA } from '../rdzen/dokument-sprzedazy'
+import { STATUS_WYSTAWIONA_POZA_KSEF, STATUSY_KSEF_WYSYLKA } from '../rdzen/dokument-sprzedazy'
+import { kontrahentDoWystawienia } from '../odbiorca/przejscia'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { blokadaFakturyWaluta, obcaWaluta, powodFakturyRecznej, WALUTA_DOMYSLNA, walutyZamowien } from '../rdzen/waluta'
 import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
@@ -23,7 +24,7 @@ import type { ProblemFa3 } from './fa3/typy'
 import { walidujFa3, type WynikWalidacji } from './fa3/xsd'
 import { parseKonfiguracjaKsef, programFaktur } from './konfiguracja'
 import { linieKsef } from './linie'
-import { nabywcaKsef } from '../klienci/wejscia'
+import { nabywcaKsef, odbiorcaDoCelu } from '../klienci/wejscia'
 import type { NabywcaFa3, WejscieFa3 } from './fa3/typy'
 
 type Db = PrismaClient
@@ -35,8 +36,12 @@ export const STATUSY_SZKICU = ['ZLOZONA', 'BLAD_WALIDACJI', 'POZA_KSEF', 'ODLOZO
  * przyjął do przetwarzania, czekamy na wynik, PRZYJETA = numer KSeF i UPO, ODRZUCONA = KSeF odrzucił treść,
  * BLAD_WYSYLKI = nie doszła albo nie wiadomo, czy doszła (ponowienie wysyła ten sam numer; dubel KSeF odrzuca kodem 440).
  */
-export { STATUSY_KSEF_WYSYLKA }
-export const STATUSY_KSEF = [...STATUSY_SZKICU, ...STATUSY_KSEF_WYSYLKA] as const
+export { STATUSY_KSEF_WYSYLKA, STATUS_WYSTAWIONA_POZA_KSEF }
+/**
+ * `WYSTAWIONA_POZA_KSEF` = faktura dla osoby prywatnej wystawiona w Kompletorze bez wysyłki do KSeF (firma z
+ * `konsumenciDoKsef` = false): numer z serii, data wystawienia i sumy zamrożone, PDF z naszego generatora.
+ */
+export const STATUSY_KSEF = [...STATUSY_SZKICU, ...STATUSY_KSEF_WYSYLKA, STATUS_WYSTAWIONA_POZA_KSEF] as const
 export type StatusSzkicu = (typeof STATUSY_SZKICU)[number]
 export type StatusKsef = (typeof STATUSY_KSEF)[number]
 
@@ -51,6 +56,7 @@ export const STATUS_KSEF_LABEL: Record<StatusKsef, string> = {
   PRZYJETA: 'przyjęta w KSeF',
   ODRZUCONA: 'odrzucona przez KSeF',
   BLAD_WYSYLKI: 'nie wysłała się',
+  WYSTAWIONA_POZA_KSEF: 'wystawiona poza KSeF (osoba prywatna)',
 }
 
 /** Nabywca w szkicu: stała zastępcza, prawdziwy dochodzi dopiero przy wysyłce. */
@@ -81,6 +87,63 @@ export function powodNieDotyczy(z: { status: OrderStatus; carrier: Carrier | nul
   if (z.status === 'ANULOWANE') return 'Zamówienie anulowane.'
   if (z.liczbaPozycji === 0) return 'Zamówienie nie ma pozycji.'
   return null
+}
+
+// ─── Faktura dla osoby prywatnej poza KSeF ───────────────────────────────────
+
+/** Pola nabywcy B2C (kody z `kontrahentDoWystawienia`) słowami dla komunikatu; bez wartości danych klienta. */
+const POLA_B2C: Record<string, string> = {
+  nazwa: 'imię i nazwisko',
+  ulica: 'ulica i numer domu',
+  kod_pocztowy: 'kod pocztowy',
+  miasto: 'miejscowość',
+  faktura: 'dane do faktury',
+  dostawa: 'adres',
+  nip: 'NIP (w adresie jest sama nazwa firmy)',
+  dane_klienta: 'dane klienta w Kompletorze',
+}
+
+/** Kod problemu: faktura imienna dla osoby prywatnej bez kompletu danych nabywcy (art. 106e ust. 1 pkt 3 ustawy o VAT). */
+export const KOD_BRAK_NABYWCY_B2C = 'brak-danych-nabywcy-b2c'
+
+/** Problem szkicu z listą brakujących pól nabywcy osoby prywatnej (stały tekst, bez wartości). */
+export function problemNabywcyB2C(braki: readonly string[]): ProblemFa3 {
+  const pola = [...new Set(braki.map((b) => POLA_B2C[b] ?? b))].join(', ')
+  return { kod: KOD_BRAK_NABYWCY_B2C, pole: 'Podmiot2', tekst: `Faktura dla osoby prywatnej wymaga imienia i nazwiska oraz adresu nabywcy (art. 106e ustawy o VAT). Brakuje: ${pola}. Uzupełnij dane klienta na karcie zamówienia.` }
+}
+
+export type NabywcaB2C = { ok: true; nabywca: NabywcaFa3 } | { ok: false; braki: string[] }
+
+/**
+ * Nabywca faktury imiennej dla osoby prywatnej (faktura poza KSeF): dane do faktury z bazy, a gdy kanał ich nie podał —
+ * imię, nazwisko i adres z dostawy, bez NIP-u (`kontrahentDoWystawienia`, ta sama reguła co faktura wFirmy). Adres jest
+ * obowiązkowy (art. 106e ust. 1 pkt 3 ustawy o VAT): paczkomat bez danych do faktury i bez ulicy w dostawie = brak
+ * `ulica`, nigdy pusty adres na fakturze. Dane tylko w pamięci wywołującego (odczyt z bazy, ślad KLIENT_PODGLAD).
+ */
+export async function nabywcaB2C(db: Db, orderId: string, actorId?: string): Promise<NabywcaB2C> {
+  const r = await odbiorcaDoCelu(db, orderId, 'FAKTURA', { modul: 'ksef', actorId })
+  if (!r.odbiorca) return { ok: false, braki: ['dane_klienta'] }
+  const k = kontrahentDoWystawienia(r.odbiorca, false)
+  if (!k.ok) return { ok: false, braki: k.braki }
+  const v = k.wartosc
+  const tekstPola = (x: unknown) => (typeof x === 'string' ? x.trim() : '')
+  const nip = tekstPola(v['nip']).replace(/\D/g, '')
+  return {
+    ok: true,
+    nabywca: {
+      nip: nip || null,
+      nazwa: tekstPola(v['name']),
+      adres: { kodKraju: (tekstPola(v['country']) || 'PL').toUpperCase(), linia1: tekstPola(v['street']), linia2: `${tekstPola(v['zip'])} ${tekstPola(v['city'])}`.trim() },
+    },
+  }
+}
+
+/**
+ * Czy faktura zamówienia idzie poza KSeF: osoba prywatna (bez prośby o fakturę na firmę i bez NIP-u nabywcy w danych do
+ * faktury) w firmie, która nie wysyła faktur konsumenckich do KSeF (`konsumenciDoKsef` = false, domyślnie).
+ */
+export function fakturaPozaKsef(o: { wantInvoiceNip: boolean }, konsumenciDoKsef: boolean, nabywca: NabywcaFa3 | null): boolean {
+  return !o.wantInvoiceNip && !konsumenciDoKsef && !nabywca?.nip
 }
 
 type ProductRow = Product & { bundleComponents: { componentId: string; qtyBase: number }[] }
@@ -168,7 +231,17 @@ async function przygotuj(db: Db, settings: Prisma.JsonValue, o: OrderRow, sl: Aw
   const fa = sklad({ nip: null, nazwa: NABYWCA_ZASTEPCZY })
   // nabywca z bazy sprawdzany osobnym złożeniem; z niego bierzemy tylko problemy nabywcy (kody, bez wartości)
   const nabywca = await nabywcaKsef(db, o.id)
-  const problemyNabywcy = nabywca ? sklad(nabywca).problemy.filter((p) => p.pole?.startsWith('Podmiot2')) : []
+  // osoba prywatna poza KSeF: faktura imienna wymaga nazwy i adresu nabywcy (z dostawy, gdy brak danych do faktury);
+  // braki trafiają do problemów szkicu, a wystawienie odmawia bez zużycia numeru
+  const pozaKsef = fakturaPozaKsef(o, cfgK.konsumenciDoKsef, nabywca)
+  const b2c = pozaKsef ? await nabywcaB2C(db, o.id) : null
+  const problemyNabywcy = b2c
+    ? b2c.ok
+      ? sklad(b2c.nabywca).problemy.filter((p) => p.pole?.startsWith('Podmiot2'))
+      : [problemNabywcyB2C(b2c.braki)]
+    : nabywca
+      ? sklad(nabywca).problemy.filter((p) => p.pole?.startsWith('Podmiot2'))
+      : []
   // braki sprzedawcy opisuje już konfiguracja; builder powtórzyłby je dla pustych pól
   const zBuildera = cfgK.sprzedawca ? fa.problemy : fa.problemy.filter((p) => !p.pole?.startsWith('Podmiot1'))
   const problemy = unikalne([...cfgK.problemy, ...linie.problemy, ...zBuildera, ...problemyNabywcy])
@@ -176,7 +249,6 @@ async function przygotuj(db: Db, settings: Prisma.JsonValue, o: OrderRow, sl: Aw
   const walidacja: WynikWalidacji | { stan: null; bledy: string[]; komunikat: string } = xml
     ? await walidujFa3(xml, opts.xsdDir ? { dir: opts.xsdDir } : {})
     : { stan: null, bledy: [], komunikat: 'Nie sprawdzono schematem: szkic ma problemy danych.' }
-  const pozaKsef = !o.wantInvoiceNip && !cfgK.konsumenciDoKsef
   const status: StatusSzkicu = pozaKsef ? 'POZA_KSEF' : problemy.length || walidacja.stan === 'BLEDY' ? 'BLAD_WALIDACJI' : walidacja.stan === 'POPRAWNY' ? 'ODLOZONA' : 'ZLOZONA'
 
   const dane = {
@@ -190,7 +262,7 @@ async function przygotuj(db: Db, settings: Prisma.JsonValue, o: OrderRow, sl: Aw
     problems: problemy as unknown as Prisma.InputJsonValue,
     walidacja: walidacja as unknown as Prisma.InputJsonValue,
   }
-  const wynik: WynikKsef = { wynik: 'przygotowana', id, orderId: o.id, packageNo: o.packageNo, status, problemy, nabywca: nabywca ? 'BAZA' : 'ZASTEPCZY' }
+  const wynik: WynikKsef = { wynik: 'przygotowana', id, orderId: o.id, packageNo: o.packageNo, status, problemy, nabywca: nabywca || b2c?.ok ? 'BAZA' : 'ZASTEPCZY' }
   // tylko wiersz bez numeru; z numerem = faktura zatwierdzona do wysyłki, której nic już nie zmienia
   if ((await db.ksefInvoiceDraft.updateMany({ where: { ...gdzie, numer: null }, data: dane })).count) return wynik
   if (await db.ksefInvoiceDraft.findFirst({ where: gdzie, select: { id: true } })) return { wynik: 'zablokowana', powod: 'Faktura ma już numer: szkic się nie zmienia.' }
@@ -294,6 +366,8 @@ export interface PodgladKsef {
     problemy: ProblemFa3[]
     walidacja: string | null
     przygotowano: Date
+    /** Data wystawienia (RRRR-MM-DD), gdy dokument ma numer. */
+    dataWystawienia: string | null
     /** wysyłka do KSeF. */
     id: string
     ksefNumer: string | null
@@ -328,6 +402,7 @@ export async function podgladKsef(db: Db, orderId: string): Promise<PodgladKsef 
           problemy,
           walidacja: typeof wal['komunikat'] === 'string' ? wal['komunikat'] : null,
           przygotowano: r.updatedAt,
+          dataWystawienia: r.numer ? r.dataWystawienia : null,
           id: r.id,
           ksefNumer: r.ksefNumer,
           srodowisko: r.srodowisko,
@@ -347,8 +422,10 @@ export type FakturaDoWysylki = { ok: true; xml: string; bruttoGr: number; nettoG
  * Prawdziwa faktura FA(3) do wysyłki: numer z serii, data wystawienia przydzielona przy pierwszej wysyłce, nabywca
  * z bazy (dane do faktury). XML trzymany tylko w pamięci, nigdy w bazie (dane klienta). Nabywca bez danych w bazie przy
  * fakturze na firmę = problem (bez NIP-u nabywcy faktura B2B nie ma sensu); osoba prywatna = `BrakID`.
+ * `pozaKsef` = faktura dla osoby prywatnej wystawiana poza KSeF (`wystawPozaKsef`): ten sam XML jako źródło treści PDF
+ * i hashu, ale nabywca musi mieć imię, nazwisko i adres (`nabywcaB2C`).
  */
-export async function zlozFaktureDoWysylki(db: Db, orderId: string, packageNo: number, n: { numer: string; dataWystawienia: string; now: Date }): Promise<FakturaDoWysylki> {
+export async function zlozFaktureDoWysylki(db: Db, orderId: string, packageNo: number, n: { numer: string; dataWystawienia: string; now: Date; pozaKsef?: boolean }): Promise<FakturaDoWysylki> {
   const org = await db.organization.findFirst({ select: { settings: true } })
   const settings = org?.settings ?? null
   const o = await db.order.findUnique({ where: { id: orderId }, include: { lines: true, shortages: WYBOR_BRAKOW_POZA_DOKUMENTEM } })
@@ -360,9 +437,18 @@ export async function zlozFaktureDoWysylki(db: Db, orderId: string, packageNo: n
   const cfgK = parseKonfiguracjaKsef(settings)
   const pozycje = pozycjeZamowienia({ ...o, packageNo }, sl.products, sl.offers, o.shortages)
   const linie = linieKsef({ pozycje, wysylka: parseKonfiguracjaFaktur(settings).wysylka, kosztWysylki: kosztWysylkiZamowienia(o), ...(await wejscieDokumentu(db, settings, o, pozycje)) })
-  const nabywca = await nabywcaKsef(db, o.id)
   const problemy: ProblemFa3[] = [...cfgK.problemy.filter((p) => p.kod !== 'brak-serii'), ...linie.problemy]
-  if (!nabywca && o.wantInvoiceNip) problemy.push({ kod: 'brak-nabywcy', pole: 'Podmiot2', tekst: 'Brak danych nabywcy do faktury (NIP, nazwa, adres): uzupełnij je na karcie zamówienia.' })
+  // faktura poza KSeF (osoba prywatna): nabywca z imieniem, nazwiskiem i adresem (z dostawy, gdy brak danych do
+  // faktury); faktura do KSeF: dane do faktury z bazy, a osoba prywatna bez nich = `BrakID`
+  let nabywca: NabywcaFa3 | null
+  if (n.pozaKsef) {
+    const b = await nabywcaB2C(db, o.id)
+    nabywca = b.ok ? b.nabywca : null
+    if (!b.ok) problemy.push(problemNabywcyB2C(b.braki))
+  } else {
+    nabywca = await nabywcaKsef(db, o.id)
+    if (!nabywca && o.wantInvoiceNip) problemy.push({ kod: 'brak-nabywcy', pole: 'Podmiot2', tekst: 'Brak danych nabywcy do faktury (NIP, nazwa, adres): uzupełnij je na karcie zamówienia.' })
+  }
   const wejscie: WejscieFa3 = {
     numer: n.numer,
     dataWystawienia: n.dataWystawienia,

@@ -11,6 +11,8 @@ import { AdresError, checkShopUrlShape } from './adres'
 import { domyslnyTryb } from './tryb'
 import { czyPoleMeta, wykryteZBazy } from './woo-meta'
 import { uniewaznijKonto } from './rejestr-synchronizacji'
+import { wymusZapisWznawiania } from './wznawianie-ofert'
+import { wznawiaPoBrakuStanu } from '../adaptery/stan-zerowy'
 import { obiekt } from '../pomocniki/json'
 
 /** Błąd do pokazania w panelu: tekst po polsku, bez wartości sekretów. */
@@ -268,6 +270,10 @@ export async function zmienKonto(db: PrismaClient, ref: KontoRef, input: { name:
     })
     await audit(tx, ref, opts.actorId, { name: row.name, config: before }, { name, config })
   })
+  // włączone automatyczne wznawianie: oferty już zakończone przy stanie dodatnim wracają od razu, nie dopiero w nocy.
+  // Ustawienia są zapisane, więc błąd idzie tylko do logu (zapis dogoni nocna pełna synchronizacja)
+  if (!wznawiaPoBrakuStanu(before) && wznawiaPoBrakuStanu(config))
+    await wymusZapisWznawiania(db, ref, { config }).catch((e) => console.warn(`[wznawianie] ${ref.channel}/${ref.channelAccountId}: wymuszenie zapisu po włączeniu nieudane (${e instanceof Error ? e.message : String(e)})`))
 }
 
 /** Wklejenie nowych kluczy: puste pole = bez zmiany. Zwraca nazwy zapisanych (do komunikatu, bez wartości). */

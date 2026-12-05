@@ -36,6 +36,12 @@ export interface DaneKarty {
   /** grupa wariantów (pusta = bez grupy); przy BL i wFirmie tylko do odczytu */
   grupa: string
   maStan: boolean
+  /** przedsprzedaż (tylko towar ze stanem): włączona, limit sztuk (pusty = brak), wysyłka od (RRRR-MM-DD albo pusty) */
+  przedsprzedaz: boolean
+  przedsprzedazLimit: string
+  przedsprzedazOd: string
+  /** tryb „bez limitu” (sprzedaż ciągła); false = jednorazowa pula */
+  przedsprzedazBezLimitu: boolean
 }
 
 function Komunikat({ state, ok }: { state: StanKarty; ok: string }) {
@@ -154,6 +160,30 @@ export function EdycjaKarty({ d, canEdit, ai }: { d: DaneKarty; canEdit: boolean
             <div className="field">
               <label htmlFor="k-prog">Próg niskiego stanu ({d.unit === 'KG' ? 'g' : 'szt.'})</label>
               <input className="input" id="k-prog" name="prog" defaultValue={d.prog} inputMode="numeric" readOnly={ro} {...inv(state, 'prog')} />
+            </div>
+          </div>
+          <h3 className="pr-h">Przedsprzedaż</h3>
+          {!ro && <input type="hidden" name="przedsprzedazJest" value="1" />}
+          <label className="small" style={{ display: 'block' }}>
+            <input type="checkbox" name="przedsprzedaz" value="tak" defaultChecked={d.przedsprzedaz} disabled={ro} {...inv(state, 'przedsprzedaz')} /> Sprzedawaj, zanim towar przyjdzie. Zamówienia poczekają i pójdą do pakowania po dostawie.
+          </label>
+          <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }} {...inv(state, 'przedsprzedazTryb')}>
+            <legend className="small">Tryb przedsprzedaży</legend>
+            <label className="small" style={{ display: 'block' }}>
+              <input type="radio" name="przedsprzedazTryb" value="pula" defaultChecked={!d.przedsprzedazBezLimitu} disabled={ro} /> <strong>Jednorazowa pula.</strong> Do dostawy. Sprzedaż staje po wyczerpaniu puli, a przedsprzedaż wyłącza się sama, gdy towar wejdzie na stan.
+            </label>
+            <label className="small" style={{ display: 'block' }}>
+              <input type="radio" name="przedsprzedazTryb" value="bez-limitu" defaultChecked={d.przedsprzedazBezLimitu} disabled={ro} /> <strong>Bez limitu.</strong> Sprzedaż ciągła, produkcja nadgania. Sklepy zawsze widzą stan powiększony o podaną liczbę sztuk, a przedsprzedaż wyłączasz sam.
+            </label>
+          </fieldset>
+          <div className="np-fields">
+            <div className="field">
+              <label htmlFor="k-presale-limit">Ile sztuk (pula albo zapas pokazywany w sklepach)</label>
+              <input className="input" id="k-presale-limit" name="przedsprzedazLimit" defaultValue={d.przedsprzedazLimit} inputMode="numeric" readOnly={ro} {...inv(state, 'przedsprzedazLimit')} />
+            </div>
+            <div className="field">
+              <label htmlFor="k-presale-od">Wysyłka od (opcjonalnie)</label>
+              <input className="input" type="date" id="k-presale-od" name="przedsprzedazOd" defaultValue={d.przedsprzedazOd} readOnly={ro} {...inv(state, 'przedsprzedazOd')} />
             </div>
           </div>
         </>

@@ -6,7 +6,7 @@
 // (`wydajZMagazynuWlasnegoInTx`, blokady Stock po blokadzie zamówienia, jak w całym rdzeniu).
 import type { Order, OrderStatus } from '@prisma/client'
 import { dokumentPrzedWydaniem, parseUstawieniaDokumentow } from '../dokumenty/ustawienia'
-import { hintAllocate, mergeFlags } from './rezerwacja'
+import { czekaNaPrzedsprzedaz, hintAllocate, mergeFlags } from './rezerwacja'
 import { wydajZMagazynuWlasnegoInTx } from './rozchod'
 import { advisoryLock, type Db, DEFAULT_WAREHOUSE, orderLockKey, runTx, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
@@ -192,6 +192,9 @@ export async function moveOrderInTx(tx: Tx, orderId: string, to: OrderStatus, ct
   assertTransition(o.status, to)
   const { why, f } = await guard(tx, o, to)
   if (why) throw new TransitionError(why)
+  // „czekaj na całość” z otwartym brakiem przedsprzedaży: przydział po dostawie nie sięga do ZBIERANIE, zamówienie by utknęło
+  if (to === 'ZBIERANIE' && (await czekaNaPrzedsprzedaz(tx, o)))
+    throw new TransitionError('Zamówienie czeka na towar z przedsprzedaży. Do zbierania pójdzie, gdy towar wejdzie na stan.')
   // magazyn prowadzony przez Kompletor — wydanie zdejmuje stan w tej samej transakcji co zmiana statusu
   const wydane = (to === 'DO_WYSLANIA' || to === 'DO_ODBIORU') && f.wydanieWlasne && f.aktywne ? await wydajZMagazynuWlasnegoInTx(tx, o, now, ctx.actorId ?? 'panel') : 0
   // zbieracz oddał kartę: nowe zbieranie zaczyna nowy wydruk, stara flaga nie blokuje pakowania z DO_REALIZACJI

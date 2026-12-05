@@ -4,6 +4,7 @@ import type { PrismaClient, ReturnKind, ReturnStatus } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { ustawieniaDokumentowFirmy } from '../dokumenty/firma'
 import { korektyWlaczone } from '../dokumenty/ustawienia'
+import { STATUS_WYSTAWIONA_POZA_KSEF } from '../rdzen/dokument-sprzedazy'
 import { nazwyOsobFirmy } from '../panel/ustawienia-rezerwacji'
 import { innaKorektaFaktury, pozostaloDoZwrotu } from '../rdzen/zwroty'
 import { mozliwoscKorekty, type MozliwoscKorekty } from './korekta'
@@ -125,8 +126,11 @@ export async function kartaZwrotu(db: Db, returnId: string): Promise<KartaZwrotu
     db.orderEvent.findMany({ where: { orderId: r.order.id, kind: { in: ZDARZENIA_ZWROTU } }, orderBy: { createdAt: 'asc' }, select: { kind: true, actorId: true, createdAt: true, data: true } }),
     ustawieniaDokumentowFirmy(db),
     db.channelConfig.findFirst({ where: { channel: r.order.channel, channelAccountId: r.order.channelAccountId }, select: { statusMode: true } }),
-    // dokument sprzedaży to też faktura KSeF z numerem z serii (program „KSeF bezpośrednio”)
-    Promise.all([db.invoiceAttempt.count({ where: { orderId: r.order.id, state: 'ISSUED' } }), db.ksefInvoiceDraft.count({ where: { orderId: r.order.id, returnId: '', numer: { not: null } } })]).then(([w, k]) => w + k),
+    // dokument sprzedaży to też faktura KSeF z numerem z serii (program „KSeF bezpośrednio”), w tym wystawiona poza KSeF
+    Promise.all([
+      db.invoiceAttempt.count({ where: { orderId: r.order.id, state: 'ISSUED' } }),
+      db.ksefInvoiceDraft.findMany({ where: { orderId: r.order.id, returnId: '', numer: { not: null } }, select: { status: true } }),
+    ]).then(([w, k]) => ({ ile: w + k.length, pozaKsef: k.some((x) => x.status === STATUS_WYSTAWIONA_POZA_KSEF) })),
     db.organization.findFirst({ select: { settings: true } }),
     r.invoiceDocId ? innaKorektaFaktury(db, r.id, r.invoiceDocId) : Promise.resolve(null),
   ])
@@ -142,7 +146,7 @@ export async function kartaZwrotu(db: Db, returnId: string): Promise<KartaZwrotu
       const pr = p.get(l.productId)
       return { id: l.id, nazwa: nazwaPozycji(ol.get(l.orderLineId) ?? { channelName: null }, pr), sku: pr?.sku ?? '', qty: l.qty, jednostka: pr?.unit === 'KG' ? 'g' : 'szt.', disposition: l.disposition }
     }),
-    korekta: mozliwoscKorekty({ status: r.status, invoiceDocId: r.invoiceDocId, program: dok.program, fakturyWlaczone: dok.fakturyWlaczone, korektyWlaczone: korektyWlaczone(org?.settings ?? null), trybKonta: konto?.statusMode ?? null, maDokument: dokument > 0, correctionState: r.correctionState, poNiewiadomej: !!r.lastError?.startsWith('timeout'), innaKorekta: inna ? (inna.wystawiona ? 'wystawiona' : 'w_drodze') : null }),
+    korekta: mozliwoscKorekty({ status: r.status, invoiceDocId: r.invoiceDocId, program: dok.program, fakturyWlaczone: dok.fakturyWlaczone, korektyWlaczone: korektyWlaczone(org?.settings ?? null), trybKonta: konto?.statusMode ?? null, maDokument: dokument.ile > 0, fakturaPozaKsef: dokument.pozaKsef, correctionState: r.correctionState, poNiewiadomej: !!r.lastError?.startsWith('timeout'), innaKorekta: inna ? (inna.wystawiona ? 'wystawiona' : 'w_drodze') : null }),
     historia: historiaZwrotu(r.id, zdarzenia, osoby),
   }
 }

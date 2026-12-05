@@ -63,4 +63,28 @@ describe('pozycje listy zamówień', () => {
     expect(m.get('o1')!.map((l) => l.zdjecie)).toEqual(['img1', null, null])
     expect(buildListLines([{ orderId: 'o1', productId: 'p1', qty: 1, shortages: [] }], prods).get('o1')![0]!.zdjecie).toBeNull()
   })
+
+  it('brak z przedsprzedaży (własny albo składnika) oznacza pozycję', () => {
+    const m = buildListLines(
+      [
+        { orderId: 'o1', productId: 'p1', qty: 2, shortages: [{ productId: 'p1', qtyBase: 2, presale: true }] },
+        { orderId: 'o1', productId: 'z1', qty: 1, shortages: [{ productId: 'c2', qtyBase: 1, presale: false }, { productId: 'c1', qtyBase: 1, presale: true }] },
+      ],
+      prods,
+    )
+    expect(m.get('o1')!.map((l) => l.przedsprzedaz)).toEqual([true, true])
+    expect(m.get('o1')![0]).toMatchObject({ missing: 2 })
+  })
+
+  it('zwykły brak i pozycja bez braku nie są przedsprzedażą', () => {
+    const m = buildListLines(
+      [
+        { orderId: 'o1', productId: 'p1', qty: 2, shortages: [{ productId: 'p1', qtyBase: 1, presale: false }] },
+        { orderId: 'o1', productId: 'p2', qty: 100, shortages: [{ productId: 'p2', qtyBase: 50 }] },
+        { orderId: 'o1', productId: 'c1', qty: 1, shortages: [] },
+      ],
+      prods,
+    )
+    expect(m.get('o1')!.map((l) => l.przedsprzedaz)).toEqual([false, false, false])
+  })
 })

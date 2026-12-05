@@ -19,8 +19,8 @@
 // 'poprzedni' | 'rok' }; brak albo zły wpis = domyślnie 30 dni, poprzedni okres.
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
-import { porownanieSprzedazy, type RaportSprzedazy, zmianaProcent } from '@/lib/api/raporty-sprzedaz'
-import { opisZakresu, porownanieNiepelne, type TrybPorownania, uwagaPorownania, zakresPorownania } from '@/lib/api/raporty-porownanie'
+import { type Miary, porownanieSprzedazy, type RaportSprzedazy, zmianaProcent } from '@/lib/api/raporty-sprzedaz'
+import { liczbyZmiany, opisBezKont, opisZakresu, porownanieCzesciowe, porownanieNiepelne, type TrybPorownania, uwagaPorownania, zakresPorownania } from '@/lib/api/raporty-porownanie'
 import { addDays, toWarsaw, type IsoDay } from '@/lib/rdzen/kalendarz'
 import type { WalutaApi } from './sumy-walut'
 import { isObj } from '../pomocniki/json'
@@ -158,7 +158,11 @@ export function modelKafli(r: RaportSprzedazy, oferty: number, u: UstawieniaKafl
   const niepelne = porownanieNiepelne(P)
   // najpóźniejszy początek danych wśród kont z niepełnym porównaniem: od tej daty porównanie jest pełne
   const pozniejszyStart = P.kontaBezDanych.reduce<IsoDay | null>((x, k) => (x === null || k.daneOd > x ? k.daneOd : x), null)
-  const porownaj = (teraz: number, wczesniej: number): Pick<KafelSprzedazy, 'wczesniej' | 'zmiana' | 'stan' | 'podpis' | 'objasnienie'> => {
+  // część kont bez danych za okres porównania (nowe źródło zamówień): zmiana z kont porównywalnych, liczby z sum
+  const czesciowe = porownanieCzesciowe(P)
+  const porownaj = (f: (m: Miary) => number): Pick<KafelSprzedazy, 'wczesniej' | 'zmiana' | 'stan' | 'podpis' | 'objasnienie'> => {
+    const wczesniej = f(P.razem)
+    const doZmiany = liczbyZmiany(r.razem, P.razem, P.baza, f)
     if (poczatekMiesiaca) return { wczesniej: null, zmiana: null, stan: 'bez-porownania', podpis: PODPIS_POCZATKU_MIESIACA, objasnienie: null }
     if (P.bezDanych)
       return {
@@ -170,9 +174,9 @@ export function modelKafli(r: RaportSprzedazy, oferty: number, u: UstawieniaKafl
       }
     // „dane części kont dopiero od …” (pełne od tej daty), nie „niepełne od …”
     if (niepelne) return { wczesniej, zmiana: null, stan: 'niepelne', podpis: `${vs}: ${pozniejszyStart ? `dane części kont dopiero od ${dataPl(pozniejszyStart)}` : 'dane niepełne'}`, objasnienie: uwaga }
-    const z = zmianaProcent(teraz, wczesniej)
-    if (z === null) return { wczesniej, zmiana: null, stan: 'bez-bazy', podpis: `${vs}: wtedy 0`, objasnienie: null }
-    return { wczesniej, zmiana: z, stan: 'zmiana', podpis: vs, objasnienie: null }
+    const z = zmianaProcent(doZmiany.teraz, doZmiany.wczesniej)
+    if (z === null) return { wczesniej, zmiana: null, stan: 'bez-bazy', podpis: `${vs}: wtedy 0`, objasnienie: czesciowe ? uwaga : null }
+    return { wczesniej, zmiana: z, stan: 'zmiana', podpis: czesciowe ? `${vs}, ${opisBezKont(P.kontaBezDanych)}` : vs, objasnienie: czesciowe ? uwaga : null }
   }
   const a = r.razem
   const b = P.razem
@@ -186,11 +190,11 @@ export function modelKafli(r: RaportSprzedazy, oferty: number, u: UstawieniaKafl
     adresRaportu: adresRaportuKafli(r.od, r.do, tryb),
     poczatekMiesiaca,
     naglowek,
-    objasnienie: !poczatekMiesiaca && niepelne ? uwaga : null,
+    objasnienie: !poczatekMiesiaca && (niepelne || czesciowe) ? uwaga : null,
     kafle: [
-      { klucz: 'zamowienia', tytul: 'Zamówienia', wartosc: a.zamowien, inneWaluty: [], kg: 0, ...porownaj(a.zamowien, b.zamowien) },
-      { klucz: 'przychod', tytul: 'Przychód brutto', wartosc: a.wartoscBrutto, inneWaluty: a.inneWaluty, kg: 0, ...porownaj(a.wartoscBrutto, b.wartoscBrutto) },
-      { klucz: 'sztuki', tytul: 'Sprzedane sztuki', wartosc: a.sztuk, inneWaluty: [], kg: a.kg, ...porownaj(a.sztuk, b.sztuk) },
+      { klucz: 'zamowienia', tytul: 'Zamówienia', wartosc: a.zamowien, inneWaluty: [], kg: 0, ...porownaj((m) => m.zamowien) },
+      { klucz: 'przychod', tytul: 'Przychód brutto', wartosc: a.wartoscBrutto, inneWaluty: a.inneWaluty, kg: 0, ...porownaj((m) => m.wartoscBrutto) },
+      { klucz: 'sztuki', tytul: 'Sprzedane sztuki', wartosc: a.sztuk, inneWaluty: [], kg: a.kg, ...porownaj((m) => m.sztuk) },
       { klucz: 'oferty', tytul: 'Aktywne oferty', wartosc: oferty, inneWaluty: [], kg: 0, wczesniej: null, zmiana: null, stan: 'bez-porownania', podpis: 'na aktywnych kontach kanałów', objasnienie: null },
     ],
   }

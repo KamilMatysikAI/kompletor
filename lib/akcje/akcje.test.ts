@@ -8,7 +8,9 @@ import type { KontekstMarki } from '../maile'
 import { daneMaila, podgladAkcji, type ZrodloPodgladu } from './podglad'
 import { KLUCZE_REGUL, REGULY, WYNIKI_FAKTURY_BL } from './reguly'
 import { maileZwrotowOd, maileZwrotowWlaczone, REGULY_ZWROTOW } from './maile-zwrotow'
-import { trybProduktow } from './silnik'
+import { mailDosylkiOd, mailDosylkiWlaczony, REGULA_DOSYLKI } from './mail-dosylki'
+import { trybProduktow, wersjaLinku } from './silnik'
+import { SZABLONY_MAILI } from '../automaty/schemat'
 
 describe('reguły', () => {
   it('pokrywają akcje BL 10, 11, 12, 14 i P2; każda ma podgląd', () => {
@@ -38,6 +40,21 @@ describe('reguły', () => {
     expect(maileZwrotowOd({ akcje: { maileZwrotow: true, maileZwrotowOd: od } })?.toISOString()).toBe(od)
   })
 
+  it('mail o drugiej paczce: tylko jawne true z datą włączenia, domyślnie wyłączony; reguła do klienta bez akcji BL', () => {
+    const od = '2026-11-11T10:00:00.000Z'
+    expect(mailDosylkiWlaczony(null)).toBe(false)
+    expect(mailDosylkiWlaczony({ akcje: {} })).toBe(false)
+    expect(mailDosylkiWlaczony({ akcje: { mailDosylki: 'true', mailDosylkiOd: od } })).toBe(false)
+    expect(mailDosylkiWlaczony({ akcje: { mailDosylki: true } })).toBe(false)
+    expect(mailDosylkiWlaczony({ akcje: { mailDosylki: true, mailDosylkiOd: 'wczoraj' } })).toBe(false)
+    expect(mailDosylkiWlaczony({ akcje: { mailDosylki: false, mailDosylkiOd: od } })).toBe(false)
+    expect(mailDosylkiWlaczony({ akcje: { mailDosylki: true, mailDosylkiOd: od } })).toBe(true)
+    expect(mailDosylkiWlaczony({ akcje: { maileZwrotow: true, maileZwrotowOd: od } })).toBe(false)
+    expect(mailDosylkiOd({ akcje: { mailDosylki: true, mailDosylkiOd: od } })?.toISOString()).toBe(od)
+    expect(REGULY[REGULA_DOSYLKI].cel).toBe('ZAMOWIENIE')
+    expect(REGULY[REGULA_DOSYLKI].mail).toBe('dosylka-wyslana')
+  })
+
   it('maile o zwrotach: do klienta, cel zamówienie, bez akcji BL; podgląd bez kwot', () => {
     for (const k of REGULY_ZWROTOW) {
       expect(REGULY[k].cel).toBe('ZAMOWIENIE')
@@ -55,6 +72,27 @@ describe('reguły', () => {
     expect(podgladAkcji('mail.zwrot-przyjety', {}).tekst).not.toContain('rozliczymy')
     expect(podgladAkcji('mail.zwrot-pieniedzy', {}).tekst).toContain('za zwrócone produkty z zamówienia')
     expect(podgladAkcji('mail.zwrot-pieniedzy', {}).temat).toMatch(/^Zwrot pieniędzy za zamówienie /)
+  })
+
+  it('pliki do pobrania: reguła do klienta bez akcji BL, poza krokiem automatów; podgląd z linkiem przykładowym', () => {
+    expect(REGULY['mail.tresc-cyfrowa']).toMatchObject({ cel: 'ZAMOWIENIE', mail: 'tresc-cyfrowa', bl: [] })
+    // krok „Wyślij e-mail” automatów nie planuje tego maila: link z tokenem buduje wyłącznie wysyłka planu
+    expect(Object.keys(SZABLONY_MAILI)).not.toContain('tresc-cyfrowa')
+    const p = podgladAkcji('mail.tresc-cyfrowa', { numerZamowienia: 'SD 1006', deliveryId: 'd1', waznyDo: '2026-12-31T10:00:00.000Z', limitPobran: 3 })
+    expect(p.odbiorca).toBe('klient')
+    expect(p.temat).toBe('Pliki do pobrania z zamówienia SD 1006')
+    expect(p.tekst).toContain('/pobierz/przyklad-linku-do-podgladu')
+    expect(p.tekst).toContain('Pliki można pobrać 3 razy')
+    expect(p.tekst).toContain('31 grudnia 2026')
+  })
+
+  it('wersja linku: stała dla tego samego tokenu, inna po nowym tokenie, bez skrótu tokenu w okazji', () => {
+    const h1 = 'a'.repeat(64)
+    const h2 = 'b'.repeat(64)
+    expect(wersjaLinku(h1)).toBe(wersjaLinku(h1))
+    expect(wersjaLinku(h1)).not.toBe(wersjaLinku(h2))
+    expect(wersjaLinku(h1)).toMatch(/^[0-9a-f]{12}$/)
+    expect(h1).not.toContain(wersjaLinku(h1))
   })
 
   it('tryb produktów: PRACA tylko jawnie w ustawieniach firmy, inaczej SUCHO', () => {

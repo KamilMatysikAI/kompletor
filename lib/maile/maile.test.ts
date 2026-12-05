@@ -126,6 +126,30 @@ describe('szablony domyślne', () => {
     expect(bladRenderu(() => renderujMail('faktura', K, { ...DANE_PRZYKLADOWE.faktura, numerFaktury: null }, { nadpisania: { firma: { faktura: { temat: '{{nieMa}}' } } } })).bledy).toEqual(['temat: nieznana zmienna „nieMa”'])
   })
 
+  it('druga paczka: temat z numerem zamówienia, produkty paczki, przewoźnik, numer i link śledzenia, bez załącznika', () => {
+    const m = render('dosylka-wyslana')
+    expect(m.odbiorca).toBe('klient')
+    expect(m.temat).toBe('Druga paczka do zamówienia ZAM-2026-00123 jest w drodze')
+    expect(m.zalaczniki).toEqual([])
+    expect(m.tekst).toContain('pozostała część zamówienia ZAM-2026-00123 ze sklepu Żółwik została właśnie wysłana osobną paczką.')
+    expect(m.tekst).toContain('W tej paczce')
+    expect(m.tekst).toContain('1 × Kubek ceramiczny 300 ml')
+    expect(m.tekst).toContain('Przewoźnik: InPost')
+    expect(m.tekst).toContain('Numer przesyłki: 620000000000000000000000')
+    expect(m.html).toContain('href="https://inpost.pl/sledzenie-przesylek?number=620000000000000000000000"')
+    expect(`${m.temat} ${m.tekst}`).not.toMatch(/—|dosyłk|podzamówien/i)
+  })
+
+  it('druga paczka: bez przewoźnika, linku i pozycji wiersze znikają; bez numeru przesyłki błąd; link nie https odrzucony', () => {
+    const m = render('dosylka-wyslana', { przewoznik: null, linkSledzenia: null, pozycje: [] })
+    expect(m.tekst).not.toContain('Przewoźnik')
+    expect(m.tekst).not.toContain('W tej paczce')
+    expect(m.html).not.toContain('Śledź przesyłkę')
+    expect(m.tekst).toContain('Numer przesyłki: 620000000000000000000000')
+    expect(render('dosylka-wyslana', { linkSledzenia: 'javascript:alert(1)' }).html).not.toContain('Śledź przesyłkę')
+    expect(bladRenderu(() => render('dosylka-wyslana', { numerPrzesylki: '  ' })).message).toContain('brak numeru przesyłki')
+  })
+
   it('faktura: brak PDF albo plik, który nie jest PDF, to błąd', () => {
     bladRenderu(() => render('faktura', { pdf: undefined }))
     bladRenderu(() => render('faktura', { pdf: { tresc: new Uint8Array() } }))
@@ -428,6 +452,37 @@ describe('niski stan i reset hasła', () => {
     expect(m.html).toContain('zignoruj tę wiadomość')
     bladRenderu(() => render('zaproszenie', { link: 'javascript:alert(1)' }))
     bladRenderu(() => render('zaproszenie', { email: ' ' }))
+  })
+
+  it('pliki do pobrania: przycisk z linkiem, termin z godziną, limit z odmianą, zdanie o paczce tylko przy mieszanym', () => {
+    const m = render('tresc-cyfrowa')
+    expect(m.odbiorca).toBe('klient')
+    expect(m.do).toBeNull()
+    expect(m.zalaczniki).toEqual([])
+    expect(m.temat).toBe('Pliki do pobrania z zamówienia ZAM-2026-00123')
+    expect(m.tekst).toContain('Pobierz pliki: https://panel.example.com/pobierz/przyklad-linku-do-podgladu')
+    expect(m.html).toContain('href="https://panel.example.com/pobierz/przyklad-linku-do-podgladu"')
+    expect(m.tekst).toContain('1 × Poradnik o parzeniu w PDF')
+    expect(m.tekst).toContain(`Link działa do: ${formatujDateCzas(DANE_PRZYKLADOWE['tresc-cyfrowa'].waznyDo)}`)
+    expect(m.tekst).toContain('Pliki można pobrać 5 razy')
+    expect(m.tekst).toContain('wystarczy odpowiedzieć na ten e-mail')
+    expect(m.tekst).toContain('wyślemy osobno, w paczce')
+    expect(render('tresc-cyfrowa', { limitPobran: 1 }).tekst).toContain('Pliki można pobrać 1 raz ')
+    expect(render('tresc-cyfrowa', { zPaczka: false }).tekst).not.toContain('w paczce')
+    expect(m.tekst).not.toMatch(/—/)
+  })
+
+  it('pliki do pobrania: link, termin, limit i produkty są wymagane; błąd nie cytuje linku', () => {
+    const tajny = 'https://panel.example.com/pobierz/TAJNY'
+    for (const zmiana of [{ link: 'javascript:TAJNY' }, { link: '' }, { waznyDo: undefined as unknown as Date }, { limitPobran: 0 }, { limitPobran: 2.5 }, { produkty: [] }]) {
+      const e = bladRenderu(() => render('tresc-cyfrowa', { link: tajny, ...zmiana }))
+      expect(e.message).not.toContain('TAJNY')
+    }
+    // szablon deklaruje link, termin, limit i produkty jako wymagane (edytor nie pozwoli ich zgubić)
+    const z = SZABLONY_DOMYSLNE['tresc-cyfrowa'].zmienne
+    expect(['linkPobrania', 'waznyDo', 'limitPobran', 'produkty', 'numerZamowienia'].every((n) => z[n]?.wymagana)).toBe(true)
+    expect(sprawdzNadpisanie('tresc-cyfrowa', { temat: 'Twoje pliki {{numerZamowienia}}' })).toEqual([])
+    expect(sprawdzNadpisanie('tresc-cyfrowa', { temat: 'Pliki {{token}}' })).toEqual(['temat: nieznana zmienna „token”'])
   })
 
   it('błąd faktury bez linku do panelu (instancja bez PANEL_URL) dalej się renderuje', () => {

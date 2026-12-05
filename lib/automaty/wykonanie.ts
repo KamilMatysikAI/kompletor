@@ -32,6 +32,7 @@ import { cancelOrder, clarifyOrder } from '@/lib/rdzen/zamowienia'
 import { zwolnijKoszykPoStatusie } from '@/lib/koszyki/zwolnienie'
 import type { DepsNadania } from '@/lib/wysylka/nadanie'
 import { planWbudowanyFirmy } from '@/lib/akcje/silnik'
+import { ostatniaFakturaDoMaila } from '@/lib/dokumenty/faktury-do-maila'
 import { KROKI, type Krok, SZABLONY_MAILI } from './schemat'
 
 type Db = PrismaClient
@@ -220,14 +221,15 @@ async function wyslijEmail(db: Db, orderId: string, a: Extract<Krok, { typ: 'wys
     vars.kwotaGr = Math.round(Number(o.totalGross.toString()) * 100)
   }
   if (a.szablon === 'faktura') {
-    const f = await db.invoiceAttempt.findFirst({ where: { orderId, state: 'ISSUED', wfirmaDocId: { not: null } }, orderBy: { updatedAt: 'desc' }, select: { wfirmaDocId: true } })
+    // wFirma: próba z dokumentem; „KSeF bezpośrednio”: wiersz faktury KSeF (przyjętej albo wystawionej poza KSeF)
+    const f = await ostatniaFakturaDoMaila(db, orderId)
     if (!f) return pominiety(db, orderId, k, krok, 'mail „Faktura” bez wystawionej faktury')
-    vars.wfirmaDocId = f.wfirmaDocId!
-    if (await planWbudowany(db, orderId, a.szablon, o, `FV:${f.wfirmaDocId}`)) return pominiety(db, orderId, k, krok, POWOD_PLANU, true)
+    vars.wfirmaDocId = f.docId
+    if (await planWbudowany(db, orderId, a.szablon, o, `FV:${f.docId}`)) return pominiety(db, orderId, k, krok, POWOD_PLANU, true)
     // jedna „Faktura” na dokument także z reguł firmy: reguła „Wysłane, Odebrane → Faktura” przy „Odebrane” po
     // „Wysłane” (ręcznie albo ze śledzenia przesyłki) nie wysyła tej samej faktury drugi raz. Tylko wykonania ze
     // zdarzeń: przycisk reguły to ponowna wysyłka na żądanie i planuje mail przy każdym kliknięciu
-    if (k.cicho && (await fakturaJuzZaplanowana(db, orderId, f.wfirmaDocId!))) return pominiety(db, orderId, k, krok, POWOD_TEJ_SAMEJ_FAKTURY, true)
+    if (k.cicho && (await fakturaJuzZaplanowana(db, orderId, f.docId))) return pominiety(db, orderId, k, krok, POWOD_TEJ_SAMEJ_FAKTURY, true)
   }
   if (a.szablon === 'blad-faktury') {
     const f = await db.invoiceAttempt.findFirst({ where: { orderId, state: 'FAILED' }, orderBy: { updatedAt: 'desc' }, select: { idExternal: true, lastError: true } })

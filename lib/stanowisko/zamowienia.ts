@@ -11,7 +11,7 @@ import { koszykiZamowien } from '../koszyki/koszyki'
 import { glowneZdjecia } from '../produkty/zdjecia'
 import { organizationIdOf } from '@/lib/db'
 import { accountDisplayName, CARRIER_LABEL, channelPrefix } from '@/lib/panel/format'
-import { flagsOf } from '@/lib/rdzen/rezerwacja'
+import { czekajaceNaPrzedsprzedaz, flagsOf } from '@/lib/rdzen/rezerwacja'
 import { numerZamowieniaTekst, sortujPoLokalizacji, type NumerZamowienia } from '@/lib/wydruki'
 import { kodZamowieniaKarty, numerKartyZamowienia, numerZKanalu } from './kod'
 import { MAX_ZAMOWIEN } from './stale'
@@ -119,6 +119,8 @@ export interface ZamowienieStanowiska {
   brakujace: BrakujacaPozycja[]
   /** Obsługa zdecydowała „poczekaj na towar”: bez pakowania, dopóki decyzja trwa, a brak jest otwarty. */
   czekaNaTowar: boolean
+  /** Otwarty brak z przedsprzedaży w trybie „czekaj na całość”: bez pakowania, dopóki towar nie wejdzie na stan (też w `czekaNaTowar`). */
+  przedsprzedaz: boolean
   /** Same produkty bez stanu (DIGITAL, e-book) — nie ma czego zbierać ani pakować. */
   tylkoBezStanu: boolean
   /** pozycje z produktami bez stanu (e-book): poza zbieraniem, ale na wydruku informacyjnym. */
@@ -249,11 +251,14 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
     where: { id: { in: ids.slice(0, MAX_ZAMOWIEN) } },
     include: {
       lines: { orderBy: { createdAt: 'asc' } },
-      shortages: { where: { state: { in: [...OPEN_SHORTAGE] } }, select: { state: true, orderLineId: true, productId: true, qtyBase: true } },
+      shortages: { where: { state: { in: [...OPEN_SHORTAGE] } }, select: { state: true, orderLineId: true, productId: true, qtyBase: true, presale: true } },
       shortageDecisions: { where: { action: 'POCZEKAJ' }, select: { orderLineId: true, dryRun: true } },
     },
   })
   if (!orders.length) return []
+  // czeka na towar z przedsprzedaży (otwarty brak bez decyzji „wyślij resztę”); odczyt tylko gdy taki brak jest
+  const zPrzedsprzedaza = orders.filter((o) => o.shortages.some((s) => s.presale && (s.state === 'OPEN' || s.state === 'SHIP_LATER')))
+  const czekaNaPrzedsprzedaz = await czekajaceNaPrzedsprzedaz(q, zPrzedsprzedaza.map((o) => o.id))
   const parentIds = [...new Set(orders.map((o) => o.parentOrderId).filter((x): x is string => !!x))]
   const parents = parentIds.length
     ? await q.order.findMany({ where: { id: { in: parentIds } }, select: { id: true, externalId: true, channelNumber: true, cardNo: true, blOrderId: true, channel: true, channelAccountId: true } })
@@ -395,7 +400,8 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
       maBrak: o.shortages.length > 0 || flagsOf(o).brakuje === true,
       brakujace,
       // w cieniu decyzja obowiązuje do jej zmiany (brak z „na półce nie było” nie jest wierszem Shortage), w PRACY do przydziału
-      czekaNaTowar: o.shortageDecisions.some((d) => d.dryRun || o.shortages.some((s) => s.state === 'OPEN' && s.orderLineId === d.orderLineId)),
+      czekaNaTowar: czekaNaPrzedsprzedaz.has(o.id) || o.shortageDecisions.some((d) => d.dryRun || o.shortages.some((s) => s.state === 'OPEN' && s.orderLineId === d.orderLineId)),
+      przedsprzedaz: czekaNaPrzedsprzedaz.has(o.id),
       tylkoBezStanu: pozycje.length === 0 && brakujace.length === 0 && pozycjeBezStanu.length > 0,
       pozycjeBezStanu,
       pozycje: sortujPoLokalizacji(pozycje.map((p) => ({ ...p, zdjecie: p.productId ? (zdj.get(p.productId) ?? null) : null }))),

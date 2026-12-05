@@ -6,7 +6,7 @@
 // cały ekran to jeden formularz z jednym PasekZapisu (źródło stanu razem z dokumentami), wynik jako toast.
 import { Karta, NaglowekStrony, PasekZapisu, ToastZAdresuZapisu } from '@/app/ui'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
-import { ETYKIETA_MOMENTU, MOMENTY_WYSTAWIENIA } from '@/lib/dokumenty/ustawienia'
+import { ETYKIETA_MOMENTU, ETYKIETA_PROGRAMU, MOMENTY_WYSTAWIENIA } from '@/lib/dokumenty/ustawienia'
 import { programyDoWyboru, widokDokumentow } from '@/lib/dokumenty/zapis'
 import { produkcjaOtwarta } from '@/lib/ksef/api/bramka'
 import { ETYKIETA_SRODOWISKA, SRODOWISKA_FIRMY, parseKonfiguracjaKsef } from '@/lib/ksef/konfiguracja'
@@ -89,7 +89,7 @@ export default async function DokumentySprzedazy() {
             <span>
               Wystawiaj faktury z Kompletora
               <span className="sub">
-                Kompletor sam wystawia fakturę w wFirmie albo wysyła ją do KSeF (numer i PDF zobaczysz na karcie zamówienia i na liście Faktury). Wyłączone = faktury wystawiasz jak dotąd, np. w BaseLinkerze albo ręcznie. Działa z programem wFirma (klucze wFirmy w konfiguracji firmy) albo KSeF bezpośrednio (seria numeracji i token KSeF niżej); zamówienia sklepów w trybie „Tylko podgląd” zostają poza tym (ich faktury wystawia BaseLinker). Pierwszą fakturę po włączeniu sprawdź w programie albo w KSeF.
+                Kompletor sam wystawia fakturę w wFirmie albo wysyła ją do KSeF (numer i PDF zobaczysz na karcie zamówienia i na liście Faktury). Wyłączone = faktury wystawiasz jak dotąd, np. w BaseLinkerze albo ręcznie. Działa z programem wFirma (klucze wFirmy w konfiguracji firmy) albo Faktury Kompletora + KSeF (seria numeracji niżej; token KSeF tylko do faktur wysyłanych do KSeF); zamówienia sklepów w trybie „Tylko podgląd” zostają poza tym (ich faktury wystawia BaseLinker). Pierwszą fakturę po włączeniu sprawdź w programie albo w KSeF.
               </span>
             </span>
           </label>
@@ -105,12 +105,20 @@ export default async function DokumentySprzedazy() {
             <div className="field">
               <label htmlFor="d-kiedy">Dokument powstaje</label>
               <select className="input" id="d-kiedy" name="wystawiajPrzy" defaultValue={u.wystawiajPrzy}>
-                {MOMENTY_WYSTAWIENIA.map((m) => (
-                  <option key={m} value={m}>
-                    {ETYKIETA_MOMENTU[m]}
-                  </option>
-                ))}
+                {MOMENTY_WYSTAWIENIA.map((m) =>
+                  // „po opłaceniu” tylko przy programie wbudowanym (zapis i odczyt i tak zamieniają je na „po spakowaniu” przy innym)
+                  m === 'OPLACONE' && !ksef ? (
+                    <option key={m} value={m} disabled>
+                      {ETYKIETA_MOMENTU[m]}: tylko z programem {ETYKIETA_PROGRAMU.ksef}
+                    </option>
+                  ) : (
+                    <option key={m} value={m}>
+                      {ETYKIETA_MOMENTU[m]}
+                    </option>
+                  ),
+                )}
               </select>
+              {ksef && <span className="small muted">„Po opłaceniu (od razu)”: faktura powstaje zaraz po zaksięgowaniu płatności, bez czekania na pakowanie (przedsprzedaż, produkty cyfrowe). Nie dotyczy pobrania ani zamówień nieopłaconych; zamówienie dostaje jedną fakturę, a mail „Faktura” wychodzi zaraz po jej wystawieniu. Po wystawieniu pozycji zamówienia nie zmienisz ani go nie podzielisz. Gdy przy pakowaniu wyjdzie brak rozliczony zwrotem pieniędzy albo zamówienie zostanie anulowane, faktura dostaje znacznik „Do korekty” (lista faktur, karta zamówienia, alert dla biura): korektę wystawiasz ręcznie.</span>}
             </div>
             <div className="field">
               <label htmlFor="d-rodzaj">Rodzaj dokumentu</label>
@@ -189,8 +197,8 @@ export default async function DokumentySprzedazy() {
         <Karta
           zwijana
           otwarta={ksef}
-          tytul="Numeracja i KSeF (tylko KSeF bezpośrednio)"
-          opis={ksef ? 'Używane przy programie KSeF bezpośrednio' : 'Nieużywane przy wybranym programie (np. wFirma numeruje faktury sama); rozwiń, gdy przechodzisz na KSeF'}
+          tytul="Numeracja i KSeF (tylko Faktury Kompletora + KSeF)"
+          opis={ksef ? 'Używane przy programie Faktury Kompletora + KSeF' : 'Nieużywane przy wybranym programie (np. wFirma numeruje faktury sama); rozwiń, gdy przechodzisz na KSeF'}
         >
           <div className="grid g3">
             <div className="field">
@@ -265,7 +273,12 @@ export default async function DokumentySprzedazy() {
           </div>
           <label className="checkrow">
             <input type="checkbox" name="konsumenciDoKsef" value="tak" defaultChecked={v.konsumenciDoKsef} />
-            <span>Faktury dla osób prywatnych (bez NIP) też do KSeF</span>
+            <span>
+              Faktury dla osób prywatnych (bez NIP) też do KSeF
+              <span className="sub">
+                Wyłączone (domyślnie): osoba prywatna dostaje fakturę imienną z numerem z tej samej serii, wystawioną w Kompletorze poza KSeF, z PDF do pobrania i do maila „Faktura”; korekta też poza KSeF. Włączone: te faktury idą dodatkowo do KSeF.
+              </span>
+            </span>
           </label>
           {Object.keys(v.kodyVatWfirmy).length > 0 && (
             <p className="small muted">

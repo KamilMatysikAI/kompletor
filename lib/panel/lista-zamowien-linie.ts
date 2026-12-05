@@ -15,11 +15,13 @@ export interface ListLine {
   missing: number
   /** Zestaw (albo każda linia, której brak dotyczy innego produktu): nazwy brakujących składników. */
   missingParts: string[]
+  /** Prawda, gdy którykolwiek otwarty brak pozycji (własny albo składnika) jest z przedsprzedaży: towar dopiero przyjdzie. */
+  przedsprzedaz: boolean
   /** główne zdjęcie produktu pozycji (id zdjęcia); brak = miniatura z inicjałami */
   zdjecie?: string | null
 }
 
-type LineIn = { orderId: string; productId: string | null; channelName?: string | null; qty: number; shortages: { productId: string; qtyBase: number }[] }
+type LineIn = { orderId: string; productId: string | null; channelName?: string | null; qty: number; shortages: { productId: string; qtyBase: number; presale?: boolean }[] }
 
 const UNMAPPED = 'pozycja bez powiązania z produktem'
 
@@ -41,6 +43,7 @@ export function buildListLines(lines: LineIn[], prods: Map<string, Pick<ProductI
       digital: p?.kind === 'DIGITAL',
       missing: own.reduce((s, x) => s + x.qtyBase, 0),
       missingParts: [...new Set(parts.map((s) => prods.get(s.productId)?.title ?? 'składnik'))],
+      przedsprzedaz: l.shortages.some((s) => s.presale === true),
       zdjecie: l.productId ? (zdjecia?.get(l.productId) ?? null) : null,
     }
     const arr = out.get(l.orderId)

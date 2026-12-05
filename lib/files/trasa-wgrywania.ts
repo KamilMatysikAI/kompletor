@@ -8,7 +8,8 @@
 //  2. Content-Length ponad limit celu = 413 (bez długości też odmowa: przeglądarka wysyła formularz z długością),
 //  3. sesja i uprawnienie celu (`sprawdzDostep`): bez sesji 401, bez uprawnienia 404,
 //  4. tylko treść ponad PANEL_BODY_LIMIT_BYTES (duże wgrywanie): najwyżej MAX_ROWNOLEGLYCH naraz w procesie (pamięć
-//     kontenera) i jedno naraz na firmę, potem 503. Małe żądanie (formularz bez pliku, małe zdjęcie) nie czeka na cudze
+//     kontenera), w tym najwyżej MAX_ROWNOLEGLYCH_CYFROWYCH wgrań plików produktów cyfrowych (do 41 MiB przy magazynie
+//     plików w bazie, do 101 MiB przy S3), i jedno naraz na firmę, potem 503. Małe żądanie (formularz bez pliku, małe zdjęcie) nie czeka na cudze
 //     wgrywania, a jego odczyt i tak jest przycięty do PANEL_BODY_LIMIT_BYTES,
 //  5. treść czytana strumieniem z licznikiem: po przekroczeniu limitu odczyt jest przerywany, nawet gdy klient zaniżył
 //     Content-Length; po BEZCZYNNOSC_MS bez nowych bajtów albo po CALY_ODCZYT_MS w sumie też (408), żeby wolny klient
@@ -16,11 +17,19 @@
 // Dopiero potem formularz trafia do tej samej funkcji co dawniej akcja (osłona `readUpload` / `readUploads` w środku).
 import { basicAuthResponse } from '@/lib/basic-auth'
 import { KOMUNIKAT_CSRF, sprawdzCsrf } from '@/lib/auth/csrf'
-import { PANEL_BODY_LIMIT_BYTES, UPLOAD_ROUTE_MAX_BYTES } from '@/lib/files/upload-guard'
+import { PANEL_BODY_LIMIT_BYTES, UPLOAD_ROUTE_MAX_BYTES, UPLOAD_ROUTE_MAX_BYTES_CYFROWE } from '@/lib/files/upload-guard'
 
 export const SCIEZKA_WGRYWANIA = '/api/wgraj/'
-/** Równoległe duże wgrywania (treść ponad PANEL_BODY_LIMIT_BYTES) w jednym procesie: każde trzyma w pamięci treść do limitu celu (zdjęcia: 64 MB). */
+/**
+ * Równoległe duże wgrywania (treść ponad PANEL_BODY_LIMIT_BYTES) w jednym procesie. Jedno wgranie trzyma w pamięci
+ * kilka kopii treści naraz (treść żądania, plik z formularza, bajty pliku w osłonie i przy zapisie do bazy), czyli
+ * 2–3 razy treść: do ok. 200 MB przy 64 MiB (zdjęcia) i do ok. 300 MB przy pliku cyfrowym (101 MiB, tylko przy S3; przy
+ * magazynie w bazie 41 MiB, ale zapis do bazy dokłada swoje kopie, patrz `cyfrowyMaxBytes`). Dwa naraz to
+ * górna granica dla kontenera panelu; pliku cyfrowego najwyżej jedno (MAX_ROWNOLEGLYCH_CYFROWYCH), w tym limicie.
+ */
 export const MAX_ROWNOLEGLYCH = 2
+/** Równoległe wgrania plików produktów cyfrowych (cel z `sufitCyfrowy`) w jednym procesie; liczą się też do MAX_ROWNOLEGLYCH. */
+export const MAX_ROWNOLEGLYCH_CYFROWYCH = 1
 /** Odczyt treści: przerwa bez nowych bajtów i cały odczyt (zdjęcia z telefonu na słabym łączu mieszczą się w obu). */
 export const BEZCZYNNOSC_MS = 30_000
 /**
@@ -45,32 +54,49 @@ export type OdpowiedzWgrywania<S = unknown> = { stan: S } | { przekierowanie: st
 export interface CelWgrywania<S = unknown> {
   /** Najwięcej bajtów całej treści żądania (pliki razem z polami formularza). */
   maxBajtow: number
+  /**
+   * Cel z sufitem ponad `UPLOAD_ROUTE_MAX_BYTES`: wolno tylko plikom produktów cyfrowych (przy magazynie S3 plik
+   * do 100 MB) i najwyżej do `UPLOAD_ROUTE_MAX_BYTES_CYFROWE`. Pozostałe cele zostają przy ogólnym suficie trasy.
+   */
+  sufitCyfrowy?: true
   /** Sesja i uprawnienie przed odczytem treści: `Response` = odmowa (401/403/404), `firma` = klucz limitu na firmę. */
   sprawdzDostep: () => Promise<Response | { firma: string } | null>
   /** Ta sama funkcja co akcja serwera; `redirect()` w środku = przekierowanie. */
   wykonaj: (form: FormData) => Promise<S>
+  /** Komunikat 413 zamiast ogólnego `KOMUNIKAT_ZA_DUZY` (cel z jednym plikiem: podaje limit tego pliku). */
+  komunikatZaDuzy?: () => string
   /** Formularz bez skryptu: dokąd wrócić z komunikatem błędu trasy (413, 503). */
   adresBledu?: (komunikat: string) => string
 }
 
 let wTrakcie = 0
+let cyfroweWTrakcie = 0
 const firmyWTrakcie = new Set<string>()
 /** Tylko dla testów. */
 export const _licznikWgrywan = () => wTrakcie
+/** Tylko dla testów. */
+export const _licznikWgrywanCyfrowych = () => cyfroweWTrakcie
 
 export class TrescZaDuza extends Error {}
 export class TrescZaWolna extends Error {}
 
-/** Treść żądania strumieniem, przerwana po `max` bajtach (`TrescZaDuza`) albo po limicie czasu (`TrescZaWolna`). */
+/**
+ * Treść żądania strumieniem, przerwana po `max` bajtach (`TrescZaDuza`) albo po limicie czasu (`TrescZaWolna`).
+ * `oczekiwane` (Content-Length, już sprawdzony względem `max`): bufor na tyle bajtów od razu, więc kawałki trafiają
+ * prosto do niego bez drugiej, sklejonej kopii całej treści; klient, który wyśle więcej niż zapowiedział (do `max`),
+ * dostaje bufor powiększony.
+ */
 export async function czytajTrescZLimitem(
   body: ReadableStream<Uint8Array> | null,
   max: number,
   czas: { bezczynnoscMs: number; calyMs: number } = { bezczynnoscMs: BEZCZYNNOSC_MS, calyMs: CALY_ODCZYT_MS },
+  oczekiwane?: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (!body) return new Uint8Array(0)
   const reader = body.getReader()
   const kawalki: Uint8Array[] = []
   let razem = 0
+  let bufor: Uint8Array<ArrayBuffer> | null = oczekiwane !== undefined && oczekiwane > 0 ? new Uint8Array(Math.min(oczekiwane, max)) : null
   const koniec = Date.now() + czas.calyMs
   for (;;) {
     let t: ReturnType<typeof setTimeout> | undefined
@@ -93,8 +119,18 @@ export async function czytajTrescZLimitem(
       await reader.cancel().catch(() => {})
       throw new TrescZaDuza()
     }
+    if (bufor) {
+      if (razem > bufor.byteLength) {
+        const wiekszy = new Uint8Array(Math.min(max, Math.max(razem, bufor.byteLength * 2)))
+        wiekszy.set(bufor.subarray(0, razem - value.byteLength))
+        bufor = wiekszy
+      }
+      bufor.set(value, razem - value.byteLength)
+      continue
+    }
     kawalki.push(value)
   }
+  if (bufor) return razem === bufor.byteLength ? bufor : bufor.subarray(0, razem)
   const out = new Uint8Array(razem)
   let o = 0
   for (const k of kawalki) {
@@ -147,26 +183,29 @@ export async function obsluzWgrywanie(req: Request, cel: CelWgrywania | null, en
   const csrf = sprawdzCsrf(req.method, pathname, req.headers, env)
   if (!csrf.ok) return odpowiedz(req, cel, 403, KOMUNIKAT_CSRF)
   if (!cel) return Response.json({ blad: 'Nie znaleziono' } satisfies OdpowiedzWgrywania, { status: 404 })
-  const max = Math.min(cel.maxBajtow, UPLOAD_ROUTE_MAX_BYTES)
+  const max = Math.min(cel.maxBajtow, cel.sufitCyfrowy ? UPLOAD_ROUTE_MAX_BYTES_CYFROWE : UPLOAD_ROUTE_MAX_BYTES)
   const dlugosc = dlugoscZNaglowka(req.headers.get('content-length'))
   if (dlugosc === null) return odpowiedz(req, cel, 411, 'Brak długości treści żądania.')
-  if (dlugosc > max) return odpowiedz(req, cel, 413, KOMUNIKAT_ZA_DUZY)
+  if (dlugosc > max) return odpowiedz(req, cel, 413, cel.komunikatZaDuzy?.() ?? KOMUNIKAT_ZA_DUZY)
   const dostep = await cel.sprawdzDostep()
   if (dostep instanceof Response) return odmowaDostepu(req, cel, dostep)
   // duże wgrywanie trzyma w pamięci do `max` bajtów: miejsce w procesie i jedno na firmę; małe idzie bez kolejki
   const ciezkie = dlugosc > PANEL_BODY_LIMIT_BYTES
   const firma = dostep?.firma ?? null
-  if (ciezkie && (wTrakcie >= MAX_ROWNOLEGLYCH || (firma !== null && firmyWTrakcie.has(firma)))) return odpowiedz(req, cel, 503, KOMUNIKAT_ZAJETE)
+  const cyfrowe = ciezkie && cel.sufitCyfrowy === true
+  if (ciezkie && (wTrakcie >= MAX_ROWNOLEGLYCH || (cyfrowe && cyfroweWTrakcie >= MAX_ROWNOLEGLYCH_CYFROWYCH) || (firma !== null && firmyWTrakcie.has(firma))))
+    return odpowiedz(req, cel, 503, KOMUNIKAT_ZAJETE)
   if (ciezkie) {
     wTrakcie += 1
+    if (cyfrowe) cyfroweWTrakcie += 1
     if (firma !== null) firmyWTrakcie.add(firma)
   }
   try {
     let tresc: Uint8Array<ArrayBuffer> | null
     try {
-      tresc = await czytajTrescZLimitem(req.body, ciezkie ? max : Math.min(max, PANEL_BODY_LIMIT_BYTES))
+      tresc = await czytajTrescZLimitem(req.body, ciezkie ? max : Math.min(max, PANEL_BODY_LIMIT_BYTES), undefined, dlugosc)
     } catch (e) {
-      if (e instanceof TrescZaDuza) return odpowiedz(req, cel, 413, KOMUNIKAT_ZA_DUZY)
+      if (e instanceof TrescZaDuza) return odpowiedz(req, cel, 413, cel.komunikatZaDuzy?.() ?? KOMUNIKAT_ZA_DUZY)
       if (e instanceof TrescZaWolna) return odpowiedz(req, cel, 408, KOMUNIKAT_ZA_WOLNO)
       throw e
     }
@@ -190,6 +229,7 @@ export async function obsluzWgrywanie(req: Request, cel: CelWgrywania | null, en
   } finally {
     if (ciezkie) {
       wTrakcie -= 1
+      if (cyfrowe) cyfroweWTrakcie -= 1
       if (firma !== null) firmyWTrakcie.delete(firma)
     }
   }

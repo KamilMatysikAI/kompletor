@@ -1,6 +1,6 @@
 'use client'
-// Przyciski listy faktur: „Ponów” / „Wyślij do KSeF” w wierszu i „Wyślij korektę do KSeF” (lista i karta
-// zwrotu). Wynik akcji = toast. Bez uprawnienia albo przy wyłączonym wystawianiu przycisk zostaje widoczny i nieaktywny
+// Przyciski listy faktur: „Ponów” / „Wyślij do KSeF” / „Wystaw fakturę” w wierszu i „Wyślij korektę do KSeF”
+// albo „Wystaw korektę” dla faktury wystawionej poza KSeF (lista i karta zwrotu). Wynik akcji = toast. Bez uprawnienia albo przy wyłączonym wystawianiu przycisk zostaje widoczny i nieaktywny
 // z powodem (zasada fal: funkcja nie znika).
 import { useState, useTransition } from 'react'
 import { Przycisk, useToast } from '@/app/ui'
@@ -37,18 +37,19 @@ export function PonowDokument({ klucz, etykieta = 'Ponów', powodWylaczenia, pot
   )
 }
 
-export function WyslijKorekte({ returnId, powodWylaczenia }: { returnId: string; powodWylaczenia?: string | null }) {
+/** `pozaKsef`: korekta faktury wystawionej poza KSeF (osoba prywatna) — wystawienie w Kompletorze, bez wysyłki do KSeF. */
+export function WyslijKorekte({ returnId, powodWylaczenia, pozaKsef = false }: { returnId: string; powodWylaczenia?: string | null; pozaKsef?: boolean }) {
   const [pending, start] = useTransition()
   const toast = useToast()
   const klik = () =>
     start(async () => {
       const r = await wyslijKorekte(returnId)
       if (r.blad) toast.blad(r.blad)
-      else toast.sukces(r.komunikat ?? 'Korekta wysłana do KSeF')
+      else toast.sukces(r.komunikat ?? (pozaKsef ? 'Korekta wystawiona' : 'Korekta wysłana do KSeF'))
     })
   return (
     <Przycisk wariant="glowny" rozmiar="sm" ladowanie={pending} powodWylaczenia={powodWylaczenia ?? undefined} onClick={klik}>
-      Wyślij korektę do KSeF
+      {pozaKsef ? 'Wystaw korektę' : 'Wyślij korektę do KSeF'}
     </Przycisk>
   )
 }

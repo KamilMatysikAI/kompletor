@@ -123,6 +123,7 @@ dwa razy (każda reguła ma własną okazję), tak jak w BL.
 | `mail.zwrot-przyjety` | brak | zwrot (`Return.kind = ZWROT`) z `receivedAt`, status ≠ `ODRZUCONY` | `zwrot:<id zwrotu>` |
 | `mail.reklamacja-przyjeta` | brak | reklamacja (`Return.kind = REKLAMACJA`) z `receivedAt`, status ≠ `ODRZUCONY` | `zwrot:<id zwrotu>` |
 | `mail.zwrot-pieniedzy` | brak | zwrot albo reklamacja z `moneyRefundedAt` (zdarzenie `ZWROT_PIENIEDZY`), status ≠ `ODRZUCONY` | `pieniadze:<id zwrotu>` |
+| `mail.tresc-cyfrowa` | brak | moduł `Organization.settings.cyfrowe.wlaczone`; zamówienie `PAID`, nieanulowane, bez anulowania w toku, z pozycją produktu bez stanu z aktywnym plikiem albo linkiem, w dowolnym statusie paczki. Konto w pracy: przebieg tworzy brakujące dostarczenia (`DigitalDelivery`), plan na każde dostarczenie bez `sentAt`; konto w cieniu: plan „wysłałbym” na pozycję bez tworzenia linku | `link:<id dostarczenia>:<wersja linku>` (cień: `podglad:<id pozycji>`) |
 
 Maile o zwrotach (trzy ostatnie wiersze) nie mają odpowiednika w automatach BL i działają tylko z wyłącznikiem firmy
 `Organization.settings.akcje.maileZwrotow = true` (Ustawienia → Sprzedaż i kanały → Automatyczne akcje → „Maile do

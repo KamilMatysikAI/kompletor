@@ -30,6 +30,14 @@ Stan oferty zawsze idzie do sklepu, gdy:
 - Empik odrzuci wiersze importu stanów (cały plik albo część): stany z tego pliku idą jeszcze raz;
 - minie czas z pola „Wysyłaj wszystkie stany co (godzin)”.
 
+## Produkty w przedsprzedaży
+
+Produkt z włączoną przedsprzedażą ([Produkty, „Przedsprzedaż”](produkty.md#przedsprzedaż)) wysyła do sklepów więcej niż wolny stan. Stan fizyczny w Kompletorze się nie zmienia.
+
+- **Jednorazowa pula:** sklepy widzą wolny stan plus pula minus sztuki już zamówione, które czekają na towar. Przykład: pula 100, stan 0, czeka 30 sztuk, sklepy widzą 70. Gdy pula się wyczerpie, sklepy widzą 0.
+- **Bez limitu:** sklepy widzą wolny stan plus ustawioną liczbę sztuk. Ta liczba nie maleje o czekające zamówienia.
+- **Zestaw:** składnik w przedsprzedaży liczy się do dostępności zestawu ze swoim stanem powiększonym o pulę. Zestaw ma tyle, ile najmniej dostępny składnik.
+
 ## Jak to działa (dla administratora)
 
 Dla każdej oferty konta Kompletor trzyma skrót (SHA-256) treści ostatniego udanego zapisu: wersja konta, numer oferty, ilość, powiązany produkt i liczba sztuk na ofertę. Przed wysłaniem skrót jest kasowany, a po potwierdzeniu przez sklep zapisany od nowa; każdy inny wynik zostawia go pustym, więc następny przebieg wysyła. Błąd stały podbija licznik porażek oferty. Błąd samego rejestru nie blokuje zapisu: oferta idzie wtedy do sklepu jak dawniej. Wzorzec: Open Integration Platform (Pinquark.com, Apache-2.0), szczegóły w `THIRD_PARTY_NOTICES.md`.

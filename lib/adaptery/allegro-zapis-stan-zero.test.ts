@@ -4,10 +4,10 @@
 import { describe, expect, it } from 'vitest'
 import { API, AUTH, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeAllegroZapis, UA } from '@/tests/allegro-zapis-atrapa'
 import { ALLEGRO_SECRETS as S } from './allegro'
-import { ALLEGRO_ZAPIS_KEY, ALLEGRO_ZAPIS_MANIFEST, AllegroZapisAdapter, LIMIT_ZAKONCZEN_WYCZERPANY, zakonczonaPozniej } from './allegro-zapis'
+import { ALLEGRO_ZAPIS_KEY, ALLEGRO_ZAPIS_MANIFEST, AllegroZapisAdapter, LIMIT_ZAKONCZEN_WYCZERPANY, ODCZYTY_SZCZEGOLU_LIMIT, odczytPoZakonczeniu, WZNOWIENIE_PO_ODCZYCIE_ZAMOWIEN, ZAPIS_WYLACZONY, zakonczonaPozniej } from './allegro-zapis'
 import { defaultRegistry } from './domyslne'
 import type { WriteOutcome } from './kontrakt'
-import { KLUCZ_LIMIT_ZAKONCZEN, KLUCZ_STAN_ZEROWY, konczyPrzyZerze, limitZakonczen, STAN_ZEROWY_WYSLIJ_ZERO } from './stan-zerowy'
+import { KLUCZ_LIMIT_WZNOWIEN, KLUCZ_LIMIT_ZAKONCZEN, KLUCZ_STAN_ZEROWY, KLUCZ_WZNAWIANIE, konczyPrzyZerze, limitWznowien, limitZakonczen, STAN_ZEROWY_WYSLIJ_ZERO, wznawiaPoBrakuStanu, wznawianieOferty } from './stan-zerowy'
 
 const NOW = new Date('2026-11-06T10:00:00.000Z')
 const iso = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000).toISOString()
@@ -195,5 +195,410 @@ describe('stan 0: zakończenie i wznowienie oferty', () => {
     expect(zakonczonaPozniej(iso(5), iso(0))).toBe(false)
     expect(zakonczonaPozniej(iso(11), iso(0))).toBe(true)
     expect(zakonczonaPozniej(null, iso(0))).toBe(false)
+  })
+})
+
+describe('automatyczne wznawianie ofert zakończonych z braku stanu', () => {
+  // odczyt zamówień zaczął się teraz, po zakończeniu ofert w testach (osobne testy na odczyt sprzed zakończenia)
+  const W = { wznawiajPoBrakuStanu: true, odczytZamowienAt: iso(0) } as const
+  const odczytySzczegolu = (fake: FakeAllegroZapis) => fake.requests.filter((r) => r.startsWith('GET /sale/product-offers/'))
+
+  it('ustawienie konta: pole w manifeście, domyślnie wyłączone; pole oferty wygrywa z kontem', () => {
+    expect(ALLEGRO_ZAPIS_MANIFEST.config.find((f) => f.key === KLUCZ_WZNAWIANIE)?.type).toBe('boolean')
+    expect(wznawiaPoBrakuStanu({})).toBe(false)
+    expect(wznawiaPoBrakuStanu({ [KLUCZ_WZNAWIANIE]: 'true' })).toBe(false)
+    expect(wznawiaPoBrakuStanu({ [KLUCZ_WZNAWIANIE]: true })).toBe(true)
+    expect(wznawianieOferty(null, { [KLUCZ_WZNAWIANIE]: true })).toBe(true)
+    expect(wznawianieOferty(false, { [KLUCZ_WZNAWIANIE]: true })).toBe(false)
+    expect(wznawianieOferty(true, {})).toBe(true)
+    expect(wznawianieOferty(undefined, {})).toBe(false)
+  })
+
+  it('EMPTY_STOCK + flaga: odczyt szczegółu, ilość, potem ACTIVATE, WZNOWIONA_AUTO', async () => {
+    const fake = fakeNow()
+    fake.putOffer('30', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const out = await make(fake).pushStock([{ offerExternalId: '30', qty: 72, ...W }], 'a-1')
+    expect(out.kind).toBe('OK')
+    expect(pub(out)).toEqual([['30', 'WZNOWIONA_AUTO']])
+    expect(fake.stock.get('30')).toBe(72)
+    expect(fake.publicationOf('30')).toBe('ACTIVE')
+    expect(odczytySzczegolu(fake)).toEqual(['GET /sale/product-offers/30'])
+    const w = fake.writes()
+    const q = w.findIndex((r) => r.includes('offer-quantity-change-commands'))
+    expect(q).toBeGreaterThanOrEqual(0)
+    expect(q).toBeLessThan(w.findIndex((r) => r.includes('offer-publication-commands')))
+    expect(fake.pubActions('ACTIVATE')).toEqual(['30'])
+  })
+
+  it('endedBy podany w liście: bez dodatkowego odczytu szczegółu', async () => {
+    const fake = fakeNow()
+    fake.putOffer('30', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK', endedByWLiscie: true })
+    const out = await make(fake).pushStock([{ offerExternalId: '30', qty: 5, ...W }], 'a-1b')
+    expect(pub(out)).toEqual([['30', 'WZNOWIONA_AUTO']])
+    expect(odczytySzczegolu(fake)).toEqual([])
+  })
+
+  it('USER + flaga: bez wznowienia nigdy, ilość jak dawniej, ZAKONCZONA_POZA', async () => {
+    const fake = fakeNow()
+    fake.putOffer('31', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    const out = await make(fake).pushStock([{ offerExternalId: '31', qty: 9, ...W }], 'a-2')
+    expect(out.kind).toBe('OK')
+    expect(pub(out)).toEqual([['31', 'ZAKONCZONA_POZA']])
+    expect(fake.pubActions('ACTIVATE')).toEqual([])
+    expect(fake.publicationOf('31')).toBe('ENDED')
+    expect(fake.stock.get('31')).toBe(9)
+  })
+
+  it('inne powody zakończenia (ADMIN, EXPIRATION, ERROR, …) + flaga: bez wznowienia', async () => {
+    const fake = fakeNow()
+    const powody = ['ADMIN', 'EXPIRATION', 'PRODUCT_DETACHMENT', 'ERROR', 'VISIBILITY']
+    powody.forEach((p, i) => fake.putOffer(String(40 + i), 'ENDED', 0, iso(-60), { endedBy: p }))
+    const out = await make(fake).pushStock(
+      powody.map((_, i) => ({ offerExternalId: String(40 + i), qty: 3, ...W })),
+      'a-2b',
+    )
+    expect(out.kind).toBe('OK')
+    expect(pub(out).map(([, z]) => z)).toEqual(powody.map(() => 'ZAKONCZONA_POZA'))
+    expect(fake.pubCommands.size).toBe(0)
+  })
+
+  it('źródło nie podaje endedBy: bez wznowienia, ilość, ZAKONCZONA_NIEZNANE', async () => {
+    const fake = fakeNow()
+    fake.putOffer('32', 'ENDED', 0, iso(-600))
+    const out = await make(fake).pushStock([{ offerExternalId: '32', qty: 4, ...W }], 'a-3')
+    expect(out.kind).toBe('OK')
+    expect(pub(out)).toEqual([['32', 'ZAKONCZONA_NIEZNANE']])
+    expect(fake.pubCommands.size).toBe(0)
+    expect(fake.stock.get('32')).toBe(4)
+  })
+
+  it('szczegółu oferty nie ma (404): bez wznowienia, ZAKONCZONA_NIEZNANE', async () => {
+    const fake = fakeNow()
+    fake.putOffer('33', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    fake.base.productOffers.delete('33')
+    const out = await make(fake).pushStock([{ offerExternalId: '33', qty: 4, ...W }], 'a-3b')
+    expect(pub(out)).toEqual([['33', 'ZAKONCZONA_NIEZNANE']])
+    expect(fake.pubCommands.size).toBe(0)
+  })
+
+  it('błąd odczytu szczegółu: pozycja PRZEJSCIOWY z zapisaną ilością (bez wznowienia), reszta paczki zapisana', async () => {
+    const fake = fakeNow()
+    fake.putOffer('34', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    fake.base.productOffers.set('34', 503)
+    const out = await make(fake).pushStock(
+      [
+        { offerExternalId: '34', qty: 4, ...W },
+        { offerExternalId: '35', qty: 6 },
+      ],
+      'a-3c',
+    )
+    expect(out.kind).toBe('PRZEJSCIOWY')
+    if (out.kind === 'OK') throw new Error()
+    expect(out.failedItems?.map((f) => f.offerExternalId)).toEqual(['34'])
+    expect(out.failedItems?.[0]?.message).toContain('nie wiadomo, kto zakończył')
+    expect(fake.stock.get('35')).toBe(6)
+    // oferta zakończona: ilość jak przed wznawianiem (nie sprzedaje), wznowienie przy ponowieniu
+    expect(fake.stock.get('34')).toBe(4)
+    expect(fake.pubCommands.size).toBe(0)
+  })
+
+  it('EMPTY_STOCK bez flagi: jak dawniej, sama ilość, bez odczytu publikacji', async () => {
+    const fake = fakeNow()
+    fake.putOffer('36', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const out = await make(fake).pushStock([{ offerExternalId: '36', qty: 4 }], 'a-4')
+    expect(out.kind).toBe('OK')
+    expect(out.publikacja).toBeUndefined()
+    expect(fake.publicationOf('36')).toBe('ENDED')
+    expect(fake.requests).not.toContain('GET /sale/offers')
+    expect(odczytySzczegolu(fake)).toEqual([])
+  })
+
+  it('stan 0 z flagą: bez wznowienia (oferta zakończona zostaje, aktywna kończy się jak dawniej)', async () => {
+    const fake = fakeNow()
+    fake.putOffer('37', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    fake.putOffer('38', 'ACTIVE', 2)
+    const out = await make(fake).pushStock(
+      [
+        { offerExternalId: '37', qty: 0, ...W },
+        { offerExternalId: '38', qty: 0, ...W },
+      ],
+      'a-5',
+    )
+    expect(out.kind).toBe('OK')
+    expect(pub(out)).toEqual([
+      ['37', 'JUZ_ZAKONCZONA'],
+      ['38', 'ZAKONCZONA'],
+    ])
+    expect(fake.pubActions('ACTIVATE')).toEqual([])
+    expect(odczytySzczegolu(fake)).toEqual([])
+  })
+
+  it('oferta aktywna albo szkic z flagą: sama ilość, szkicu nie publikujemy', async () => {
+    const fake = fakeNow()
+    fake.putOffer('50', 'ACTIVE', 1)
+    fake.putOffer('51', 'INACTIVE', 0)
+    const out = await make(fake).pushStock(
+      [
+        { offerExternalId: '50', qty: 3, ...W },
+        { offerExternalId: '51', qty: 3, ...W },
+      ],
+      'a-6',
+    )
+    expect(out.kind).toBe('OK')
+    expect(out.publikacja).toBeUndefined()
+    expect(fake.pubCommands.size).toBe(0)
+    expect(fake.publicationOf('51')).toBe('INACTIVE')
+    expect(fake.stock.get('50')).toBe(3)
+    expect(odczytySzczegolu(fake)).toEqual([])
+  })
+
+  it('konto z WYSLIJ_ZERO: flaga działa także bez kończenia przy stanie 0', async () => {
+    const fake = fakeNow()
+    fake.putOffer('30', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const out = await make(fake, { zapisWlaczony: true, [KLUCZ_STAN_ZEROWY]: STAN_ZEROWY_WYSLIJ_ZERO }).pushStock([{ offerExternalId: '30', qty: 2, ...W }], 'a-7')
+    expect(pub(out)).toEqual([['30', 'WZNOWIONA_AUTO']])
+    expect(fake.publicationOf('30')).toBe('ACTIVE')
+  })
+
+  it('oferta zakończona przez nas, potem wznowiona i zakończona przez Allegro z braku stanu: z flagą wznawia, bez flagi nie', async () => {
+    const zFlaga = fakeNow()
+    zFlaga.putOffer('60', 'ENDED', 0, iso(-10), { endedBy: 'EMPTY_STOCK' })
+    const a = await make(zFlaga).pushStock([{ offerExternalId: '60', qty: 4, zakonczonaPrzezNasAt: iso(-130), ...W }], 'a-8')
+    expect(pub(a)).toEqual([['60', 'WZNOWIONA_AUTO']])
+    const bezFlagi = fakeNow()
+    bezFlagi.putOffer('60', 'ENDED', 0, iso(-10), { endedBy: 'EMPTY_STOCK' })
+    const b = await make(bezFlagi).pushStock([{ offerExternalId: '60', qty: 4, zakonczonaPrzezNasAt: iso(-130) }], 'a-8')
+    expect(pub(b)).toEqual([['60', 'ZAKONCZONA_POZA']])
+    expect(bezFlagi.writes()).toEqual([])
+  })
+
+  it('oferta zakończona przez nas z flagą: zwykłe wznowienie (WZNOWIONA), bez odczytu szczegółu', async () => {
+    const fake = fakeNow()
+    fake.putOffer('61', 'ENDED', 0, iso(-30), { endedBy: 'USER' })
+    const out = await make(fake).pushStock([{ offerExternalId: '61', qty: 4, zakonczonaPrzezNasAt: iso(-29), ...W }], 'a-9')
+    expect(pub(out)).toEqual([['61', 'WZNOWIONA']])
+    expect(odczytySzczegolu(fake)).toEqual([])
+  })
+
+  it('odmowa Allegro przy automatycznym wznowieniu: TRWALY z odstaw (rdzeń wysyła alert z numerem oferty)', async () => {
+    const fake = fakeNow()
+    fake.putOffer('62', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    fake.rejectPublication.add('62')
+    const out = await make(fake).pushStock([{ offerExternalId: '62', qty: 4, ...W }], 'a-10')
+    expect(out.kind).toBe('TRWALY')
+    if (out.kind === 'OK') throw new Error()
+    expect(out.failedItems).toEqual([{ offerExternalId: '62', kind: 'TRWALY', message: 'Allegro nie wznowiło oferty: Odmowa zmiany publikacji (atrapa)', odstaw: true }])
+    expect(out.publikacja ?? []).toEqual([])
+  })
+
+  it('nieudana ilość: bez ACTIVATE w tym przebiegu', async () => {
+    const fake = fakeNow()
+    fake.putOffer('63', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    fake.rejectOffers.add('63')
+    const out = await make(fake).pushStock([{ offerExternalId: '63', qty: 4, ...W }], 'a-11')
+    expect(out.kind).toBe('TRWALY')
+    expect(fake.pubCommands.size).toBe(0)
+  })
+
+  it('zapis wyłączony na koncie (wyłącznik): nic nie wychodzi, także odczyty publikacji', async () => {
+    const fake = fakeNow()
+    fake.putOffer('30', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const out = await make(fake, {}).pushStock([{ offerExternalId: '30', qty: 4, ...W }], 'a-12')
+    expect(out).toEqual({ kind: 'TRWALY', reference: 'a-12', message: ZAPIS_WYLACZONY })
+    expect(fake.requests.filter((r) => !r.startsWith('POST /auth'))).toEqual([])
+  })
+})
+
+describe('osłony automatycznego wznawiania', () => {
+  const W = { wznawiajPoBrakuStanu: true, odczytZamowienAt: iso(0) } as const
+  const odczytySzczegolu = (fake: FakeAllegroZapis) => fake.requests.filter((r) => r.startsWith('GET /sale/product-offers/'))
+  const bledy = (out: WriteOutcome) => (out.kind === 'OK' ? [] : (out.failedItems ?? []).map((f) => [f.offerExternalId, f.kind]))
+
+  it('odczytPoZakonczeniu: tylko odczyt zamówień, który zaczął się po zakończeniu; brak daty = nie', () => {
+    expect(odczytPoZakonczeniu(iso(-5), iso(-1))).toBe(true)
+    expect(odczytPoZakonczeniu(iso(-1), iso(-5))).toBe(false)
+    expect(odczytPoZakonczeniu(iso(-1), iso(-1))).toBe(false)
+    expect(odczytPoZakonczeniu(null, iso(0))).toBe(false)
+    expect(odczytPoZakonczeniu(iso(-5), undefined)).toBe(false)
+    expect(odczytPoZakonczeniu('zła data', iso(0))).toBe(false)
+  })
+
+  it('spadek stanu tuż po zakończeniu przez Allegro, przed odczytem zamówień: ilość bez ACTIVATE, PRZEJSCIOWY; po odczycie wznowienie', async () => {
+    // Allegro sprzedało ostatnie sztuki o -1 min i zakończyło ofertę; ostatni odczyt zamówień zaczął się o -3 min, więc
+    // stan 2 nie uwzględnia tej sprzedaży (zapis spadku idzie od razu, bez czekania na odczyt)
+    const fake = fakeNow()
+    fake.putOffer('70', 'ENDED', 0, iso(-1), { endedBy: 'EMPTY_STOCK' })
+    const a = make(fake)
+    const przed = await a.pushStock([{ offerExternalId: '70', qty: 2, wznawiajPoBrakuStanu: true, odczytZamowienAt: iso(-3) }], 'o-1')
+    expect(przed.kind).toBe('PRZEJSCIOWY')
+    if (przed.kind === 'OK') throw new Error()
+    // odłożone, nie nieudane: host ponawia bez liczenia próby i bez wpływu na zdrowie kanału
+    expect(przed.failedItems).toEqual([{ offerExternalId: '70', kind: 'PRZEJSCIOWY', message: WZNOWIENIE_PO_ODCZYCIE_ZAMOWIEN, odlozone: true }])
+    expect(przed.publikacja ?? []).toEqual([])
+    expect(fake.pubCommands.size).toBe(0)
+    expect(fake.publicationOf('70')).toBe('ENDED')
+    expect(fake.stock.get('70')).toBe(2)
+    // bez czasu odczytu zamówień (konto bez udanego odczytu) też bez wznowienia, także w zapisie wymuszonym
+    const bez = await a.pushStock([{ offerExternalId: '70', qty: 2, wznawiajPoBrakuStanu: true }], 'o-1b')
+    expect(bez.kind).toBe('PRZEJSCIOWY')
+    expect(fake.pubCommands.size).toBe(0)
+    // ponowienie po odczycie zamówień, który zaczął się po zakończeniu: wznowienie
+    const po = await a.pushStock([{ offerExternalId: '70', qty: 1, wznawiajPoBrakuStanu: true, odczytZamowienAt: iso(1) }], 'o-2')
+    expect(po.kind).toBe('OK')
+    expect(pub(po)).toEqual([['70', 'WZNOWIONA_AUTO']])
+    expect(fake.publicationOf('70')).toBe('ACTIVE')
+  })
+
+  it('nieodczytana lista ofert (503): pozycje z samą flagą dostają ilość (PRZEJSCIOWY, bez ACTIVATE), stan 0 bez zapisu jak dawniej', async () => {
+    const fake = fakeNow()
+    fake.putOffer('71', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    fake.putOffer('72', 'ACTIVE', 9)
+    fake.putOffer('73', 'ACTIVE', 4)
+    fake.base.apiFailures.push({ status: 503 })
+    const out = await make(fake).pushStock(
+      [
+        { offerExternalId: '71', qty: 5, ...W },
+        { offerExternalId: '72', qty: 3, ...W },
+        { offerExternalId: '73', qty: 0, ...W },
+      ],
+      'l-1',
+    )
+    expect(out.kind).toBe('PRZEJSCIOWY')
+    expect(bledy(out).sort()).toEqual([
+      ['71', 'PRZEJSCIOWY'],
+      ['72', 'PRZEJSCIOWY'],
+      ['73', 'PRZEJSCIOWY'],
+    ])
+    if (out.kind === 'OK') throw new Error()
+    expect(out.failedItems?.find((f) => f.offerExternalId === '72')?.message).toContain('liczba sztuk zapisana, status oferty Allegro nieodczytany')
+    // spadek stanu aktywnej oferty wyszedł mimo błędu odczytu listy; oferta ze stanem 0 bez zapisu (bez statusu nie wiadomo, czy kończyć)
+    expect(fake.stock.get('72')).toBe(3)
+    expect(fake.stock.get('71')).toBe(5)
+    expect(fake.stock.get('73')).toBe(4)
+    expect(fake.pubCommands.size).toBe(0)
+  })
+
+  it('429 na liście ofert: czas ponowienia z Allegro przechodzi do pozycji', async () => {
+    const fake = fakeNow()
+    fake.putOffer('74', 'ACTIVE', 9)
+    fake.base.apiFailures.push({ status: 429, retryAfter: '120' })
+    const out = await make(fake).pushStock([{ offerExternalId: '74', qty: 3, ...W }], 'l-2')
+    if (out.kind === 'OK') throw new Error('oczekiwany błąd')
+    expect(out.failedItems?.[0]).toMatchObject({ offerExternalId: '74', kind: 'PRZEJSCIOWY', retryAfterMs: 120_000 })
+    expect(fake.stock.get('74')).toBe(3)
+  })
+
+  it('429 na szczególe oferty: seria przerwana po pierwszym, reszta bez pytania; ilości zapisane, bez ACTIVATE', async () => {
+    const fake = fakeNow()
+    for (const id of ['80', '81', '82']) fake.putOffer(id, 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    fake.base.productOffers.set('80', 429)
+    const out = await make(fake).pushStock(
+      ['80', '81', '82'].map((id) => ({ offerExternalId: id, qty: 4, ...W })),
+      's-1',
+    )
+    expect(out.kind).toBe('PRZEJSCIOWY')
+    expect(odczytySzczegolu(fake)).toEqual(['GET /sale/product-offers/80'])
+    expect(bledy(out)).toEqual([
+      ['80', 'PRZEJSCIOWY'],
+      ['81', 'PRZEJSCIOWY'],
+      ['82', 'PRZEJSCIOWY'],
+    ])
+    if (out.kind === 'OK') throw new Error()
+    expect(out.failedItems?.[1]?.message).toContain('odczyty przerwane po błędzie')
+    expect(out.failedItems?.every((f) => f.retryAfterMs === 60_000)).toBe(true)
+    expect(['80', '81', '82'].map((id) => fake.stock.get(id))).toEqual([4, 4, 4])
+    expect(fake.pubCommands.size).toBe(0)
+  })
+
+  it(`limit ${ODCZYTY_SZCZEGOLU_LIMIT} odczytów szczegółu na paczkę: reszta PRZEJSCIOWY (następny przebieg)`, async () => {
+    const fake = fakeNow()
+    const ids = Array.from({ length: ODCZYTY_SZCZEGOLU_LIMIT + 2 }, (_, i) => String(1000 + i))
+    for (const id of ids) fake.putOffer(id, 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    const out = await make(fake).pushStock(
+      ids.map((id) => ({ offerExternalId: id, qty: 2, ...W })),
+      's-2',
+    )
+    expect(odczytySzczegolu(fake)).toHaveLength(ODCZYTY_SZCZEGOLU_LIMIT)
+    expect(bledy(out)).toEqual(ids.slice(ODCZYTY_SZCZEGOLU_LIMIT).map((id) => [id, 'PRZEJSCIOWY']))
+    expect(pub(out)).toHaveLength(ODCZYTY_SZCZEGOLU_LIMIT)
+  })
+
+  it('werdykt „nie wznawiać” zapamiętany przy tym samym endedAt: bez odczytu szczegółu i bez wpisu; inne endedAt = odczyt', async () => {
+    const fake = fakeNow()
+    fake.putOffer('83', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    const a = make(fake)
+    const pierwszy = await a.pushStock([{ offerExternalId: '83', qty: 3, ...W }], 'v-1')
+    expect(pierwszy.publikacja).toEqual([{ offerExternalId: '83', zmiana: 'ZAKONCZONA_POZA', endedAt: iso(-600) }])
+    const zPamieci = await a.pushStock([{ offerExternalId: '83', qty: 2, ...W, bezWznowieniaEndedAt: iso(-600) }], 'v-2')
+    expect(zPamieci.kind).toBe('OK')
+    expect(zPamieci.publikacja).toBeUndefined()
+    expect(fake.stock.get('83')).toBe(2)
+    expect(odczytySzczegolu(fake)).toHaveLength(1)
+    // oferta zakończona ponownie (inne endedAt): werdykt nieaktualny, odczyt szczegółu
+    fake.putOffer('83', 'ENDED', 0, iso(-5), { endedBy: 'EMPTY_STOCK' })
+    const nowe = await a.pushStock([{ offerExternalId: '83', qty: 2, ...W, bezWznowieniaEndedAt: iso(-600) }], 'v-3')
+    expect(pub(nowe)).toEqual([['83', 'WZNOWIONA_AUTO']])
+    expect(odczytySzczegolu(fake)).toHaveLength(2)
+  })
+
+  it('znacznik „zakończona przez nas” + oferta zakończona później ręcznie (USER) + flaga: bez ilości i bez wznowienia', async () => {
+    const fake = fakeNow()
+    fake.putOffer('84', 'ENDED', 0, iso(-10), { endedBy: 'USER' })
+    const out = await make(fake).pushStock([{ offerExternalId: '84', qty: 4, zakonczonaPrzezNasAt: iso(-130), ...W }], 'u-1')
+    expect(out.kind).toBe('OK')
+    expect(pub(out)).toEqual([['84', 'ZAKONCZONA_POZA']])
+    expect(odczytySzczegolu(fake)).toEqual(['GET /sale/product-offers/84'])
+    expect(fake.writes()).toEqual([])
+    expect(fake.publicationOf('84')).toBe('ENDED')
+  })
+
+  it('ACTIVATE w toku (Allegro przetwarza asynchronicznie): WZNOWIONA_AUTO od razu, PRZEJSCIOWY; ponowienie bez drugiej komendy', async () => {
+    const fake = fakeNow()
+    fake.aktywacjaZOpoznieniem = true
+    fake.pendingPollsPublikacji = 10
+    fake.putOffer('85', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const a = make(fake)
+    const out = await a.pushStock([{ offerExternalId: '85', qty: 6, ...W }], 'w-1')
+    expect(out.kind).toBe('PRZEJSCIOWY')
+    expect(pub(out)).toEqual([['85', 'WZNOWIONA_AUTO']])
+    if (out.kind === 'OK') throw new Error()
+    expect(out.failedItems?.[0]?.message).toContain('jeszcze przetwarza komendę publikacji (ACTIVATE)')
+    expect(fake.publicationOf('85')).toBe('ACTIVATING')
+    // ponowienie tej samej paczki: oferta ACTIVATING = sama ilość, bez nowej komendy i bez drugiego wpisu
+    const znowu = await a.pushStock([{ offerExternalId: '85', qty: 6, ...W }], 'w-1')
+    expect(znowu.kind).toBe('OK')
+    expect(znowu.publikacja).toBeUndefined()
+    expect(fake.pubActions('ACTIVATE')).toEqual(['85'])
+  })
+
+  it('dobowy limit wznowień: ponad limit WZNOWIENIE_LIMIT (sama ilość), w limicie wznowienie; bez opcji bez limitu', async () => {
+    const fake = fakeNow()
+    for (const id of ['86', '87']) fake.putOffer(id, 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const out = await make(fake).pushStock(
+      ['87', '86'].map((id) => ({ offerExternalId: id, qty: 3, ...W })),
+      'x-1',
+      { wznowienZostalo: 1 },
+    )
+    expect(out.kind).toBe('OK')
+    expect(pub(out).sort()).toEqual([
+      ['86', 'WZNOWIONA_AUTO'],
+      ['87', 'WZNOWIENIE_LIMIT'],
+    ])
+    expect(fake.pubActions('ACTIVATE')).toEqual(['86'])
+    expect(fake.stock.get('87')).toBe(3)
+    expect(fake.publicationOf('87')).toBe('ENDED')
+    const zero = fakeNow()
+    zero.putOffer('88', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const z = await make(zero).pushStock([{ offerExternalId: '88', qty: 3, ...W }], 'x-2', { wznowienZostalo: 0 })
+    expect(pub(z)).toEqual([['88', 'WZNOWIENIE_LIMIT']])
+    expect(zero.pubCommands.size).toBe(0)
+  })
+
+  it('ustawienie konta „limitWznowienDoba”: pole w manifeście, domyślnie jak limit zakończeń', () => {
+    expect(ALLEGRO_ZAPIS_MANIFEST.config.find((f) => f.key === KLUCZ_LIMIT_WZNOWIEN)?.type).toBe('number')
+    expect(limitWznowien({})).toBe(limitZakonczen({}))
+    expect(limitWznowien({ [KLUCZ_LIMIT_WZNOWIEN]: '7' })).toBe(7)
+    expect(limitWznowien({ [KLUCZ_LIMIT_WZNOWIEN]: 0 })).toBe(0)
+    expect(limitWznowien({ [KLUCZ_LIMIT_WZNOWIEN]: 'dużo' })).toBe(100)
   })
 })

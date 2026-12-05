@@ -11,6 +11,15 @@ type Db = PrismaClient | Prisma.TransactionClient
 /** Statusy szkicu KSeF po rozpoczęciu wysyłki (lib/ksef/szkice.ts re-eksportuje tę listę). */
 export const STATUSY_KSEF_WYSYLKA = ['WYSYLANA', 'WYSLANA', 'PRZYJETA', 'ODRZUCONA', 'BLAD_WYSYLKI'] as const
 
+/**
+ * Faktura dla osoby prywatnej wystawiona w Kompletorze poza KSeF (`konsumenciDoKsef` = false): numer z serii, data
+ * i sumy zamrożone, bez wysyłki do KSeF. To wystawiony dokument, więc blokuje zmianę jak faktura przyjęta w KSeF.
+ */
+export const STATUS_WYSTAWIONA_POZA_KSEF = 'WYSTAWIONA_POZA_KSEF' as const
+
+/** Dokument KSeF wystawiony (ma numer z serii i jest wiążący): przyjęty w KSeF albo wystawiony poza KSeF. */
+export const STATUSY_KSEF_WYSTAWIONE = ['PRZYJETA', STATUS_WYSTAWIONA_POZA_KSEF] as const
+
 export interface SzkicKsef {
   status: string
   rodzaj: string
@@ -21,8 +30,11 @@ export interface SzkicKsef {
 /** Odrzucona albo z błędem wysyłki, ale żadna wersja nie mogła dojść do KSeF (to samo kryterium co zmiana daty w `wysylka.ts`). */
 export const ksefDoPonowienia = (s: SzkicKsef): boolean => (s.status === 'ODRZUCONA' || s.status === 'BLAD_WYSYLKI') && s.hasheWyslane.length === 0 && !s.sesjaRef
 
-/** Szkic KSeF po rozpoczęciu wysyłki, który blokuje zmianę: WYSYLANA, WYSLANA, PRZYJETA i ODRZUCONA/BLAD_WYSYLKI ze śladem wysyłki. */
-export const ksefBlokuje = (s: SzkicKsef): boolean => (STATUSY_KSEF_WYSYLKA as readonly string[]).includes(s.status) && !ksefDoPonowienia(s)
+/**
+ * Szkic KSeF po rozpoczęciu wysyłki, który blokuje zmianę: WYSYLANA, WYSLANA, PRZYJETA i ODRZUCONA/BLAD_WYSYLKI ze śladem
+ * wysyłki, a także faktura wystawiona poza KSeF (osoba prywatna).
+ */
+export const ksefBlokuje = (s: SzkicKsef): boolean => s.status === STATUS_WYSTAWIONA_POZA_KSEF || ((STATUSY_KSEF_WYSYLKA as readonly string[]).includes(s.status) && !ksefDoPonowienia(s))
 
 /** Najnowsza próba wFirmy każdej paczki skończyła się niewiadomą (FAILED po timeoucie): dokument mógł powstać. */
 export function niewiadomaWfirmy(proby: { orderId: string; packageNo: number; attemptNo: number; state: string; lastError: string | null }[]): boolean {

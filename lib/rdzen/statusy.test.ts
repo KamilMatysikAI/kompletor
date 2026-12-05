@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { splitBundlePrice } from './ceny'
 import { assertTransition, canTransition, carrierFor, initialStatus } from './statusy'
-import { targetFor } from './propagacja'
+import { pulaPrzedsprzedazy, targetFor } from './propagacja'
 import { ACME_CARRIER_RULES } from '@/tests/preset-testowy'
 import { compareRevision, validateIncoming, ValidationError } from './zamowienia'
 
@@ -62,6 +62,20 @@ describe('drobne funkcje rdzenia', () => {
   it('41: qtyBasePerOffer = 3, bufor 1, available 10 → target 3', () => {
     expect(targetFor(10, 1, 3)).toBe(3)
     expect(targetFor(0, 2, 1)).toBe(0)
+  })
+
+  it('pula przedsprzedaży: limit minus czekające, nie mniej niż 0; brak limitu = 0', () => {
+    expect(pulaPrzedsprzedazy(100, 30)).toBe(70)
+    expect(pulaPrzedsprzedazy(100, 130)).toBe(0)
+    expect(pulaPrzedsprzedazy(null, 0)).toBe(0)
+    expect(pulaPrzedsprzedazy(null, 5)).toBe(0)
+  })
+
+  it('pula przedsprzedaży w trybie bez limitu: limit ponad stan, czekające go nie pomniejszają', () => {
+    expect(pulaPrzedsprzedazy(20, 500, true)).toBe(20)
+    expect(pulaPrzedsprzedazy(20, 0, true)).toBe(20)
+    expect(pulaPrzedsprzedazy(null, 0, true)).toBe(0)
+    expect(pulaPrzedsprzedazy(null, 7, true)).toBe(0)
   })
 
   it('rewizje: liczbowo albo jak daty ISO', () => {

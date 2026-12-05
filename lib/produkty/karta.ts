@@ -14,7 +14,9 @@ import { organizationIdOf } from '../db'
 import { NO_STOCK_NOTE } from '../import/bez-stanu'
 import { stanStartowy } from '../kanaly/produkt'
 import { przeliczZamowienia } from '../kanaly/przeliczenie'
-import { DEFAULT_WAREHOUSE } from '../rdzen/stan'
+import { uniewaznijProdukty } from '../kanaly/rejestr-synchronizacji'
+import { DEFAULT_WAREHOUSE, outbox } from '../rdzen/stan'
+import { zwolnijAlertyPuli } from '../rdzen/propagacja'
 import { changeNoStockTx } from './bez-stanu'
 import { checkEan, checkSku, checkTitle, type Checked } from './walidacja'
 import { zlecZdjeciaZOferty } from './zdjecia'
@@ -84,7 +86,43 @@ export interface PolaWlasne {
   heightCm?: number | null
   lowStockThreshold?: number | null
   location?: string | null
+  /** Przedsprzedaż (tylko towar ze stanem): włączona, limit sztuk, data „wysyłka od” (północ UTC). */
+  presale?: boolean
+  presaleLimit?: number | null
+  presaleShipFrom?: Date | null
+  /** Tryb „bez limitu”: sprzedaż ciągła, kanały widzą stan + limit, bez samoczynnego wyłączenia po dostawie. */
+  presaleUnlimited?: boolean
 }
+
+export const PRESALE_LIMIT_MAX = 1_000_000
+export const PRESALE_LIMIT_BRAK = 'Podaj, ile sztuk wolno sprzedać w przedsprzedaży.'
+
+/** Limit przedsprzedaży: liczba całkowita od 1; puste = null. */
+export function checkLimitPrzedsprzedazy(v: unknown): Checked<number | null> {
+  const s = str(v).replace(/\s/g, '')
+  if (!s) return { ok: true, value: null }
+  if (!/^-?\d{1,9}$/.test(s)) return { ok: false, error: 'Limit przedsprzedaży: podaj liczbę całkowitą sztuk.' }
+  const n = Number(s)
+  if (n < 1) return { ok: false, error: 'Limit przedsprzedaży: podaj co najmniej 1 sztukę.' }
+  if (n > PRESALE_LIMIT_MAX) return { ok: false, error: `Limit przedsprzedaży: najwyżej ${PRESALE_LIMIT_MAX}.` }
+  return { ok: true, value: n }
+}
+
+/** Data z pola type=date (RRRR-MM-DD) → północ UTC; puste = null. */
+export function checkDataWysylki(v: unknown): Checked<Date | null> {
+  const s = str(v)
+  if (!s) return { ok: true, value: null }
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null
+  if (!d || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return { ok: false, error: 'Wysyłka od: wybierz poprawną datę.' }
+  return { ok: true, value: d }
+}
+
+const PRESALE_KLUCZE = ['presale', 'presaleLimit', 'presaleShipFrom', 'presaleUnlimited']
+/** Wartości pola formularza `przedsprzedazTryb`. */
+const PRESALE_TRYBY: Record<string, boolean> = { pula: false, 'bez-limitu': true }
+
+const dzien = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null)
 
 export interface PolaHandlowe {
   priceGross?: number | null
@@ -145,6 +183,26 @@ export function checkPola(form: Record<string, unknown>, opts: { wymagajNazwy: b
     const c = checkKwota(form['cenaZakupu'], 'Cena zakupu netto', 4)
     if (!c.ok) return { ok: false, error: c.error, field: 'cenaZakupu' }
     out.purchasePriceNet = c.value
+  }
+  // przedsprzedaż: przy wyłączeniu limit i data zostają (do wglądu), więc pola są pomijane
+  if ('przedsprzedaz' in form) out.presale = str(form['przedsprzedaz']) === 'tak'
+  if ('przedsprzedazTryb' in form) {
+    const t = str(form['przedsprzedazTryb'])
+    if (!Object.prototype.hasOwnProperty.call(PRESALE_TRYBY, t)) return { ok: false, error: 'Tryb przedsprzedaży: wybierz jednorazową pulę albo bez limitu.', field: 'przedsprzedazTryb' }
+    out.presaleUnlimited = PRESALE_TRYBY[t]
+  }
+  if (out.presale !== false) {
+    if ('przedsprzedazLimit' in form || out.presale) {
+      const l = checkLimitPrzedsprzedazy(form['przedsprzedazLimit'])
+      if (!l.ok) return { ok: false, error: l.error, field: 'przedsprzedazLimit' }
+      if (out.presale && l.value === null) return { ok: false, error: PRESALE_LIMIT_BRAK, field: 'przedsprzedazLimit' }
+      if (l.value !== null) out.presaleLimit = l.value
+    }
+    if ('przedsprzedazOd' in form) {
+      const d = checkDataWysylki(form['przedsprzedazOd'])
+      if (!d.ok) return { ok: false, error: d.error, field: 'przedsprzedazOd' }
+      out.presaleShipFrom = d.value
+    }
   }
   return { ok: true, value: out }
 }
@@ -381,7 +439,12 @@ export async function edytujProdukt(db: PrismaClient, productId: string, form: R
     nowaGrupa = g.value
   }
   try {
-    return await edytujProduktTx(db, productId, pola.value, nowySku, userId, nowaGrupa)
+    const r = await edytujProduktTx(db, productId, pola.value, nowySku, userId, nowaGrupa)
+    // po zmianie przedsprzedaży oferty produktu (i zestawów z nim) idą do kanałów bez pomijania „bez zmian”;
+    // poza transakcją jak przy korekcie stanu (lib/kanaly/korekta-stanu.ts): błąd rejestru ląduje tylko w logu
+    if (r.ok && r.zmiany.some((k) => PRESALE_KLUCZE.includes(k)))
+      await uniewaznijProdukty(db, [productId]).catch((e) => console.warn(`[rejestr-synchronizacji] produkt ${productId}: kasowanie skrótów po zmianie przedsprzedaży nieudane (${e instanceof Error ? e.message : String(e)})`))
+    return r
   } catch (e) {
     if ((e as { code?: string }).code !== 'P2002' || nowySku === undefined) throw e
     const inny = await db.product.findFirst({ where: { sku: { equals: nowySku, mode: 'insensitive' }, id: { not: productId } }, select: { id: true } })
@@ -396,6 +459,7 @@ async function edytujProduktTx(db: PrismaClient, productId: string, p: PolaWlasn
       select: {
         id: true, sku: true, kind: true, dataSource: true, title: true, nameAccounting: true, ean: true, description: true, weightG: true, lengthCm: true, widthCm: true, heightCm: true,
         lowStockThreshold: true, priceGross: true, vatRate: true, purchasePriceNet: true, groupId: true, stocks: { where: { warehouseId: DEFAULT_WAREHOUSE }, select: { location: true } },
+        presale: true, presaleLimit: true, presaleShipFrom: true, presaleUnlimited: true,
       },
     })
     if (!cur) return { ok: false as const, error: 'Nie ma takiego produktu.' }
@@ -453,10 +517,48 @@ async function edytujProduktTx(db: PrismaClient, productId: string, p: PolaWlasn
       after['location'] = p.location
       locationChanged = true
     }
+    // przedsprzedaż: ustawienie Kompletora (nie dane ze źródła produktu), tylko na towarze ze stanem
+    const wlacza = p.presale === true && !cur.presale
+    if (cur.kind !== 'STOCKED') {
+      if (wlacza) return { ok: false as const, error: 'Przedsprzedaż ustawisz tylko na towarze ze stanem.', field: 'przedsprzedaz' }
+    } else if (p.presale !== undefined || p.presaleLimit !== undefined || p.presaleShipFrom !== undefined || p.presaleUnlimited !== undefined) {
+      const limit = p.presaleLimit !== undefined ? p.presaleLimit : cur.presaleLimit
+      const bezLimitu = p.presaleUnlimited !== undefined ? p.presaleUnlimited : cur.presaleUnlimited
+      if (wlacza) {
+        if (!limit || limit < 1) return { ok: false as const, error: PRESALE_LIMIT_BRAK, field: 'przedsprzedazLimit' }
+      }
+      // jednorazowa pula tylko przy stanie 0 (także przy zmianie trybu z „bez limitu”); tryb bez limitu sprzedaje ponad bieżący stan
+      const wlaczona = p.presale !== undefined ? p.presale : cur.presale
+      if (wlaczona && !bezLimitu && (wlacza || cur.presaleUnlimited === true)) {
+        const stan = await tx.stock.aggregate({ where: { productId, warehouseId: DEFAULT_WAREHOUSE }, _sum: { physical: true } })
+        if ((stan._sum.physical ?? 0) > 0)
+          return {
+            ok: false as const,
+            error: wlacza
+              ? 'Przedsprzedaż włączysz tylko przy stanie 0. Ten towar jest na stanie, więc sprzedaje się normalnie.'
+              : 'Jednorazową pulę można ustawić tylko przy stanie 0. Ten towar jest na stanie.',
+            field: 'przedsprzedaz',
+          }
+      }
+      set('presale', cur.presale, p.presale, () => (data.presale = p.presale))
+      set('presaleLimit', cur.presaleLimit, p.presaleLimit, () => (data.presaleLimit = p.presaleLimit))
+      set('presaleUnlimited', cur.presaleUnlimited, p.presaleUnlimited, () => (data.presaleUnlimited = p.presaleUnlimited))
+      // data w historii jako RRRR-MM-DD (Date nie jest wartością JSON)
+      set('presaleShipFrom', dzien(cur.presaleShipFrom), p.presaleShipFrom === undefined ? undefined : dzien(p.presaleShipFrom), () => (data.presaleShipFrom = p.presaleShipFrom))
+      if (p.presale === false && cur.presale) {
+        // liczba różnych zamówień, nie braków (jedno zamówienie może mieć kilka braków)
+        const czeka = (await tx.shortage.findMany({ where: { productId, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } }, distinct: ['orderId'], select: { orderId: true } })).length
+        if (czeka > 0) warnings.push(`Na ten towar czeka ${czeka} ${czeka === 1 ? 'zamówienie' : czeka % 10 >= 2 && czeka % 10 <= 4 && (czeka % 100 < 10 || czeka % 100 >= 20) ? 'zamówienia' : 'zamówień'}. Zostaną w „Czeka na towar” do dostawy.`)
+      }
+    }
     const zmiany = Object.keys(after)
-    if (!zmiany.length) return { ok: true as const, zmiany }
+    if (!zmiany.length) return { ok: true as const, zmiany, ...(warnings.length ? { warnings } : {}) }
     if (Object.keys(data).length) await tx.product.update({ where: { id: productId }, data })
     if (locationChanged) await tx.stock.update({ where: { productId_warehouseId: { productId, warehouseId: DEFAULT_WAREHOUSE } }, data: { location: p.location ?? null } })
+    // pula na kanałach liczy się z przedsprzedaży: przeliczenie dostępnego stanu
+    if (zmiany.some((k) => PRESALE_KLUCZE.includes(k))) await outbox(tx, 'AVAILABLE_CHANGED', productId, new Date())
+    // nowa pula (włączenie, limit, tryb) = alerty o starej puli nie blokują nowego
+    if (zmiany.some((k) => k === 'presale' || k === 'presaleLimit' || k === 'presaleUnlimited')) await zwolnijAlertyPuli(tx, productId, new Date())
     await tx.auditLog.create({ data: { entity: 'Product', entityId: productId, actorId: userId, before: before as Prisma.InputJsonValue, after: after as Prisma.InputJsonValue } })
     return { ok: true as const, zmiany, ...(warnings.length ? { warnings } : {}) }
   })
@@ -524,6 +626,10 @@ export const POLE_LABEL: Record<string, string> = {
   groupId: 'grupa wariantów',
   purchasePriceNet: 'cena zakupu netto',
   location: 'lokalizacja',
+  presale: 'przedsprzedaż',
+  presaleLimit: 'limit przedsprzedaży',
+  presaleShipFrom: 'wysyłka od',
+  presaleUnlimited: 'tryb przedsprzedaży',
   sklad: 'skład zestawu',
   zdjecia: 'kolejność zdjęć',
   kategoria: 'kategoria', // (wartość = ścieżka w drzewie kategorii)

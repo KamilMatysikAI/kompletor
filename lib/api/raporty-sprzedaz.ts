@@ -32,8 +32,10 @@
 //  - okres porównania do wyboru (lib/api/raporty-porownanie.ts: poprzedni okres, rok wcześniej, miesiąc albo
 //    tydzień wcześniej, własny zakres, bez porównania), liczony tymi samymi zapytaniami co zakres. Porównanie sprzed
 //    początku danych konta (`poczatkiDanych`: odczyt konta albo zakres importu archiwum, pierwsze zamówienie tylko bez
-//    tych granic) jest oznaczone jako
-//    niepełne (`poprzedni.kontaBezDanych`, `bezDanych`), żeby ekran nie pokazywał fałszywego wzrostu.
+//    tych granic) nie wchodzi do zmiany w procentach: konto bez danych za okres porównania trafia do
+//    `poprzedni.kontaBezDanych`, a zmiana liczy się z kont porównywalnych (`baza` w `poprzedni` i w parach okresów).
+//    Nowe źródło zamówień nie wyłącza więc porównania pozostałych; niepełne jest tylko porównanie bez żadnego
+//    konta porównywalnego (albo całe sprzed danych: `bezDanych`).
 import type { Channel, PrismaClient, Unit } from '@prisma/client'
 import { accountKey, accounts } from '@/lib/panel/dane'
 import { organizationIdOf } from '@/lib/db'
@@ -201,9 +203,13 @@ export interface WierszOkresu extends Miary {
   /**
    * okres porównania stojący przy tym okresie; te same dni przesunięte o różnicę zakresów
    * (`paryOkresow` w lib/api/raporty-porownanie.ts), suma par = `poprzedni.razem`. null = bez porównania albo bez pary
-   * (np. 29.02 rok do roku). `daneNiepelne`: okres zaczyna się przed początkiem danych kont raportu.
+   * (np. 29.02 rok do roku). `daneNiepelne`: żadne konto raportu nie ma danych od pierwszego dnia pary (bez zmiany
+   * w procentach). `baza`: miary samych kont z danymi od pierwszego dnia pary (okres i para), ustawiona, gdy część
+   * kont raportu ma dane dopiero później; zmianę w procentach licz wtedy z niej, nie z sum. Brak albo null = z sum.
+   * `baza.bez` = nazwy kont pominiętych w bazie tej pary (dla późniejszych par może ich być mniej niż w
+   * `poprzedni.kontaBezDanych`).
    */
-  porownanie: (Miary & { od: IsoDay; do: IsoDay; daneNiepelne: boolean }) | null
+  porownanie: (Miary & { od: IsoDay; do: IsoDay; daneNiepelne: boolean; baza?: (BazaZmiany & { bez: string[] }) | null }) | null
 }
 
 export interface WierszKonta extends Miary {
@@ -216,6 +222,16 @@ export interface WierszKonta extends Miary {
   porownanie: (Miary & { daneOd: IsoDay | null; daneNiepelne: boolean }) | null
 }
 
+/**
+ * Miary samych kont porównywalnych (dane w Kompletorze od pierwszego dnia okresu porównania; zamówienia ręczne zawsze):
+ * `teraz` = zakres raportu, `wczesniej` = okres porównania. Z tej pary liczy się zmiana w procentach, gdy część kont
+ * raportu nie ma danych za okres porównania (nowe źródło zamówień nie wyłącza porównania pozostałych).
+ */
+export interface BazaZmiany {
+  teraz: Miary
+  wczesniej: Miary
+}
+
 /** okres porównania raportu (pole `poprzedni`, nazwa zostaje dla zgodności wstecz API i MCP). */
 export interface PorownanieRaportu {
   od: IsoDay
@@ -226,8 +242,14 @@ export interface PorownanieRaportu {
   razem: Miary
   /** najwcześniejszy dzień danych (zamówienie w Kompletorze albo archiwum) kont raportu; null = brak zamówień */
   poczatekDanych: IsoDay | null
-  /** konta raportu, których dane zaczynają się po pierwszym dniu porównania (porównanie dla nich niepełne) */
+  /** konta raportu, których dane zaczynają się po pierwszym dniu porównania (poza zmianą w procentach) */
   kontaBezDanych: { konto: string; nazwa: string; daneOd: IsoDay }[]
+  /**
+   * miary kont porównywalnych; ustawiona, gdy `kontaBezDanych` jest niepuste i co najmniej jedno konto raportu ma dane
+   * od pierwszego dnia porównania: zmiana w procentach z niej. null (albo brak) = wszystkie konta porównywalne (zmiana
+   * z sum) albo żadne (porównanie niepełne, bez zmiany).
+   */
+  baza?: BazaZmiany | null
   /** cały okres porównania przed początkiem danych kont raportu: liczby porównania to brak danych, nie zero sprzedaży */
   bezDanych: boolean
 }
@@ -445,7 +467,7 @@ async function linie(db: PrismaClient, from: Date, to: Date, trunc: string, kont
            count(*) FILTER (WHERE nieznana) AS nieznana_stawka,
            count(DISTINCT zam) AS zamowien
     FROM w
-    GROUP BY GROUPING SETS ((okres), (channel, account), (product), ())`
+    GROUP BY GROUPING SETS ((okres), (channel, account), (product), (), (okres, channel, account))`
 }
 
 /**
@@ -521,7 +543,7 @@ async function zamowienia(db: PrismaClient, from: Date, to: Date, trunc: string,
         -- reguła rozłączności (id albo numer zamówienia w oknie daty): lib/archiwum/rozlacznosc.ts
         AND ${sqlBrakWKompletorze('a')}
     ) s
-    GROUP BY GROUPING SETS ((okres, waluta), (channel, account, waluta), (waluta))`
+    GROUP BY GROUPING SETS ((okres, waluta), (channel, account, waluta), (waluta), (okres, channel, account, waluta))`
 }
 
 /** Kopie zamówień z kanału bez zamówienia w Kompletorze (jak `salesRows` pulpitu, bez anulowanych i szkiców). */
@@ -548,9 +570,13 @@ const L_OKRES = 0b0111
 const L_KONTO = 0b1001
 const L_PRODUKT = 0b1110
 const L_RAZEM = 0b1111
+/** okres × konto (bez produktu): baza zmiany w procentach z kont porównywalnych */
+export const L_OKRES_KONTO = 0b0001
 const Z_OKRES = 0b011
 const Z_KONTO = 0b100
 const Z_RAZEM = 0b111
+/** okres × konto × waluta; waluta nie wchodzi do GROUPING, więc 0 (żaden inny zestaw nie ma 0) */
+export const Z_OKRES_KONTO = 0b000
 
 const gr = (v: string | null | undefined): number => (v === null || v === undefined ? 0 : Math.round(Number(v) * 100))
 const zl = (g: number): number => g / 100
@@ -569,6 +595,45 @@ export function miaraAnulowanych(zs: readonly Pick<ZamRow, 'waluta' | 'anulowany
     kursy,
   )
   return { anulowanych: s.zamowien, anulowaneBrutto: zl(s.grosze), anulowaneInneWaluty: obceDoApi(s.obce.filter((o) => o.zamowien > 0)) }
+}
+
+const POLA_LINII = ['brutto', 'netto', 'zwrot_brutto', 'zwrot_netto', 'szt', 'gram', 'koszt', 'netto_z_kosztem', 'zwrot_netto_z_kosztem', 'zwrot_koszt'] as const
+const POLA_ZAM_KWOTY = ['brutto', 'anulowane_brutto', 'z_archiwum_brutto', 'z_odtworzonym_brutto'] as const
+const POLA_ZAM_LICZBY = ['zamowien', 'anulowanych', 'z_archiwum', 'z_odtworzonym'] as const
+// zwykłe dodawanie bez zaokrąglania po drodze (netto i koszt mają z bazy kilkanaście miejsc po przecinku); do groszy
+// zaokrągla dopiero `miara()`, raz, na sumie
+const dodaj = (a: string | null, b: string | null): string | null => (a === null ? b : b === null ? a : String(Number(a) + Number(b)))
+
+/**
+ * Suma surowych wierszy pozycji kilku kont (jeden wiersz na konto) do jednego wiersza dla `miara()`. Sumujemy wiersze,
+ * nie gotowe miary: grosze zaokrągla się raz, a średnia i marża w procentach liczą się z sumy. Pole puste na wszystkich
+ * kontach zostaje puste (od `koszt` zależy, czy jest marża). Zamówienie należy do jednego konta, więc liczby się dodają.
+ */
+function sumaLinii(rows: readonly LiniaRow[]): LiniaRow | undefined {
+  if (!rows.length) return undefined
+  const w: LiniaRow = { ...rows[0]!, nieznana_stawka: 0n, zamowien: 0n }
+  for (const f of POLA_LINII) w[f] = null
+  for (const r of rows) {
+    for (const f of POLA_LINII) w[f] = dodaj(w[f], r[f])
+    w.nieznana_stawka += BigInt(r.nieznana_stawka ?? 0)
+    w.zamowien += BigInt(r.zamowien ?? 0)
+  }
+  return w
+}
+
+/** Suma wierszy zamówień kilku kont: po jednym wierszu na walutę (jak wiersze jednego klucza dla `miara()`). */
+function sumaZamowien(rows: readonly ZamRow[]): ZamRow[] {
+  const m = new Map<string, ZamRow>()
+  for (const r of rows) {
+    const w = m.get(r.waluta)
+    if (!w) {
+      m.set(r.waluta, { ...r })
+      continue
+    }
+    for (const f of POLA_ZAM_KWOTY) w[f] = dodaj(w[f], r[f])
+    for (const f of POLA_ZAM_LICZBY) w[f] = BigInt(w[f] ?? 0) + BigInt(r[f] ?? 0)
+  }
+  return [...m.values()]
 }
 
 /** `zs` = wiersze zamówień jednego klucza (okres, konto albo całość), po jednym na walutę. */
@@ -806,7 +871,18 @@ export async function porownanieSprzedazy(db: PrismaClient, q: ZakresyPorownania
   const bezRecznych = doOcenyDanych.filter((k) => !k.startsWith('RECZNE:'))
   const kontaDanych = bezRecznych.length ? bezRecznych : doOcenyDanych
   const starty = kontaDanych.map((k) => poczatki.get(k)).filter((d): d is IsoDay => !!d)
-  const najpozniejszyStart = starty.length ? starty.reduce((x, y) => (y > x ? y : x)) : null
+  // konta poza zmianą w procentach dla porównania zaczynającego się dnia `od`: dane konta zaczynają się później.
+  // Reszta kont z wierszy (także ręczne i te, które sprzedawały tylko w okresie porównania) to baza zmiany
+  const wykluczone = (od: IsoDay): Set<string> => new Set(kontaDanych.filter((k) => (poczatki.get(k) ?? od) > od))
+  const jestPorownywalne = (od: IsoDay): boolean => starty.some((d) => d <= od)
+  const lOK = lin.filter((r) => r.zestaw === L_OKRES_KONTO)
+  const zOK = zam.filter((r) => r.zestaw === Z_OKRES_KONTO)
+  const lOKP = linP.filter((r) => r.zestaw === L_OKRES_KONTO)
+  const zOKP = zamP.filter((r) => r.zestaw === Z_OKRES_KONTO)
+  const bazaOkresu = (k: IsoDay, bez: Set<string>): BazaZmiany & { bez: string[] } => {
+    const w = <R extends { okres: string | null; channel: string | null; account: string | null }>(rows: R[]) => rows.filter((r) => r.okres === k && !bez.has(kluczKonta(r)))
+    return { teraz: miara(sumaLinii(w(lOK)), sumaZamowien(w(zOK)), kursy), wczesniej: miara(sumaLinii(w(lOKP)), sumaZamowien(w(zOKP)), kursy), bez: [...bez].map(nazwaKonta).sort((x, y) => x.localeCompare(y, 'pl')) }
+  }
 
   // klucze wierszy porównania = klucze okresów raportu (mapa z `paryOkresow`)
   const okresP = new Map(linP.filter((r) => r.zestaw === L_OKRES).map((r) => [r.okres!, r]))
@@ -814,7 +890,11 @@ export async function porownanieSprzedazy(db: PrismaClient, q: ZakresyPorownania
   const wierszeOkresow: WierszOkresu[] = okresyLista.map((k) => {
     const para = pary?.pary.get(k) ?? null
     let porownanie: WierszOkresu['porownanie'] = null
-    if (para) porownanie = { od: para.od, do: para.do, daneNiepelne: najpozniejszyStart === null || najpozniejszyStart > para.od, ...miara(okresP.get(k), okresZP.get(k) ?? [], kursy) }
+    if (para) {
+      const bez = wykluczone(para.od)
+      const daneNiepelne = !jestPorownywalne(para.od)
+      porownanie = { od: para.od, do: para.do, daneNiepelne, baza: bez.size && !daneNiepelne ? bazaOkresu(k, bez) : null, ...miara(okresP.get(k), okresZP.get(k) ?? [], kursy) }
+    }
     return { okres: k, okresDo: koniecOkresu(k, q.grupuj), niepelny: k < q.od || koniecOkresu(k, q.grupuj) > q.do, ...miara(okresL.get(k), okresZ.get(k) ?? [], kursy), porownanie }
   })
 
@@ -842,8 +922,17 @@ export async function porownanieSprzedazy(db: PrismaClient, q: ZakresyPorownania
           .map((k) => ({ konto: k, nazwa: nazwaKonta(k), daneOd: poczatki.get(k)! }))
           .sort((a, b) => a.daneOd.localeCompare(b.daneOd) || a.nazwa.localeCompare(b.nazwa, 'pl')),
         bezDanych: starty.length === 0 || starty.every((d) => d > prev.do),
+        baza: null,
       }
     : null
+  if (poprzedni && prev && !poprzedni.bezDanych && poprzedni.kontaBezDanych.length && jestPorownywalne(prev.od)) {
+    const bez = wykluczone(prev.od)
+    const zKont = <R,>(m: Map<string, R>): R[] => [...m].filter(([k]) => !bez.has(k)).map(([, r]) => r)
+    poprzedni.baza = {
+      teraz: miara(sumaLinii(zKont(kontaL)), sumaZamowien(zKont(kontaZ).flat()), kursy),
+      wczesniej: miara(sumaLinii(zKont(kontaLP)), sumaZamowien(zKont(kontaZP).flat()), kursy),
+    }
+  }
 
   const prodRows = lin.filter((r) => r.zestaw === L_PRODUKT).sort((a, b) => gr(b.brutto) - gr(b.zwrot_brutto) - (gr(a.brutto) - gr(a.zwrot_brutto)) || (a.product ?? '').localeCompare(b.product ?? ''))
   const strona = prodRows.slice(0, q.produktow)

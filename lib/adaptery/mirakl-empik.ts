@@ -123,6 +123,8 @@ export const EMPIK_BEHAVIOR: ChannelBehavior = {
   // Mirakl: najpierw numer nadania (OR23), potem „wysłane” (OR24, „Validate the shipment of an order in the
   // SHIPPING status”); host trzyma status, dopóki numer nadania tego zamówienia czeka w kolejce
   trackingBeforeStatus: true,
+  // OR23 nadpisuje numer nadania: numeru dosyłki host tu nie wysyła (lib/kanaly/zapis-host.ts)
+  trackingOverwrite: true,
 }
 
 export const MIRAKL_EMPIK_ZAPIS_MANIFEST: AdapterManifest = {

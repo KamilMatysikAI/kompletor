@@ -20,6 +20,7 @@ import { rozliczenie, type Rozliczenie } from './platnosci'
 import { type PowiazanieOferty, powiazaniaOfert } from './powiaz'
 import { glowneZdjecia } from '../produkty/zdjecia'
 import { TYLKO_RECZNE } from './pozycje'
+import { cyfroweKarty, type CyfroweKarty } from '../cyfrowe/karta'
 
 type Db = PrismaClient
 type Env = Record<string, string | undefined>
@@ -91,6 +92,8 @@ export interface DaneKarty {
   stanyProduktow: Map<string, { fizycznie: number; dostepne: number }>
   /** waluta zamówienia (`Order.currency`, lib/rdzen/waluta.ts); kwoty karty są w tej walucie. */
   waluta: string
+  /** linki do pobrania pozycji bez stanu z plikiem (lib/cyfrowe/karta.ts); null = zamówienie bez produktów bez stanu. */
+  cyfrowe: CyfroweKarty | null
 }
 
 export async function daneKarty(db: Db, id: string, osoba: { userId: string; uprawnienia: ReadonlySet<string> }, opts: { tylkoLudzie?: boolean; env?: Env; now?: Date } = {}): Promise<DaneKarty | null> {
@@ -182,5 +185,6 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
     zdjecia: await glowneZdjecia(db, o.lines.map((l) => l.productId).filter((x): x is string => !!x)),
     stanyProduktow,
     waluta: await walutaZamowienia(db, o),
+    cyfrowe: o.lines.some((l) => l.productId && o.products.get(l.productId)?.kind === 'DIGITAL') ? await cyfroweKarty(db, o, konto?.statusMode ?? null, { env, now: opts.now }) : null,
   }
 }

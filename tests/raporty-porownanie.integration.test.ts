@@ -95,11 +95,17 @@ describe('porównanie raportu sprzedaży', () => {
     expect(P.razem.inneWaluty.map((w) => w.waluta)).toEqual(['CZK'])
     expect(P.razem).toMatchObject({ anulowanych: 2, anulowaneBrutto: 80 })
     // sklep i Allegro mają dane od początku porównania (granice odczytu i importu, nie pierwsze zamówienie 03.11 i 10.11);
-    // Empik dopiero od 07.11.2026: porównanie niepełne, nazwane z kontem
+    // Empik dopiero od 07.11.2026: nazwany i pominięty w zmianie, która liczy się ze sklepu i Allegro
     expect(P.kontaBezDanych).toEqual([{ konto: 'EMPIK:empik', nazwa: expect.any(String), daneOd: '2026-11-07' }])
+    expect(P.baza!.teraz).toMatchObject({ zamowien: 2, wartoscBrutto: 320 })
+    expect(P.baza!.wczesniej.zamowien).toBe(3)
+    expect(P.baza!.wczesniej.wartoscBrutto).toBeCloseTo(280, 1)
     // okresy: dzień do tego samego dnia rok wcześniej
     const d3 = r.okresy.find((o) => o.okres === '2026-11-03')!
-    expect(d3.porownanie).toMatchObject({ od: '2025-11-03', do: '2025-11-03', wartoscBrutto: 100, daneNiepelne: true }) // Empik dalej bez danych
+    expect(d3.porownanie).toMatchObject({ od: '2025-11-03', do: '2025-11-03', wartoscBrutto: 100, daneNiepelne: false, baza: { teraz: { wartoscBrutto: 200 }, wczesniej: { wartoscBrutto: 100 } } })
+    // dzień sprzedaży Empiku: suma dnia z Empikiem, baza zmiany bez niego
+    const d7 = r.okresy.find((o) => o.okres === '2026-11-07')!
+    expect(d7).toMatchObject({ wartoscBrutto: 60, porownanie: { daneNiepelne: false, baza: { teraz: { zamowien: 0, wartoscBrutto: 0 }, wczesniej: { zamowien: 0 } } } })
     expect(r.okresy.find((o) => o.okres === '2026-11-12')!.porownanie!.wartoscBrutto).toBeCloseTo(100, 1)
     // konta: wartość z porównania i ocena danych per konto
     const woo = r.konta.find((k) => k.konto === 'WOO:sd')!
@@ -112,12 +118,18 @@ describe('porównanie raportu sprzedaży', () => {
     const sd = await raportSprzedazy(a, q({ porownaj: 'rok', konto: 'WOO:sd' }), NOW)
     expect(sd.poprzedni).toMatchObject({ kontaBezDanych: [], bezDanych: false, razem: { zamowien: 1, wartoscBrutto: 100 } })
     expect(sd.okresy.find((o) => o.okres === '2026-11-03')!.porownanie!.daneNiepelne).toBe(false)
+    expect(sd.poprzedni!.baza ?? null).toBeNull()
+    // samo konto bez danych: żadne konto porównywalne, porównanie niepełne jak dotąd
+    const em = await raportSprzedazy(a, q({ porownaj: 'rok', konto: 'EMPIK:empik' }), NOW)
+    expect(em.poprzedni).toMatchObject({ kontaBezDanych: [{ konto: 'EMPIK:empik' }], bezDanych: true })
+    expect(em.poprzedni!.baza ?? null).toBeNull()
 
-    // XLSX: kolumny porównania z datami w nagłówku; przy niepełnym porównaniu bez zmiany %, z uwagą
+    // XLSX: kolumny porównania z datami w nagłówku; zmiana % z kont porównywalnych, z uwagą o pominiętym koncie
     const pods = arkusz(zapiszXlsx(arkuszeRaportuSprzedazy(r, 'wszystkie kanały')), 'Podsumowanie')
     expect(pods[0]).toEqual(['Miara', '2026-11-01 – 2026-11-25', 'Porównanie 2025-11-01 – 2025-11-25 (ten sam okres rok wcześniej)', 'Zmiana %'])
-    expect(pods[1]).toEqual(['Zamówienia', 3, 3]) // zmiana % pusta: porównanie niepełne (pusta komórka na końcu wiersza)
-    expect(pods.find((w) => w[0] === 'Uwaga do porównania')![1]).toMatch(/Porównanie niepełne: Kompletor ma dane konta .* od 7\.11\.2026/)
+    expect(pods[1]!.slice(0, 3)).toEqual(['Zamówienia', 3, 3])
+    expect(pods[1]![3]).toBeCloseTo(-0.333, 3) // 2 wobec 3 zamówień bez Empiku (procent Excela)
+    expect(pods.find((w) => w[0] === 'Uwaga do porównania')![1]).toMatch(/Zmiany w procentach liczymy bez konta .* \(dane od 7\.11\.2026\)/)
     const plikSd = zapiszXlsx(arkuszeRaportuSprzedazy(sd, 'Sklep'))
     expect(arkusz(plikSd, 'Podsumowanie')[2]).toEqual(['Wartość zamówień brutto (z dostawą)', 200, 100, 1]) // +100% (procent Excela)
     const okr = arkusz(plikSd, 'Okresy')

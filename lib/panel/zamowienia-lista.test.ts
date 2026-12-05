@@ -45,6 +45,10 @@ describe('filtryZ', () => {
     expect(nazwaWidoku('nieoplacone')).toBe('Nieopłacone z rezerwacją')
     expect(nazwaWidoku('do_realizacji')).toBe('Do realizacji')
   })
+  it('widok „Czeka na towar” z menu', () => {
+    expect(widokZ('czeka_na_towar')).toBe('czeka_na_towar')
+    expect(nazwaWidoku('czeka_na_towar')).toBe('Czeka na towar')
+  })
 })
 
 describe('szukanie po obu numerach (numer na liście i na karcie oraz numer w kanale)', () => {

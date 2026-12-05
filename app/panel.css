@@ -394,6 +394,8 @@ body.hide-notes .note { display: none; }
 @media (max-width: 760px) { .shadow-strip .long { display: none; } .shadow-strip .short { display: inline; } }
 @media (max-width: 760px) {
   .shadow-strip a, .card-head a, .pk-top a, p.small > a { display: inline-flex; align-items: center; min-height: 44px; }
+  /* link w środku zdania płynie z tekstem (łamie się jak słowa); pole dotyku powiększa pionowy padding */
+  p.small > a.w-zdaniu { display: inline; min-height: 0; padding-block: 10px; }
   .tbl.cards a.ord { display: inline-flex; align-items: center; min-height: 44px; }
   .btn.small { min-height: 44px; }
 }
@@ -833,6 +835,12 @@ tr.removed td { color: var(--ink-2); text-decoration: line-through; }
 .login-form .input { min-height: 44px; font-size: 16px; }
 .login-submit { min-height: 48px; font-size: 16px; margin-top: var(--s2); }
 .login-foot { margin-top: var(--s4); text-align: center; }
+/* strona linku do pobrania (app/pobierz): lista plików w karcie logowania, na telefonie przycisk pod nazwą */
+.pobierz-lista { list-style: none; margin: var(--s4) 0; padding: 0; display: flex; flex-direction: column; gap: var(--s3); }
+.pobierz-plik { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; padding: var(--s3); border: 1px solid var(--line); border-radius: 8px; }
+.pobierz-nazwa { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.pobierz-przycisk { flex: 0 0 auto; }
+@media (max-width: 480px) { .pobierz-przycisk { flex: 1 1 100%; } }
 @media (max-width: 1100px) { .filters-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .filters-grid .field:first-of-type { grid-column: 1 / -1; } }
 @media (max-width: 760px) {
   .filters-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1065,6 +1073,8 @@ details.agent summary { cursor: pointer; font-weight: 600; min-height: 32px; dis
 .kz-akcje { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-start; justify-content: flex-end; max-width: 100%; }
 .kz-kwota { font-size: 18px; align-self: center; white-space: nowrap; }
 .kz-akcje .btn, .kz-akcje summary.btn { min-height: 44px; }
+/* przycisk akcji w nagłówku ma własną szerokość, nie szerokość zdania pod nim (na telefonie dalej 100%) */
+.kz-akcje .ui-akcja > .btn { align-self: flex-start; }
 .kz-info { margin: 0 0 8px; padding: 6px 10px; border-radius: var(--r); background: var(--blue-bg); color: var(--blue-ink); }
 .kz-poz-akcje { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: 6px; align-items: flex-start; }
 .kz-poz-akcje form { margin: 0; }

@@ -1,7 +1,7 @@
 // walidacja formularza produktu, skład zestawu, netto z brutto, ile zestawów, adresy zdjęć z oferty.
 import { describe, expect, it } from 'vitest'
 import { wooBrutto, wooOfferFromApi, wooVatByClass } from '../adaptery/woo'
-import { checkKwota, checkPola, checkSklad, ileZestawow, nettoZBrutto, polaTylkoDoOdczytu } from './karta'
+import { checkDataWysylki, checkKwota, checkLimitPrzedsprzedazy, checkPola, checkSklad, ileZestawow, nettoZBrutto, polaTylkoDoOdczytu } from './karta'
 import { adresWewnetrzny, bezpiecznyAdresZdjecia } from './zdjecia'
 
 describe('formularz produktu', () => {
@@ -146,5 +146,41 @@ describe('zdjęcia z oferty sklepu', () => {
     expect(wooOfferFromApi({ ...raw, tax_class: 'podwojna' }, '5', null, false, vat)).toMatchObject({ priceGross: null, vatRate: null })
     expect(wooOfferFromApi({ ...raw, tax_status: 'shipping' }, '5', null, false, vat)).toMatchObject({ priceGross: null, vatRate: null })
     expect(wooOfferFromApi({ ...raw, tax_status: 'shipping' }, '5', null, true, vat)).toMatchObject({ priceGross: 10, vatRate: null })
+  })
+})
+
+describe('pola przedsprzedaży', () => {
+  it('limit: liczba całkowita od 1, reszta odrzucona', () => {
+    expect(checkLimitPrzedsprzedazy('1')).toEqual({ ok: true, value: 1 })
+    expect(checkLimitPrzedsprzedazy('')).toEqual({ ok: true, value: null })
+    expect(checkLimitPrzedsprzedazy('0').ok).toBe(false)
+    expect(checkLimitPrzedsprzedazy('-5').ok).toBe(false)
+    expect(checkLimitPrzedsprzedazy('2,5').ok).toBe(false)
+    expect(checkLimitPrzedsprzedazy('1.5').ok).toBe(false)
+    expect(checkLimitPrzedsprzedazy('abc').ok).toBe(false)
+  })
+
+  it('data wysyłki: poprawna data jako północ UTC, pusta = null, nieistniejąca odrzucona', () => {
+    const d = checkDataWysylki('2026-03-15')
+    expect(d.ok).toBe(true)
+    expect(d.ok && d.value?.toISOString()).toBe('2026-03-15T00:00:00.000Z')
+    expect(checkDataWysylki('')).toEqual({ ok: true, value: null })
+    expect(checkDataWysylki('2026-02-30').ok).toBe(false)
+    expect(checkDataWysylki('abc').ok).toBe(false)
+  })
+
+  it('formularz: włączenie wymaga limitu, wyłączenie nie', () => {
+    expect(checkPola({ przedsprzedaz: 'tak' }, { wymagajNazwy: false })).toMatchObject({ ok: false, field: 'przedsprzedazLimit' })
+    expect(checkPola({ przedsprzedaz: 'tak', przedsprzedazLimit: '' }, { wymagajNazwy: false })).toMatchObject({ ok: false, field: 'przedsprzedazLimit' })
+    expect(checkPola({ przedsprzedaz: 'tak', przedsprzedazLimit: '50' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { presale: true, presaleLimit: 50 } })
+    expect(checkPola({ przedsprzedaz: 'nie', przedsprzedazLimit: '' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { presale: false } })
+    expect(checkPola({ przedsprzedaz: 'nie' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { presale: false } })
+  })
+
+  it('formularz: tryb przedsprzedaży', () => {
+    expect(checkPola({ przedsprzedaz: 'tak', przedsprzedazTryb: 'bez-limitu', przedsprzedazLimit: '5' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { presale: true, presaleUnlimited: true, presaleLimit: 5 } })
+    expect(checkPola({ przedsprzedazTryb: 'pula' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { presaleUnlimited: false } })
+    expect(checkPola({ przedsprzedazTryb: 'xyz' }, { wymagajNazwy: false })).toMatchObject({ ok: false, field: 'przedsprzedazTryb' })
+    expect(checkPola({ przedsprzedaz: 'nie' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { presale: false } })
   })
 })

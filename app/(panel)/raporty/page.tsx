@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { Baner, Karta, NaglowekStrony, PrzyciskLink, PustyStan } from '@/app/ui'
 import { ApiInputError } from '@/lib/api/odpowiedzi'
 import { type Grupowanie, type Miary, type PorownanieRaportu, raportSprzedazy, type RaportSprzedazy, rozbicieWalut, zapytanieSprzedazy, type ZapytanieSprzedazy, zmianaProcent } from '@/lib/api/raporty-sprzedaz'
-import { OPIS_TRYBU, opisZakresu, porownanieNiepelne, type TrybPorownania, trybPasuje, uwagaPorownania } from '@/lib/api/raporty-porownanie'
+import { liczbyZmiany, OPIS_TRYBU, opisBezKont, opisZakresu, porownanieCzesciowe, porownanieNiepelne, type TrybPorownania, trybPasuje, uwagaPorownania } from '@/lib/api/raporty-porownanie'
 import { accountKey, accounts } from '@/lib/panel/dane'
 import { int, money, qty } from '@/lib/panel/format'
 import { requirePermission } from '@/lib/panel/kontekst'
@@ -65,12 +65,14 @@ function skroty(dzis: string): { t: string; od: string; do: string }[] {
 /**
  * Wartość okresu porównania z jego krótkim opisem („1–13.10: 38 450 zł · ▲ +12,3 %”). Bez danych za okres porównania:
  * „brak danych”; przy danych niepełnych liczba z dopiskiem, bez zmiany w procentach. `dopisek` (para o innej liczbie dni,
- * „(2 dni wobec 1)”) też bez procentu.
+ * „(2 dni wobec 1)”) też bez procentu. `baza` (część kont bez danych za okres porównania): procent z samych kont
+ * porównywalnych, z dopiskiem `bezKont` („bez EasyTools”); pokazana liczba porównania zostaje sumą wszystkich kont.
  */
-function Zmiana({ teraz, wczesniej, kwota, opis, niepelne, bezDanych, dopisek }: { teraz: number | null; wczesniej: number | null; kwota?: boolean; opis: string; niepelne?: boolean; bezDanych?: boolean; dopisek?: string }) {
+function Zmiana({ teraz, wczesniej, kwota, opis, niepelne, bezDanych, dopisek, baza, bezKont }: { teraz: number | null; wczesniej: number | null; kwota?: boolean; opis: string; niepelne?: boolean; bezDanych?: boolean; dopisek?: string; baza?: { teraz: number | null; wczesniej: number | null } | null; bezKont?: string }) {
   if (bezDanych) return <span className="muted">{opis}: brak danych</span>
   if (teraz === null || wczesniej === null) return <span className="muted">{opis}: —</span>
-  const z = niepelne || dopisek ? null : zmianaProcent(teraz, wczesniej)
+  const zBazy = !!baza && baza.teraz !== null && baza.wczesniej !== null
+  const z = niepelne || dopisek || (baza && !zBazy) ? null : zBazy ? zmianaProcent(baza.teraz!, baza.wczesniej!) : zmianaProcent(teraz, wczesniej)
   const dir = z === null || z === 0 ? '' : z > 0 ? 'up' : 'down'
   return (
     <span className="muted">
@@ -84,6 +86,7 @@ function Zmiana({ teraz, wczesniej, kwota, opis, niepelne, bezDanych, dopisek }:
             {z > 0 ? '▲ +' : z < 0 ? '▼ −' : ''}
             {procent(Math.abs(z))}
           </span>
+          {zBazy && bezKont && ` ${bezKont}`}
         </>
       )}
     </span>
@@ -104,7 +107,18 @@ function Kafle({ r }: { r: RaportSprzedazy }) {
   const a = r.razem
   const P = r.poprzedni
   const por = (teraz: number | null, f: (m: Miary) => number | null, kwota?: boolean) =>
-    P ? <Zmiana teraz={teraz} wczesniej={f(P.razem)} kwota={kwota} opis={opisZakresu(P.od, P.do, r.do.slice(0, 4))} niepelne={porownanieNiepelne(P)} bezDanych={P.bezDanych} /> : null
+    P ? (
+      <Zmiana
+        teraz={teraz}
+        wczesniej={f(P.razem)}
+        kwota={kwota}
+        opis={opisZakresu(P.od, P.do, r.do.slice(0, 4))}
+        niepelne={porownanieNiepelne(P)}
+        bezDanych={P.bezDanych}
+        baza={P.baza ? { teraz: f(P.baza.teraz), wczesniej: f(P.baza.wczesniej) } : null}
+        bezKont={opisBezKont(P.kontaBezDanych)}
+      />
+    ) : null
   return (
     <div className="rap-kafle">
       <Kafel t="Zamówienia" v={int(a.zamowien)} opis={por(a.zamowien, (m) => m.zamowien)} />
@@ -141,7 +155,7 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
   const rok = r.do.slice(0, 4)
   const fmtMiary = (v: number) => (isMoney ? money(v) : `${int(v)} zam.`)
   // dopisek porównania w podpowiedzi okresu (lib/panel/wykres-okresow.ts)
-  const podpowiedz = (o: RaportSprzedazy['okresy'][number], i: number): string => podpowiedzPorownania(o, punkty[i]!, { miara, poprzedni: P, rok, fmt: fmtMiary, procent })
+  const podpowiedz = (o: RaportSprzedazy['okresy'][number], i: number): string => podpowiedzPorownania(o, punkty[i]!, { miara, poprzedni: P, rok, fmt: fmtMiary, procent, bezKont: P ? opisBezKont(P.kontaBezDanych) : undefined })
   // krótkie podpisy osi (na 390 px wykres się zmniejsza, a „15 000 zł” nie mieści się w marginesie)
   const fmtAxis = (v: number) => (v >= 1000 ? `${(v / 1000).toLocaleString('pl-PL', { maximumFractionDigits: 1 })} tys.` : String(Math.round(v)))
   const nazwa = isMoney ? 'Wartość zamówień brutto (zł)' : 'Liczba zamówień'
@@ -182,6 +196,11 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
           ) : niepelnych > 0 ? (
             <span className="muted">Porównanie niepełne: znacznik tylko przy okresach z pełnymi danymi.</span>
           ) : null}
+          {porownanieCzesciowe(P) && zeZnacznikiem && (
+            <span className="muted">
+              Znacznik to suma okresu porównania. Słupek obejmuje też {P.kontaBezDanych.length === 1 ? `konto ${P.kontaBezDanych[0]!.nazwa}` : `${P.kontaBezDanych.length} konta`} bez pełnych danych za okres porównania, dlatego zmiana w procentach liczy się bez {P.kontaBezDanych.length === 1 ? 'niego' : 'nich'}.
+            </span>
+          )}
           {roznychDni > 0 && !P.bezDanych && <span className="muted">Okres o innej liczbie dni niż jego para: bez kreski i procentu, liczba z dopiskiem w tabeli.</span>}
         </div>
       )}
@@ -249,11 +268,11 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
                   <td className="right num">
                     {int(o.zamowien)}
                     {/* liczba z okresu porównania jak w podpowiedzi zakładki „Liczba” */}
-                    <PodWartoscia P={r.poprzedni} teraz={o.zamowien} b={o.porownanie} niepelne={o.porownanie?.daneNiepelne ?? true} rok={r.do.slice(0, 4)} od={o.porownanie?.od} doDnia={o.porownanie?.do} dopisek={punkty[i]!.dni && dopisekDni(punkty[i]!.dni!)} liczba />
+                    <PodWartoscia P={r.poprzedni} teraz={o.zamowien} b={o.porownanie} baza={o.porownanie?.baza} niepelne={o.porownanie?.daneNiepelne ?? true} rok={r.do.slice(0, 4)} od={o.porownanie?.od} doDnia={o.porownanie?.do} dopisek={punkty[i]!.dni && dopisekDni(punkty[i]!.dni!)} liczba />
                   </td>
                   <td className="right num">
                     {kwotaZObcymi(o.wartoscBrutto, obceZApi(o.inneWaluty))}
-                    <PodWartoscia P={r.poprzedni} teraz={o.wartoscBrutto} b={o.porownanie} niepelne={o.porownanie?.daneNiepelne ?? true} rok={r.do.slice(0, 4)} od={o.porownanie?.od} doDnia={o.porownanie?.do} dopisek={punkty[i]!.dni && dopisekDni(punkty[i]!.dni!)} />
+                    <PodWartoscia P={r.poprzedni} teraz={o.wartoscBrutto} b={o.porownanie} baza={o.porownanie?.baza} niepelne={o.porownanie?.daneNiepelne ?? true} rok={r.do.slice(0, 4)} od={o.porownanie?.od} doDnia={o.porownanie?.do} dopisek={punkty[i]!.dni && dopisekDni(punkty[i]!.dni!)} />
                   </td>
                   <td className="right num">{money(o.produktyNetto)}</td>
                   <td className="right num">{o.marza === null ? '—' : money(o.marza)}</td>
@@ -271,13 +290,13 @@ function WykresOkresow({ r, miara, adresMiary }: { r: RaportSprzedazy; miara: 'k
 const wielkaLitera = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1)
 
 /** wartość brutto okresu porównania pod liczbą w tabeli („rok wcześniej 1 234 zł · +12,3 %”). */
-function PodWartoscia({ P, teraz, b, niepelne, rok, od, doDnia, liczba, dopisek }: { P: PorownanieRaportu | null; teraz: number; b: Miary | null; niepelne: boolean; rok: string; od?: string; doDnia?: string; liczba?: boolean; dopisek?: string }) {
+function PodWartoscia({ P, teraz, b, niepelne, rok, od, doDnia, liczba, dopisek, baza }: { P: PorownanieRaportu | null; teraz: number; b: Miary | null; niepelne: boolean; rok: string; od?: string; doDnia?: string; liczba?: boolean; dopisek?: string; baza?: { teraz: Miary; wczesniej: Miary; bez?: string[] } | null }) {
   if (!P) return null
   const opis = od && doDnia ? opisZakresu(od, doDnia, rok) : 'porównanie'
   if (!b || P.bezDanych) return <div className="small muted rap-por">{b || P.bezDanych ? `${opis}: brak danych` : 'brak okresu do porównania'}</div>
   return (
     <div className="small rap-por">
-      <Zmiana teraz={teraz} wczesniej={liczba ? b.zamowien : b.wartoscBrutto} kwota={!liczba} opis={opis} niepelne={niepelne} dopisek={dopisek} />
+      <Zmiana teraz={teraz} wczesniej={liczba ? b.zamowien : b.wartoscBrutto} kwota={!liczba} opis={opis} niepelne={niepelne} dopisek={dopisek} baza={baza ? liczbyZmiany(baza.teraz, baza.wczesniej, baza, (m) => (liczba ? m.zamowien : m.wartoscBrutto)) : null} bezKont={opisBezKont(baza?.bez ?? P.kontaBezDanych)} />
     </div>
   )
 }
@@ -479,7 +498,7 @@ export default async function Raporty({ searchParams }: Props) {
             )}
           </p>
           {uwaga && (
-            <Baner ton="ostrzezenie" tytul={P?.bezDanych ? 'Brak danych za okres porównania.' : 'Porównanie niepełne.'}>
+            <Baner ton={P && porownanieCzesciowe(P) ? 'info' : 'ostrzezenie'} tytul={P?.bezDanych ? 'Brak danych za okres porównania.' : P && porownanieCzesciowe(P) ? 'Zmiany w procentach bez części kont.' : 'Porównanie niepełne.'}>
               {trescUwagi || null}
             </Baner>
           )}

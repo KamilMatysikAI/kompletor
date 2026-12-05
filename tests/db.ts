@@ -72,6 +72,9 @@ export async function crossOrgLeaks(sys: PrismaClient = testSystemDb()): Promise
     log_wysylki: `SELECT count(*) FROM "ChannelPushLog" x JOIN "ChannelOffer" o ON o.id = x."offerId" WHERE o."organizationId" <> x."organizationId"`,
     zwrot: `SELECT count(*) FROM "Return" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     wiadomosc_zamowienia: `SELECT count(*) FROM "OrderMessage" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
+    // treść cyfrowa: pozycja → produkt, dostarczenie → zamówienie, pozycja zamówienia i produkt
+    cyfrowe_zasob_produkt: `SELECT count(*) FROM "DigitalAsset" x JOIN "Product" p ON p.id = x."productId" WHERE p."organizationId" <> x."organizationId"`,
+    cyfrowe_dostarczenie: `SELECT count(*) FROM "DigitalDelivery" x JOIN "Order" o ON o.id = x."orderId" JOIN "OrderLine" l ON l.id = x."orderLineId" JOIN "Product" p ON p.id = x."productId" WHERE o."organizationId" <> x."organizationId" OR l."organizationId" <> x."organizationId" OR p."organizationId" <> x."organizationId"`,
     klient_zamowienia: `SELECT count(*) FROM "OrderCustomer" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     pozycja_archiwum: `SELECT count(*) FROM "ArchivedOrderLine" x JOIN "ArchivedOrder" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     pozycja_zwrotu: `SELECT count(*) FROM "ReturnLine" x JOIN "Return" r ON r.id = x."returnId" JOIN "Product" p ON p.id = x."productId" WHERE r."organizationId" <> x."organizationId" OR p."organizationId" <> x."organizationId"`,

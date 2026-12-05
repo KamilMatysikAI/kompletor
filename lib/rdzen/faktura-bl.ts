@@ -329,6 +329,7 @@ export async function brakiJakoWydanePoFakturzeBlInTx(
   let sztuk = 0
   let zostawione = 0
   const produkty = new Set<string>()
+  const pula = new Set<string>()
   for (const s of sh) {
     if (pokrycie) {
       const left = pokrycie.get(s.productId) ?? 0
@@ -343,6 +344,11 @@ export async function brakiJakoWydanePoFakturzeBlInTx(
       select: { id: true },
     })
     await tx.shortage.update({ where: { id: s.id }, data: { state: 'RESOLVED', reservationId: r.id, resolvedAt: now, resolvedBy: 'system:faktura-bl', note: `wydane fakturą BL: ${docId}` } })
+    // sztuki wracają do puli przedsprzedaży (raz na produkt)
+    if (s.presale && !pula.has(s.productId)) {
+      pula.add(s.productId)
+      await outbox(tx, 'AVAILABLE_CHANGED', s.productId, now)
+    }
     sztuk += s.qtyBase
     produkty.add(s.productId)
   }

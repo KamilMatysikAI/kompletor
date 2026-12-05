@@ -3,7 +3,7 @@
 // kolejność, grupy i podgląd na sucho. Tylko z uprawnieniem `ustawienia`; logika i walidacja w lib/automaty.
 import { revalidatePath } from 'next/cache'
 import { requirePermission } from '@/lib/panel/kontekst'
-import { AutomatyError, ustawPlanWbudowany, ustawMaileZwrotow, duplikujRegule, ekranAutomatow, kolejnoscGrup, przelaczRegule, usunGrupe, usunRegule, ustawKolejnosc, zapiszGrupe, zapiszRegule, type EkranAutomatow } from '@/lib/automaty/dane'
+import { AutomatyError, ustawPlanWbudowany, ustawMaileZwrotow, ustawMailDosylki, duplikujRegule, ekranAutomatow, kolejnoscGrup, przelaczRegule, usunGrupe, usunRegule, ustawKolejnosc, zapiszGrupe, zapiszRegule, type EkranAutomatow } from '@/lib/automaty/dane'
 import { parsujRegule, type BladReguly } from '@/lib/automaty/schemat'
 import { kontekstZ } from '@/lib/automaty/dane'
 import { podgladNaSucho } from '@/lib/automaty/silnik'
@@ -121,5 +121,15 @@ export async function maileZwrotowAkcja(wlaczony: boolean): Promise<WynikAkcji> 
   return wykonaj(ctx, async (db, u) => {
     await ustawMaileZwrotow(db, wlaczony === true, u)
     return wlaczony ? 'Klienci dostaną maile o zwrotach i reklamacjach odebranych od teraz.' : 'Maile o zwrotach i reklamacjach wyłączone.'
+  })
+}
+
+/** Włączenie albo wyłączenie maila do klienta o drugiej paczce (dosyłce; ślad w AuditLog). */
+export async function mailDosylkiAkcja(wlaczony: boolean): Promise<WynikAkcji> {
+  const ctx = await requirePermission('ustawienia')
+  return wykonaj(ctx, async (db, u) => {
+    const tak = wlaczony === true
+    await ustawMailDosylki(db, tak, u)
+    return tak ? 'Klienci dostaną mail o drugiej paczce wysłanej od teraz.' : 'Mail o drugiej paczce wyłączony.'
   })
 }

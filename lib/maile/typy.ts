@@ -5,6 +5,8 @@
 // „zaproszenie” (link zaproszenia do firmy, wyłącznie do zaproszonej osoby).
 // „nieudana-platnosc”: przypomnienie po nieudanej płatności online (pytanie o problem i dane do przelewu).
 // Zwroty i reklamacje: potwierdzenie odbioru paczki i zwrotu pieniędzy (do klienta, za wyłącznikiem firmy).
+// „tresc-cyfrowa”: link do pobrania plików produktu bez stanu po wpłacie (do klienta, za wyłącznikiem firmy).
+// „dosylka-wyslana”: druga paczka (dosyłka, podzamówienie `…#dosle-n`) wysłana; numer zamówienia głównego (do klienta).
 export type RodzajMaila =
   | 'brak-platnosci'
   | 'nieudana-platnosc'
@@ -17,6 +19,8 @@ export type RodzajMaila =
   | 'zwrot-przyjety'
   | 'reklamacja-przyjeta'
   | 'zwrot-pieniedzy'
+  | 'tresc-cyfrowa'
+  | 'dosylka-wyslana'
 
 /** Do kogo idzie mail: klient sklepu albo biuro firmy (maile wewnętrzne). */
 export type Odbiorca = 'klient' | 'biuro'

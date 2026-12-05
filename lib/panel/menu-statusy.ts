@@ -14,7 +14,7 @@ import { isKolorStatusu, KOLORY_STATUSOW, kluczRdzenia, STATUS_ZAMOWIENIA, STATU
 import { GRUPY_PANELU, nazwaWidoku, PRZEWOZNICY, type KluczGrupy, type LicznikiPanelu, type Widok } from './zamowienia-lista'
 
 /** Adres widoku listy (bez filtrów; menu po stronie przeglądarki dokleja bieżącą wyszukiwarkę i filtry). */
-export function adresWidoku(widok: KluczGrupy | 'po_terminie', przewoznik?: Carrier): string {
+export function adresWidoku(widok: KluczGrupy | 'po_terminie' | 'czeka_na_towar',przewoznik?: Carrier): string {
   // `widok` zawsze jawnie (także domyślny „wszystkie”): adres pozycji różni się od adresu „Zamówienia” (klucz i zaznaczenie w menu)
   const p = new URLSearchParams({ widok })
   if (przewoznik) p.set('przewoznik', przewoznik)
@@ -63,7 +63,7 @@ export function pozycjeStatusow(l: LicznikiPanelu, o: { kolory?: Partial<Record<
     }
   })
   // „Po terminie” zaraz pod „Wszystkie” i „Wymaga działania” (w tej kolejności)
-  return [...pozycje.slice(0, 2), ...poTerminie(l), ...pozycje.slice(2), ...(o.ustawienia ? [USTAW_STATUSY] : [])]
+  return [...pozycje.slice(0, 2), ...poTerminie(l), ...czekaNaTowar(l), ...pozycje.slice(2), ...(o.ustawienia ? [USTAW_STATUSY] : [])]
 }
 
 /**
@@ -74,6 +74,12 @@ export function pozycjeStatusow(l: LicznikiPanelu, o: { kolory?: Partial<Record<
 function poTerminie(l: LicznikiPanelu): PozycjaMenu[] {
   if (l.poTerminie === undefined) return []
   return [{ href: adresWidoku('po_terminie'), etykieta: 'Po terminie', licznik: l.poTerminie, licznikTon: l.poTerminie > 0 ? 'blad' : 'neutralny', widok: { widok: 'po_terminie' }, dzieci: [] }]
+}
+
+/** „Czeka na towar” = zamówienia z brakiem z przedsprzedaży; pozycja tylko, gdy coś czeka. */
+function czekaNaTowar(l: LicznikiPanelu): PozycjaMenu[] {
+  if (l.czekaNaTowar === undefined) return []
+  return [{ href: adresWidoku('czeka_na_towar'), etykieta: 'Czeka na towar', licznik: l.czekaNaTowar, licznikTon: 'neutralny', widok: { widok: 'czeka_na_towar' }, dzieci: [] }]
 }
 
 /** Link do ekranu statusów (osoba z uprawnieniem `ustawienia`): pozycja pomocnicza, nie zaznacza się w menu. */
@@ -183,6 +189,7 @@ function pozycjeStatusowFirmy(l: LicznikiPanelu, o: { ustawienia?: boolean }): P
     { href: adresWidoku('wszystkie'), etykieta: 'Wszystkie', widok: { widok: 'wszystkie' }, dzieci: [] },
     { href: adresWidoku('wymaga'), etykieta: 'Wymaga działania', licznik: wymaga, licznikTon: wymaga > 0 ? 'ostrzezenie' : 'neutralny', widok: { widok: 'wymaga' }, dzieci: [] },
     ...poTerminie(l),
+    ...czekaNaTowar(l),
     ...bezGrupy.map((s) => pozycja(s)),
     ...grupy,
     ...bez,

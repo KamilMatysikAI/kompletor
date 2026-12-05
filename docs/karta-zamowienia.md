@@ -228,6 +228,25 @@ są wąskie i bez zawijania, nazwa produktu bierze resztę szerokości. Odznaki 
 pozycja dodana w Kompletorze (z datą), bez powiązania z produktem, usunięta, e-book albo usługa. Na telefonie pozycje
 są kartami.
 
+Pozycja z produktem sprzedanym w przedsprzedaży, którego jeszcze nie ma na stanie, ma plakietkę **„Przedsprzedaż”**,
+a gdy produkt ma datę „wysyłka od”, także tę datę. Zamówienie z otwartym brakiem z przedsprzedaży nie idzie do
+zbierania ani pakowania i zwalnia się samo, gdy towar wejdzie na stan ([Produkty, „Przedsprzedaż”](produkty.md#przedsprzedaż)).
+
+Gdy w zamówieniu brakuje tylko towaru z przedsprzedaży, karta pokazuje niebieską ramkę **„Czeka na towar z
+przedsprzedaży.”** zamiast czerwonej „Brakuje towaru.”. W ramce widać:
+
+- **Tryb:** „czeka całe zamówienie” albo „wyślij dostępne od razu, przedsprzedaż osobną paczką” (ustawienie firmy
+  opisane w [Rezerwacjach, „Zamówienie z przedsprzedażą”](rezerwacje.md#zamówienie-z-przedsprzedażą));
+- **„Dlaczego czeka: …”**: powód, dla którego Kompletor nie wydzielił dosyłki (np. zamówienie nieopłacone albo za
+  pobraniem);
+- przycisk zmiany trybu dla tego jednego zamówienia: **„Wyślij od razu to, co jest”** (z dopiskiem „Druga paczka to
+  dodatkowy koszt wysyłki po stronie firmy.”) albo **„Niech czeka całe”**. Przycisk widzi osoba z uprawnieniem do
+  decyzji o brakach, na koncie w trybie pracy, dopóki zamówienie nie trafiło do zbierania.
+
+Po wydzieleniu dosyłki pozycje z przedsprzedaży przechodzą do osobnego zamówienia z numerem z dopiskiem „#dosle-2”, a
+reszta idzie do pakowania. W historii zamówienia zostają wpisy „Przedsprzedaż: zmieniono tryb zamówienia” i
+„Przedsprzedaż: wydzielono dosyłkę”.
+
 Zdjęcia produktów pobiera Kompletor z ofert sklepu (adresy z ostatniego **„Pobierz oferty”** w Ustawienia → Sprzedaż i kanały → Kanały sprzedaży,
 tylko odczyt sklepu): produkt bez żadnego zdjęcia, powiązany z ofertą, dostaje zdjęcia przy każdym pobraniu
 ofert tego konta, najwyżej 200 produktów na jedno pobranie (reszta przy następnym; liczba w wierszu
@@ -447,6 +466,43 @@ jest przy pierwszym składniku i zamyka całą pozycję, więc pojawia się tylk
 też faktura na brakującą część. Potem kliknij „Poprawione w wFirmie” przy tej pozycji: stan w Kompletorze wraca do stanu z
 wFirmy, towar nie schodzi drugi raz. Kompletor sam tego dokumentu nie wystawia. Przy fakturze bez rozchodu (magazyn
 prowadzi Kompletor) przycisku nie ma: dofakturuj ręcznie, a brak zamknij zwrotem.
+
+### Pliki dla klienta (produkty bez stanu)
+
+Pozycja produktu bez stanu z plikiem albo linkiem ([Produkty](produkty.md), „Plik albo link dla klienta”) ma pod nazwą
+stan linku do pobrania słowami, a pod tabelą blok **„Pliki dla klienta”** z tym samym stanem i przyciskami:
+
+- „Link wysłany 04.12, pobrano 1 z 5, ważny do 03.01”: klient dostał mail z linkiem.
+- „Link czeka na wysyłkę” z powodem, gdy Kompletor go zna: wysyłka plików wyłączona
+  (Ustawienia → Komunikacja i poczta → Produkty cyfrowe), wysyłka maili wyłączona na instalacji, poczta firmy
+  wyłączona (Ustawienia → Komunikacja i poczta → Poczta), konto sklepu nie jest w trybie aktywnym, zamówienie
+  nieopłacone albo w trakcie anulowania, dane klienta jeszcze nie pobrane. Bez powodu: mail wyjdzie w ciągu kilku
+  minut. Przy takim linku jest „Przedłuż” (mail wyjdzie sam po włączeniu tego, czego brakuje).
+- „Link czeka na wysyłkę: Plik niedostarczony: …” (czerwona odznaka): poczta się poddała, np. brak adresu e-mail
+  w danych klienta, mail nie wyszedł przez 7 dni albo link powstał ponad dobę przed włączeniem poczty firmy; biuro
+  dostało alert. Sam mail już nie wyjdzie: po usunięciu przyczyny (np. uzupełnieniu adresu) użyj „Wyślij ponownie”.
+  „Przedłuż” tu nie pomaga, więc go nie ma.
+- „Link wygasł … przed wysyłką maila”: tylko „Wyślij ponownie” (przedłużenie nie wysłałoby maila).
+- „Link wygasł”, „Limit pobrań wykorzystany”, „Link unieważniony (zamówienie anulowane)”.
+- „Wyślij ponownie” przy wyłączonym module, wyłączonej poczcie firmy, koncie sklepu w podglądzie, zamówieniu
+  nieopłaconym albo w trakcie anulowania: działający link zostaje, a karta mówi, co stoi na przeszkodzie. Link, który
+  już nie działa (wygasły, unieważniony, z wykorzystanym limitem, niewysłany), dostaje nowy od razu, a mail wyjdzie,
+  gdy przeszkoda zniknie. Po wysłaniu maila z linkiem alert „Plik niedostarczony” tego linku zamyka się sam.
+- „Link unieważniony …, zamówienie nie jest anulowane”: zamówienie wróciło po anulowaniu bez wpłaty (opłacone dostaje
+  nowy link samo); nowy link wysyła „Wyślij ponownie”.
+
+Przyciski (uprawnienie do edycji pozycji zamówienia):
+
+- **Wyślij ponownie** (z potwierdzeniem): klient dostanie mailem nowy link w ciągu kilku minut, poprzedni przestaje
+  działać od razu, pobrania liczą się od zera, a termin to co najmniej pełna ważność z ustawień od dziś. Gdy link
+  wygasł albo klient wykorzystał limit pobrań, to jest właściwy przycisk.
+- **Przedłuż**: ten sam link działa dłużej o ważność z ustawień (liczoną od obecnego terminu albo od dziś, gdy już
+  wygasł). Pobrań nie dodaje, więc przy wykorzystanym limicie przycisku nie ma.
+
+Anulowanego zamówienia nie da się wysłać ani przedłużyć. Przycisk „Wyślij ponownie” ma każdy stan, z którego mail nie
+wyjdzie sam; nie ma go, gdy link czeka na rzecz poza zamówieniem (poczta wyłączona, konto w podglądzie), bo po jej
+naprawie mail wyjdzie bez klikania. Sam link do pobrania nigdy nie pojawia się na karcie: zna go
+tylko klient z maila. Pozycja bez stanu bez pliku ma tylko odznakę „bez stanu (e-book, usługa)”, jak dotąd.
 
 ### Pod tabelą
 

@@ -47,6 +47,10 @@ describe('mozliwoscKorekty', () => {
     expect(mozliwoscKorekty({ ...k, program: 'brak' })).toMatchObject({ zlecenie: false, recznie: false, szkicKsef: false, powod: expect.stringMatching(/nie jest potrzebna/) })
     expect(mozliwoscKorekty({ ...k, maDokument: false })).toMatchObject({ powod: expect.stringMatching(/nie jest potrzebna/) })
     expect(mozliwoscKorekty({ ...k, program: 'ksef' })).toMatchObject({ szkicKsef: true, zlecenie: false })
+    expect(mozliwoscKorekty({ ...k, program: 'ksef' }).pozaKsef).toBeFalsy()
+    // faktura wystawiona poza KSeF (osoba prywatna): „Wystaw korektę” w Kompletorze, bez wysyłki do KSeF
+    expect(mozliwoscKorekty({ ...k, program: 'ksef', fakturaPozaKsef: true })).toMatchObject({ szkicKsef: true, pozaKsef: true, zlecenie: false, powod: expect.stringMatching(/Wystaw korektę/) })
+    expect(mozliwoscKorekty({ ...k, program: 'wfirma', fakturaPozaKsef: true }).pozaKsef).toBeFalsy()
     expect(mozliwoscKorekty({ ...k, program: 'wfirma' })).toMatchObject({ szkicKsef: false, zlecenie: false, powod: expect.stringMatching(/programie wFirma/) })
   })
 })

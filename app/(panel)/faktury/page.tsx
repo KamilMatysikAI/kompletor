@@ -2,14 +2,18 @@
 // razu i zapisane w adresie (seria, numer, miesiąc, rok, „błąd wystawienia”; nabywca po imieniu, nazwisku, firmie,
 // NIP-ie, e-mailu albo telefonie tylko jako token `nz`, nigdy jawnie, lib/dokumenty/lista-nabywca.ts), strony liczone
 // w bazie (`strona`, `ile` w adresie, jak lista zamówień), w wierszu numer z programu (pod nim nasz identyfikator), zamówienie, nabywca, brutto, data, stan i akcje: PDF, „Ponów”, „Korekta”.
-// PDF wielu naraz: jeden plik z dokumentami z bieżącej strony (najwyżej 50). Widzi osoba z uprawnieniem
-// „Faktura na karcie zamówienia”; PDF dodatkowo wymaga dostępu do danych klientów (faktura niesie dane nabywcy).
+// PDF wielu naraz: jeden plik z dokumentami z bieżącej strony (najwyżej 50) albo z całego filtra (np. miesiąc, najwyżej
+// 200, /api/faktury/pdf?zakres=1). „CSV dla księgowej”: wystawione faktury i korekty programu „KSeF bezpośrednio” (w KSeF
+// i poza KSeF) za okres daty wystawienia z filtra (/api/faktury/csv). Filtr „Stan” rozdziela faktury wysłane do KSeF
+// i wystawione poza KSeF (osoby prywatne). Widzi osoba z uprawnieniem „Faktura na karcie zamówienia”; PDF i CSV
+// dodatkowo wymagają dostępu do danych klientów (niosą dane nabywców).
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { Baner, NaglowekStrony, Odznaka, PasekFiltrow, PrzyciskLink, PustyStan, Tabela, Zakladki, type KolumnaTabeli, type WierszTabeli } from '@/app/ui'
 import { ustawieniaDokumentowFirmy } from '@/lib/dokumenty/firma'
-import { biezacyOkres, listaFaktur, NA_STRONE_DOMYSLNIE, skrotKomunikatu, type FiltryFaktur, type ZakladkaFaktur } from '@/lib/dokumenty/lista'
-import { frazaNabywcy, NABYWCA_BEZ_UPRAWNIEN, NABYWCA_WYGASLO, zamowieniaNabywcy as szukajNabywcy } from '@/lib/dokumenty/lista-nabywca'
+import { biezacyOkres, ETYKIETA_FILTRU_STANU, FILTRY_STANU, listaFaktur, NA_STRONE_DOMYSLNIE, skrotKomunikatu, type FiltryFaktur } from '@/lib/dokumenty/lista'
+import { adresFiltrow, filtryZAdresu } from '@/lib/dokumenty/lista-adres'
+import { NABYWCA_BEZ_UPRAWNIEN } from '@/lib/dokumenty/lista-nabywca'
 import { zapieczetujFraze } from '@/lib/klienci/fraza-token'
 import { money, when } from '@/lib/panel/format'
 import { requirePermission } from '@/lib/panel/kontekst'
@@ -37,11 +41,7 @@ const KOLUMNY: KolumnaTabeli[] = [
 export default async function Faktury({ searchParams }: Props) {
   const ctx = await requirePermission('zamowienia.faktury')
   const sp = await searchParams
-  const zakladka: ZakladkaFaktur = one(sp.z) === 'korekty' ? 'korekty' : 'faktury'
   const teraz = biezacyOkres()
-  const rokTxt = one(sp.rok)
-  const rok = rokTxt === 'wszystkie' ? undefined : Number(rokTxt) || teraz.rok
-  const miesiac = one(sp.mies) ? Number(one(sp.mies)) || undefined : rokTxt ? undefined : teraz.miesiac
   const mozeKlient = ctx.permissions.has('klienci.dane')
   const org = ctx.organization.organizationId
   // stary link albo formularz bez JavaScriptu: jawna fraza → ten sam adres z tokenem (fraza znika z adresu); bez
@@ -61,17 +61,13 @@ export default async function Faktury({ searchParams }: Props) {
     if (token) p.set('nz', token)
     redirect(p.size ? `/faktury?${p}` : '/faktury')
   }
-  const nz = one(sp.nz) ?? ''
-  const nabywca = nz && mozeKlient ? (frazaNabywcy(process.env, org, ctx.user.id, nz) ?? '') : ''
-  let zamowieniaNabywcy: string[] | null = null
-  let komunikatNabywcy: string | null = jawny ? NABYWCA_BEZ_UPRAWNIEN : nz && !nabywca ? (mozeKlient ? NABYWCA_WYGASLO : NABYWCA_BEZ_UPRAWNIEN) : null
-  if (nabywca) {
-    const w = await szukajNabywcy(ctx.db, nabywca, { actorId: ctx.user.id })
-    zamowieniaNabywcy = w.zamowienia
-    komunikatNabywcy = w.komunikat
-  }
+  const zAdresu = await filtryZAdresu(ctx.db, sp, { env: process.env, organizationId: org, userId: ctx.user.id, mozeKlient })
+  const { rokTxt, nabywca } = zAdresu
+  const komunikatNabywcy = jawny ? NABYWCA_BEZ_UPRAWNIEN : zAdresu.komunikatNabywcy
   const { strona, ile, pomin } = stronaZ(sp, NA_STRONE_DOMYSLNIE)
-  const f: FiltryFaktur = { zakladka, seria: one(sp.seria), numer: one(sp.numer), rok, miesiac, zamowieniaNabywcy, tylkoBledy: one(sp.blad) === 'tak', ile, pomin }
+  const f: FiltryFaktur = { ...zAdresu.f, ile, pomin }
+  const { zakladka, rok, miesiac } = f
+  const filtrAdres = adresFiltrow(sp).toString()
   const [dane, u] = await Promise.all([listaFaktur(ctx.db, f), ustawieniaDokumentowFirmy(ctx.db)])
   const now = new Date()
   const mozePdf = mozeKlient
@@ -84,7 +80,9 @@ export default async function Faktury({ searchParams }: Props) {
     return s ? `?${s}` : ''
   }
   const pdfy = dane.wiersze.filter((w) => w.pdf).slice(0, 50)
-  const aktywne = [f.seria, rokTxt, one(sp.mies), nabywca, f.tylkoBledy ? 'tak' : ''].filter(Boolean).length
+  const aktywne = [f.seria, rokTxt, one(sp.mies), nabywca, f.stan ?? ''].filter(Boolean).length
+  // zbiorczy PDF za filtr i CSV: zakres musi być ograniczony (miesiąc albo rok), inaczej plik zbiera całą historię
+  const okresOgraniczony = !!f.rok
 
   const wiersze: WierszTabeli[] = dane.wiersze.map((w) => {
     const pdfHref = w.pdf ? `/api/faktury/pdf?k=${encodeURIComponent(w.klucz)}` : null
@@ -112,7 +110,8 @@ export default async function Faktury({ searchParams }: Props) {
         zamowienie: <Link href={`/zamowienia/${w.orderId}`}>{w.zamowienie}</Link>,
         nabywca: <span className="small">{w.nabywca}</span>,
         brutto: w.bruttoGr === null ? <span className="muted">—</span> : <span className="num">{money(w.bruttoGr / 100)}</span>,
-        data: <span title={w.data.toISOString()}>{when(w.data, now)}</span>,
+        // dokument programu wbudowanego z numerem: data wystawienia (jak CSV i PDF za filtr); szkic i wFirma: chwila zapisu
+        data: w.dataWystawienia ? <span title="Data wystawienia">{w.dataWystawienia.split('-').reverse().join('.')}</span> : <span title={w.data.toISOString()}>{when(w.data, now)}</span>,
         stan: (
           <>
             <Odznaka ton={w.ton} className="kz-zawijaj">
@@ -120,8 +119,21 @@ export default async function Faktury({ searchParams }: Props) {
             </Odznaka>
             <span className="small muted">
               <br />
-              {w.program === 'ksef' ? 'KSeF' : 'wFirma'}
+              {/* dokument poza KSeF powstaje w Kompletorze: „KSeF” obok „poza KSeF” myliłoby */}
+              {w.program === 'wfirma' ? 'wFirma' : /poza KSeF/i.test(w.stanTekst) ? 'Kompletor' : 'KSeF'}
             </span>
+            {w.doKorekty && (
+              <>
+                <br />
+                <Odznaka ton="ostrzezenie" className="kz-zawijaj" title={w.doKorekty}>
+                  Do korekty
+                </Odznaka>
+                <span className="small muted">
+                  <br />
+                  {w.doKorekty}
+                </span>
+              </>
+            )}
             {w.ksefNumer && (
               <span className="small mono" style={{ overflowWrap: 'anywhere' }}>
                 <br />
@@ -144,7 +156,7 @@ export default async function Faktury({ searchParams }: Props) {
                 </span>
               )
             ) : null}
-            {w.ponow ? <PonowDokument klucz={w.klucz} etykieta={w.ponow === 'ksef' && w.stan === 'SZKIC' ? 'Wyślij do KSeF' : 'Ponów'} powodWylaczenia={powodPonow} potwierdzenie={w.ponow === 'korekta-wfirma' && (w.blad ?? '').startsWith('timeout')} /> : null}
+            {w.ponow ? <PonowDokument klucz={w.klucz} etykieta={w.ponow === 'ksef' && w.stan === 'POZA_KSEF' ? 'Wystaw fakturę' : w.ponow === 'ksef' && w.stan === 'SZKIC' ? 'Wyślij do KSeF' : 'Ponów'} powodWylaczenia={powodPonow} potwierdzenie={w.ponow === 'korekta-wfirma' && (w.blad ?? '').startsWith('timeout')} /> : null}
             {w.rodzaj === 'faktura' && w.stan === 'WYSTAWIONA' ? (
               <PrzyciskLink href={`/zwroty/nowy?zamowienie=${w.orderId}`} wariant="cichy" rozmiar="sm" title="Korekta powstaje ze zwrotu albo reklamacji zamówienia">
                 Korekta
@@ -177,6 +189,16 @@ export default async function Faktury({ searchParams }: Props) {
             {mozePdf && pdfy.length > 0 && (
               <a className="btn small" href={`/api/faktury/pdf?${new URLSearchParams(pdfy.map((w) => ['k', w.klucz]))}`} target="_blank" rel="noopener">
                 PDF z tej strony ({pdfy.length})
+              </a>
+            )}
+            {mozePdf && okresOgraniczony && dane.razem > 0 && (
+              <a className="btn small" href={`/api/faktury/pdf?zakres=1${filtrAdres ? `&${filtrAdres}` : ''}`} target="_blank" rel="noopener" title="Jeden plik PDF z fakturami i korektami z tego filtra (ten sam zbiór co CSV: data wystawienia w okresie, od najstarszego; najwyżej 200)">
+                PDF za filtr
+              </a>
+            )}
+            {mozePdf && okresOgraniczony && u.program === 'ksef' && (
+              <a className="btn small" href={`/api/faktury/csv${filtrAdres ? `?${filtrAdres}` : ''}`} download title="Wystawione faktury i korekty (w KSeF i poza KSeF) z datą wystawienia w wybranym okresie, z podziałem na stawki VAT">
+                CSV dla księgowej
               </a>
             )}
             <PrzyciskLink href="/pomoc/dokumenty-sprzedazy" wariant="cichy" rozmiar="sm">
@@ -236,10 +258,10 @@ export default async function Faktury({ searchParams }: Props) {
           </div>
         )}
         <div className="field">
-          <label htmlFor="f-blad">Stan</label>
-          <select className="input" id="f-blad" name="blad" defaultValue={f.tylkoBledy ? 'tak' : ''}>
+          <label htmlFor="f-stan">Stan</label>
+          <select className="input" id="f-stan" name="stan" defaultValue={f.stan ?? ''}>
             {opcja('', 'Wszystkie')}
-            {opcja('tak', 'Błąd wystawienia')}
+            {FILTRY_STANU.map((s) => opcja(s, ETYKIETA_FILTRU_STANU[s]))}
           </select>
         </div>
       </PasekFiltrow>

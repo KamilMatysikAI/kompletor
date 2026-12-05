@@ -31,6 +31,9 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   KOREKTA_NIEWIADOMA: 'FAKTURY', // korekta bez odpowiedzi wFirmy, nieznaleziona po 3 próbach
   BRAK_NA_POLCE: 'MAGAZYN',
   NADMIAR_REZERWACJI: 'MAGAZYN',
+  PRZEDSPRZEDAZ_ZAKONCZONA: 'MAGAZYN',
+  PRZEDSPRZEDAZ_LIMIT: 'MAGAZYN',
+  PRZEDSPRZEDAZ_PO_TERMINIE: 'MAGAZYN',
   // rodzaje z main dodane po bazie gałęzi
   BRAK_PRZY_PAKOWANIU: 'MAGAZYN',
   DOSLANIE_ZAMIAST_ZWROTU: 'MAGAZYN',
@@ -62,6 +65,7 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   KANAL_STAN_NIEJEDNOZNACZNY: 'KANAL_STANY',
   KANAL_STAN_BLAD: 'KANAL_STANY',
   KANAL_LIMIT_ZAKONCZEN: 'KANAL_STANY',
+  KANAL_LIMIT_WZNOWIEN: 'KANAL_STANY',
   KANAL_ZAPIS_BLAD: 'KANAL_STANY',
   KANAL_ZAPIS_NIEJEDNOZNACZNY: 'KANAL_STANY',
   // wynik importu stanów w kanale (Empik)
@@ -74,6 +78,10 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   POCZTA_LOGOWANIE: 'INNE',
   POCZTA_KONFIGURACJA: 'INNE',
   POCZTA_ODBICIE: 'INNE',
+  // link do pobrania treści cyfrowej nie odnowił się przy przywróceniu zamówienia
+  CYFROWE_LINK_NIEPRZYWROCONY: 'INNE',
+  // PDF z linku poszedł do klienta bez znaku wodnego (pliku nie da się oznaczyć)
+  CYFROWE_ZNAK_WODNY: 'INNE',
   // przepinanie ofert i łączenie ofert z produktami (alerty przez `db.alert.create`)
   PRZEPIECIE_OFERTY_W_TOKU: 'KANAL_ZAMOWIENIA',
   PRZEPIECIE_OFERTY_RESZTA: 'KANAL_ZAMOWIENIA',
@@ -110,6 +118,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   KANAL_STAN_NIEJEDNOZNACZNY: 'Niepewny zapis stanu w sklepie',
   KANAL_STAN_BLAD: 'Stan oferty nie zapisuje się w sklepie',
   KANAL_LIMIT_ZAKONCZEN: 'Dobowy limit zakończeń ofert przy stanie 0 wyczerpany',
+  KANAL_LIMIT_WZNOWIEN: 'Dobowy limit automatycznych wznowień ofert wyczerpany',
   KANAL_ZAPIS_BLAD: 'Status albo numer nadania nie zapisał się w sklepie',
   KANAL_ZAPIS_NIEJEDNOZNACZNY: 'Niepewny zapis statusu albo numeru nadania w sklepie',
   KANAL_IMPORT_STANOW_ODRZUCONE: 'Sklep odrzucił część stanów z importu',
@@ -153,6 +162,9 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   FAKTURY_BL_NUMERY_SKLEPU: 'Faktury z BaseLinkera czekają na parę: sklep nie odpowiada',
   WFIRMA_BRAK_TOWARU: 'wFirma: brak towaru w odpowiedzi',
   NADMIAR_REZERWACJI: 'Nadmiar rezerwacji',
+  PRZEDSPRZEDAZ_ZAKONCZONA: 'Przedsprzedaż zakończona',
+  PRZEDSPRZEDAZ_LIMIT: 'Przedsprzedaż: kończy się pula',
+  PRZEDSPRZEDAZ_PO_TERMINIE: 'Przedsprzedaż po terminie wysyłki',
   NADMIAR_ZALEGLY: 'Zaległy nadmiar rezerwacji',
   STAN_UJEMNY_PO_WYDANIU: 'Stan ujemny po wydaniu',
   ALLOCATE_ZALEGLE: 'Zaległy przydział stanów',
@@ -184,6 +196,8 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   POCZTA_LOGOWANIE: 'Poczta: zły login albo hasło',
   POCZTA_KONFIGURACJA: 'Poczta: serwer nie przyjmuje maili przy tych ustawieniach',
   POCZTA_ODBICIE: 'Mail wrócił jako niedoręczony',
+  CYFROWE_LINK_NIEPRZYWROCONY: 'Link do pobrania nie odnowił się po przywróceniu zamówienia',
+  CYFROWE_ZNAK_WODNY: 'Plik do pobrania bez znaku wodnego',
   PRZEPIECIE_OFERTY_W_TOKU: 'Przepięcie oferty w toku',
   PRZEPIECIE_OFERTY_RESZTA: 'Przepięcie oferty: reszta',
   PRZEPIECIE_OFERTY_BLAD: 'Przepięcie oferty: zamówienie nie przeliczyło się',

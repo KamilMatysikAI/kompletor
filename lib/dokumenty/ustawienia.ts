@@ -16,9 +16,16 @@ export type ProgramDokumentow = ProgramWbudowany | (string & { readonly __adapte
 /** Klucz adaptera KSeF w rejestrze (lib/adaptery/ksef.ts) — jako program to samo co `ksef`. */
 const KSEF_ADAPTER = 'ksef.fa3.v1'
 
-/** Kiedy system ma wystawić dokument sprzedaży (o ile program umie wystawiać). */
-export const MOMENTY_WYSTAWIENIA = ['SPAKOWANE', 'DO_WYSLANIA', 'WYSLANE'] as const
+/**
+ * Kiedy system ma wystawić dokument sprzedaży (o ile program umie wystawiać). `OPLACONE` = od razu po zaksięgowaniu
+ * płatności (przedsprzedaż: obowiązek VAT w miesiącu wpłaty, art. 19a ust. 8; e-booki i inne zamówienia bez wysyłki),
+ * bez czekania na pakowanie. Tylko z programem „KSeF bezpośrednio” (tor wFirmy wystawia po statusie zamówienia).
+ */
+export const MOMENTY_WYSTAWIENIA = ['OPLACONE', 'SPAKOWANE', 'DO_WYSLANIA', 'WYSLANE'] as const
 export type MomentWystawienia = (typeof MOMENTY_WYSTAWIENIA)[number]
+
+/** Programy, z którymi działa moment „po opłaceniu” (automat KSeF filtruje po płatności; kolejka wFirmy nie). */
+export const PROGRAMY_MOMENTU_OPLACENIA: readonly string[] = ['ksef']
 
 export const RODZAJE_DOKUMENTU = ['faktura', 'paragon'] as const
 export type RodzajDokumentu = (typeof RODZAJE_DOKUMENTU)[number]
@@ -77,11 +84,15 @@ export function programFaktur(settings: Prisma.JsonValue | null | undefined, opt
 
 export function parseUstawieniaDokumentow(settings: Prisma.JsonValue | null | undefined, opts: { maWfirme?: boolean } = {}): UstawieniaDokumentow {
   const f = obiekt(obiekt(settings)['faktury'])
-  const moment = (MOMENTY_WYSTAWIENIA as readonly string[]).includes(f['wystawiajPrzy'] as string) ? (f['wystawiajPrzy'] as MomentWystawienia) : 'SPAKOWANE'
+  const program = programFaktur(settings, opts)
+  const zapisany = (MOMENTY_WYSTAWIENIA as readonly string[]).includes(f['wystawiajPrzy'] as string) ? (f['wystawiajPrzy'] as MomentWystawienia) : 'SPAKOWANE'
+  // „po opłaceniu” z innym programem (np. ustawienia zapisane skryptem albo po zmianie programu) = po spakowaniu:
+  // kolejka wFirmy nie patrzy na płatność i wystawiłaby fakturę nieopłaconemu zamówieniu
+  const moment: MomentWystawienia = zapisany === 'OPLACONE' && !PROGRAMY_MOMENTU_OPLACENIA.includes(program) ? 'SPAKOWANE' : zapisany
   const rodzaj = (RODZAJE_DOKUMENTU as readonly string[]).includes(f['rodzaj'] as string) ? (f['rodzaj'] as RodzajDokumentu) : 'faktura'
   const od = typeof f['fakturyWlaczoneOd'] === 'string' && !Number.isNaN(Date.parse(f['fakturyWlaczoneOd'])) ? f['fakturyWlaczoneOd'] : null
   return {
-    program: programFaktur(settings, opts),
+    program,
     przedWysylka: f['przedWysylka'] === true,
     wystawiajPrzy: moment,
     tylkoNaZadanie: f['tylkoNaZadanie'] === true,
@@ -95,10 +106,25 @@ export function parseUstawieniaDokumentow(settings: Prisma.JsonValue | null | un
  * Statusy, w których zamówienie „doszło do momentu” wystawienia: moment i każdy dalszy na drodze do
  * klienta. Zamówienie, które minęło moment wcześniej (np. „Wysłane” przy „po spakowaniu”), też go dostaje.
  */
-export function statusyMomentu(m: MomentWystawienia): ('SPAKOWANE' | 'DO_WYSLANIA' | 'DO_ODBIORU' | 'WYSLANE' | 'ODEBRANE')[] {
+export function statusyMomentu(m: MomentWystawienia): ('NOWE' | 'DO_REALIZACJI' | 'ZBIERANIE' | 'ZEBRANE' | 'SPAKOWANE' | 'DO_WYSLANIA' | 'DO_ODBIORU' | 'WYSLANE' | 'ODEBRANE')[] {
+  // „po opłaceniu”: każdy status od przyjęcia do odbioru (płatność filtruje osobno `paymentState`); bez anulowanych,
+  // wyjaśnianych i reklamacji
+  if (m === 'OPLACONE') return ['NOWE', 'DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE', 'SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU', 'WYSLANE', 'ODEBRANE']
   if (m === 'SPAKOWANE') return ['SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU', 'WYSLANE', 'ODEBRANE']
   if (m === 'DO_WYSLANIA') return ['DO_WYSLANIA', 'DO_ODBIORU', 'WYSLANE', 'ODEBRANE']
   return ['WYSLANE', 'ODEBRANE']
+}
+
+/** Wpisy dziennika zamówienia, które znaczą opłacenie: przyjęcie (opłacone przy przyjęciu) i wpłata po przyjęciu. */
+export const ZDARZENIA_OPLACENIA = ['PRZYJETE', 'OPLACONE', 'OPLACONE_PO_ANULOWANIU'] as const
+
+/**
+ * Rodzaje wpisów dziennika, po których zamówienie „doszło do momentu” po chwili włączenia wystawiania: statusy momentu,
+ * a przy „po opłaceniu” także przyjęcie i wpłata (zamówienie opłacone, które stoi w „Nowe”, nie ma wpisu statusu).
+ */
+export function zdarzeniaMomentu(m: MomentWystawienia): string[] {
+  const statusy: string[] = statusyMomentu(m)
+  return m === 'OPLACONE' ? [...ZDARZENIA_OPLACENIA, ...statusy] : statusy
 }
 
 /**
@@ -206,10 +232,12 @@ export function dokumentPrzedWydaniem(zrodlo: 'KOMPLETOR' | 'WFIRMA', u: Pick<Us
 export const ETYKIETA_PROGRAMU: Record<ProgramWbudowany, string> = {
   brak: 'Bez programu do faktur',
   wfirma: 'wFirma',
-  ksef: 'KSeF bezpośrednio',
+  // program wbudowany: numer z serii w Kompletorze, firmy do KSeF, osoby prywatne poza KSeF (albo do KSeF, przełącznik)
+  ksef: 'Faktury Kompletora + KSeF',
 }
 
 export const ETYKIETA_MOMENTU: Record<MomentWystawienia, string> = {
+  OPLACONE: 'po opłaceniu (od razu)',
   SPAKOWANE: 'po spakowaniu',
   DO_WYSLANIA: 'przy „Do wysyłki / Do odbioru”',
   WYSLANE: 'po nadaniu („Wysłane”)',

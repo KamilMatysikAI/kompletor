@@ -2,6 +2,40 @@
 
 Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
 
+## 2026.12.05
+
+Zmiany od wydania 2026.12.03. Przedsprzedaż z dzieleniem zamówienia, produkty cyfrowe z linkiem do pobrania, automatyczne wznawianie ofert Allegro i faktury Kompletora dla osób prywatnych poza KSeF.
+
+### Aktualizacja
+
+- 5 nowych migracji bazy (faktury z zamrożoną treścią, wznawianie ofert, treść cyfrowa, przedsprzedaż, przedsprzedaż bez limitu). Kontener wykonuje je sam przy starcie (`prisma migrate deploy`).
+- Domyślnie nic się nie zmienia: przedsprzedaż, produkty cyfrowe, znak wodny i tryb dzielenia zamówienia włączasz sam w ustawieniach.
+- Przy `MAGAZYN_PLIKOW=s3` i plikach produktów do 100 MB ustaw na serwerze przed panelem limit 101 MB dla `/api/wgraj/produkt-plik-cyfrowy` (przykład Caddy i Traefika w [Instalacji](docs/instalacja.md)). Przy magazynie w bazie (domyślnie) limit pliku to 40 MB i nic nie trzeba zmieniać.
+
+### Przedsprzedaż
+
+- **Przedsprzedaż na karcie produktu** w dwóch trybach: jednorazowa pula (sklepy widzą wolny stan plus pulę minus sztuki już zamówione, przedsprzedaż kończy się sama po dostawie) albo bez limitu (sklepy widzą wolny stan plus stałą liczbę sztuk). Pula liczy się też do dostępności zestawów, a kończąca się pula daje alert.
+- **Zamówienie z brakiem z przedsprzedaży nie idzie do zbierania ani pakowania**, dopóki towar nie wejdzie na stan. Stanowisko pakowania i kolejka pakowania je pomijają, lista „Czeka na towar” pokazuje je osobno, a plakietka „Przedsprzedaż” z datą wysyłki jest na liście i karcie zamówienia. Braki z przedsprzedaży nie wliczają się do „Braki towaru” do decyzji.
+- **Tryb „Wyślij od razu to, co jest”** (Ustawienia → Magazyn i strefy → Zasady rezerwacji, albo dla jednego zamówienia na jego karcie): dostępne pozycje wychodzą od razu, a przedsprzedaż dośle się osobną paczką (dosyłka z dopiskiem „#dosle-2”), którą Kompletor wydziela sam po przyjęciu albo opłaceniu zamówienia. Karta zamówienia mówi, dlaczego zamówienie nie zostało podzielone (pobranie, nieopłacone, już w pakowaniu i inne). Domyślny tryb to „Czeka całe zamówienie”.
+- Numer nadania dosyłki trafia do kanału sprzedaży jako kolejny numer przesyłki zamówienia. Anulowanie zamówienia głównego anuluje też jego dosyłki. Mail „Druga paczka w drodze” jest gotowy, domyślnie wyłączony.
+
+### Produkty cyfrowe
+
+- **Pliki i linki dla klienta przy produkcie bez stanu** (e-book, paczka materiałów): po opłaceniu klient dostaje mail z linkiem do pobrania z terminem ważności i limitem pobrań. Na karcie zamówienia widać stan linku z „Wyślij ponownie” i „Przedłuż”, a niedostarczony plik daje alert.
+- **Znak wodny na PDF-ach** (domyślnie wyłączony): przy pobraniu z linku PDF dostaje stopkę z adresem kupującego i numerem zamówienia.
+- Ustawienia: Komunikacja i poczta → Produkty cyfrowe. Limit pliku 40 MB przy magazynie w bazie, 100 MB przy S3.
+
+### Allegro
+
+- **Automatyczne wznawianie ofert Allegro** zakończonych z braku stanu, gdy towar wróci na stan. Odłożone wznowienie nie liczy się jako awaria kanału.
+
+### Faktury i raporty
+
+- **Faktury Kompletora + KSeF** (dawniej „KSeF bezpośrednio”): osobom prywatnym bez NIP-u Kompletor wystawia fakturę imienną poza KSeF, z tej samej serii. Nowy moment wystawienia „po opłaceniu (od razu)” dla przedsprzedaży i produktów cyfrowych. Mail „Faktura” z PDF, przyciski faktury na kartach, filtr stanu na liście faktur, PDF za filtr i CSV dla księgowej.
+- Faktura także dla zamówień opłaconych z formą płatności „przelew” przy domyślnej metodzie „Opłacone”.
+- **Raporty: nowe źródło zamówień nie wyłącza porównania.** Zmiany w procentach liczą się z kont, które mają pełne dane za okres porównania, z dopiskiem, które konto pominięto. Sumy obejmują wszystkie konta.
+- Karta zamówienia: numer nadania pod przyciskiem „Wysłane”.
+
 ## 2026.12.03
 
 Zmiany od wydania 2026.12.01. Dwa dni pracy z magazynem: wybory klienta przy pozycji zamówienia, kilka miejsc, w których panel niepotrzebnie zatrzymywał pakowanie, i poprawki przy przewoźnikach.

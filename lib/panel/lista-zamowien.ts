@@ -17,7 +17,7 @@ export async function orderListLines(db: PrismaClient, orderIds: string[]): Prom
   const rows = await db.orderLine.findMany({
     where: { orderId: { in: orderIds }, removed: false },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    select: { id: true, orderId: true, productId: true, channelName: true, qty: true, qtyRejected: true, shortages: { where: OPEN_SHORTAGE, select: { productId: true, qtyBase: true } } },
+    select: { id: true, orderId: true, productId: true, channelName: true, qty: true, qtyRejected: true, shortages: { where: OPEN_SHORTAGE, select: { productId: true, qtyBase: true, presale: true } } },
   })
   const lines = rows.map((l) => ({ ...l, qty: l.qty - l.qtyRejected })).filter((l) => l.qty > 0) // poza paczką: dosłane, zamienione, odrzucone
   // brak zgłoszony na stanowisku w cieniu nie jest wierszem Shortage, a na liście ma być widoczny
@@ -28,7 +28,7 @@ export async function orderListLines(db: PrismaClient, orderIds: string[]): Prom
     const shortages = [...l.shortages]
     for (const f of extra) {
       const known = shortages.filter((s) => s.productId === f.productId).reduce((sum, s) => sum + s.qtyBase, 0)
-      if (f.qtyBase > known) shortages.push({ productId: f.productId, qtyBase: f.qtyBase - known })
+      if (f.qtyBase > known) shortages.push({ productId: f.productId, qtyBase: f.qtyBase - known, presale: false })
     }
     return { ...l, shortages }
   })

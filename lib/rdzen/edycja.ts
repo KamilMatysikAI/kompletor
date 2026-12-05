@@ -130,6 +130,9 @@ export function komunikatPozycjiPoEtykiecie(anulowalna: boolean): string {
 /** dokument sprzedaży (wFirma, KSeF, BaseLinker) wystawiony albo w drodze przed rozchodem towaru. */
 export const KOMUNIKAT_DOKUMENT_POZYCJE =
   'Dokument sprzedaży jest już wystawiony albo w drodze (wFirma, KSeF albo BaseLinker): pozycji nie zmienisz, bo dokument ma skład i kwotę z chwili wystawienia. Zmianę robi korekta w programie, w którym dokument powstał'
+/** podział zamówienia z wystawionym dokumentem sprzedaży (np. faktura „po opłaceniu” obejmuje całe zamówienie). */
+export const KOMUNIKAT_DOKUMENT_PODZIAL =
+  'Zamówienie ma już wystawiony dokument sprzedaży na wszystkie pozycje: podział dałby drugą fakturę na ten sam towar. Wyślij całość jedną paczką albo najpierw skoryguj fakturę'
 export const KOMUNIKAT_FAKTURA_NIEWIADOMA_POZYCJE =
   'Poprzednia próba wystawienia faktury nie dostała odpowiedzi z wFirmy, więc faktura mogła powstać: pozycji nie zmienisz. Sprawdź w wFirmie, czy faktura jest, i kliknij „Ponów fakturę” w bloku „Faktura”; gdy ponowienie skończy się błędem (faktury nie ma), pozycje znów da się zmienić'
 
@@ -504,6 +507,12 @@ export async function splitOrder(db: Db, orderId: string, wybor: Record<string, 
     const o = await zamowienieDoEdycji(tx, orderId)
     if (o.status !== 'DO_REALIZACJI') throw new EdycjaError('Podzielić można zamówienie „Do realizacji” (opłacone albo za pobraniem)')
     if (o.paymentState !== 'PAID' && o.paymentState !== 'COD') throw new EdycjaError('Podzielić można tylko zamówienie opłacone albo za pobraniem')
+    // dokument sprzedaży wystawiony (np. faktura „po opłaceniu”) obejmuje całe zamówienie: paczka dodatkowa dostałaby
+    // drugą fakturę na ten sam towar. Ta sama blokada co zmiana pozycji (`dokumentSprzedazy`, pod blokadą szkiców KSeF).
+    // Faktura BaseLinkera zostaje poza blokadą: paczka dodatkowa ją dziedziczy (`fakturaZBl`) i nie dostaje własnej
+    const dok = await dokumentSprzedazy(tx, [o.id], { podBlokada: true })
+    if (dok === 'WFIRMA_NIEWIADOMA') throw new EdycjaError(KOMUNIKAT_FAKTURA_NIEWIADOMA_POZYCJE)
+    if (dok && dok !== 'BL') throw new EdycjaError(KOMUNIKAT_DOKUMENT_PODZIAL)
     // etykieta paczki ma kwotę pobrania sprzed podziału
     const odmowaEtykiety = await odmowaPodzialuPoEtykiecie(tx, o)
     if (odmowaEtykiety) throw new EdycjaError(odmowaEtykiety)
@@ -559,7 +568,7 @@ export async function splitOrder(db: Db, orderId: string, wybor: Record<string, 
           if (take === s.qtyBase) await tx.shortage.update({ where: { id: s.id }, data: { orderId: child.id, orderLineId: childLine.id, note: 'przeniesione przy podziale' } })
           else {
             await tx.shortage.update({ where: { id: s.id }, data: { qtyBase: s.qtyBase - take } })
-            await tx.shortage.create({ data: { orderId: child.id, orderLineId: childLine.id, productId: part.productId, qtyBase: take, state: 'OPEN', note: 'przeniesione przy podziale' } })
+            await tx.shortage.create({ data: { orderId: child.id, orderLineId: childLine.id, productId: part.productId, qtyBase: take, state: 'OPEN', note: 'przeniesione przy podziale', presale: s.presale } })
           }
           left -= take
         }

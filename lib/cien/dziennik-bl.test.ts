@@ -44,12 +44,57 @@ describe('parseJournalPage', () => {
     expect(p).toMatchObject({ bad: 6, otherType: 1, maxLogId: 30n })
   })
 
-  it('wpisy o id ≤ kursor pomijane (nie wiadomo, czy last_log_id jest włączne); odpowiedź bez `logs` = pusta strona', () => {
+  it('wpisy o id ≤ kursor pomijane (nie wiadomo, czy last_log_id jest włączne)', () => {
     const p = parseJournalPage({ logs: [{ log_id: 5, log_type: 18, order_id: 1, object_id: 3, date: D }, { log_id: 6, log_type: 18, order_id: 1, object_id: 4, date: D }] }, 5n)
     expect(p.events.map((e) => e.logId)).toEqual([6n])
     expect(p.old).toBe(1)
-    expect(parseJournalPage({ status: 'SUCCESS' }, 0n)).toMatchObject({ events: [], bad: 0, maxLogId: null })
-    expect(parseJournalPage(null, 0n).events).toEqual([])
+    expect(p.unknownShape).toBeNull()
+  })
+
+  // „0 zdarzeń” nie może znaczyć „nie zrozumieliśmy odpowiedzi”
+  it('`logs` jako tablica: kształt znany; pusta tablica = pusta strona bez sygnału', () => {
+    expect(parseJournalPage({ status: 'SUCCESS', logs: [] }, 0n)).toMatchObject({ events: [], bad: 0, maxLogId: null, unknownShape: null })
+  })
+
+  it('`logs` jako obiekt (mapa id → wpis, kształt z PHP): wartości czytane jak tablica; pusty obiekt = pusta strona', () => {
+    const p = parseJournalPage(
+      {
+        status: 'SUCCESS',
+        logs: {
+          '41': { log_id: 41, log_type: 18, order_id: 9, object_id: 2, date: D },
+          '42': { log_id: '42', log_type: '18', order_id: '8', object_id: '3', date: String(D + 60) },
+          '43': { log_id: 43, log_type: 7, order_id: 8, object_id: 1, date: D },
+        },
+      },
+      0n,
+    )
+    expect(p.events).toEqual([
+      { logId: 41n, blOrderId: 9, statusId: 2, at: new Date(D * 1000) },
+      { logId: 42n, blOrderId: 8, statusId: 3, at: new Date((D + 60) * 1000) },
+    ])
+    expect(p).toMatchObject({ otherType: 1, maxLogId: 43n, unknownShape: null })
+    expect(parseJournalPage({ status: 'SUCCESS', logs: {} }, 0n)).toMatchObject({ events: [], maxLogId: null, unknownShape: null })
+  })
+
+  it('brak pola `logs` albo zły kształt (tekst, liczba, null, odpowiedź nie-obiekt): sygnał nieznanego kształtu z opisem bez danych', () => {
+    expect(parseJournalPage({ status: 'SUCCESS' }, 0n)).toMatchObject({ events: [], bad: 0, maxLogId: null, unknownShape: 'brak pola logs (klucze: status)' })
+    expect(parseJournalPage({ status: 'SUCCESS', logs: 'Zamówienie 123 Jan Kowalski' }, 0n).unknownShape).toBe('logs typu string (klucze: logs, status)')
+    expect(parseJournalPage({ status: 'SUCCESS', logs: 5 }, 0n).unknownShape).toBe('logs typu number (klucze: logs, status)')
+    expect(parseJournalPage({ status: 'SUCCESS', logs: null }, 0n).unknownShape).toBe('logs typu null (klucze: logs, status)')
+    expect(parseJournalPage(null, 0n)).toMatchObject({ events: [], unknownShape: 'odpowiedź nie jest obiektem' })
+    expect(parseJournalPage([1, 2], 0n).unknownShape).toBe('odpowiedź nie jest obiektem')
+  })
+
+  it('wpisy są, ale żaden nie ma czytelnego id: nieznany kształt z nazwami pól pierwszego wpisu, bez wartości', () => {
+    // `logs` z licznikiem i podlistą: Object.values daje liczbę i tablicę
+    const p = parseJournalPage({ status: 'SUCCESS', logs: { total: 5, items: [{ log_id: 1 }] } }, 0n)
+    expect(p).toMatchObject({ events: [], bad: 2, maxLogId: null, unknownShape: '2 wpisów bez czytelnego id (pierwszy: number)' })
+    // id pod nieznanym kluczem
+    const q = parseJournalPage({ logs: [{ entry_id: 11, log_type: 18, order_id: 501, object_id: 3, date: D }, { entry_id: 12, log_type: 18, order_id: 502, object_id: 4, date: D }] }, 0n)
+    expect(q.unknownShape).toBe('2 wpisów bez czytelnego id (pierwszy: pola date, entry_id, log_type, object_id, order_id)')
+    expect(q.unknownShape).not.toMatch(/501|11/)
+    // choć jeden czytelny id wystarcza: kształt znany
+    expect(parseJournalPage({ logs: [{ entry_id: 1 }, { log_id: 2, log_type: 7 }] }, 0n)).toMatchObject({ unknownShape: null, maxLogId: 2n })
   })
 
   it('kilka zdarzeń jednego zamówienia: liczy się najnowsze (największe id wpisu)', () => {
@@ -120,6 +165,35 @@ describe('fetchBlJournal', () => {
     const second = await fetchBlJournal(fakeJournal(many, 2, { failOnCall: 2 }).bl, 0n)
     expect(second).toMatchObject({ read: 2, lastLogId: 2n, complete: false })
     await expect(fetchBlJournal(fakeJournal(many, 2, { failOnCall: 1 }).bl, 0n)).rejects.toThrow(/atrapa/)
+  })
+
+  it('odpowiedź bez czytelnej listy wpisów → wynik niepełny, licznik w statystykach i błąd z opisem kształtu; kursor bez zmian', async () => {
+    const bl = { call: async () => ({ status: 'SUCCESS', journal: [] }) } as unknown as BaseLinkerReadOnly
+    const r = await fetchBlJournal(bl, 7n)
+    expect(r).toMatchObject({ read: 0, pages: 1, lastLogId: 7n, complete: false, unknownShape: 1 })
+    expect(r.errors).toEqual(['dziennik BL: odpowiedź getJournalList bez czytelnej listy wpisów (brak pola logs (klucze: journal, status)), 0 zdarzeń nie znaczy „bez zmian”'])
+  })
+
+  it('`logs` jako obiekt na kolejnych stronach: stronicowanie i kursor jak dla tablicy', async () => {
+    const all = [entry(1, 100, 2), entry(2, 101, 3), entry(3, 100, 3)]
+    const bl = {
+      async call(_m: string, params: Record<string, unknown>) {
+        const last = Number(params['last_log_id'])
+        const list = all.filter((e) => (last === 1 ? e.log_id >= 1 : e.log_id > last)).slice(0, 2)
+        return { status: 'SUCCESS', logs: Object.fromEntries(list.map((e) => [String(e.log_id), e])) }
+      },
+    } as unknown as BaseLinkerReadOnly
+    const r = await fetchBlJournal(bl, 0n)
+    expect(r).toMatchObject({ read: 3, lastLogId: 3n, complete: true, unknownShape: 0 })
+  })
+
+  it('strona z wpisami bez czytelnego id → niepełny, kursor bez zmian; poprawna strona dalej kompletna', async () => {
+    const bl = { call: async () => ({ status: 'SUCCESS', logs: { total: 5, items: [entry(8, 100, 3)] } }) } as unknown as BaseLinkerReadOnly
+    const r = await fetchBlJournal(bl, 7n)
+    expect(r).toMatchObject({ read: 0, pages: 1, lastLogId: 7n, complete: false, unknownShape: 1 })
+    expect(r.errors[0]).toMatch(/2 wpisów bez czytelnego id \(pierwszy: number\)/)
+    const ok = await fetchBlJournal(fakeJournal([entry(8, 100, 3)]).bl, 7n)
+    expect(ok).toMatchObject({ read: 1, lastLogId: 8n, complete: true, unknownShape: 0 })
   })
 })
 

@@ -24,6 +24,7 @@ import { bezWysylkiPrzyStanieKompletora, type OdczytStanowWfirma, type QueueStat
 import { WfirmaStockReader } from '../cien/odczyt-stanow-wfirmy'
 import { accountsToPush, isNightSyncDue, runFanout, runNightlyFullSync, runRecoveredFullSyncs } from '../rdzen/propagacja'
 import { allocationGuard, processAllocateEvents } from '../rdzen/przydzial'
+import { przebiegDosylekPrzedsprzedazy } from '../rdzen/przedsprzedaz-split'
 import { runReservationExpiry } from '../rdzen/zamowienia'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { resolveSecrets, type SecretSource } from '../sekrety'
@@ -63,6 +64,7 @@ import { przebiegKsefZLimitem } from '../ksef/wysylka'
 import { zadaniePlanuAkcji } from '../akcje/silnik'
 import { przetworzCzas, przetworzZdarzenia, ZADANIE_AUTOMATOW, ZADANIE_AUTOMATOW_CZAS } from '../automaty/silnik'
 import { sprzatajDruk } from '../druk/zlecenia'
+import { sprzatajTokeny } from '../cyfrowe/dostarczenia'
 import { WFIRMA_GOOD_JOB, zadanieOdczytuTowaru } from '../produkty/wfirma-towar'
 import { zadanieTowarUzupelniony } from '../karta/towar-uzupelniony'
 import { TOWAR_UZUPELNIONY_JOB } from '../rdzen/towar-uzupelniony'
@@ -300,7 +302,8 @@ export const handlers: Record<string, Handler> = {
     const w = await przetworzCzas(db, { env: ctx.secrets.env, deps: { registry, secrets: ctx.secrets } })
     if (w.bledy.length) throw new Error(`automatyczne akcje (czas): ${w.bledy.join('; ')}`.slice(0, 4000))
   },
-  'akcje-plan': zadaniePlanuAkcji, // plan akcji („wysłałbym”), nic nie wychodzi
+  // plan akcji („wysłałbym”), nic nie wychodzi; środowisko sekretów do tokenów linków treści cyfrowej
+  'akcje-plan': (db, _payload, ctx) => zadaniePlanuAkcji(db, ctx.secrets.env),
   // zlecenia druku po 8 h → WYGASLO, bajty plików zakończonych zleceń (dane zamówień) usuwane po 7 dniach
   // kursy średnie NBP do ustawień firmy (lib/kursy/nbp.ts); błąd = poprzednie kursy zostają, `ostatniBlad` w zapisie
   [KURSY_WALUT_JOB]: async (db) => {
@@ -444,10 +447,19 @@ export const handlers: Record<string, Handler> = {
     } catch (e) {
       console.error(`[rdzen-wygasanie] samozamykanie alertów o fakturze BL: ${e instanceof Error ? e.message : String(e)}`)
     }
+    // treść cyfrowa: szyfrogram tokenu znika z linków wygasłych i unieważnionych (nikt ich już nie wyśle), więc kopia
+    // bazy nie niesie działających tokenów dłużej niż trzeba. Jedno zapytanie; błąd tylko w logu, jak krok wyżej
+    try {
+      await sprzatajTokeny(db, new Date())
+    } catch (e) {
+      console.error(`[rdzen-wygasanie] sprzątanie tokenów linków do pobrania: ${e instanceof Error ? e.message : String(e)}`)
+    }
   },
   'rdzen-przydzial': async (db) => {
     await processAllocateEvents(db)
     await allocationGuard(db)
+    // po przydziale (towar, który właśnie wszedł, nie potrzebuje dosyłki): tryb „wyślij dostępne od razu”
+    await przebiegDosylekPrzedsprzedazy(db)
   },
   'rdzen-fanout': async (db) => {
     await runFanout(db)

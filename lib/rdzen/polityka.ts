@@ -17,7 +17,11 @@ export type Policy = Pick<
   | 'allOutOfStockWaitBusinessDays'
   | 'failedOnlinePaymentHoldHours'
   | 'failedOnlinePaymentReminderDays'
+  | 'presaleSplitMode'
 >
+
+/** Zamówienie z pozycją z przedsprzedaży: czeka w całości albo dostępna część wychodzi od razu. */
+export const PRESALE_SPLIT_MODES = ['WAIT_ALL', 'SPLIT'] as const
 
 export const DEFAULT_POLICY: Policy = {
   seasonMode: false,
@@ -28,6 +32,7 @@ export const DEFAULT_POLICY: Policy = {
   allOutOfStockWaitBusinessDays: 3,
   failedOnlinePaymentHoldHours: 2,
   failedOnlinePaymentReminderDays: 1,
+  presaleSplitMode: 'WAIT_ALL',
 }
 
 /** Górna granica krótkiej rezerwacji przy nieudanej płatności online (godziny zegarowe, `polityka-limity.ts`). */
@@ -67,6 +72,11 @@ export async function updatePolicy(db: Db, patch: Partial<Policy>, actorId: stri
 export async function savePolicy(db: Db, patch: Partial<Policy>, actorId: string, expectedVersion?: string): Promise<VersionedPolicy> {
   for (const [k, v] of Object.entries(patch)) {
     if (k === 'seasonMode') continue
+    if (k === 'presaleSplitMode') {
+      if (!(PRESALE_SPLIT_MODES as readonly unknown[]).includes(v))
+        throw new Error(`Nieprawidłowa wartość presaleSplitMode: ${String(v)} (${PRESALE_SPLIT_MODES.join(' albo ')})`)
+      continue
+    }
     const godziny = k === 'failedOnlinePaymentHoldHours'
     const kalendarzowe = k === 'failedOnlinePaymentReminderDays'
     const min = kalendarzowe ? MIN_FAILED_ONLINE_REMINDER_DAYS : 0
@@ -105,6 +115,7 @@ function pick(p: Policy): Policy {
     allOutOfStockWaitBusinessDays: p.allOutOfStockWaitBusinessDays,
     failedOnlinePaymentHoldHours: p.failedOnlinePaymentHoldHours,
     failedOnlinePaymentReminderDays: p.failedOnlinePaymentReminderDays,
+    presaleSplitMode: p.presaleSplitMode,
   }
 }
 

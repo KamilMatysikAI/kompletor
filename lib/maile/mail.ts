@@ -77,6 +77,22 @@ export interface DaneFaktura {
   pdf: PdfFaktury
 }
 
+/**
+ * Druga paczka (dosyłka) wysłana: `numerZamowienia` = numer zamówienia GŁÓWNEGO, jaki zna klient (dosyłka nie ma
+ * własnego numeru w sklepie); `pozycje` = produkty tej paczki. Bez numeru przesyłki mail nie powstaje.
+ */
+export interface DaneDosylkaWyslana {
+  imie?: string | null
+  numerZamowienia: string
+  pozycje?: PozycjaMaila[] | null
+  /** Nazwa przewoźnika dla ludzi, np. „InPost”; brak = mail bez wiersza o przewoźniku. */
+  przewoznik?: string | null
+  /** Numer przesyłki (kilka paczek: numery po przecinku). */
+  numerPrzesylki: string
+  /** Strona śledzenia u przewoźnika (tylko https); brak = bez przycisku. */
+  linkSledzenia?: string | null
+}
+
 export interface DaneGotoweDoOdbioru {
   imie?: string | null
   numerZamowienia: string
@@ -116,6 +132,21 @@ export interface DaneZaproszenia {
   waznyDo: Date
 }
 
+/**
+ * Treść cyfrowa: link do pobrania plików jednej pozycji (dostarczenia). `link` niesie token, więc błędy renderu nigdy
+ * go nie cytują (komunikat trafia do historii wysyłki i alertów).
+ */
+export interface DaneTrescCyfrowa {
+  imie?: string | null
+  numerZamowienia: string
+  produkty: PozycjaMaila[]
+  link: string
+  waznyDo: Date
+  limitPobran: number
+  /** zamówienie ma też produkty wysyłane paczką (zdanie o paczce w treści) */
+  zPaczka?: boolean | null
+}
+
 /** Zwrot albo reklamacja: paczka dotarła albo pieniądze zwrócone; `pozycje` = zwrócone produkty (bez cen). */
 export interface DaneZwrotu {
   imie?: string | null
@@ -135,6 +166,8 @@ export interface DaneMaili {
   'zwrot-przyjety': DaneZwrotu
   'reklamacja-przyjeta': DaneZwrotu
   'zwrot-pieniedzy': DaneZwrotu
+  'tresc-cyfrowa': DaneTrescCyfrowa
+  'dosylka-wyslana': DaneDosylkaWyslana
 }
 
 interface Przygotowane {
@@ -169,6 +202,34 @@ const PRZYGOTUJ: { [R in RodzajMaila]: (d: DaneMaili[R], k: KontekstMarki) => Pr
   'zwrot-przyjety': zwrot,
   'reklamacja-przyjeta': zwrot,
   'zwrot-pieniedzy': zwrot,
+  'tresc-cyfrowa': (d) => {
+    // adres sprawdzany bez cytowania (w adresie jest token); tylko https albo http (instancja testowa)
+    let ok = false
+    try {
+      const u = new URL(String(d.link ?? '').trim())
+      ok = u.protocol === 'https:' || u.protocol === 'http:'
+    } catch {
+      ok = false
+    }
+    const bledy: string[] = []
+    if (!ok) bledy.push('treść cyfrowa: niepoprawny link do pobrania')
+    if (!(d.waznyDo instanceof Date) || Number.isNaN(d.waznyDo.getTime())) bledy.push('treść cyfrowa: brak terminu ważności linku')
+    if (!Number.isInteger(d.limitPobran) || d.limitPobran < 1) bledy.push('treść cyfrowa: niepoprawny limit pobrań')
+    const produkty = pozycje(d.produkty)
+    if (!produkty) bledy.push('treść cyfrowa: brak produktów do pobrania')
+    if (bledy.length) throw new BladSzablonu(bledy)
+    return {
+      zmienne: {
+        imie: d.imie,
+        numerZamowienia: d.numerZamowienia,
+        produkty,
+        linkPobrania: String(d.link).trim(),
+        waznyDo: formatujDateCzas(d.waznyDo),
+        limitPobran: d.limitPobran === 1 ? '1 raz' : `${d.limitPobran} razy`,
+        zPaczka: d.zPaczka ? 'tak' : null,
+      },
+    }
+  },
   'brak-platnosci': (d) => ({
     zmienne: {
       imie: d.imie,
@@ -219,6 +280,21 @@ const PRZYGOTUJ: { [R in RodzajMaila]: (d: DaneMaili[R], k: KontekstMarki) => Pr
         linkSledzenia: d.linkSledzenia && /^https:\/\/\S{1,300}$/.test(d.linkSledzenia) ? d.linkSledzenia : null,
       },
       zalaczniki: [{ nazwaPliku, typMime: 'application/pdf', tresc }],
+    }
+  },
+
+  'dosylka-wyslana': (d) => {
+    const numerPrzesylki = typeof d.numerPrzesylki === 'string' ? d.numerPrzesylki.trim() : ''
+    if (!numerPrzesylki) throw new BladSzablonu(['druga paczka: brak numeru przesyłki'])
+    return {
+      zmienne: {
+        imie: d.imie,
+        numerZamowienia: d.numerZamowienia,
+        pozycje: pozycje(d.pozycje),
+        przewoznik: d.przewoznik?.trim() || null,
+        numerPrzesylki,
+        linkSledzenia: d.linkSledzenia && /^https:\/\/\S{1,300}$/.test(d.linkSledzenia) ? d.linkSledzenia : null,
+      },
     }
   },
 

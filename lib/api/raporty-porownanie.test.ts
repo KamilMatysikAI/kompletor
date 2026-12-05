@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiInputError } from './odpowiedzi'
 import { addDays } from '@/lib/rdzen/kalendarz'
-import { dniPary, dniSlownie, opisZakresu, paryOkresow, przesunMiesiace, type TrybPorownania, trybPasuje, zakresPorownania, zapytaniePorownania } from './raporty-porownanie'
+import { dniPary, dniSlownie, liczbyZmiany, opisBezKont, opisZakresu, paryOkresow, porownanieCzesciowe, porownanieNiepelne, przesunMiesiace, type TrybPorownania, trybPasuje, uwagaPorownania, zakresPorownania, zapytaniePorownania } from './raporty-porownanie'
 
 describe('przesunMiesiace', () => {
   it('ten sam dzień miesiąca, koniec miesiąca przycięty, ostatni dzień zostaje ostatnim', () => {
@@ -182,6 +182,34 @@ describe('paryOkresow: te same dni przesunięte o różnicę zakresów', () => {
   })
   it('dniSlownie', () => {
     expect([dniSlownie(1), dniSlownie(2), dniSlownie(31)]).toEqual(['1 dzień', '2 dni', '31 dni'])
+  })
+})
+
+describe('konta bez danych za okres porównania', () => {
+  const konto = { nazwa: 'Kursy', daneOd: '2026-12-03' }
+  const baza = { teraz: { v: 90 }, wczesniej: { v: 60 } }
+  it('jest baza kont porównywalnych: porównanie częściowe, nie niepełne; zdanie nazywa pominięte konto', () => {
+    const p = { od: '2025-12-01', poczatekDanych: '2025-01-01', kontaBezDanych: [konto], bezDanych: false, baza }
+    expect(porownanieNiepelne(p)).toBe(false)
+    expect(porownanieCzesciowe(p)).toBe(true)
+    expect(uwagaPorownania(p)).toBe('Zmiany w procentach liczymy bez konta Kursy (dane od 3.12.2026): Kompletor nie ma jego danych od początku porównania (1.12.2025). Sumy obejmują wszystkie konta.')
+    expect(uwagaPorownania({ ...p, kontaBezDanych: [konto, { nazwa: 'Drugi sklep', daneOd: '2026-06-01' }] })).toContain('bez kont Kursy (dane od 3.12.2026), Drugi sklep (dane od 1.06.2026): Kompletor nie ma ich danych')
+  })
+  it('bez bazy (żadne konto porównywalne): niepełne, zdanie jak dotąd; bez kont bez danych: pełne', () => {
+    const p = { od: '2025-12-01', poczatekDanych: '2026-12-03', kontaBezDanych: [konto], bezDanych: false, baza: null }
+    expect(porownanieNiepelne(p)).toBe(true)
+    expect(porownanieCzesciowe(p)).toBe(false)
+    expect(uwagaPorownania(p)).toMatch(/^Porównanie niepełne: Kompletor ma dane konta Kursy od 3\.12\.2026/)
+    expect(porownanieNiepelne({ kontaBezDanych: [], bezDanych: false })).toBe(false)
+    expect(uwagaPorownania({ od: '2025-12-01', poczatekDanych: '2025-01-01', kontaBezDanych: [], bezDanych: false })).toBeNull()
+    // brak danych wygrywa z bazą
+    expect(porownanieCzesciowe({ bezDanych: true, baza })).toBe(false)
+  })
+  it('liczby do zmiany z bazy, gdy jest; dopisek „bez …”', () => {
+    expect(liczbyZmiany({ v: 100 }, { v: 60 }, baza, (m) => m.v)).toEqual({ teraz: 90, wczesniej: 60 })
+    expect(liczbyZmiany({ v: 100 }, { v: 60 }, null, (m) => m.v)).toEqual({ teraz: 100, wczesniej: 60 })
+    expect(opisBezKont([konto])).toBe('bez Kursy')
+    expect(opisBezKont([konto, konto])).toBe('bez 2 kont')
   })
 })
 

@@ -42,7 +42,7 @@ Stała mapa `kind` → grupa w `lib/powiadomienia/grupy.ts`. Rodzaj spoza mapy t
 | Kanał nie przyjmuje stanów | `KANAL_NIEDOSTEPNY`, `NOC_SYNC_BLAD` | Biuro |
 | Kanał nie czyta zamówień | `KANAL_ZAMOWIENIA_NIEDOSTEPNY` | Biuro |
 | Faktury | `FAKTURA_BLAD`, `FAKTURA_BL_BLAD`, `FAKTURA_BEZ_WZ`, `DUBLET_FAKTURY`, `WFIRMA_LIMIT`, `WFIRMA_ODCZYT_BLAD`, `KOREKTA_BLAD`, `DUBLET_KOREKTY`, `FAKTURA_BL_TOWAR_W_PRACY`, `FAKTURA_BL_W_KOLEJCE`, `FAKTURY_BL_NUMERY_SKLEPU`, `FAKTURA_BL_I_KOMPLETORA`, `FAKTURA_BL_BEZ_PARY` | Biuro |
-| Magazyn | `BRAK_NA_POLCE`, `NADMIAR_REZERWACJI`, `BRAK_PRZY_PAKOWANIU`, `DOSLANIE_ZAMIAST_ZWROTU`, `WFIRMA_BRAK_TOWARU` | Magazyn |
+| Magazyn | `BRAK_NA_POLCE`, `NADMIAR_REZERWACJI`, `BRAK_PRZY_PAKOWANIU`, `DOSLANIE_ZAMIAST_ZWROTU`, `WFIRMA_BRAK_TOWARU`, `PRZEDSPRZEDAZ_LIMIT`, `PRZEDSPRZEDAZ_PO_TERMINIE`, `PRZEDSPRZEDAZ_ZAKONCZONA` | Magazyn |
 | Inne | wszystko inne, m.in. `INTEGRACJA_WYLACZONA` (konto sklepu albo przewoźnika wyłączone po serii błędów połączenia: [Integracje](integracje/README.md#limity-zapytań-i-automatyczne-wyłączanie)) | Biuro |
 
 Alerty o fakturach z BaseLinkera po przełączeniu konta w tryb pracy (procedura: [Migracja z BaseLinkera](migracja-z-baselinkera.md#zamówienie-z-fakturą-z-baselinkera-po-przełączeniu)):
@@ -54,6 +54,12 @@ Alerty o fakturach z BaseLinkera po przełączeniu konta w tryb pracy (procedura
 - `FAKTURY_BL_NUMERY_SKLEPU`: odczyt numerów zamówień ze sklepu nie działa, a najstarsza faktura z BaseLinkera bez pary czeka ponad 24 h; najwyżej jeden na dobę od poprzedniego zgłoszenia (nowe zamyka poprzednie, więc przy trwałej awarii otwarty jest jeden), liczby w treści alertu. Raport dzienny porównania z BaseLinkerem (część o fakturach BL) podaje co dzień liczbę faktur BL bez zamówienia w Kompletorze, wiek najstarszej, czy ten alert jest otwarty i ile zamówień rozliczyła tego dnia samonaprawa po fakturze BL.
 
 Zamykają się same, gdy przestają być aktualne. `FAKTURA_BL_W_KOLEJCE` i `FAKTURA_BL_TOWAR_W_PRACY`: zamówienie wyszło z kolejki pakowania (np. „Do wyjaśnienia”, wysłane), zostało anulowane, nie trzyma już towaru albo dostało „Pakuj mimo faktury z BaseLinkera” (ten przycisk zamyka alert od razu). Sprawdza to przebieg odczytu faktur z BaseLinkera (`cien-bl-faktury`, co 2 minuty) i niezależnie od klucza BaseLinkera przebieg rdzenia `rdzen-wygasanie` (co 5 minut). `FAKTURY_BL_NUMERY_SKLEPU` zamyka się po pierwszym udanym odczycie numerów ze sklepu.
+
+Alerty przedsprzedaży (opis funkcji: [Produkty, „Przedsprzedaż”](produkty.md#przedsprzedaż)):
+
+- `PRZEDSPRZEDAZ_LIMIT` („Przedsprzedaż: kończy się pula”): zostało 10% puli albo mniej, albo pula wynosi 0. Tylko w trybie jednorazowej puli.
+- `PRZEDSPRZEDAZ_PO_TERMINIE` („Przedsprzedaż po terminie wysyłki”): data „wysyłka od” minęła, a przedsprzedaż dalej jest włączona. W trybie bez limitu tylko wtedy, gdy jakieś zamówienie czeka. Produkt bez daty tego alertu nie dostaje.
+- `PRZEDSPRZEDAZ_ZAKONCZONA` („Przedsprzedaż zakończona”): towar wszedł na stan i przedsprzedaż w trybie puli wyłączyła się sama.
 
 Pusty strumień grupy = jej alerty nie wychodzą (wiersz dostarczenia `FAILED` „grupa bez trasy”, bez ponawiania).
 

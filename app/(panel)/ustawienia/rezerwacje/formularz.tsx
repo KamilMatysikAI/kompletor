@@ -18,6 +18,7 @@ import {
   modeLabel,
   outOfStockExample,
   unpaidExample,
+  PRESALE_KEY,
   type PolicyDaysKey,
   type PolicyFormState,
   type PolicyFormValues,
@@ -187,6 +188,26 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
       </fieldset>
 
       <p className="muted small">Dni robocze liczone od złożenia zamówienia w kanale (bez weekendów i świąt).</p>
+
+      <fieldset className="card" aria-describedby="opis-przedsprzedaz" aria-invalid={state.field === PRESALE_KEY || undefined}>
+        <legend className="sr">Zamówienie z przedsprzedażą</legend>
+        <div className="card-head">
+          <h2 aria-hidden="true">Zamówienie z przedsprzedażą</h2>
+          <span className="muted small" id="opis-przedsprzedaz">Dotyczy produktów z włączoną przedsprzedażą (karta produktu).</span>
+        </div>
+        {(
+          [
+            ['WAIT_ALL', 'Czeka całe zamówienie.', 'Paczka wychodzi dopiero, gdy towar z przedsprzedaży wejdzie na stan. Jedna paczka, jeden koszt wysyłki.'],
+            ['SPLIT', 'Wyślij od razu to, co jest.', 'Dostępne pozycje wychodzą od razu, a przedsprzedaż dośle się osobną paczką. Druga paczka to dodatkowy koszt wysyłki po stronie firmy. Nie dotyczy zamówień za pobraniem: te zawsze czekają w całości.'],
+          ] as const
+        ).map(([tryb, tytul, opis]) => (
+          <label style={{ display: 'block', marginTop: 8 }} key={tryb}>
+            <input type="radio" name={PRESALE_KEY} value={tryb} checked={v.presaleSplitMode === tryb} onChange={() => setV((p) => ({ ...p, presaleSplitMode: tryb }))} />{' '}
+            <b>{tytul}</b> {opis}
+          </label>
+        ))}
+      </fieldset>
+
       <PasekZapisu zapisz="Zapisz zasady" oczekuje={pending} />
     </form>
   )

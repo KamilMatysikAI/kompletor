@@ -15,16 +15,23 @@
 // doby przed włączeniem poczty i starsze niż 7 dni nie wychodzą (pominięte z powodem).
 //
 // Dane klienta: adres i imię z `kontaktDoMaila` (lib/klienci), tylko w pamięci; w MailDelivery i alertach maska adresu.
+//
+// „Pliki do pobrania”: token linku odszyfrowany z wiersza dostarczenia tylko na czas budowy maila (lib/cyfrowe). Nie
+// trafia do planu, MailDelivery, alertów ani logów; po przyjęciu maila przez serwer `oznaczWyslane` czyści szyfrogram.
+import { mailFakturyPoOplaceniu } from '../dokumenty/faktury-do-maila'
 import { Prisma, type Channel, type PrismaClient } from '@prisma/client'
 import { isKluczReguly, OKNO_MS, REGULY, type KluczReguly } from '../akcje/reguly'
 import { maileZwrotowFirmy } from '../akcje/maile-zwrotow'
+import { mailDosylkiFirmy } from '../akcje/mail-dosylki'
 import { panelBaseUrl } from '../auth/zaproszenia'
+import { oznaczWyslane, type PowodBezTokenu, POZYCJA_SPRZEDANA_SEL, pozycjaDoMaila, pozycjaSprzedana, tokenDoWysylki, ustawieniaFirmy } from '../cyfrowe/dostarczenia'
 import { kontaktDoMaila } from '../klienci/wejscia'
+import { accountDisplayName, channelPrefix } from '../panel/format'
 import { BladSzablonu, renderujMail, type DaneMaili, type GotowyMail, type KontekstMarki, type NadpisaniaSzablonow, type PozycjaMaila, type RodzajMaila } from '../maile'
 import { maskujAdres, maskujAdresyWTekscie, transportSmtp, type KonfiguracjaSmtp, type TransportPoczty, type WynikSmtp } from '../maile/transport'
 import { ukladHtml, ukladTekst } from '../maile/uklad'
 import { alert, loadCatalog, partsOf } from '../rdzen/stan'
-import { walutaZamowienia } from '../rdzen/waluta'
+import { numerGlowny, walutaZamowienia } from '../rdzen/waluta'
 import type { Env } from '../sekrety'
 import { domyslneZrodloPdf, type ZrodloPdf } from './dokument-pdf'
 import { kontekstFirmy, kontekstKontaKanalu } from './marka'
@@ -115,12 +122,15 @@ type Plan = { id: string; rule: string; targetId: string; vars: Prisma.JsonValue
 
 type Przygotowany =
   /** `rodzaj` = szablon, który faktycznie wyszedł (historia wysyłki: „Nieudana płatność online” zamiast reguły). */
-  | { kind: 'MAIL'; mail: GotowyMail; do: string; nadawca: { email: string; nazwa: string | null }; rodzaj?: RodzajMaila }
+  | { kind: 'MAIL'; mail: GotowyMail; do: string; nadawca: { email: string; nazwa: string | null }; rodzaj?: RodzajMaila; dostarczenie?: { id: string; tokenHash: string } }
   /** Danych jeszcze nie ma: kolejne sprawdzenie za `poMs`. */
   | { kind: 'CZEKAJ'; powod: string; poMs: number }
-  /** Warunek ustał albo maila nie da się wysłać z normalnego powodu (brak adresu e-mail): bez alertu. */
+  /**
+   * Warunek ustał albo maila nie da się wysłać z normalnego powodu (brak adresu e-mail): bez alertu. Wyjątek: mail
+   * z plikiem do pobrania jest jedyną drogą dostarczenia opłaconego towaru, więc tam trwała przeszkoda to `BLAD`.
+   */
   | { kind: 'POMIN'; powod: string }
-  /** Błąd konfiguracji albo szablonu: koniec z alertem do biura. */
+  /** Błąd konfiguracji albo szablonu albo plik niedostarczony: koniec z alertem do biura. */
   | { kind: 'BLAD'; powod: string }
 
 interface Srodowisko {
@@ -243,6 +253,22 @@ export function numerDoMaila(numerZPlanu: string, o: { externalId: string; chann
 }
 
 /**
+ * Numer zamówienia z przedrostkiem konta, taki jak w mailach (plan liczy go tak samo przy planowaniu): wiadomości
+ * z karty i znak wodny na pobieranych PDF-ach podają klientowi ten sam numer co poczta.
+ */
+export function numerKlienta(o: { channel: Channel; channelAccountId: string; externalId: string; channelNumber: string | null }, konto: { name: string | null; config: unknown } | null): string {
+  return numerDoMaila(`${channelPrefix(o.channel, accountDisplayName(o.channel, o.channelAccountId, konto?.name, konto?.config))} ${o.externalId}`, o)
+}
+
+/** Numer zamówienia jak w mailach, prosto z bazy (klient firmy); null = zamówienia nie ma. */
+export async function numerZamowieniaKlienta(db: PrismaClient, orderId: string): Promise<string | null> {
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { channel: true, channelAccountId: true, externalId: true, channelNumber: true } })
+  if (!o) return null
+  const konto = await db.channelConfig.findFirst({ where: { channel: o.channel, channelAccountId: o.channelAccountId }, select: { name: true, config: true } })
+  return numerKlienta(o, konto)
+}
+
+/**
  * Przesyłki zamówienia do maila: numery nadania nieanulowanych przesyłek (ostatnia próba każdej paczki) i link do
  * śledzenia, gdy paczka jest jedna, a przewoźnik ma znaną stronę śledzenia. Numer nadania nie jest daną osobową.
  * Tylko przesyłki główne (`extraNo: 0`): dosyłka do tej samej paczki nie zastępuje w mailu numeru głównej paczki.
@@ -294,7 +320,7 @@ function render<R extends RodzajMaila>(s: Srodowisko, rodzaj: R, k: KontekstMark
 }
 
 /** Mail do klienta zamówienia: kontakt z danych klienta (tylko w pamięci). */
-async function doKlienta<R extends 'brak-platnosci' | 'nieudana-platnosc' | 'faktura' | 'gotowe-do-odbioru' | 'zwrot-przyjety' | 'reklamacja-przyjeta' | 'zwrot-pieniedzy'>(s: Srodowisko, plan: Plan, o: Zamowienie, rodzaj: R, dane: (imie: string | null) => DaneMaili[R]): Promise<Przygotowany> {
+async function doKlienta<R extends 'brak-platnosci' | 'nieudana-platnosc' | 'faktura' | 'dosylka-wyslana' | 'gotowe-do-odbioru' | 'zwrot-przyjety' | 'reklamacja-przyjeta' | 'zwrot-pieniedzy' | 'tresc-cyfrowa'>(s: Srodowisko, plan: Plan, o: Zamowienie, rodzaj: R, dane: (imie: string | null) => DaneMaili[R]): Promise<Przygotowany> {
   // tryb planu to migawka z chwili planowania: konto przełączone z powrotem do cienia nie wysyła starych planów
   // pracy (maile do klientów szłyby wtedy równolegle z dotychczasowym systemem)
   const konto = await s.db.channelConfig.findFirst({ where: { channel: o.channel, channelAccountId: o.channelAccountId }, select: { statusMode: true } })
@@ -369,7 +395,9 @@ async function przygotuj(s: Srodowisko, plan: Plan, rule: KluczReguly): Promise<
       if (o.status !== 'DO_ODBIORU') return { kind: 'POMIN', powod: 'zamówienie nie czeka już na odbiór' }
       return doKlienta(s, plan, o, 'gotowe-do-odbioru', (imie) => ({ imie, numerZamowienia: numer, pozycje: o.pozycje }))
     case 'mail.faktura': {
-      if (o.status !== 'WYSLANE' && o.status !== 'ODEBRANE') return { kind: 'POMIN', powod: 'zamówienie nie jest wysłane' }
+      // moment „po opłaceniu” (program wbudowany): faktura idzie zaraz po wystawieniu, bez czekania na wysyłkę; anulowane nie
+      if (o.status === 'ANULOWANE') return { kind: 'POMIN', powod: 'zamówienie anulowane' }
+      if (o.status !== 'WYSLANE' && o.status !== 'ODEBRANE' && !(await mailFakturyPoOplaceniu(s.db))) return { kind: 'POMIN', powod: 'zamówienie nie jest wysłane' }
       const docId = str(vars.wfirmaDocId)
       if (!docId) return { kind: 'BLAD', powod: 'plan bez numeru dokumentu' }
       const pdf = await s.pdf.pobierz(s.db, { orderId: o.id, docId })
@@ -415,8 +443,185 @@ async function przygotuj(s: Srodowisko, plan: Plan, rule: KluczReguly): Promise<
       const rodzaj = REGULY[rule].mail
       return doKlienta(s, plan, o, rodzaj, (imie) => ({ imie, numerZamowienia: numer, pozycje: z.pozycje }))
     }
+    case 'mail.tresc-cyfrowa':
+      return plikiDoPobrania(s, plan, o, numer, str(vars.deliveryId))
+    case 'mail.dosylka-wyslana': {
+      // wyłącznik firmy sprawdzany też przy wysyłce: wyłączenie zatrzymuje plany zapisane wcześniej
+      const wlaczoneOd = await mailDosylkiFirmy(s.db)
+      if (!wlaczoneOd) return { kind: 'POMIN', powod: 'mail o drugiej paczce wyłączony w ustawieniach firmy' }
+      // plan zapisany przed wyłączeniem i ponownym włączeniem: paczka wysłana przed bieżącym włączeniem nie dostaje maila
+      // brak albo błędna data wysłania = pomiń (bezpieczna strona: nie wiadomo, czy paczka wyjechała po włączeniu)
+      const wyslano = str(vars.wyslano)
+      const wyslanoAt = wyslano ? new Date(wyslano) : null
+      if (!wyslanoAt || Number.isNaN(wyslanoAt.getTime())) return { kind: 'POMIN', powod: 'plan bez daty wysłania drugiej paczki' }
+      if (wyslanoAt < wlaczoneOd) return { kind: 'POMIN', powod: 'druga paczka wysłana przed włączeniem maila' }
+      return mailDosylkiWyslanej(s, plan, o, numerZPlanu)
+    }
     default:
       return { kind: 'BLAD', powod: `reguła ${rule} bez maila` }
+  }
+}
+
+/** Ścieżka strony pobierania (app/pobierz/[token]); adres bazowy jak w mailu z zaproszeniem i resetem hasła. */
+export const linkPobrania = (base: string, token: string): string => `${base}/pobierz/${encodeURIComponent(token)}`
+
+/** Prefiks powodu, gdy opłacony plik nie dotarł do klienta (alert dla biura i stan na karcie zamówienia). */
+export const PLIK_NIEDOSTARCZONY = 'Plik niedostarczony'
+
+/**
+ * Czy link z planu dalej czeka na mail (niewysłany, nieunieważniony, pozycja sprzedana: nieusunięta i nie w całości
+ * odrzucona, zamówienie nieanulowane).
+ */
+async function linkCzekaNaMail(db: PrismaClient, vars: Prisma.JsonValue): Promise<boolean> {
+  const id = vars && typeof vars === 'object' && !Array.isArray(vars) ? vars['deliveryId'] : null
+  if (typeof id !== 'string') return false
+  const d = await db.digitalDelivery.findFirst({ where: { id, sentAt: null, revokedAt: null, order: { status: { not: 'ANULOWANE' } } }, select: { orderLine: { select: POZYCJA_SPRZEDANA_SEL } } })
+  return !!d && pozycjaSprzedana(d.orderLine)
+}
+
+/** Przewoźnik w mailu o drugiej paczce, nazwą znaną klientowi; pozostali (Allegro, odbiór, brak) = bez wiersza. */
+const PRZEWOZNIK_DO_MAILA: Readonly<Record<string, string>> = {
+  PACZKOMATY: 'InPost Paczkomaty',
+  INPOST_KURIER: 'InPost',
+  DPD: 'DPD',
+  DPD_EMPIK: 'DPD',
+  GLS: 'GLS',
+  ORLEN_PACZKA: 'Orlen Paczka',
+  POCZTA_POLSKA: 'Poczta Polska',
+}
+
+/** Dosyłka = podzamówienie zamówienia głównego z dopiskiem `#dosle-n` (paczka z ręcznego podziału nią nie jest). */
+const DOSYLKA_RE = /#dosle-\d+$/
+
+/**
+ * Numer zamówienia głównego dosyłki, jaki zna klient (mail i podgląd): `channelNumber` głównego (po `parentOrderId`),
+ * gdy pusty jego `externalId`; bez głównego: id dosyłki bez dopisku `#dosle-n`. Błąd odczytu idzie do wołającego
+ * (wysyłka ponawia, zamiast wysłać mail z numerem wewnętrznym).
+ */
+export async function numerGlownegoDosylki(db: PrismaClient, o: { externalId: string; parentOrderId: string | null }): Promise<string | null> {
+  const glowne = o.parentOrderId ? await db.order.findUnique({ where: { id: o.parentOrderId }, select: { externalId: true, channelNumber: true } }) : null
+  return glowne ? glowne.channelNumber?.trim() || glowne.externalId : numerGlowny(o.externalId)
+}
+
+/** Przewoźnik przesyłek zamówienia do maila: jeden wspólny dla wszystkich paczek, inaczej null. */
+export async function przewoznikDoMaila(db: PrismaClient, orderId: string): Promise<string | null> {
+  const rows = await db.shipment.findMany({ where: { orderId, state: 'UTWORZONA', trackingNumber: { not: null }, extraNo: 0 }, select: { carrier: true } })
+  let carrier: string | null = null
+  if (rows.length) {
+    const rodzaje = new Set(rows.map((r) => r.carrier))
+    carrier = rodzaje.size === 1 ? rows[0]!.carrier : null
+  } else {
+    // paczka nadana poza Kompletorem: przewoźnik wybrany przy „Wysłane” (jak numer w `przesylkaDoMaila`)
+    const e = await db.orderEvent.findFirst({ where: { orderId, kind: 'WYSLANE' }, orderBy: { createdAt: 'desc' }, select: { data: true } })
+    const d = e?.data && typeof e.data === 'object' && !Array.isArray(e.data) ? (e.data as Record<string, unknown>) : null
+    carrier = typeof d?.['przewoznikNadania'] === 'string' ? d['przewoznikNadania'] : null
+  }
+  return carrier ? (PRZEWOZNIK_DO_MAILA[carrier] ?? null) : null
+}
+
+/**
+ * Mail „Druga paczka w drodze” dla dosyłki `o`. Numer w mailu to numer zamówienia GŁÓWNEGO, jaki zna
+ * klient: `channelNumber` zamówienia głównego (odczyt po `parentOrderId`), a gdy pusty, jego `externalId`; przedrostek
+ * konta z planu zostaje (`numerDoMaila`). Pozycje = produkty tej paczki. POMIN, gdy zamówienie nie jest dosyłką,
+ * nie ma już statusu „Wysłane” albo nie ma numeru przesyłki (CZEKAJ, gdy przesyłka jeszcze się tworzy). Woła ją reguła `mail.dosylka-wyslana` (`przygotuj`, po sprawdzeniu
+ * wyłącznika firmy z lib/akcje/mail-dosylki.ts).
+ */
+export async function mailDosylkiWyslanej(s: Srodowisko, plan: Plan, o: Zamowienie, numerZPlanu: string): Promise<Przygotowany> {
+  if (!o.parentOrderId || !DOSYLKA_RE.test(o.externalId)) return { kind: 'POMIN', powod: 'zamówienie nie jest drugą paczką (dosyłką)' }
+  // status sprawdzany w chwili wysyłki: cofnięte „Wysłane”, anulowanie, odbiór albo reklamacja = mail mija się z faktem
+  if (o.status !== 'WYSLANE') return { kind: 'POMIN', powod: 'druga paczka nie jest już wysłana' }
+  const numer = numerDoMaila(numerZPlanu, { externalId: o.externalId, channelNumber: await numerGlownegoDosylki(s.db, o) })
+  // błąd odczytu przesyłki leci wyżej (plan zostaje i ponawia się), nie zamienia się w trwałe pominięcie
+  const przesylka = await przesylkaDoMaila(s.db, o.id)
+  if (!przesylka.numerPrzesylki) {
+    // przesyłka w trakcie tworzenia albo z niepewnym wynikiem: numer może się jeszcze pojawić, czekamy (najdłużej dobę)
+    const wToku = await s.db.shipment.findFirst({ where: { orderId: o.id, extraNo: 0, state: { in: ['TWORZENIE', 'NIEJEDNOZNACZNA'] } }, select: { id: true } })
+    if (wToku) {
+      if (s.now.getTime() - plan.createdAt.getTime() > CZEKA_MAX_MS) return { kind: 'BLAD', powod: 'przesyłka drugiej paczki bez numeru przez ponad dobę' }
+      return { kind: 'CZEKAJ', powod: 'przesyłka drugiej paczki jeszcze się tworzy', poMs: CZEKA_CO_MS }
+    }
+    return { kind: 'POMIN', powod: 'druga paczka bez numeru przesyłki' }
+  }
+  const numerPrzesylki = przesylka.numerPrzesylki
+  // przewoźnik to dodatek: błąd odczytu nie wstrzymuje maila
+  const przewoznik = await przewoznikDoMaila(s.db, o.id).catch(() => null)
+  return doKlienta(s, plan, o, 'dosylka-wyslana', (imie) => ({ imie, numerZamowienia: numer, pozycje: o.pozycje, przewoznik, numerPrzesylki, linkSledzenia: przesylka.linkSledzenia }))
+}
+
+/** Powód z `tokenDoWysylki` → wynik kroku: z woli sklepu bez alertu, wygasły z alertem, brak pliku czeka. */
+function bezTokenu(powod: PowodBezTokenu): Przygotowany {
+  switch (powod) {
+    case 'anulowane':
+    case 'uniewazniony':
+      return { kind: 'POMIN', powod: 'link do pobrania unieważniony (zamówienie anulowane)' }
+    case 'pozycja-usunieta':
+      return { kind: 'POMIN', powod: 'pozycja usunięta z zamówienia albo w całości odrzucona' }
+    case 'wyslany':
+      return { kind: 'POMIN', powod: 'link do pobrania już wysłany' }
+    case 'brak':
+      return { kind: 'POMIN', powod: 'link do pobrania usunięty' }
+    case 'wygasly':
+      return { kind: 'BLAD', powod: `${PLIK_NIEDOSTARCZONY}: link wygasł przed wysyłką maila` }
+    case 'bez-pliku':
+      // sklep podmienia plik (stary zarchiwizowany, nowy jeszcze nie wgrany): mail z martwym linkiem nie wychodzi
+      return { kind: 'CZEKAJ', powod: 'produkt nie ma teraz aktywnego pliku dla klienta (karta produktu, „Pliki dla klienta”)', poMs: CZEKA_CO_MS }
+  }
+}
+
+/**
+ * „Pliki do pobrania”: jeden mail na dostarczenie (link). Warunki drugi raz przy wysyłce: zamówienie nieanulowane
+ * i opłacone, link nieunieważniony, pozycja nieusunięta, w terminie, jeszcze niewysłany i produkt z aktywnym plikiem
+ * (`tokenDoWysylki`). Plan z cienia (`podglad:*`) nie ma dostarczenia: pominięty. Token żyje tylko w tej funkcji
+ * i w treści maila; błąd renderu jest przepisywany bez adresu linku.
+ *
+ * Mail jest jedyną drogą dostarczenia opłaconego pliku, więc trwała przeszkoda po stronie klienta albo konta (brak
+ * adresu e-mail w danych klienta, konto poza trybem aktywnym, link wygasły przed wysyłką) nie jest cichym pominięciem
+ * jak w innych mailach, tylko błędem z alertem dla biura („Plik niedostarczony: …”). Bez alertu zostają tylko powody
+ * z woli sklepu: anulowanie, nieopłacone, pozycja usunięta albo w całości odrzucona, link już wysłany.
+ *
+ * Moduł wyłączony w ustawieniach firmy między planem a wysyłką: mail czeka (wpis „czeka” z kolejnym sprawdzeniem),
+ * link nie jest odszyfrowany ani oznaczony, więc nic się nie zużywa. Po ponownym włączeniu mail wychodzi z tego samego
+ * planu przy najbliższym sprawdzeniu, o ile plan ma mniej niż 7 dni (okno wysyłki); starszy kończy się alertem
+ * „Plik niedostarczony”, a biuro wysyła link przyciskiem „Wyślij ponownie” na karcie zamówienia (nowa wersja linku,
+ * nowy plan).
+ */
+async function plikiDoPobrania(s: Srodowisko, plan: Plan, o: Zamowienie, numer: string, deliveryId: string | null): Promise<Przygotowany> {
+  if (o.status === 'ANULOWANE') return { kind: 'POMIN', powod: 'zamówienie anulowane' }
+  if (o.paymentState !== 'PAID') return { kind: 'POMIN', powod: 'zamówienie nie jest opłacone' }
+  if (!deliveryId) return { kind: 'POMIN', powod: 'plan bez linku do pobrania (konto w podglądzie)' }
+  if (!(await ustawieniaFirmy(s.db)).wlaczone) return { kind: 'CZEKAJ', powod: 'moduł treści cyfrowej wyłączony w ustawieniach firmy', poMs: CZEKA_CO_MS }
+  const d = await s.db.digitalDelivery.findUnique({ where: { id: deliveryId }, select: { orderId: true, orderLineId: true, sentAt: true } })
+  if (!d || d.orderId !== o.id) return { kind: 'POMIN', powod: 'link do pobrania usunięty albo z innego zamówienia' }
+  if (d.sentAt) return { kind: 'POMIN', powod: 'link do pobrania już wysłany' }
+  // anulowanie odłożone (faktura w drodze): plik nie wychodzi, dopóki nie wiadomo, czy zamówienie zostaje
+  const wstrzymane = await s.db.order.findFirst({ where: { id: o.id, pendingAction: { startsWith: 'CANCEL' } }, select: { id: true } })
+  if (wstrzymane) return { kind: 'CZEKAJ', powod: 'anulowanie zamówienia w toku', poMs: CZEKA_CO_MS }
+  // bez adresu panelu nie ma z czego zbudować linku: błąd konfiguracji instancji, token zostaje na ponowienie
+  if (!s.panel) return { kind: 'BLAD', powod: 'brak adresu panelu (PANEL_URL) do linku pobrania' }
+  const t = await tokenDoWysylki(s.db, deliveryId, s.now, { env: s.env })
+  if (!t.ok) return bezTokenu(t.powod)
+  // pozycja i zdanie o paczce tak jak w podglądzie panelu (`pozycjaDoMaila`); pozycja usunięta albo odrzucona
+  // po odczycie tokenu: bez maila, nigdy z nazwą zastępczą
+  const poz = await pozycjaDoMaila(s.db, o.id, d.orderLineId)
+  if (!poz) return bezTokenu('pozycja-usunieta')
+  try {
+    const p = await doKlienta(s, plan, o, 'tresc-cyfrowa', (imie) => ({
+      imie,
+      numerZamowienia: numer,
+      produkty: [poz.produkt],
+      link: linkPobrania(s.panel!, t.token),
+      waznyDo: t.expiresAt,
+      limitPobran: t.maxDownloads,
+      zPaczka: poz.zPaczka,
+    }))
+    if (p.kind === 'MAIL') return { ...p, dostarczenie: { id: deliveryId, tokenHash: t.tokenHash } }
+    // brak adresu e-mail w danych klienta, konto poza trybem aktywnym: plik nie dotrze bez biura
+    if (p.kind === 'POMIN') return { kind: 'BLAD', powod: `${PLIK_NIEDOSTARCZONY}: ${p.powod}` }
+    return p
+  } catch (e) {
+    // komunikat błędu idzie do historii wysyłki i alertu: bez tokenu, nawet gdyby walidacja go zacytowała
+    if (e instanceof BladSzablonu) return { kind: 'BLAD', powod: `szablon albo dane sklepu: ${e.message.split(t.token).join('…')}` }
+    throw e
   }
 }
 
@@ -504,6 +709,19 @@ export async function wyslijZaplanowane(db: PrismaClient, env: Env, deps: DepsWy
   const granica = new Date(Math.max(poczta.enabledAt.getTime() - ZALEGLOSC_MS, now.getTime() - OKNO_MS))
   const stare = await planyBezWysylki(db, { dueAt: { lt: granica } }, 500)
   if (stare.length) {
+    // opłacony plik, którego link dalej czeka: koniec z alertem dla biura („Wyślij ponownie” na karcie), nie ciche
+    // pominięcie; błąd jednego planu nie zatrzymuje pozostałych
+    const cyfrowe = await db.plannedAction.findMany({ where: { id: { in: stare }, rule: 'mail.tresc-cyfrowa' }, select: { id: true, targetId: true, vars: true } })
+    for (const p of cyfrowe) {
+      try {
+        if (!(await linkCzekaNaMail(db, p.vars))) continue
+        const powod = `${PLIK_NIEDOSTARCZONY}: mail nie wyszedł (link powstał ponad dobę przed włączeniem poczty firmy albo ponad 7 dni temu)`
+        const id = await wpisBezProby(db, p.id, REGULY['mail.tresc-cyfrowa'].mail, null, powod, now, 'FAILED')
+        if (id) await alertPoczty(db, ALERT_BLAD, p.targetId, id, `Mail „${REGULY['mail.tresc-cyfrowa'].nazwa}” nie wyszedł: ${powod}`)
+      } catch (e) {
+        console.error(`[poczta] plan ${p.id}: zapis pominięcia pliku nieudany: ${e instanceof Error ? e.name : 'błąd'}`)
+      }
+    }
     const r = await db.plannedAction.updateMany({ where: { id: { in: stare }, state: 'PLANNED' }, data: { state: 'SKIPPED', reason: 'przed wysyłką: starsze niż doba przed włączeniem poczty albo niż 7 dni' } })
     out.skippedPlans += r.count
   }
@@ -550,6 +768,13 @@ export async function wyslijZaplanowane(db: PrismaClient, env: Env, deps: DepsWy
       }
       const rodzaj = REGULY[plan.rule].mail
       if (now.getTime() - plan.dueAt.getTime() > OKNO_MS) {
+        // opłacony plik, który przez tydzień nie wyszedł, a link dalej czeka: błąd z alertem, nie ciche pominięcie
+        if (plan.rule === 'mail.tresc-cyfrowa' && (await linkCzekaNaMail(db, plan.vars))) {
+          const id = await wpisBezProby(db, plan.id, rodzaj, c.delivery?.id ?? null, `${PLIK_NIEDOSTARCZONY}: mail nie wyszedł przez ponad 7 dni`, now, 'FAILED')
+          if (id) await alertPoczty(db, ALERT_BLAD, plan.targetId, id, `Mail „${REGULY[plan.rule].nazwa}” nie wyszedł: ${PLIK_NIEDOSTARCZONY}: mail nie wyszedł przez ponad 7 dni`)
+          out.failed++
+          continue
+        }
         await wpisBezProby(db, plan.id, rodzaj, c.delivery?.id ?? null, 'za stare: ponad 7 dni od zdarzenia', now, 'POMINIETY')
         await pominPlan(db, plan.id, 'ponad 7 dni od zdarzenia')
         out.skippedPlans++
@@ -616,6 +841,15 @@ export async function wyslijZaplanowane(db: PrismaClient, env: Env, deps: DepsWy
       used++
       const res = await transport.wyslij(p.mail, { od: p.nadawca, do: p.do, odpowiedzDo: p.mail.odpowiedzDo, id: `plan:${plan.id}` })
       const stop = await zakoncz(db, { deliveryId, planId: plan.id, ref: plan.targetId, nazwa: REGULY[plan.rule].nazwa, maska: maskujAdres(p.do) }, attempts, res, now, out)
+      // link wysłany: czas wysłania, szyfrogram tokenu znika, wpis w historii zamówienia (robi to oznaczWyslane). Błąd
+      // zapisu nie cofa wysłanego maila; plan jest już DONE, więc kolejny przebieg nie zaplanuje drugiego maila
+      if (res.kind === 'SENT' && p.dostarczenie) {
+        try {
+          await oznaczWyslane(db, p.dostarczenie.id, now, undefined, p.dostarczenie.tokenHash)
+        } catch (e) {
+          out.errors.push(`${plan.id}: oznaczenie linku jako wysłanego: ${bezpieczny(e instanceof Error ? e.message : String(e))}`)
+        }
+      }
       if (stop) break
     } catch (e) {
       // wiersz mógł zostać w SENDING — po 10 min przejdzie w UNCERTAIN, bez ponowienia

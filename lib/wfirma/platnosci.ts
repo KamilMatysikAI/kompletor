@@ -28,6 +28,12 @@ export const DOMYSLNE_PLATNOSCI: RegulaPlatnosci[] = [
   { zawiera: 'allegro finance', forma: 'transfer' },
   { zawiera: 'przelew', forma: 'transfer' },
   { zawiera: 'z gory', forma: 'transfer' },
+  // zamówienie opłacone z góry przez bramkę EasyTools (Stripe) traktujemy jak pozostałe płatności online. „Opłacone”
+  // to domyślna nazwa metody zamówienia dodanego w panelu albo przez API jako opłacone (METODA_DOMYSLNA,
+  // lib/zamowienia/ogolne.ts): bez tej reguły każde takie zamówienie zatrzymywało się na fakturze. Tylko dokładna
+  // nazwa, żeby nie łapać opisów w rodzaju „opłacone kartą przy odbiorze”.
+  { zawiera: 'easytools', forma: 'transfer' },
+  { zawiera: 'oplacone', forma: 'transfer', dokladnie: true },
   // adapter Allegro zapisuje metodę jako typ płatności Allegro z operatorem, np. „ONLINE (AF)”, „ONLINE (P24)”
   // (lib/adaptery/allegro.ts `paymentOf`). ONLINE = zapłacone z góry przez Allegro (jak „Allegro Finance” wyżej),
   // WIRE_TRANSFER = przelew tradycyjny na rachunek Allegro, też przed wysyłką. Runda 2: tylko dokładna nazwa typu,

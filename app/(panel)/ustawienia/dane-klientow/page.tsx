@@ -27,11 +27,15 @@ const CEL: Record<string, string> = {
   PRZESYLKA: 'przesyłka',
   FAKTURA: 'faktura',
   FAKTURA_PDF: 'PDF faktury',
+  MAIL: 'mail do klienta',
+  ZNAK_WODNY: 'znak wodny PDF',
   WYSZUKIWANIE: 'wyszukiwanie',
   EKSPORT: 'eksport',
   OBSLUGA_KLIENTA: 'obsługa klienta przez API (zamówienia po e-mailu albo telefonie)',
   PAKOWANIE: 'pakowanie (tylko uwagi klienta)',
 }
+// automaty z dziennika podglądów: czytelna nazwa w nawiasie, reszta jako surowy przyrostek (system (poczta))
+const AUTOMAT: Record<string, string> = { cyfrowe: 'produkty cyfrowe' }
 const KLUCZ = { ok: 'ustawiony', brak: 'brak', blad: 'zła wartość' } as const
 // filtr „Osoba”: wartości zbiorcze (odczyty chatbota przez klucz API nie wypychają podglądów ludzi z listy)
 const autorZbiorczy = (v: string) => (v === 'ludzie' || v === 'klucze' ? v : undefined)
@@ -74,7 +78,7 @@ export default async function DaneKlientow({ searchParams }: Props) {
     (await ctx.db.apiKey.findMany({ where: { id: { in: wpisy.flatMap((w) => (w.kto.startsWith('api:') ? [w.kto.slice(4)] : [])) } }, select: { id: true, name: true, prefix: true } })).map((k) => [k.id, `${k.name} (${k.prefix}…)`]),
   )
   const kto = (id: string) =>
-    nazwy.get(id) ?? (id.startsWith('system:') ? `system (${id.slice(7)})` : id.startsWith('api:') ? `klucz API ${kluczeApi.get(id.slice(4)) ?? '(usunięty)'}` : 'system')
+    nazwy.get(id) ?? (id.startsWith('system:') ? `system (${AUTOMAT[id.slice(7)] ?? id.slice(7)})` : id.startsWith('api:') ? `klucz API ${kluczeApi.get(id.slice(4)) ?? '(usunięty)'}` : 'system')
   return (
     <>
       <header className="page-head">

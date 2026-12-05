@@ -81,6 +81,13 @@ export class FakeAllegroZapis {
   /** komendy publikacji (END / ACTIVATE) i oferty, którym Allegro odmówi zmiany publikacji (zadanie FAIL). */
   readonly pubCommands = new Map<string, { action: string; offers: string[]; polls: number; failed: Map<string, string> }>()
   readonly rejectPublication = new Set<string>()
+  /**
+   * ACTIVATE jak w prawdziwym Allegro (przetwarzanie asynchroniczne): po przyjęciu komendy oferta ma ACTIVATING, a ACTIVE
+   * dopiero, gdy odczyt wyniku komendy pokaże ją jako skończoną (po `pendingPolls` odczytach). Domyślnie od razu ACTIVE.
+   */
+  aktywacjaZOpoznieniem = false
+  /** ile odczytów wyniku nowej komendy publikacji zwróci „w toku”; null = jak `pendingPolls`. */
+  pendingPollsPublikacji: number | null = null
   /** Odbiór przez kuriera: terminy proponowane dla przesyłki (brak wpisu = `domyslneTerminy`). */
   readonly pickupTimes = new Map<string, { date: string; minTime?: string; maxTime?: string }[]>()
   domyslneTerminy: { date: string; minTime?: string; maxTime?: string }[] = [
@@ -105,10 +112,27 @@ export class FakeAllegroZapis {
   private seq = 0
   private readonly zeroRejected = new Set<string>()
 
-  /** oferta konta w atrapie z publikacją (status, endedAt); `stock` = stan w atrapie zapisu. */
-  putOffer(id: string, status: 'ACTIVE' | 'ENDED' | 'INACTIVE' | 'ACTIVATING', qty: number, endedAt?: string): void {
-    this.base.offers.set(id, { id, name: `Oferta ${id}`, external: { id: `SKU-${id}` }, stock: { available: qty }, publication: { status, ...(endedAt ? { endedAt } : {}) } })
+  /**
+   * oferta konta w atrapie z publikacją (status, endedAt); `stock` = stan w atrapie zapisu. `endedBy` (kto zakończył) jak
+   * w Allegro jest tylko w szczególe oferty (`GET /sale/product-offers/{id}`); lista `GET /sale/offers` go nie podaje
+   * (swagger: OfferListingDtoV1Publication), chyba że `endedByWLiscie`.
+   */
+  putOffer(id: string, status: 'ACTIVE' | 'ENDED' | 'INACTIVE' | 'ACTIVATING', qty: number, endedAt?: string, o: { endedBy?: string; endedByWLiscie?: boolean } = {}): void {
+    const publication = { status, ...(endedAt ? { endedAt } : {}) }
+    this.base.offers.set(id, { id, name: `Oferta ${id}`, external: { id: `SKU-${id}` }, stock: { available: qty }, publication: { ...publication, ...(o.endedBy && o.endedByWLiscie ? { endedBy: o.endedBy } : {}) } })
+    this.base.productOffers.set(id, { id, name: `Oferta ${id}`, publication: { ...publication, endedBy: o.endedBy ?? null } })
     this.stock.set(id, qty)
+  }
+
+  /** publikacja w szczególe oferty (`GET /sale/product-offers/{id}`) za listą: END i ACTIVATE zmieniają obie. */
+  private setPublication(id: string, publication: Record<string, unknown>): void {
+    const of = this.base.offers.get(id)
+    if (of) of['publication'] = { ...publication }
+    const po = this.base.productOffers.get(id)
+    const d = typeof po === 'object' ? po : { id }
+    this.base.productOffers.set(id, { ...d, publication: { ...publication, endedBy: publication['endedBy'] ?? null } })
+    // lista nie podaje endedBy (jak Allegro)
+    if (of) delete (of['publication'] as Record<string, unknown>)['endedBy']
   }
 
   publicationOf(id: string): string | null {
@@ -248,9 +272,10 @@ export class FakeAllegroZapis {
           const of = this.base.offers.get(o)
           if (!of || this.rejectPublication.has(o)) failed.set(o, 'Odmowa zmiany publikacji (atrapa)')
           else if (action === 'ACTIVATE' && (this.stock.get(o) ?? Number(((of['stock'] ?? {}) as { available?: unknown }).available ?? 0)) <= 0) failed.set(o, 'Oferta bez liczby przedmiotów')
-          else of['publication'] = action === 'END' ? { status: 'ENDED', endedAt: new Date(this.base.clock()).toISOString() } : { status: 'ACTIVE' }
+          // zakończenie przez sprzedającego (komenda END) = endedBy USER, jak w Allegro
+          else this.setPublication(o, action === 'END' ? { status: 'ENDED', endedAt: new Date(this.base.clock()).toISOString(), endedBy: 'USER' } : { status: this.aktywacjaZOpoznieniem ? 'ACTIVATING' : 'ACTIVE' })
         }
-        this.pubCommands.set(id, { action, offers, polls: this.pendingPolls, failed })
+        this.pubCommands.set(id, { action, offers, polls: this.pendingPollsPublikacji ?? this.pendingPolls, failed })
         return json(201, { id, taskCount: { total: offers.length, success: 0, failed: 0 } })
       }
       const c = this.pubCommands.get(id)
@@ -260,6 +285,8 @@ export class FakeAllegroZapis {
         c.polls--
         return json(200, { id, taskCount: { total: c.offers.length, success: 0, failed: 0 } })
       }
+      // opóźniona aktywacja kończy się razem z komendą
+      if (c.action === 'ACTIVATE') for (const o of c.offers) if (!c.failed.has(o) && this.publicationOf(o) === 'ACTIVATING') this.setPublication(o, { status: 'ACTIVE' })
       return json(200, { id, taskCount: { total: c.offers.length, success: c.offers.length - c.failed.size, failed: c.failed.size } })
     }
     // ── status realizacji

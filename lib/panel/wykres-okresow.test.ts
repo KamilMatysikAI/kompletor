@@ -32,6 +32,13 @@ describe('wykresOkresow', () => {
 // okres porównania jako znacznik przy słupku, pary z tabeli okresów (`okres.porownanie`)
 describe('punktyPorownania', () => {
   const por = (wartoscBrutto: number, zamowien: number, daneNiepelne = false) => ({ wartoscBrutto, zamowien, daneNiepelne, od: '2025-11-01', do: '2025-11-01' })
+  it('para z bazą kont porównywalnych: znacznik zostaje (suma porównania), procent w podpowiedzi z bazy z dopiskiem „bez …”', () => {
+    const o = { wartoscBrutto: 300, zamowien: 3, porownanie: { ...por(100, 1), baza: { teraz: { wartoscBrutto: 150, zamowien: 2 }, wczesniej: { wartoscBrutto: 100, zamowien: 1 }, bez: ['Kursy'] } } }
+    const [p] = punktyPorownania([o], { bezDanych: false }, 'kwota')
+    expect(p).toEqual({ wartosc: 100, stan: 'jest' })
+    const t = podpowiedzPorownania(o, p!, { miara: 'kwota', poprzedni: { od: '2025-11-01', do: '2025-11-01' }, rok: '2026', fmt: (v) => `${v} zł`, procent: (v) => `${v} %` })
+    expect(t).toContain('100 zł · +50 % bez Kursy') // 150 wobec 100, nie 300 wobec 100
+  })
   it('bez porównania: wszystkie punkty bez wartości, stan „brak-trybu”', () => {
     expect(punktyPorownania([{ porownanie: null }], null, 'kwota')).toEqual([{ wartosc: null, stan: 'brak-trybu' }])
   })

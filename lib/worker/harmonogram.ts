@@ -41,6 +41,7 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   // dokończenie ścieżek zamówień (trwały cel po CZEKA, etykieta bez domkniętego pakowania); firma bez
   // procedury i bez celów = dwa odczyty. Nazwa = KONTYNUACJA_SCIEZEK_JOB z lib/wysylka/po-etykiecie.ts (bez importu: lekki moduł).
   { kind: 'wysylka-kontynuacja-sciezek', everyMs: 2 * 60_000 },
+  // wygasanie rezerwacji, zamówienia bez wysyłki, sprzątanie tokenów linków do pobrania (lib/cyfrowe)
   { kind: 'rdzen-wygasanie', everyMs: 5 * 60_000 },
   { kind: 'rdzen-audyt', everyMs: 3600_000 },
   // nocna pełna synchronizacja kanałów i zlecenie pełnego odczytu wFirmy (handler działa tylko

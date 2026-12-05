@@ -276,7 +276,7 @@ export async function fakturyZamowien(db: PrismaClient, orderIds: string[]): Pro
   const [wf, ksef] = await Promise.all([
     db.invoiceAttempt.findMany({ where: { orderId: { in: orderIds }, state: 'ISSUED', number: { not: null } }, select: { orderId: true, number: true, updatedAt: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] }),
     db.ksefInvoiceDraft.findMany({
-      where: { orderId: { in: orderIds }, rodzaj: 'VAT', numer: { not: null }, status: { in: ['PRZYJETA', 'POZA_KSEF'] } },
+      where: { orderId: { in: orderIds }, rodzaj: 'VAT', numer: { not: null }, status: { in: ['PRZYJETA', 'POZA_KSEF', 'WYSTAWIONA_POZA_KSEF'] } },
       select: { orderId: true, numer: true, dataWystawienia: true, createdAt: true },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     }),

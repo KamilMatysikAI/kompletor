@@ -11,7 +11,7 @@ import { kluczZamowienia, zapisStatusu } from '../kanaly/zapis-host'
 import { manifestProblems } from './rejestr'
 import { type ContractHarness, PII_SENTINELS, runAdapterContract, type SeedOrder } from './suita-kontraktowa'
 import type { FakeWriteFailure } from './falszywy'
-import { WOO_ZAPIS_KEY, WOO_ZAPIS_MANIFEST, wooTrackingNote } from './woo-zapis'
+import { WOO_ZAPIS_KEY, WOO_ZAPIS_MANIFEST, notatkaZNumerem, wooNotatkaDosylki, wooTrackingNote } from './woo-zapis'
 import { executeWrite } from './zapis'
 
 const NOW = new Date('2026-10-25T12:00:00.000Z')
@@ -391,6 +391,22 @@ describe('woo.rest.zapis.v1: numer nadania', () => {
     expect((await executeWrite(a, 'r2', () => a.setTracking('2', T, 'r2'))).kind).toBe('PRZEJSCIOWY')
     expect(sklep.notes.get('1')).toHaveLength(1)
     expect((await a.setTracking('1', { number: 'zły numer', carrier: 'DPD' }, 'r3')).kind).toBe('TRWALY')
+  })
+
+  it('dosyłka: pole meta zostaje przy głównej paczce, numer dosyłki idzie notatką (także przy wyłączonej notatce), bez dubla', async () => {
+    const sklep = new Sklep()
+    seed(sklep, '1')
+    const a = adapter(sklep, { zapisWlaczony: true, nadanieNotatka: false, nadanieMetaKlucz: '_tracking_number' })
+    if (!hasTrackingWriter(a)) throw new Error('brak zdolności')
+    expect((await a.setTracking('1', T, 'r1')).kind).toBe('OK')
+    const D = { number: 'XYZ98765432', carrier: 'INPOST', url: 'https://example.test/s/XYZ98765432', dosylka: true }
+    expect((await a.setTracking('1', D, 'r2')).kind).toBe('OK')
+    expect((await a.setTracking('1', D, 'r3')).kind).toBe('OK')
+    expect(sklep.orders.get('1')!['meta_data']).toEqual([{ key: '_tracking_number', value: T.number }])
+    expect(sklep.notes.get('1')).toEqual([{ note: 'Druga paczka (dosyłka) w drodze: INPOST XYZ98765432 https://example.test/s/XYZ98765432', customer_note: false }])
+    expect(wooNotatkaDosylki({ number: 'ABC12345', carrier: 'BRAK' })).toBe('Druga paczka (dosyłka) w drodze: ABC12345')
+    expect(notatkaZNumerem('Druga paczka (dosyłka) w drodze: DPD ABC12345', 'ABC12345')).toBe(true)
+    expect(notatkaZNumerem('Druga paczka (dosyłka) w drodze: DPD ABC123456', 'ABC12345')).toBe(false)
   })
 })
 

@@ -28,7 +28,9 @@
 import { createHash } from 'node:crypto'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
-import { parseUstawieniaDokumentow, programFaktur, statusyMomentu } from '../dokumenty/ustawienia'
+import { zaszyfrujTrescFaktury } from '../klienci/tresc-faktury'
+import { parseUstawieniaDokumentow, programFaktur, statusyMomentu, zdarzeniaMomentu } from '../dokumenty/ustawienia'
+import { STATUS_WYSTAWIONA_POZA_KSEF } from '../rdzen/dokument-sprzedazy'
 import { toWarsaw } from '../rdzen/kalendarz'
 import { advisoryLock, runTx } from '../rdzen/stan'
 import { blokadaFakturyWaluta, obcaWaluta, walutyZamowien, zamowieniaZatrzymaneWaluta } from '../rdzen/waluta'
@@ -51,6 +53,9 @@ import {
   type KsefTransport,
   type SentInvoice,
 } from './api/sesja'
+import { alertyFakturDoKorekty } from './do-korekty'
+import { zbudujFa3 } from './fa3/builder'
+import type { ProblemFa3, WejscieFa3 } from './fa3/typy'
 import { katalogXsd, wczytajSchematy, walidujFa3 } from './fa3/xsd'
 import { parseKonfiguracjaKsef } from './konfiguracja'
 import { przydzielNumer } from './numeracja'
@@ -84,6 +89,8 @@ export function hashFaktury(xml: string): string {
 
 export type WynikWysylki =
   | { wynik: 'przyjeta'; numer: string; ksefNumer: string | null }
+  /** faktura albo korekta dla osoby prywatnej wystawiona w Kompletorze poza KSeF (`wystawPozaKsef`). */
+  | { wynik: 'wystawiona'; numer: string }
   | { wynik: 'w_toku'; numer: string | null; powod: string }
   | { wynik: 'odrzucona'; numer: string; powod: string }
   | { wynik: 'blad'; numer: string | null; powod: string }
@@ -172,7 +179,12 @@ const DOZWOLONE_DO_WYSYLKI = new Set(['ZLOZONA', 'ODLOZONA', 'BLAD_WYSYLKI', 'OD
 
 const tekstBledu = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 500)
 
-async function bramkaDla(db: Db, orderId: string, env: Env): Promise<WynikBramki> {
+/**
+ * `pozaKsef` = bramka faktury wystawianej poza KSeF (osoba prywatna): program KSeF, wyłącznik „Wystawiaj faktury
+ * z Kompletora” i konto w trybie „Aktywny”, ale bez warunków środowiska KSeF (produkcja, klucze operatora): do KSeF nic
+ * nie idzie, więc dokument nie zależy od tego, czy KSeF jest otwarty dla firmy.
+ */
+async function bramkaDla(db: Db, orderId: string, env: Env, opcje: { pozaKsef?: boolean } = {}): Promise<WynikBramki> {
   const org = await db.organization.findFirst({ select: { settings: true } })
   const settings = org?.settings ?? null
   const program = programFaktur(settings, { maWfirme: (await zrodloStanu(db)) === 'WFIRMA' })
@@ -181,12 +193,12 @@ async function bramkaDla(db: Db, orderId: string, env: Env): Promise<WynikBramki
   const o = await db.order.findUnique({ where: { id: orderId }, select: { channel: true, channelAccountId: true } })
   if (!o) return { dozwolona: false, powod: 'Nie ma takiego zamówienia.' }
   const konto = await db.channelConfig.findFirst({ where: { channel: o.channel, channelAccountId: o.channelAccountId }, select: { statusMode: true } })
-  return bramkaWysylki({ program, fakturyWlaczone: u.fakturyWlaczone, trybKonta: konto?.statusMode ?? null, kanal: o.channel, srodowisko: cfg.srodowisko, nipSprzedawcy: cfg.sprzedawca?.nip ?? null }, env)
+  return bramkaWysylki({ program, fakturyWlaczone: u.fakturyWlaczone, trybKonta: konto?.statusMode ?? null, kanal: o.channel, srodowisko: opcje.pozaKsef ? 'TEST' : cfg.srodowisko, nipSprzedawcy: cfg.sprzedawca?.nip ?? null }, env)
 }
 
 /** Powód, dla którego przycisk „Wyślij do KSeF” / „Ponów” jest nieaktywny; null = można wysłać. */
-export async function powodBrakuWysylki(db: Db, orderId: string, env: Env = process.env): Promise<string | null> {
-  const b = await bramkaDla(db, orderId, env)
+export async function powodBrakuWysylki(db: Db, orderId: string, env: Env = process.env, opcje: { pozaKsef?: boolean } = {}): Promise<string | null> {
+  const b = await bramkaDla(db, orderId, env, opcje)
   return b.dozwolona ? null : b.powod
 }
 
@@ -200,6 +212,17 @@ export async function wyslijDoKsef(db: Db, draftId: string, deps: ZaleznosciWysy
   const d0 = await db.ksefInvoiceDraft.findUnique({ where: { id: draftId } })
   if (!d0) return { wynik: 'odmowa', powod: 'Nie ma takiej faktury.' }
   if (d0.status === 'PRZYJETA') return { wynik: 'przyjeta', numer: d0.numer!, ksefNumer: d0.ksefNumer }
+  // osoba prywatna w firmie, która nie wysyła faktur konsumenckich do KSeF: wystawienie w Kompletorze, bez KSeF.
+  // Szkic faktury „poza KSeF” przygotowujemy najpierw ponownie: od przygotowania mogły dojść dane z NIP-em albo firma
+  // mogła włączyć „osoby prywatne też do KSeF”; wtedy szkic idzie zwykłą wysyłką do KSeF niżej
+  if (d0.status === STATUS_WYSTAWIONA_POZA_KSEF) return wystawPozaKsef(db, draftId, deps)
+  if (d0.status === 'POZA_KSEF') {
+    if (d0.rodzaj === 'KOR') return wystawPozaKsef(db, draftId, deps)
+    const odsw = await odswiezSzkicPozaKsef(db, d0, deps)
+    if ('wynik' in odsw) return odsw
+    if (odsw.status === 'POZA_KSEF') return wystawPozaKsef(db, odsw.id, deps, { przygotowany: true })
+    return wyslijDoKsef(db, odsw.id, deps)
+  }
   // faktura (nie korekta) zamówienia w obcej walucie nie wychodzi, zanim przydzielimy numer z serii (szkic
   // sprzed bezpiecznika waluty nie spala numeru). Korekta zostaje: dotyczy faktury już przyjętej w KSeF.
   if (d0.rodzaj !== 'KOR') {
@@ -366,6 +389,138 @@ export async function wyslijDoKsef(db: Db, draftId: string, deps: ZaleznosciWysy
 
 class BladNumeru extends Error {}
 
+type TrescPozaKsef = { ok: true; xml: string; bruttoGr: number; nettoGr: number; wejscie: WejscieFa3 } | { ok: false; problemy: ProblemFa3[]; powod: string }
+
+/** Treść faktury albo korekty poza KSeF z bazy (nabywca z imieniem, nazwiskiem i adresem), tylko w pamięci. */
+async function trescPozaKsef(db: Db, d: { rodzaj: string; orderId: string; packageNo: number; returnId: string }, n: { numer: string; dataWystawienia: string; now: Date }): Promise<TrescPozaKsef> {
+  if (d.rodzaj === 'KOR') {
+    const k = await szkicKorektyKsef(db, d.returnId, { now: n.now, wysylka: { numer: n.numer, dataWystawienia: n.dataWystawienia }, pozaKsef: true })
+    if (!k.ok) return { ok: false, problemy: k.problemy, powod: `Korekta ma problemy danych: ${[k.powod, ...k.problemy.map((p) => p.tekst)].join(' ')}` }
+    return { ok: true, xml: k.xml, bruttoGr: k.sumy.bruttoGr, nettoGr: k.sumy.nettoGr, wejscie: k.wejscie }
+  }
+  const f = await zlozFaktureDoWysylki(db, d.orderId, d.packageNo, { ...n, pozaKsef: true })
+  if (!f.ok) return { ok: false, problemy: f.problemy, powod: `Faktura ma problemy danych: ${f.problemy.map((p) => p.tekst).join(' ')}` }
+  return { ok: true, xml: f.xml, bruttoGr: f.bruttoGr, nettoGr: f.nettoGr, wejscie: f.wejscie }
+}
+
+/** Numer sprawdzeniowy treści przed przydziałem numeru z serii (nie trafia do bazy ani na wydruk). */
+const NUMER_SPRAWDZENIA = 'SPRAWDZENIE'
+
+/**
+ * Faktura (albo korekta) dla osoby prywatnej wystawiona w Kompletorze POZA KSeF: firma z `konsumenciDoKsef` = false
+ * (domyślnie), zamówienie bez prośby o fakturę na firmę i bez NIP-u nabywcy. Atomowo: numer z serii (korekta: z serii
+ * korekt), data wystawienia, chwila wytworzenia i sumy zamrożone w jednej transakcji pod blokadą wiersza, status
+ * `WYSTAWIONA_POZA_KSEF`. Bez połączenia z KSeF, bez tokenu KSeF i bez warunków środowiska KSeF.
+ *
+ * Idempotencja: wiersz z numerem nie dostaje drugiego (ponowienie zwraca ten sam numer), wyścig dwóch wywołań czeka na
+ * blokadę wiersza, a wycofanie transakcji cofa licznik serii (bez dziury). Braki danych (nabywca bez imienia, nazwiska
+ * albo adresu, pozycje, sprzedawca) odmawiają PRZED numerem: problemy zapisują się w szkicu (kody i stałe teksty, bez
+ * danych klienta), więc automat nie bierze go ponownie, dopóki ktoś nie poprawi danych i nie przygotuje faktury od nowa.
+ *
+ * Treść składa się pod blokadą wiersza i w tej samej transakcji zapisuje się jej zaszyfrowana kopia (`tresc*`,
+ * lib/klienci/tresc-faktury.ts) razem z hashem: PDF i CSV czytają kopię, więc późniejsza zmiana zamówienia, produktu
+ * albo ustawień nie zmienia wystawionego dokumentu. Faktura (nie korekta) przed numerem jest przygotowana ponownie,
+ * a twardy bezpiecznik w transakcji odmawia, gdy nabywca ma NIP, zamówienie prosi o fakturę na firmę albo firma wysyła
+ * faktury osób prywatnych do KSeF. `przygotowany` = wywołujący właśnie przygotował szkic (automat).
+ */
+export async function wystawPozaKsef(db: Db, draftId: string, deps: Pick<ZaleznosciWysylki, 'now' | 'env' | 'xsdDir'> = {}, opcje: { przygotowany?: boolean } = {}): Promise<WynikWysylki> {
+  const now = deps.now ?? new Date()
+  let d0 = await db.ksefInvoiceDraft.findUnique({ where: { id: draftId } })
+  if (!d0) return { wynik: 'odmowa', powod: 'Nie ma takiej faktury.' }
+  if (d0.status === STATUS_WYSTAWIONA_POZA_KSEF && d0.numer) return { wynik: 'wystawiona', numer: d0.numer }
+  if (d0.status !== 'POZA_KSEF') return { wynik: 'odmowa', powod: 'Ten dokument nie jest wystawiany poza KSeF.' }
+  const kor = d0.rodzaj === 'KOR'
+  if (!kor && !opcje.przygotowany) {
+    // stary szkic: warunek „osoba prywatna, bez NIP-u, firma nie wysyła konsumentów do KSeF” sprawdzamy od nowa
+    const odsw = await odswiezSzkicPozaKsef(db, d0, deps)
+    if ('wynik' in odsw) return odsw
+    if (odsw.status !== 'POZA_KSEF') return { wynik: 'odmowa', powod: POWOD_DO_KSEF }
+    d0 = odsw
+  }
+  if (!kor) {
+    const o = await db.order.findUnique({ where: { id: d0.orderId }, select: { id: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true } })
+    const waluta = o ? await blokadaFakturyWaluta(db, o) : null
+    if (waluta) return { wynik: 'odmowa', powod: waluta.powod }
+  }
+  const bramka = await bramkaDla(db, d0.orderId, deps.env ?? process.env, { pozaKsef: true })
+  if (!bramka.dozwolona) return { wynik: 'odmowa', powod: bramka.powod }
+  const cfg = parseKonfiguracjaKsef((await db.organization.findFirst({ select: { settings: true } }))?.settings ?? null)
+  const seria = kor ? cfg.seriaKorekt : cfg.seria
+  if (!seria) return { wynik: 'odmowa', powod: kor ? 'Brak serii numeracji korekt: ustaw ją w Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży.' : 'Brak serii numeracji faktur: ustaw ją w Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży.' }
+  if (kor) {
+    const fa = d0.korygowanaId ? await db.ksefInvoiceDraft.findUnique({ where: { id: d0.korygowanaId }, select: { status: true, numer: true } }) : null
+    if (!fa || fa.status !== STATUS_WYSTAWIONA_POZA_KSEF || !fa.numer) return { wynik: 'odmowa', powod: 'Faktura korygowana nie jest wystawiona: najpierw wystaw fakturę.' }
+  }
+  const dzien = toWarsaw(now).day
+  const szkic = d0
+  const organizationId = organizationIdOf(db)
+  // 1. Sprawdzenie treści przed transakcją: braki danych odmawiają bez zużycia numeru z serii i bez blokady
+  const proba = await trescPozaKsef(db, szkic, { numer: NUMER_SPRAWDZENIA, dataWystawienia: dzien, now })
+  if (!proba.ok) {
+    await db.ksefInvoiceDraft.updateMany({ where: { id: draftId, status: 'POZA_KSEF', numer: null }, data: { problems: proba.problemy as unknown as Prisma.InputJsonValue, lastError: proba.powod.slice(0, 1000) } })
+    return { wynik: 'odmowa', powod: proba.powod }
+  }
+  // 2. Pod blokadą wiersza (FOR UPDATE: zmiana pozycji i danych do faktury czeka na nią w `dokumentSprzedazy`) treść
+  // składa się jeszcze raz, a numer, data, sumy, hash i zaszyfrowana kopia treści zapisują się w jednej transakcji.
+  // Treść jest ta sama, z której liczymy sumy, więc wydruk, CSV i sumy nie mogą się rozjechać
+  const start = await runTx(db, async (tx) => {
+    await advisoryLock(tx, `ksef:${draftId}`)
+    await tx.$queryRaw`SELECT id FROM "KsefInvoiceDraft" WHERE id = ${draftId} FOR UPDATE`
+    const d = await tx.ksefInvoiceDraft.findUniqueOrThrow({ where: { id: draftId } })
+    if (d.status === STATUS_WYSTAWIONA_POZA_KSEF && d.numer) return { kind: 'gotowa' as const, numer: d.numer }
+    if (d.status !== 'POZA_KSEF' || d.numer) return { kind: 'odmowa' as const, powod: 'Stan tej faktury zmienił się w trakcie: odśwież kartę zamówienia.' }
+    const t = await trescPozaKsef(db, szkic, { numer: NUMER_SPRAWDZENIA, dataWystawienia: dzien, now })
+    if (!t.ok) return { kind: 'odmowa' as const, powod: t.powod }
+    if (!kor) {
+      // twardy bezpiecznik: faktura z NIP-em, z prośbą o fakturę na firmę albo w firmie wysyłającej konsumentów do KSeF
+      // nigdy nie wychodzi poza KSeF (odmowa bez numeru)
+      const o = await tx.order.findUnique({ where: { id: szkic.orderId }, select: { wantInvoiceNip: true } })
+      const k = parseKonfiguracjaKsef((await tx.organization.findFirst({ select: { settings: true } }))?.settings ?? null)
+      if (!o || o.wantInvoiceNip || k.konsumenciDoKsef || (t.wejscie.nabywca.nip ?? '').trim()) return { kind: 'odmowa' as const, powod: POWOD_DO_KSEF }
+    }
+    const numer = (await przydzielNumer(tx, seria, dzien)).numer
+    if (await tx.ksefInvoiceDraft.findFirst({ where: { numer, id: { not: draftId } }, select: { id: true } })) throw new BladNumeru(`Numer ${numer} jest już zajęty (inna seria ma ten sam wzór): zmień wzór serii.`)
+    const wejscie: WejscieFa3 = { ...t.wejscie, numer, dataWystawienia: dzien, wytworzono: now, ...(t.wejscie.korekta ? { korekta: t.wejscie.korekta } : {}) }
+    const fa = zbudujFa3(wejscie)
+    if (!fa.xml) return { kind: 'odmowa' as const, powod: `Dokument ma problemy danych: ${fa.problemy.map((p) => p.tekst).join(' ')}` }
+    let kopia: ReturnType<typeof zaszyfrujTrescFaktury>
+    try {
+      kopia = zaszyfrujTrescFaktury(process.env, organizationId, draftId, wejscie)
+    } catch {
+      // bez klucza szyfrowania nie ma zamrożonej treści, więc nie ma wystawienia (numer wraca do serii)
+      return { kind: 'odmowa' as const, powod: 'Brak klucza szyfrowania danych klientów: dokument nie może zostać wystawiony. Zgłoś to administratorowi.' }
+    }
+    await tx.ksefInvoiceDraft.update({
+      where: { id: draftId },
+      data: { numer, dataWystawienia: dzien, wytworzonaAt: now, seriaKod: seria.code, status: STATUS_WYSTAWIONA_POZA_KSEF, bruttoGr: t.bruttoGr, nettoGr: t.nettoGr, przyjetaAt: now, problems: [], lastError: null, przyczyna: null, srodowisko: null, invoiceHash: hashFaktury(fa.xml), ...kopia },
+    })
+    return { kind: 'wystawiona' as const, numer }
+  }).catch((e) => {
+    if (e instanceof BladNumeru) return { kind: 'odmowa' as const, powod: e.message }
+    throw e
+  })
+  if (start.kind === 'odmowa') return { wynik: 'odmowa', powod: start.powod }
+  return { wynik: 'wystawiona', numer: start.numer }
+}
+
+/** Powód odmowy wystawienia poza KSeF, gdy faktura musi iść do KSeF (NIP nabywcy, faktura na firmę, `konsumenciDoKsef`). */
+const POWOD_DO_KSEF = 'Ta faktura idzie do KSeF (nabywca z NIP-em, prośba o fakturę na firmę albo firma wysyła faktury osób prywatnych do KSeF): wystaw ją przyciskiem „Wyślij do KSeF”.'
+
+type Szkic = NonNullable<Awaited<ReturnType<Db['ksefInvoiceDraft']['findUnique']>>>
+
+/**
+ * Ponowne przygotowanie szkicu faktury (nie korekty) bez numeru przed wystawieniem: warunek „poza KSeF” zależy od danych
+ * do faktury i ustawień, które mogły się zmienić od przygotowania. Wynik = świeży wiersz (status może być już „do KSeF”).
+ */
+async function odswiezSzkicPozaKsef(db: Db, d: Szkic, deps: Pick<ZaleznosciWysylki, 'now' | 'xsdDir'>): Promise<Szkic | Extract<WynikWysylki, { wynik: 'odmowa' }>> {
+  if (d.numer || d.rodzaj === 'KOR') return d
+  const p = await prepareKsefForOrder(db, d.orderId, { now: deps.now, xsdDir: deps.xsdDir })
+  if (p.wynik === 'nie_dotyczy') return { wynik: 'odmowa', powod: p.powod }
+  const w = await db.ksefInvoiceDraft.findFirst({ where: { orderId: d.orderId, packageNo: d.packageNo, returnId: '' } })
+  if (!w) return { wynik: 'odmowa', powod: 'Nie udało się przygotować faktury.' }
+  return w
+}
+
 const godzina = (d: Date) => new Intl.DateTimeFormat('pl-PL', { timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit' }).format(d)
 
 type Zapis = (data: Prisma.KsefInvoiceDraftUpdateManyMutationInput) => Promise<boolean>
@@ -488,41 +643,56 @@ export async function wyslijKorekteKsef(db: Db, returnId: string, deps: Zaleznos
   const r = await db.return.findUnique({ where: { id: returnId }, select: { id: true, orderId: true, status: true, order: { select: { packageNo: true } } } })
   if (!r) return { wynik: 'odmowa', powod: 'Nie ma takiego zwrotu.' }
   if (r.status === 'ODRZUCONY' || r.status === 'ZGLOSZONY') return { wynik: 'odmowa', powod: r.status === 'ODRZUCONY' ? 'Zwrot odrzucony: korekta nie jest potrzebna.' : 'Najpierw odbierz paczkę i oznacz pozycje zwrotu.' }
-  const fa = await db.ksefInvoiceDraft.findFirst({ where: { orderId: r.orderId, packageNo: r.order.packageNo, returnId: '' }, select: { id: true, status: true, ksefNumer: true, bruttoGr: true, nettoGr: true, wersjaSchemy: true } })
-  if (!fa || fa.status !== 'PRZYJETA' || !fa.ksefNumer) return { wynik: 'odmowa', powod: 'Faktura tego zamówienia nie jest przyjęta w KSeF: korektę wyślesz po przyjęciu faktury.' }
+  const fa = await db.ksefInvoiceDraft.findFirst({ where: { orderId: r.orderId, packageNo: r.order.packageNo, returnId: '' }, select: { id: true, status: true, numer: true, ksefNumer: true, bruttoGr: true, nettoGr: true, wersjaSchemy: true } })
+  // faktura wystawiona poza KSeF (osoba prywatna): korekta też poza KSeF, z serii korekt, bez numeru KSeF
+  const pozaKsef = fa?.status === STATUS_WYSTAWIONA_POZA_KSEF && !!fa.numer
+  if (!fa || (!pozaKsef && (fa.status !== 'PRZYJETA' || !fa.ksefNumer))) return { wynik: 'odmowa', powod: 'Faktura tego zamówienia nie jest przyjęta w KSeF ani wystawiona: korektę wystawisz po wystawieniu faktury.' }
   const id = idKorekty(organizationId, returnId)
   // szkic bez nabywcy do sum (ujemne kwoty) i walidacji danych; prawdziwa treść składa się przy wysyłce
   const szkic = await szkicKorektyKsef(db, returnId, { now: deps.now })
   if (!szkic.ok) return { wynik: 'odmowa', powod: [szkic.powod, ...szkic.problemy.map((p) => p.tekst)].join(' ') }
   const sumy = szkic.sumy
   try {
-    await db.ksefInvoiceDraft.create({ data: { id, organizationId, orderId: r.orderId, packageNo: r.order.packageNo, returnId, rodzaj: 'KOR', korygowanaId: fa.id, status: 'ODLOZONA', wersjaSchemy: fa.wersjaSchemy, bruttoGr: sumy.bruttoGr, nettoGr: sumy.nettoGr } })
+    await db.ksefInvoiceDraft.create({ data: { id, organizationId, orderId: r.orderId, packageNo: r.order.packageNo, returnId, rodzaj: 'KOR', korygowanaId: fa.id, status: pozaKsef ? 'POZA_KSEF' : 'ODLOZONA', wersjaSchemy: fa.wersjaSchemy, bruttoGr: sumy.bruttoGr, nettoGr: sumy.nettoGr } })
   } catch (e) {
     if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e // ponowienie: wiersz już jest
   }
   return wyslijDoKsef(db, id, deps)
 }
 
-/** Faktura zamówienia do KSeF z karty albo z listy: przygotowanie szkicu (gdy go nie ma albo bez numeru) i wysyłka. */
+/**
+ * Faktura zamówienia z karty albo z listy: przygotowanie szkicu (gdy go nie ma albo bez numeru), potem wysyłka do KSeF
+ * albo, dla osoby prywatnej w firmie bez faktur konsumenckich w KSeF, wystawienie poza KSeF (`wystawPozaKsef`).
+ * Bramka przed przygotowaniem bez warunków środowiska KSeF (faktura poza KSeF ich nie potrzebuje); wysyłka do KSeF
+ * sprawdza pełną bramkę sama.
+ */
 export async function wyslijFaktureKsef(db: Db, orderId: string, deps: ZaleznosciWysylki): Promise<WynikWysylki> {
+  const w = await przygotujDoWystawienia(db, orderId, deps)
+  if ('wynik' in w) return w
+  return wyslijDoKsef(db, w.id, deps)
+}
+
+/** Szkic faktury zamówienia gotowy do wystawienia (`id`, `status`) albo odmowa. */
+async function przygotujDoWystawienia(db: Db, orderId: string, deps: ZaleznosciWysylki): Promise<{ id: string; status: string } | Extract<WynikWysylki, { wynik: 'odmowa' }>> {
   const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, packageNo: true } })
   if (!o) return { wynik: 'odmowa', powod: 'Nie ma takiego zamówienia.' }
-  const b = await bramkaDla(db, orderId, deps.env ?? process.env)
+  const b = await bramkaDla(db, orderId, deps.env ?? process.env, { pozaKsef: true })
   if (!b.dozwolona) return { wynik: 'odmowa', powod: b.powod }
   const d = await db.ksefInvoiceDraft.findFirst({ where: { orderId, packageNo: o.packageNo, returnId: '' }, select: { id: true, numer: true } })
   if (!d?.numer) {
     const p = await prepareKsefForOrder(db, orderId, { now: deps.now, xsdDir: deps.xsdDir })
     if (p.wynik === 'nie_dotyczy') return { wynik: 'odmowa', powod: p.powod }
   }
-  const w = await db.ksefInvoiceDraft.findFirst({ where: { orderId, packageNo: o.packageNo, returnId: '' }, select: { id: true } })
+  const w = await db.ksefInvoiceDraft.findFirst({ where: { orderId, packageNo: o.packageNo, returnId: '' }, select: { id: true, status: true } })
   if (!w) return { wynik: 'odmowa', powod: 'Nie udało się przygotować faktury.' }
-  return wyslijDoKsef(db, w.id, deps)
+  return w
 }
 
 /**
  * Faktury automatu KSeF na ten przebieg: zamówienia, które doszły do momentu wystawienia po włączeniu (zdarzenie statusu
- * po chwili włączenia, jak tor dokumentów wFirmy), bez faktury KSeF z numerem i bez szkicu, który sam nie przejdzie
- * (poza KSeF, problemy danych), najstarsze zmiany najpierw, najwyżej `limit`.
+ * po chwili włączenia, jak tor dokumentów wFirmy; przy momencie „po opłaceniu” także przyjęcie albo wpłata, tylko
+ * zamówienia PAID), bez faktury KSeF z numerem i bez szkicu, który sam nie przejdzie (problemy danych, także szkic poza
+ * KSeF bez kompletu danych nabywcy), najstarsze zmiany najpierw, najwyżej `limit`.
  *
  * Zamówienie w obcej walucie nie dostaje faktury KSeF (lib/rdzen/waluta.ts), więc
  * nie może zajmować miejsca w partii. Zamówienie zatrzymane już bezpiecznikiem (najnowszy ślad `FAKTURA_OBCA_WALUTA`)
@@ -531,28 +701,47 @@ export async function wyslijFaktureKsef(db: Db, orderId: string, deps: Zaleznosc
  * zatrzymuje reszty: zamówienie i tak wypada z partii (faktura bez waluty nie wyjdzie), oznaczenie ponowi następny
  * przebieg.
  */
-export async function kandydaciKsef(db: Db, u: ReturnType<typeof parseUstawieniaDokumentow>, limit: number, actorId: string): Promise<{ id: string; packageNo: number }[]> {
+export async function kandydaciKsef(db: Db, u: ReturnType<typeof parseUstawieniaDokumentow>, limit: number, actorId: string): Promise<{ id: string; packageNo: number; wantInvoiceNip: boolean }[]> {
   const od = u.fakturyWlaczoneOd ? new Date(u.fakturyWlaczoneOd) : null
   if (!od) return []
   const statusy = statusyMomentu(u.wystawiajPrzy)
+  // moment „po opłaceniu”: zamówienie opłacone (PAID; pobranie, nieopłacone i niedopłata nie), w dowolnym statusie od
+  // przyjęcia do odbioru, z wpisem przyjęcia, opłacenia albo statusu po chwili włączenia. Faktura z numerem wyklucza
+  // zamówienie niżej, więc późniejsze „Spakowane” czy „Wysłane” nie dają drugiej faktury
+  const zdarzenia = zdarzeniaMomentu(u.wystawiajPrzy)
   const zatrzymane = await zamowieniaZatrzymaneWaluta(db)
-  const kandydaci = await db.order.findMany({
-    where: {
-      status: { in: statusy },
-      events: { some: { kind: { in: statusy }, createdAt: { gte: od } } },
-      ...(u.tylkoNaZadanie ? { wantInvoiceNip: true } : {}),
-      ...(zatrzymane.length ? { id: { notIn: zatrzymane } } : {}),
-    },
-    select: { id: true, packageNo: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true },
-    orderBy: { updatedAt: 'asc' },
-    take: 500,
-  })
-  const zajete = new Set(
-    (await db.ksefInvoiceDraft.findMany({ where: { orderId: { in: kandydaci.map((k) => k.id) }, returnId: '', OR: [{ numer: { not: null } }, { status: { in: ['POZA_KSEF', 'BLAD_WALIDACJI'] } }] }, select: { orderId: true, packageNo: true } })).map((x) => `${x.orderId}|${x.packageNo}`),
-  )
-  const wolne = kandydaci.filter((k) => !zajete.has(`${k.id}|${k.packageNo}`))
+  // wykluczenia w samym zapytaniu (NOT EXISTS), nie po pobraniu partii: inaczej 500 najstarszych zamówień z fakturą
+  // zapełnia partię i nowe zamówienia nie dostają faktur. Poza kolejką: faktura z numerem, szkic z problemami danych
+  // i szkic poza KSeF z problemami (brak adresu nabywcy osoby prywatnej itp.); szkic poza KSeF bez problemów automat
+  // wystawia (`wystawPozaKsef`). Paczka dodatkowa odpada, gdy zamówienie główne ma fakturę wystawioną przed jej
+  // powstaniem i przed spakowaniem (faktura „po opłaceniu” objęła już jej towar), więc nie ma drugiej faktury
+  const ids = await db.$queryRaw<{ id: string }[]>`
+    SELECT o.id FROM "Order" o
+    WHERE o.status::text = ANY(${statusy as string[]}::text[])
+      AND (${u.wystawiajPrzy !== 'OPLACONE'}::boolean OR o."paymentState"::text = 'PAID')
+      AND (${!u.tylkoNaZadanie}::boolean OR o."wantInvoiceNip" = true)
+      AND (${zatrzymane.length === 0}::boolean OR NOT (o.id = ANY(${zatrzymane}::text[])))
+      AND EXISTS (SELECT 1 FROM "OrderEvent" e WHERE e."orderId" = o.id AND e.kind = ANY(${zdarzenia as string[]}::text[]) AND e."createdAt" >= (${od.toISOString()}::timestamptz AT TIME ZONE 'UTC'))
+      AND NOT EXISTS (
+        SELECT 1 FROM "KsefInvoiceDraft" d
+        WHERE d."orderId" = o.id AND d."packageNo" = o."packageNo" AND d."returnId" = ''
+          AND (d.numer IS NOT NULL OR d.status = 'BLAD_WALIDACJI' OR (d.status = 'POZA_KSEF' AND d.problems <> '[]'::jsonb))
+      )
+      AND NOT (o."parentOrderId" IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "KsefInvoiceDraft" p
+        WHERE p."orderId" = o."parentOrderId" AND p."returnId" = '' AND p.rodzaj = 'VAT' AND p.numer IS NOT NULL
+          AND COALESCE(p."wytworzonaAt", p."przyjetaAt", p."updatedAt") <= o."createdAt"
+          AND NOT EXISTS (SELECT 1 FROM "OrderEvent" pe WHERE pe."orderId" = o."parentOrderId" AND pe.kind = 'SPAKOWANE' AND pe."createdAt" <= COALESCE(p."wytworzonaAt", p."przyjetaAt", p."updatedAt"))
+      ))
+    ORDER BY o."updatedAt" ASC, o.id ASC
+    LIMIT 500`
+  const rows = ids.length
+    ? await db.order.findMany({ where: { id: { in: ids.map((x) => x.id) } }, select: { id: true, packageNo: true, wantInvoiceNip: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true } })
+    : []
+  const poId = new Map(rows.map((r) => [r.id, r]))
+  const wolne = ids.flatMap((x) => (poId.has(x.id) ? [poId.get(x.id)!] : []))
   const waluty = await walutyZamowien(db, wolne)
-  const out: { id: string; packageNo: number }[] = []
+  const out: { id: string; packageNo: number; wantInvoiceNip: boolean }[] = []
   for (const k of wolne) {
     if (obcaWaluta(waluty.get(k.id))) {
       try {
@@ -562,7 +751,7 @@ export async function kandydaciKsef(db: Db, u: ReturnType<typeof parseUstawienia
       }
       continue
     }
-    if (out.length < limit) out.push({ id: k.id, packageNo: k.packageNo })
+    if (out.length < limit) out.push({ id: k.id, packageNo: k.packageNo, wantInvoiceNip: k.wantInvoiceNip })
   }
   return out
 }
@@ -583,6 +772,8 @@ export interface StatystykiKsef {
   przerwany: boolean
   /** logowanie wspólnego połączenia się nie udało; przebieg nie zaczął kolejnych dokumentów. */
   logowanieNieudane: boolean
+  /** faktury dla osób prywatnych wystawione poza KSeF w tym przebiegu (bez połączenia z KSeF). */
+  pozaKsef: number
 }
 
 /**
@@ -598,7 +789,7 @@ export interface StatystykiKsef {
 export async function przebiegKsef(db: Db, deps: ZaleznosciWysylki & { limit?: number; zapasMs?: number }): Promise<StatystykiKsef> {
   const now = deps.now ?? new Date()
   const zegar = deps.zegar ?? Date.now
-  const s: StatystykiKsef = { wyslane: 0, przyjete: 0, bledy: 0, sprawdzone: 0, porzucone: 0, uzupelnione: 0, ponowione: 0, doRecznego: 0, przerwany: false, logowanieNieudane: false }
+  const s: StatystykiKsef = { wyslane: 0, przyjete: 0, bledy: 0, sprawdzone: 0, porzucone: 0, uzupelnione: 0, ponowione: 0, doRecznego: 0, przerwany: false, logowanieNieudane: false, pozaKsef: 0 }
   const org = await db.organization.findFirst({ select: { settings: true } })
   const settings = org?.settings ?? null
   const u = parseUstawieniaDokumentow(settings)
@@ -630,7 +821,39 @@ export async function przebiegKsef(db: Db, deps: ZaleznosciWysylki & { limit?: n
   s.porzucone = porzuconeAuto.count + porzuconeReczne.count
   const licz = (w: WynikWysylki) => {
     if (w.wynik === 'przyjeta') s.przyjete++
+    else if (w.wynik === 'wystawiona') s.pozaKsef++
     else if (w.wynik === 'blad' || w.wynik === 'odrzucona') s.bledy++
+  }
+  // automat, część 1 (na początku przebiegu): zamówienia osób prywatnych w firmie bez faktur konsumenckich w KSeF
+  // dostają szkic i fakturę poza KSeF od razu, bez połączenia z KSeF, więc nie czekają na sieć, token ani błąd
+  // logowania. Gdy szkic jednak idzie do KSeF (NIP w danych do faktury), zamówienie dołącza do części 2. Faktury na
+  // firmę (i wszystkie przy `konsumenciDoKsef`) idą na koniec przebiegu jak dotąd: logowanie przed nadaniem numeru
+  const konsumenciDoKsef = parseKonfiguracjaKsef(settings).konsumenciDoKsef
+  const doKsef: { id: string }[] = []
+  for (const o of await kandydaciKsef(db, u, deps.limit ?? 20, d.actorId ?? 'system:worker')) {
+    if (konsumenciDoKsef || o.wantInvoiceNip) {
+      doKsef.push(o)
+      continue
+    }
+    if (poLimicie()) {
+      s.przerwany = true
+      return koniec()
+    }
+    try {
+      const w = await przygotujDoWystawienia(db, o.id, d)
+      if ('wynik' in w) continue
+      if (w.status === 'POZA_KSEF') licz(await wystawPozaKsef(db, w.id, d, { przygotowany: true }))
+      else doKsef.push(o)
+    } catch {
+      s.bledy++
+    }
+  }
+  // faktury wystawione, po których doszedł brak z rozliczeniem albo anulowanie: alert dla biura raz na fakturę (korekta
+  // ręcznie); błąd tu nie zatrzymuje wysyłki, następny przebieg ponowi
+  try {
+    await alertyFakturDoKorekty(db)
+  } catch {
+    // alert ponowi następny przebieg
   }
   for (const x of await db.ksefInvoiceDraft.findMany({ where: { status: 'WYSLANA' }, select: { id: true }, orderBy: { updatedAt: 'asc' }, take: deps.limit ?? 20 })) {
     if (przerwac()) return koniec()
@@ -696,9 +919,9 @@ export async function przebiegKsef(db: Db, deps: ZaleznosciWysylki & { limit?: n
       await nieudane(x)
     }
   }
-  // automat: zamówienia, które doszły do momentu wystawienia po włączeniu (zdarzenie statusu po chwili włączenia, jak
-  // tor dokumentów wFirmy), bez faktury KSeF z numerem i bez szkicu, który sam nie przejdzie (poza KSeF, problemy danych)
-  const doWyslania = await kandydaciKsef(db, u, deps.limit ?? 20, d.actorId ?? 'system:worker')
+  // automat, część 2: faktury do KSeF zamówień, które doszły do momentu wystawienia po włączeniu (`doKsef` z części 1),
+  // bez faktury z numerem i bez szkicu, który sam nie przejdzie (problemy danych)
+  const doWyslania = doKsef
   if (!doWyslania.length || przerwac()) return koniec()
   // logowanie PRZED nadaniem numeru pierwszemu nowemu dokumentowi. Przy nieudanym logowaniu nowe dokumenty nie
   // dostają numerów, o ile błąd logowania już widać na liście faktur (wiersz BLAD_WYSYLKI z LOGOWANIE/KONFIGURACJA);

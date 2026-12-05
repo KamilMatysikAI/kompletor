@@ -156,6 +156,81 @@ export const SZABLONY_DOMYSLNE: Record<RodzajMaila, DefinicjaSzablonu> = {
     ],
   },
 
+  // Druga paczka (dosyłka): klient zna tylko numer zamówienia głównego, więc temat i treść mówią o „drugiej paczce do
+  // zamówienia”, a lista pokazuje produkty tej paczki. Bez załącznika (faktura idzie osobnym mailem).
+  'dosylka-wyslana': {
+    rodzaj: 'dosylka-wyslana',
+    odbiorca: 'klient',
+    zmienne: {
+      imie: IMIE,
+      numerZamowienia: { opis: 'numer zamówienia, jaki zna klient (zamówienia głównego)', wymagana: true },
+      pozycje: { opis: 'produkty w tej paczce, np. „2 × Kubek ceramiczny”', wymagana: false, lista: true },
+      przewoznik: { opis: 'nazwa przewoźnika (bywa pusta: używaj z warunkiem)', wymagana: false },
+      numerPrzesylki: { opis: 'numer przesyłki', wymagana: true },
+      linkSledzenia: { opis: 'link do śledzenia przesyłki na stronie przewoźnika (bywa pusty)', wymagana: false },
+    },
+    temat: 'Druga paczka do zamówienia {{numerZamowienia}} jest w drodze',
+    podglad: 'Pozostała część zamówienia {{numerZamowienia}} została wysłana osobną paczką.',
+    naglowek: 'Druga paczka jest w drodze',
+    bloki: [
+      POWITANIE,
+      { typ: 'akapit', tekst: 'pozostała część zamówienia {{numerZamowienia}} ze sklepu {{sklep.nazwa}} została właśnie wysłana osobną paczką.' },
+      { typ: 'lista', zmienna: 'pozycje', naglowek: 'W tej paczce', jesli: 'pozycje' },
+      {
+        typ: 'szczegoly',
+        wiersze: [
+          { etykieta: 'Numer zamówienia', wartosc: '{{numerZamowienia}}' },
+          { etykieta: 'Przewoźnik', wartosc: '{{przewoznik}}', jesli: 'przewoznik' },
+          { etykieta: 'Numer przesyłki', wartosc: '{{numerPrzesylki}}' },
+        ],
+      },
+      { typ: 'akapit', tekst: 'Drogę paczki można sprawdzić na stronie przewoźnika.', jesli: 'linkSledzenia' },
+      { typ: 'przycisk', etykieta: 'Śledź przesyłkę', url: '{{linkSledzenia}}', jesli: 'linkSledzenia' },
+      { typ: 'akapit', tekst: 'W razie pytań wystarczy odpowiedzieć na ten e-mail.' },
+      { typ: 'akapit', tekst: 'Dziękujemy za zakupy.' },
+      PODPIS,
+    ],
+  },
+
+  // Jeden mail na link (dostarczenie pozycji): strona pobierania pokazuje pliki jednego linku, a termin i limit są
+  // per link. Link w przycisku buduje wysyłka; edytor szablonów zmienia tylko teksty, adresu przycisku nie.
+  'tresc-cyfrowa': {
+    rodzaj: 'tresc-cyfrowa',
+    odbiorca: 'klient',
+    zmienne: {
+      imie: IMIE,
+      numerZamowienia: NUMER_ZAMOWIENIA,
+      produkty: { opis: 'produkty do pobrania z tym linkiem, np. „1 × Poradnik w PDF”', wymagana: true, lista: true },
+      linkPobrania: { opis: 'link do strony pobierania (z terminem i limitem pobrań)', wymagana: true },
+      waznyDo: { opis: 'do kiedy działa link, np. „3 stycznia 2027, 14:05”', wymagana: true },
+      limitPobran: { opis: 'ile razy można pobrać pliki, np. „5 razy”', wymagana: true },
+      zPaczka: { opis: 'jest, gdy zamówienie ma też produkty wysyłane paczką', wymagana: false },
+    },
+    temat: 'Pliki do pobrania z zamówienia {{numerZamowienia}}',
+    podglad: 'Zamówione pliki są gotowe do pobrania. Link działa do {{waznyDo}}.',
+    naglowek: 'Pliki do pobrania',
+    bloki: [
+      POWITANIE,
+      { typ: 'akapit', tekst: 'dziękujemy za zamówienie w sklepie {{sklep.nazwa}}. Płatność do nas dotarła, a zamówione pliki są gotowe do pobrania.' },
+      {
+        typ: 'szczegoly',
+        wiersze: [
+          { etykieta: 'Numer zamówienia', wartosc: '{{numerZamowienia}}' },
+          { etykieta: 'Link działa do', wartosc: '{{waznyDo}}' },
+        ],
+      },
+      { typ: 'lista', zmienna: 'produkty', naglowek: 'Do pobrania' },
+      { typ: 'przycisk', etykieta: 'Pobierz pliki', url: '{{linkPobrania}}' },
+      {
+        typ: 'akapit',
+        tekst: 'Pliki można pobrać {{limitPobran}} (każdy pobrany plik to jedno pobranie). Gdy link wygaśnie albo pobrania się skończą, wystarczy odpowiedzieć na ten e-mail, a wyślemy nowy.',
+      },
+      { typ: 'akapit', tekst: 'Pozostałe produkty z tego zamówienia wyślemy osobno, w paczce.', jesli: 'zPaczka' },
+      { typ: 'akapit', tekst: 'Dziękujemy za zakupy.' },
+      PODPIS,
+    ],
+  },
+
   'gotowe-do-odbioru': {
     rodzaj: 'gotowe-do-odbioru',
     odbiorca: 'klient',

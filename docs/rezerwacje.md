@@ -117,6 +117,37 @@ Przycisk nie tworzy stanu i stan czytany z wFirmy mniej niż minutę temu bierze
 
 **„Brakuje wszystkiego”:** gdy zamówienie nie ma żadnej rezerwacji, Kompletor czeka na dostawę tyle dni roboczych, ile ustawisz (domyślnie 3). Potem zamówienie trafia do „Do wyjaśnienia”. Wartość 0 oznacza „od razu”.
 
+**Przedsprzedaż:** brak produktu sprzedanego w przedsprzedaży ma plakietkę „Przedsprzedaż”. Zamówienie z takim brakiem nie dostaje terminu „brakuje wszystkiego” i nie trafia samo do „Do wyjaśnienia”. Czy czeka w całości, czy dostępna część wychodzi od razu, zależy od ustawienia firmy (niżej, „Zamówienie z przedsprzedażą”). Gdy towar wejdzie na stan, zamówienia zwalniają się same, od najstarszego. Opis produktu w przedsprzedaży: [Produkty, „Przedsprzedaż”](produkty.md#przedsprzedaż).
+
+Braki z przedsprzedaży nie wliczają się do licznika „Braki towaru” ani do widoku „Wymaga działania”, bo nikt nie musi o nich decydować: towar po prostu jeszcze nie przyszedł. Pulpit i lista Braki towaru pokazują wszystkie braki, także te z przedsprzedaży.
+
+## Zamówienie z przedsprzedażą
+
+Ustawienia → Magazyn i strefy → Zasady rezerwacji → karta „Zamówienie z przedsprzedażą”. Dotyczy produktów z włączoną przedsprzedażą (karta produktu). Do wyboru są dwa tryby:
+
+- **„Czeka całe zamówienie.”** (domyślny) Paczka wychodzi dopiero, gdy towar z przedsprzedaży wejdzie na stan. Jedna paczka, jeden koszt wysyłki.
+- **„Wyślij od razu to, co jest.”** Dostępne pozycje wychodzą od razu, a przedsprzedaż dośle się osobną paczką. Druga paczka to dodatkowy koszt wysyłki po stronie firmy. Nie dotyczy zamówień za pobraniem: te zawsze czekają w całości.
+
+Zasada wspólna dla obu trybów: zamówienie z otwartym brakiem z przedsprzedaży nie idzie do zbierania ani pakowania, dopóki towar nie wejdzie na stan albo brak nie zostanie przeniesiony do osobnej paczki (dosyłki). Wyjątek: obsługa wybrała na tej pozycji decyzję „Wyślij resztę”. Wtedy reszta wychodzi, a za brakujący towar klient dostaje zwrot pieniędzy albo mniejsze pobranie, tak jak przy zwykłym braku.
+
+**Jak działa „Wyślij od razu to, co jest”:** do ok. 30 sekund po przyjęciu albo opłaceniu zamówienia Kompletor sam wydziela dosyłkę. Wszystkie pozycje czekające na towar z przedsprzedaży trafiają do jednej dodatkowej paczki (numer zamówienia z dopiskiem „#dosle-2”), a reszta zamówienia idzie od razu do pakowania. Dosyłka czeka na towar i sama idzie do pakowania po dostawie. Dosyłka ma własną fakturę i własną etykietę.
+
+**Kiedy Kompletor nie dzieli zamówienia**, mimo trybu „Wyślij od razu to, co jest”: zamówienie czeka wtedy w całości, a powód widać na karcie zamówienia w ramce „Czeka na towar z przedsprzedaży” („Dlaczego czeka: …”). Tak jest, gdy:
+
+- konto sprzedaży jest w podglądzie, a nie w trybie pracy;
+- zamówienie jest już w zbieraniu albo pakowaniu;
+- zamówienie nie jest opłacone (po wpłacie podzieli się samo, do ok. 10 minut);
+- zamówienie jest za pobraniem;
+- zamówienie pochodzi z Empiku;
+- zamówienie ma fakturę wystawioną poza Kompletorem (z BaseLinkera);
+- w zamówieniu nie ma nic do wysłania od razu (wszystko czeka na towar);
+- w zamówieniu jest też zwykły brak towaru (najpierw decyzja o tym braku);
+- pozycja pochodzi z zamiany produktu.
+
+Tryb możesz zmienić dla jednego zamówienia na jego karcie ([Karta zamówienia](karta-zamowienia.md)). Ustawienie firmy obowiązuje pozostałe zamówienia.
+
+**Sklep i numer przesyłki dosyłki:** status w sklepie ma tylko zamówienie główne. Numer nadania dosyłki trafia do kanału tak, jak opisano w [Przesyłkach](przesylki.md#dosyłka-przedsprzedaży). Osobnego maila do klienta o drugiej paczce jeszcze nie ma ([Co jeszcze nie działa](co-jeszcze-nie-dziala.md)).
+
 ## „Do wyjaśnienia”
 
 Tu trafiają zamówienia, których Kompletor nie rozstrzyga sam. Każde ma zapisany powód, na przykład:
@@ -133,6 +164,8 @@ Rezerwacje zamówienia „Do wyjaśnienia” zostają bez zmian. W tej wersji pa
 ## Stan wysyłany do sklepu
 
 Do sklepu poszłoby: dostępne minus bufor bezpieczeństwa, podzielone przez liczbę sztuk w ofercie (na przykład oferta „2 sztuki”). Bufor widzisz w Ustawienia → Magazyn i strefy → Zasady rezerwacji. W tej wersji Kompletor ten stan tylko liczy i niczego do sklepu nie wysyła.
+
+Produkt w przedsprzedaży dokłada do dostępnego swoją pulę (tryb puli: pula minus czekające zamówienia; tryb bez limitu: ustawiona liczba sztuk). Wzór: [Wysyłka stanów do sklepów](synchronizacja-stanow.md).
 
 ## Przykład
 

@@ -4,8 +4,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join, relative, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BEZCZYNNOSC_MS, CALY_ODCZYT_MS, czytajTrescZLimitem, MAX_ROWNOLEGLYCH, NODE_REQUEST_TIMEOUT_MS, obsluzWgrywanie, TrescZaDuza, TrescZaWolna, type CelWgrywania } from './trasa-wgrywania'
-import { IMAGE_POLICY, PANEL_BODY_LIMIT_BYTES, readUploads, UPLOAD_ROUTE_MAX_BYTES } from './upload-guard'
+import { _licznikWgrywanCyfrowych, BEZCZYNNOSC_MS, CALY_ODCZYT_MS, czytajTrescZLimitem, MAX_ROWNOLEGLYCH, MAX_ROWNOLEGLYCH_CYFROWYCH, NODE_REQUEST_TIMEOUT_MS, obsluzWgrywanie, TrescZaDuza, TrescZaWolna, type CelWgrywania } from './trasa-wgrywania'
+import { CYFROWY_MAX_BYTES_S3, IMAGE_POLICY, PANEL_BODY_LIMIT_BYTES, readUploads, UPLOAD_ROUTE_MAX_BYTES, UPLOAD_ROUTE_MAX_BYTES_CYFROWE } from './upload-guard'
 
 const ENV = { NODE_ENV: 'test' }
 const URL_TRASY = 'http://panel.test/api/wgraj/test'
@@ -183,6 +183,55 @@ describe('trasa wgrywania: bramki przed odczytem treści', () => {
     expect((await czytajTrescZLimitem(strumien(1000, 300).s, 1000)).byteLength).toBe(1000)
     await expect(czytajTrescZLimitem(strumien(1001, 300).s, 1000)).rejects.toBeInstanceOf(TrescZaDuza)
   })
+
+  it('czytajTrescZLimitem z zapowiedzianą długością: jeden bufor bez sklejania, te same bajty; więcej niż zapowiedziane (do limitu) też', async () => {
+    const zKawalkow = (dane: Uint8Array, kawalek: number) => {
+      let o = 0
+      return new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (o >= dane.length) return c.close()
+          c.enqueue(dane.slice(o, o + kawalek))
+          o += kawalek
+        },
+      })
+    }
+    const dane = Uint8Array.from({ length: 1000 }, (_, i) => i % 251)
+    const czas = { bezczynnoscMs: BEZCZYNNOSC_MS, calyMs: CALY_ODCZYT_MS }
+    const dokladnie = await czytajTrescZLimitem(zKawalkow(dane, 300), 2000, czas, 1000)
+    expect(dokladnie.byteLength).toBe(1000)
+    expect(dokladnie.buffer.byteLength).toBe(1000)
+    expect(Buffer.from(dokladnie).equals(Buffer.from(dane))).toBe(true)
+    // klient zaniżył długość: bufor rośnie do limitu, bajty te same
+    const zanizone = await czytajTrescZLimitem(zKawalkow(dane, 300), 2000, czas, 400)
+    expect(Buffer.from(zanizone).equals(Buffer.from(dane))).toBe(true)
+    // klient zawyżył długość: oddane tylko przeczytane bajty
+    expect((await czytajTrescZLimitem(zKawalkow(dane, 300), 2000, czas, 1500)).byteLength).toBe(1000)
+    await expect(czytajTrescZLimitem(zKawalkow(dane, 300), 999, czas, 900)).rejects.toBeInstanceOf(TrescZaDuza)
+  })
+
+  it(`plik produktu cyfrowego: najwyżej ${MAX_ROWNOLEGLYCH_CYFROWYCH} wgranie naraz w procesie (inna firma też czeka), zdjęcia w tym czasie przechodzą`, async () => {
+    expect(MAX_ROWNOLEGLYCH_CYFROWYCH).toBe(1)
+    const zwolnij: Array<() => void> = []
+    const wolny = (firma: string, sufitCyfrowy?: true) =>
+      cel({ maxBajtow: 8 * 1024 * 1024, ...(sufitCyfrowy ? { sufitCyfrowy } : {}), sprawdzDostep: async () => ({ firma }), wykonaj: () => new Promise((res) => zwolnij.push(() => res({ ok: true }))) })
+    const { body, ct } = await formularz(PANEL_BODY_LIMIT_BYTES + 1024)
+    const wyslij = (firma: string, sufitCyfrowy?: true) => obsluzWgrywanie(zadanie(body, { 'content-type': ct, 'content-length': String(body.byteLength) }), wolny(firma, sufitCyfrowy), ENV)
+    const pierwsze = wyslij('A', true)
+    await vi.waitFor(() => expect(zwolnij.length).toBe(1))
+    expect(_licznikWgrywanCyfrowych()).toBe(1)
+    expect((await wyslij('B', true)).status).toBe(503)
+    // inny cel (zdjęcia) innej firmy dostaje wolne miejsce ogólne
+    const zdjecia = wyslij('C')
+    await vi.waitFor(() => expect(zwolnij.length).toBe(2))
+    zwolnij.forEach((f) => f())
+    expect((await pierwsze).status).toBe(200)
+    expect((await zdjecia).status).toBe(200)
+    expect(_licznikWgrywanCyfrowych()).toBe(0)
+    const potem = wyslij('B', true)
+    await vi.waitFor(() => expect(zwolnij.length).toBe(3))
+    zwolnij.at(-1)!()
+    expect((await potem).status).toBe(200)
+  })
 })
 
 describe('trasa wgrywania: Basic Auth (proxy tej trasy nie obejmuje)', () => {
@@ -327,5 +376,39 @@ describe('bramka stała: pliki z formularzy tylko trasą wgrywania', () => {
     expect(bad).toEqual([])
     // martwy cel trasy = do usunięcia
     expect([...cele].filter((c) => !uzyte.includes(c))).toEqual([])
+  })
+})
+
+describe('trasa wgrywania: sufit celu plików produktów cyfrowych', () => {
+  it('cel bez sufitu cyfrowego nie przekroczy ogólnego limitu trasy, nawet z większym maxBajtow', async () => {
+    const dostep = vi.fn(async () => Response.json({ error: 'Nie znaleziono' }, { status: 404 }))
+    const ponad = String(UPLOAD_ROUTE_MAX_BYTES + 1024)
+    const r = await obsluzWgrywanie(zadanie(strumien(10).s, { 'content-length': ponad }), cel({ maxBajtow: UPLOAD_ROUTE_MAX_BYTES_CYFROWE, sprawdzDostep: dostep }), ENV)
+    expect(r.status).toBe(413)
+    expect(dostep).not.toHaveBeenCalled()
+    // ten sam rozmiar z sufitem cyfrowym przechodzi do sprawdzenia sesji i uprawnienia
+    const z = await obsluzWgrywanie(zadanie(strumien(10).s, { 'content-length': ponad }), cel({ maxBajtow: UPLOAD_ROUTE_MAX_BYTES_CYFROWE, sufitCyfrowy: true, sprawdzDostep: dostep }), ENV)
+    expect(z.status).toBe(404)
+    expect(dostep).toHaveBeenCalledTimes(1)
+  })
+
+  it('sufit cyfrowy też ma górną granicę: więcej niż plik 100 MB z polami formularza = 413', async () => {
+    const dostep = vi.fn(async () => null)
+    const r = await obsluzWgrywanie(zadanie(strumien(10).s, { 'content-length': String(UPLOAD_ROUTE_MAX_BYTES_CYFROWE + 1) }), cel({ maxBajtow: 10 * UPLOAD_ROUTE_MAX_BYTES_CYFROWE, sufitCyfrowy: true, sprawdzDostep: dostep }), ENV)
+    expect(r.status).toBe(413)
+    expect(dostep).not.toHaveBeenCalled()
+    expect(UPLOAD_ROUTE_MAX_BYTES_CYFROWE).toBeGreaterThan(CYFROWY_MAX_BYTES_S3)
+  })
+
+  it('cel z własnym komunikatem 413 podaje go zamiast ogólnego (po nagłówku i po zaniżonej długości)', async () => {
+    const komunikat = 'Plik jest za duży (najwyżej 1 MB).'
+    const c = cel({ maxBajtow: 1024, komunikatZaDuzy: () => komunikat })
+    const r = await obsluzWgrywanie(zadanie(strumien(10).s, { 'content-length': '2048' }), c, ENV)
+    expect(r.status).toBe(413)
+    expect(await r.json()).toEqual({ blad: komunikat })
+    // klient zaniżył długość: odczyt strumieniem przerwany po limicie, ten sam komunikat
+    const z = await obsluzWgrywanie(zadanie(strumien(4096).s, { 'content-length': '512' }), c, ENV)
+    expect(z.status).toBe(413)
+    expect(await z.json()).toEqual({ blad: komunikat })
   })
 })

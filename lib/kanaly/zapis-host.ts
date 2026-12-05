@@ -47,12 +47,13 @@ import { type AdapterStanow, type ChannelAccount, fullSyncChannel, type PushItem
 import { alert } from '../rdzen/stan'
 import { ostatnieImporty, type WierszImportu, zamknijOtwarteImporty, zapiszPrzyjetyImport } from './importy-stanow'
 import { automatyWysylki } from '../wysylka/automaty'
-import { dziennikStanuZerowego, kontoKonczyPrzyZerze, pozycjeDlaAdaptera, type WpisDziennika, zapiszPublikacje } from './stan-zerowy-host'
+import { dziennikStanuZerowego, kontoKonczyPrzyZerze, kontoObslugujeWznawianie, pozycjeDlaAdaptera, type WpisDziennika, zapiszPublikacje } from './stan-zerowy-host'
 import { limitZakonczen } from '../adaptery/stan-zerowy'
 import { linkSledzenia } from '../wysylka/link-sledzenia'
 import { przewoznikDoKanalu } from '../wysylka/zdarzenia'
 import { KLUCZ_PELNY_ZAPIS, PELNY_ZAPIS_MAX_GODZ, PELNY_ZAPIS_MIN_GODZ, pelnyZapisCoGodz, planujZapis, uniewaznijKonto, zapiszWyniki } from './rejestr-synchronizacji'
 import { obiekt } from '../pomocniki/json'
+import { numerGlowny } from '../rdzen/waluta'
 
 /**
  * Zdarzenie „numer nadania gotowy” (uzgodnione, log zadań 06.11): wiersz AuditLog z `entity` = ta nazwa,
@@ -240,13 +241,17 @@ export async function adapterStanowKonta(db: PrismaClient, acc: ChannelAccount, 
       // referencja z treści paczki: ta sama paczka (ponowienie) = ta sama referencja, więc kanał nie zapisze jej dwa razy
       const parts = [...items].map((i) => `${i.externalId}=${i.targetQty}`).sort()
       const reference = deriveReference([organizationId, acc.channel, acc.channelAccountId, 'stany', ...parts])
-      // znacznik „zakończona przez Kompletor” i dobowy bezpiecznik zakończeń (kanały z ustawieniem stanu 0)
-      const konczy = kontoKonczyPrzyZerze(settings.config, ctx.registry.get(settings.adapterKey)?.manifest.config)
-      const poz = await pozycjeDlaAdaptera(db, acc, items, { konczy, config: settings.config, now })
+      // znacznik „zakończona przez Kompletor” i dobowy bezpiecznik zakończeń (kanały z ustawieniem stanu 0) oraz flaga
+      // automatycznego wznawiania (pole oferty albo konta; także na koncie, które przy stanie 0 nie kończy ofert)
+      const polaManifestu = ctx.registry.get(settings.adapterKey)?.manifest.config
+      const konczy = kontoKonczyPrzyZerze(settings.config, polaManifestu)
+      const wznawianie = kontoObslugujeWznawianie(polaManifestu)
+      const poz = await pozycjeDlaAdaptera(db, acc, items, { konczy, wznawianie, config: settings.config, now })
       const wi = poz.wi
+      const opcje = poz.wznowienZostalo !== undefined ? { wznowienZostalo: poz.wznowienZostalo } : {}
       let out: WriteOutcome
       try {
-        out = await executeWrite(a, reference, () => a.pushStock(wi, reference))
+        out = await executeWrite(a, reference, () => a.pushStock(wi, reference, opcje))
       } catch (e) {
         // skróty skasowane jeszcze przed wysłaniem (planujZapis); wpis błędu, wyjątek dalej do rdzenia jak dawniej
         await zapiszWyniki(db, acc, plan, items.map((i) => ({ offerId: i.offerId, ok: false, error: msg(e) })), { now, reference })
@@ -262,7 +267,7 @@ export async function adapterStanowKonta(db: PrismaClient, acc: ChannelAccount, 
           console.error(`[kanaly-zapis] ${accLabel(acc)}: nie zapisano importu stanów do sprawdzenia: ${msg(e)}`)
         }
       }
-      if (konczy) await zapiszPublikacje(db, acc, items, out, poz, now)
+      if (konczy || wznawianie) await zapiszPublikacje(db, acc, items, out, poz, now)
       const results = wynikiPerOferta(items, out)
       await zapiszWyniki(db, acc, plan, results, { now, reference })
       return [...skipped, ...results]
@@ -292,7 +297,7 @@ export function wynikiPerOferta(items: PushItem[], out: WriteOutcome): { offerId
   return items.map((i) => {
     if (!failed) return { offerId: i.offerId, ok: false, kind: out.kind, error: out.message, ...extra }
     const f = failed.get(i.externalId)
-    return f ? { offerId: i.offerId, ok: false, kind: f.kind, error: f.message, ...(f.odstaw ? { odstaw: true } : {}) } : { offerId: i.offerId, ok: true }
+    return f ? { offerId: i.offerId, ok: false, kind: f.kind, error: f.message, ...(f.odstaw ? { odstaw: true } : {}), ...(f.retryAfterMs ? { retryAfterMs: f.retryAfterMs } : {}), ...(f.odlozone ? { odlozone: true } : {}) } : { offerId: i.offerId, ok: true }
   })
 }
 
@@ -408,7 +413,8 @@ export async function zaplanujZapisy(db: PrismaClient, registry: AdapterRegistry
     const orders = await db.order.findMany({
       // zamknięte przy przejściu z BaseLinkera w stanie z chwili cięcia: ten status w sklepie ustawił BaseLinker (zamknięcie
       // tylko podbiło updatedAt); późniejsze przejście w Kompletorze idzie do sklepu normalnie
-      where: { channel: k.settings.channel, channelAccountId: k.settings.channelAccountId, updatedAt: { gte: since }, status: { in: statuses }, ...BEZ_STANU_Z_PUNKTU_CIECIA },
+      // dosyłka (podzamówienie `…#dosle-n`) nie ma własnego statusu w sklepie: sklep zna tylko zamówienie główne
+      where: { channel: k.settings.channel, channelAccountId: k.settings.channelAccountId, updatedAt: { gte: since }, status: { in: statuses }, AND: [BEZ_STANU_Z_PUNKTU_CIECIA, BEZ_DOSYLEK] },
       select: { id: true, status: true, cancelReason: true, carrier: true, companyStatus: true },
       take: 5000,
     })
@@ -425,7 +431,8 @@ export async function zaplanujZapisy(db: PrismaClient, registry: AdapterRegistry
       stats.bledyPlanu.push(`statusy ${accLabel(k.settings)}: ${msg(e)}`)
     }
   }
-  // numery nadania: zdarzenie NUMER_NADANIA_GOTOWY (przesyłka utworzona) albo numer wpisany przy „Wysłane”
+  // numery nadania: zdarzenie NUMER_NADANIA_GOTOWY (dosyłka też: wiersz ma id dosyłki, a numer zamówienia głównego
+  // i znacznik `dosylka` dobiera wykonanie z `externalId` dosyłki, bez osobnego pola w ChannelWrite) (przesyłka utworzona) albo numer wpisany przy „Wysłane”
   try {
     stats.nadania += await zaplanujNadania(db, konta, since, row, automaty.linkSledzeniaDoSklepu)
   } catch (e) {
@@ -443,6 +450,20 @@ export async function zaplanujZapisy(db: PrismaClient, registry: AdapterRegistry
   }
   return stats
 }
+
+/** Dopisek dosyłki (lib/rdzen/brakuje.ts): `…#dosle-n`, także po paczce z podziału (`…#paczka-1#dosle-2`). */
+const DOSYLKA_RE = /#dosle-\d+$/
+
+/** Dosyłka = podzamówienie z dopiskiem `#dosle-n`; paczka z ręcznego podziału (`#paczka-n`) nie jest dosyłką. */
+export function jestDosylka(externalId: string): boolean {
+  return DOSYLKA_RE.test(externalId)
+}
+
+/** Warunek Prisma: bez dosyłek (plan statusów). */
+const BEZ_DOSYLEK: Prisma.OrderWhereInput = { NOT: { externalId: { contains: '#dosle-' } } }
+
+/** Powód pominięcia numeru dosyłki w kanale, który ma jeden numer nadania na zamówienie (nadpisuje poprzedni). */
+export const POWOD_DOSYLKA_NADPISANIE = 'dosyłka: kanał przyjmuje jeden numer nadania na zamówienie (numer głównej paczki zostaje)'
 
 /** Kanały bez sklepu po drugiej stronie (zamówienia ręczne, API, dostawca AI): nie ma czego anulować. */
 const BEZ_SKLEPU: readonly Channel[] = ['RECZNE', 'AI']
@@ -661,8 +682,9 @@ export async function wykonajZapisy(db: PrismaClient, ctx: HostCtx): Promise<Run
         continue
       }
       const out = await wykonajJeden(db, a, w, defs)
-      if (out === 'POMINIETE') {
-        await finish(w.id, { state: 'WYSLANE', doneAt: now, lastError: null, result: 'pominięte: zamówienie poszło dalej' })
+      if (out === 'POMINIETE' || 'pominiete' in out) {
+        const powod = out === 'POMINIETE' ? 'zamówienie poszło dalej' : out.pominiete
+        await finish(w.id, { state: 'WYSLANE', doneAt: now, lastError: null, result: `pominięte: ${powod}`.slice(0, 200) })
         stats.pominiete++
       } else if (out.kind === 'OK') {
         await finish(w.id, { state: 'WYSLANE', doneAt: now, lastError: null, result: out.externalRef?.slice(0, 200) ?? null })
@@ -701,10 +723,13 @@ export async function wykonajZapisy(db: PrismaClient, ctx: HostCtx): Promise<Run
 /** odstęp ponownej próby statusu, który czeka na numer nadania tego zamówienia (bez liczenia próby). */
 export const STATUS_PO_NUMERZE_MS = 60_000
 
-async function wykonajJeden(db: PrismaClient, a: ChannelAdapter, w: Claimed, defs: DefsFirmy): Promise<WriteOutcome | 'POMINIETE'> {
+async function wykonajJeden(db: PrismaClient, a: ChannelAdapter, w: Claimed, defs: DefsFirmy): Promise<WriteOutcome | 'POMINIETE' | { pominiete: string }> {
   const o = await db.order.findUnique({ where: { id: w.orderId }, select: { externalId: true, status: true, cancelReason: true, carrier: true, companyStatus: true } })
   if (!o) return { kind: 'TRWALY', reference: w.reference, message: 'zamówienia nie ma w bazie' }
+  const dosylka = jestDosylka(o.externalId)
   if (w.kind === 'STATUS') {
+    // wiersz statusu dosyłki zaplanowany przed wyłączeniem dosyłek z planu: sklep ma status zamówienia głównego
+    if (dosylka) return { pominiete: 'dosyłka: status w sklepie ma zamówienie główne' }
     // ponowienie starego wiersza po tym, jak zamówienie poszło dalej, cofnęłoby status w sklepie.
     // wiersz statusu firmy — zamówienie musi mieć dalej ten sam status firmy
     if (w.key.startsWith(KLUCZ_FIRMY)) {
@@ -727,7 +752,13 @@ async function wykonajJeden(db: PrismaClient, a: ChannelAdapter, w: Claimed, def
     return executeWrite(a, w.reference, () => a.setOrderStatus(o.externalId, channelStatus, w.reference, guard))
   }
   if (!hasTrackingWriter(a)) return { kind: 'TRWALY', reference: w.reference, message: 'adapter nie zapisuje numerów nadania' }
-  return executeWrite(a, w.reference, () => a.setTracking(o.externalId, { number: w.key, carrier: w.carrier ?? 'BRAK', url: w.trackingUrl }, w.reference))
+  if (!dosylka) return executeWrite(a, w.reference, () => a.setTracking(o.externalId, { number: w.key, carrier: w.carrier ?? 'BRAK', url: w.trackingUrl }, w.reference))
+  // dosyłka: sklep zna tylko zamówienie główne, więc numer idzie pod jego numerem; kanał z jednym numerem na zamówienie
+  // (nadpisuje) nie dostaje go wcale, bo zgubiłby numer głównej paczki
+  if (a.manifest.channelBehavior?.trackingOverwrite) return { pominiete: POWOD_DOSYLKA_NADPISANIE }
+  const glowny = numerGlowny(o.externalId)
+  if (!glowny) return { kind: 'TRWALY', reference: w.reference, message: 'dosyłka bez numeru zamówienia głównego' }
+  return executeWrite(a, w.reference, () => a.setTracking(glowny, { number: w.key, carrier: w.carrier ?? 'BRAK', url: w.trackingUrl, dosylka: true }, w.reference))
 }
 
 /** Zadanie workera: najpierw plan, potem wykonanie (jedno wywołanie = jeden przebieg firmy). */

@@ -320,6 +320,12 @@ zamówienie** w panelu. Treść JSON do 64 KB, schemat ścisły: nieznane pole =
 | `chceFakture` | nie | faktura na firmę; domyślnie `true`, gdy `klient.faktura.nip` jest podany; `true` bez `klient.faktura` = 400 |
 | `pozycje[]` | tak | 1–100, tylko aktywne produkty z katalogu (wycofany = 422 z listą `nieaktywne`): `sku` **albo** `produktId`, `ilosc`, `cenaBrutto` (za sztukę), `vat` (opcjonalnie), jak w kształcie EasyTools |
 
+**Produkty bez stanu z plikiem** (e-book, pakiet cyfrowy): w kształcie ogólnym (`kanal: "RECZNE"`) wolno je wysyłać,
+także razem z towarem; odrzuca je tylko kształt EasyTools. Zamówienie ma przyjść jako opłacone (`platnosc: "PAID"`)
+z `klient.email`: wtedy Kompletor sam wysyła klientowi mail z linkiem do pobrania pliku, gdy firma ma włączoną
+wysyłkę plików (Ustawienia → Komunikacja i poczta → Produkty cyfrowe; [Poczta](poczta.md), „Pliki do pobrania”). Sklep nie dostarcza pliku sam. Zamówienie
+`UNPAID` dostaje link dopiero po wpłacie, `COD` nie dostaje go wcale.
+
 **Dane klienta** sprawdzane są tymi samymi regułami co formularz „Wpisz dane klienta” na karcie: kod pocztowy PL
 `NN-NNN`, e-mail, telefon co najmniej 9 cyfr, NIP z sumą kontrolną; komunikat błędu podaje pole, nigdy wartość.
 Zapisują się zaszyfrowane (`OrderCustomer`, źródło „wpisane ręcznie”, automat kanału ich nie nadpisuje). Pole z
@@ -542,7 +548,11 @@ to okres porównania wg `porownaj` (`null` przy `brak`), z trybem, liczbą dni i
 dzień danych kont raportu (najwcześniejszy z: pierwszy pełny dzień odczytu konta przez Kompletora, początek zakresu
 importu archiwum konta; pierwsze zamówienie tylko bez tych granic), `kontaBezDanych` = konta, których
 dane zaczynają się po pierwszym dniu porównania (`{ konto, nazwa, daneOd }`), `bezDanych: true` = cały okres porównania
-przed danymi. Przy niepustym `kontaBezDanych` albo `bezDanych` porównanie jest niepełne: nie licz z niego wzrostu.
+przed danymi. `baza` (`{ teraz, wczesniej }`, pola jak `razem`) = miary samych kont porównywalnych (dane od pierwszego
+dnia porównania; zamówienia ręczne zawsze), ustawiona, gdy `kontaBezDanych` jest niepuste i co najmniej jedno konto ma
+pełne dane: wzrost licz z `baza.teraz` wobec `baza.wczesniej`, nie z sum (nowe źródło zamówień nie wyłącza porównania).
+Przy `bezDanych` albo niepustym `kontaBezDanych` bez `baza` porównanie jest niepełne: nie licz z niego wzrostu. To samo
+pole `baza` ma `porownanie` w wierszach `okresy` (konta z danymi od pierwszego dnia pary).
 Każdy wiersz `okresy` ma `porownanie` (pola `razem` + `od`, `do` okresu porównania i `daneNiepelne`; para to te same
 dni przesunięte o różnicę zakresów: rok i miesiąc wcześniej te same daty, inne tryby ten sam numer dnia od początku
 zakresu, także w tygodniach i miesiącach; suma par = `poprzedni.razem`, wiersz bez pary = `null`), każdy wiersz `konta` ma

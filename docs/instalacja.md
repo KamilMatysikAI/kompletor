@@ -230,6 +230,11 @@ Zdjęcia produktów (trzy wersje każdego: do 1600 px, miniatura, do wydruku) za
 - **`MAGAZYN_PLIKOW=s3`**: pliki w zasobniku zgodnym z S3 (AWS S3, Cloudflare R2, MinIO, Backblaze B2 i podobne),
   w bazie zostaje tylko rejestr plików. Dla hostingu wielu firm: baza i jej kopie nie rosną o zdjęcia.
 
+Od magazynu zależy też największy plik produktu bez stanu (e-book, paczka materiałów do pobrania): **40 MB** przy
+`MAGAZYN_PLIKOW=baza` i **100 MB** przy `MAGAZYN_PLIKOW=s3`. Przy magazynie w bazie plik przechodzi przez bazę i pamięć
+panelu przy wgraniu i przy każdym pobraniu, więc większy limit wymagałby dużo więcej pamięci serwera. Karta produktu
+pokazuje limit obowiązujący na tej instalacji.
+
 Zmienne dla S3 (te same w panelu i workerze):
 
 | Zmienna | Znaczenie |
@@ -274,20 +279,32 @@ Panel słucha tylko na `127.0.0.1`. Żeby pracować z innego komputera, postaw p
 
 ```
 kompletor.twojafirma.pl {
+    # limity w jednostkach binarnych (KiB, MiB) jak w panelu: Caddy czyta „MB” dziesiętnie (101MB = 101 000 000 bajtów),
+    # więc „101MB” ucinałby plik 100 MiB
     # formularze bez logowania (logowanie, reset hasła, zaproszenie, kreator): najwyżej 64 KB
     @formularze path /logowanie /logowanie/* /start /start/* /zaproszenie /zaproszenie/* /nie-pamietam-hasla /nie-pamietam-hasla/* /nowe-haslo /nowe-haslo/*
     request_body @formularze {
-        max_size 64KB
+        max_size 64KiB
     }
     # wgrywanie plików (zdjęcia produktów do 60 MB w jednym żądaniu, CSV, logo, zdjęcie zwrotu)
-    @wgrywanie path /api/wgraj/*
+    @wgrywanie {
+        path /api/wgraj/*
+        not path /api/wgraj/produkt-plik-cyfrowy
+    }
     request_body @wgrywanie {
-        max_size 64MB
+        max_size 64MiB
+    }
+    # plik produktu bez stanu (e-book do 100 MB): jedyny cel z wyższym limitem. Potrzebny tylko przy MAGAZYN_PLIKOW=s3.
+    # Przy magazynie w bazie (domyślnie) plik ma najwyżej 40 MB i mieści się w regule wgrywania wyżej (64 MiB):
+    # wtedy usuń ten blok i linię „not path /api/wgraj/produkt-plik-cyfrowy” w @wgrywanie
+    @plik-cyfrowy path /api/wgraj/produkt-plik-cyfrowy
+    request_body @plik-cyfrowy {
+        max_size 101MiB
     }
     # reszta panelu: formularze bez plików (z wyłączeniem wgrywania: limity Caddy nakładają się, wygrywa mniejszy)
     @panel not path /api/wgraj/*
     request_body @panel {
-        max_size 2MB
+        max_size 2MiB
     }
     reverse_proxy 127.0.0.1:3000
 }
@@ -305,7 +322,7 @@ Zasady:
 
 - Panel otwieraj z innego komputera wyłącznie po HTTPS, z `KOMPLETOR_COOKIE_SECURE=true`. Po ustawieniu tej zmiennej logowanie przez samo `http://` przestaje działać (przeglądarka nie zapisze sesji), i tak ma być.
 - Serwer przed panelem musi dopisywać nagłówek `X-Forwarded-For`. Caddy robi to sam; w nginx dodaj `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Na tej podstawie system liczy próby logowania z jednego adresu i rozpoznaje, z jakiego adresu przyszły złe hasła (blokada konta niżej). Nagłówek `X-Real-IP` jest brany pod uwagę tylko przy `TRUST_X_REAL_IP=1` (w `compose.yaml`: `KOMPLETOR_TRUST_X_REAL_IP=1`), czyli gdy serwer przed panelem ustawia `X-Real-IP`, a `X-Forwarded-For` nie. Bez serwera przed panelem ten nagłówek mógłby podać każdy klient. Gdy przed panelem są dwa serwery dopisujące `X-Forwarded-For` (np. Cloudflare z pomarańczową chmurką, potem Caddy), ustaw `KOMPLETOR_TRUST_PROXY=2` (poza compose: `TRUST_PROXY=2`). Panel wystawiony bez serwera przed nim: `KOMPLETOR_TRUST_PROXY=0`; wtedy nagłówkom adresu nie ufamy, a limity prób z jednego adresu liczą się wspólnie dla wszystkich (blokada konta działa bez zmian).
-- **Limit wielkości żądań** ustaw na serwerze przed panelem, jak w przykładzie Caddy: 64 KB dla `/logowanie`, `/start`, `/zaproszenie`, `/nie-pamietam-hasla` i `/nowe-haslo` (razem z podścieżkami), 64 MB dla wgrywania plików (`/api/wgraj/`), 2 MB dla reszty. Sam panel ma te same limity: formularze bez logowania dostają odpowiedź 413 „Żądanie jest za duże.”, reszta panelu przyjmuje najwyżej 2 MB, a pliki idą osobną trasą `/api/wgraj/`, która sprawdza sesję, zanim zacznie czytać plik, przyjmuje najwyżej dwa duże wgrywania (ponad 2 MB) naraz i jedno na firmę, a odczyt przerywa po przekroczeniu limitu, po 30 s bez nowych danych albo po 290 s (komplet 64 MB mieści się w tym czasie od ok. 2 Mb/s; dłużej nie da się, bo serwer Node zrywa każde żądanie po 300 s). Limit na serwerze przed panelem odcina za duże żądania, zanim dojdą do procesu panelu. W nginx: `client_max_body_size 2m;` w bloku `server`, `client_max_body_size 64m;` w `location /api/wgraj/` i `client_max_body_size 64k;` w `location ~ ^/(logowanie|start|zaproszenie|nie-pamietam-hasla|nowe-haslo)(/|$)`. W Traefiku (Coolify): middleware `buffering` z `maxRequestBodyBytes=65536` na routerze dla formularzy bez logowania, `maxRequestBodyBytes=67108864` na routerze `PathPrefix(`/api/wgraj/`)` (oba z wyższym priorytetem niż router panelu) i `maxRequestBodyBytes=2097152` na routerze panelu. Uwaga: `buffering` w Traefiku trzyma całą treść żądania w pamięci albo na dysku Traefika, zanim przekaże ją dalej. Na `/api/wgraj/` to świadomy wybór: panel dostaje plik w całości naraz, więc wolny klient nie trzyma miejsca na wgrywanie, za to Traefik przyjmuje na swój dysk do 64 MB na żądanie także od osób bez sesji, zanim panel odpowie 401. Zostaw na serwerze zapas miejsca na kilka takich żądań naraz.
+- **Limit wielkości żądań** ustaw na serwerze przed panelem, jak w przykładzie Caddy: 64 KB dla `/logowanie`, `/start`, `/zaproszenie`, `/nie-pamietam-hasla` i `/nowe-haslo` (razem z podścieżkami), 64 MB dla wgrywania plików (`/api/wgraj/`), 2 MB dla reszty, a przy `MAGAZYN_PLIKOW=s3` dodatkowo 101 MB dla plików produktów bez stanu (`/api/wgraj/produkt-plik-cyfrowy`, e-book do 100 MB). Przy magazynie plików w bazie (domyślnie) plik produktu bez stanu ma najwyżej 40 MB i mieści się w ogólnym limicie 64 MB dla `/api/wgraj/`, więc osobnej reguły dla `/api/wgraj/produkt-plik-cyfrowy` nie trzeba (sekcja „Magazyn plików”). Sam panel ma te same limity: formularze bez logowania dostają odpowiedź 413 „Żądanie jest za duże.”, reszta panelu przyjmuje najwyżej 2 MB, a pliki idą osobną trasą `/api/wgraj/`, która sprawdza sesję, zanim zacznie czytać plik, przyjmuje najwyżej dwa duże wgrywania (ponad 2 MB) naraz i jedno na firmę, a odczyt przerywa po przekroczeniu limitu, po 30 s bez nowych danych albo po 290 s (komplet 64 MB mieści się w tym czasie od ok. 2 Mb/s; dłużej nie da się, bo serwer Node zrywa każde żądanie po 300 s). Limit na serwerze przed panelem odcina za duże żądania, zanim dojdą do procesu panelu. W nginx: `client_max_body_size 2m;` w bloku `server`, `client_max_body_size 64m;` w `location /api/wgraj/`, `client_max_body_size 101m;` w `location = /api/wgraj/produkt-plik-cyfrowy` (tylko przy S3; przy magazynie w bazie tego bloku nie dodawaj) i `client_max_body_size 64k;` w `location ~ ^/(logowanie|start|zaproszenie|nie-pamietam-hasla|nowe-haslo)(/|$)`. W Traefiku (Coolify): middleware `buffering` z `maxRequestBodyBytes=65536` na routerze dla formularzy bez logowania, `maxRequestBodyBytes=67108864` na routerze `PathPrefix(`/api/wgraj/`)`, `maxRequestBodyBytes=105906176` na routerze `Path(`/api/wgraj/produkt-plik-cyfrowy`)` (tylko przy S3, z priorytetem wyższym niż router wgrywania; bez niego plik większy niż 64 MB odrzuci już Traefik; przy magazynie w bazie tego routera nie trzeba) (oba z wyższym priorytetem niż router panelu) i `maxRequestBodyBytes=2097152` na routerze panelu. Uwaga: `buffering` w Traefiku trzyma całą treść żądania w pamięci albo na dysku Traefika, zanim przekaże ją dalej. Na `/api/wgraj/` to świadomy wybór: panel dostaje plik w całości naraz, więc wolny klient nie trzyma miejsca na wgrywanie, za to Traefik przyjmuje na swój dysk do 64 MB na żądanie także od osób bez sesji, zanim panel odpowie 401. Zostaw na serwerze zapas miejsca na kilka takich żądań naraz.
 - **Blokada konta.** 5 złych haseł z rzędu blokuje konto na 15 minut dla adresów, z których przyszły złe hasła. Osoba, która z innego adresu nie wpisała w tym czasie złego hasła, loguje się dobrym hasłem także w czasie blokady; każdy taki adres ma jedną próbę, a po 10 złych próbach z różnych adresów w czasie jednej blokady konto jest zamknięte dla wszystkich do jej końca. Komunikat na ekranie logowania jest zawsze ten sam. Liczniki adresów są w pamięci procesu panelu (restart je zeruje, blokada zapisana w bazie zostaje).
 - Nie otwieraj portu 3000 na świat bez HTTPS.
 - Panel przyjmuje zapisy (przyciski, formularze, wydruki) tylko z własnych ekranów. Przeglądarka sama podaje, skąd przychodzi żądanie; żądanie z innej strony dostaje odmowę „Żądanie spoza panelu zostało odrzucone”. Za serwerem przed panelem system porównuje adres z nagłówkiem `X-Forwarded-Host` (Caddy, nginx i Traefik w Coolify przekazują go albo zostawiają oryginalny `Host`) i z adresem w `PANEL_URL`. Jeśli po wystawieniu za HTTPS każdy zapis kończy się tą odmową, a przeglądarka jest stara, ustaw `PANEL_URL` na adres, pod którym otwierasz panel. Programy z kluczem API, agent druku, serwer MCP i łączenie sklepu WooCommerce tej odmowy nie dostają, bo logują się kluczem albo podpisem, nie sesją przeglądarki.
@@ -325,8 +342,8 @@ Instalacja dla wielu firm (np. w Coolify) używa tego samego obrazu co self-host
 - **Nie ustawiaj `KOMPLETOR_SEED`.** W hostingu firmy zakłada administrator poleceniem `org:create`. Start panelu uruchamia seed w każdym trybie, gdy ta zmienna jest ustawiona, więc założyłby firmę z presetu (przy `demo` z hasłem konta demo w logu kontenera).
 - **Stan instalacji pod `/api/health`:** bez autoryzacji tylko `ok`, `status`, `sha`, `appMode`, `db`, `appRole`, `secretsKey`, liczby migracji (`pending`, `failed`) i `time`. Pełną odpowiedź (wersja, kolejka zadań, liczniki kanałów) daje nagłówek `Authorization: Bearer <HEALTH_TOKEN>`; token ustaw w panelu jako zmienną `HEALTH_TOKEN` (np. `openssl rand -hex 32`). Bez tej zmiennej pełnej odpowiedzi nie ma. Sprawdzanie zdrowia kontenera patrzy na kod HTTP, więc działa bez tokenu.
 - **HSTS:** obraz wysyła `Strict-Transport-Security: max-age=31536000` (bez subdomen). Przeglądarka po pierwszym wejściu przez https przez rok otwiera panel tylko po https.
-- **Limit wielkości żądań w Traefiku:** ustaw go w Coolify jak w sekcji „Wystawienie za HTTPS” (64 KB dla formularzy bez logowania, 64 MB dla `/api/wgraj/`, 2 MB dla reszty). Bez niego za duże żądania odrzuca dopiero proces panelu.
-- **Czas odczytu żądania w Traefiku:** Traefik 3 ma na wejściu domyślnie `readTimeout` 60 s na całe żądanie razem z treścią i po tym czasie zrywa połączenie bez odpowiedzi. Na łączu 2 Mb/s to ok. 15 MB, więc większe wgrywanie z wolnego łącza nie dojdzie do panelu. Komplet 64 MB przy 2 Mb/s trwa ok. 4,5 minuty, dlatego w konfiguracji serwera pośredniczącego (w Coolify: Serwer → Proxy) dopisz `--entrypoints.https.transport.respondingTimeouts.readTimeout=300s` i uruchom serwer pośredniczący ponownie. To ustawienie dotyczy wszystkich aplikacji na tym serwerze.
+- **Limit wielkości żądań w Traefiku:** ustaw go w Coolify jak w sekcji „Wystawienie za HTTPS” (64 KB dla formularzy bez logowania, 64 MB dla `/api/wgraj/`, 2 MB dla reszty; 101 MB dla `/api/wgraj/produkt-plik-cyfrowy` tylko przy `MAGAZYN_PLIKOW=s3`). Bez niego za duże żądania odrzuca dopiero proces panelu.
+- **Czas odczytu żądania w Traefiku:** Traefik 3 ma na wejściu domyślnie `readTimeout` 60 s na całe żądanie razem z treścią i po tym czasie zrywa połączenie bez odpowiedzi. Na łączu 2 Mb/s to ok. 15 MB, więc większe wgrywanie z wolnego łącza nie dojdzie do panelu. Komplet 64 MB przy 2 Mb/s trwa ok. 4,5 minuty (plik produktu bez stanu do 100 MB przy magazynie S3 zmieści się w 300 s od ok. 3 Mb/s), dlatego w konfiguracji serwera pośredniczącego (w Coolify: Serwer → Proxy) dopisz `--entrypoints.https.transport.respondingTimeouts.readTimeout=300s` i uruchom serwer pośredniczący ponownie. To ustawienie dotyczy wszystkich aplikacji na tym serwerze.
 - **DNS bez proxy CDN.** Limit prób logowania liczy adres z ostatniego wpisu `X-Forwarded-For`. Za dodatkowym proxy (np. Cloudflare z pomarańczową chmurką) wszyscy użytkownicy mieliby adres krawędzi proxy i wspólny limit, więc rekord domeny panelu wskazuje wprost na serwer.
 - **Połączenia z bazą przy wielu firmach:** każda firma ma własną pulę połączeń i własną sesję bazy (izolacja firm), panel do 5 połączeń na firmę, worker do 3. Każdy proces pamięta najwyżej `DB_ORG_CLIENTS_MAX` firm (domyślnie 8) i zamyka połączenia firmy po `DB_ORG_CLIENT_IDLE_MS` ms bez zapytań (domyślnie 60 000), nigdy w trakcie zapytania ani transakcji. Przy domyślnych wartościach firmy zajmują do ok. 64 połączeń (8 × 5 + 8 × 3), czyli mieszczą się w `max_connections = 100` Postgresa razem z klientami systemowymi. Gdy naraz pracuje więcej firm niż limit, limit jest chwilowo przekroczony i wraca, gdy firmy skończą. Większy limit ustawiaj razem z `max_connections`.
 - **Pliki w zasobniku S3 i limity pakietu:** `MAGAZYN_PLIKOW=s3` ze zmiennymi `S3_*` (sekcja „Magazyn plików”).

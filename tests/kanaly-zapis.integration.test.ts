@@ -275,6 +275,56 @@ describe('statusy i numery nadania (pkt 2–4)', () => {
     expect((await zaplanujZapisy(db, registry, { now: at(2 * M) })).nadania).toBe(0)
   })
 
+  describe('dosyłka (podzamówienie `…#dosle-n`)', () => {
+    /** Zamówienie główne i jego dosyłka (externalId z dopiskiem, parentOrderId), oba na tym samym koncie. */
+    async function zDosylka(statusGlownego: 'WYSLANE' | 'DO_REALIZACJI', statusDosylki: 'WYSLANE' | 'DO_REALIZACJI') {
+      const glowny = await zamowienie(statusGlownego)
+      const d = await zamowienie(statusDosylki)
+      const dosylka = await db.order.update({ where: { id: d.id }, data: { externalId: `${glowny.externalId}#dosle-1`, parentOrderId: glowny.id } })
+      return { glowny, dosylka }
+    }
+    const nadajDosylke = async (dosylka: { id: string }, numer: string) => {
+      const after = { shipmentId: `sh-${numer}`, orderId: dosylka.id, packageNo: 1, carrier: 'DPD', trackingNumber: numer, adapterKey: 'dpd.services.zapis.v1' }
+      await db.auditLog.create({ data: { entity: ZDARZENIE_NUMER_NADANIA, entityId: `sh-${numer}`, actorId: 'system', after } })
+    }
+
+    it('numer nadania dosyłki idzie pod numerem zamówienia głównego ze znacznikiem `dosylka`', async () => {
+      await konto({ trackingMode: 'PRACA', config: { zapisWlaczony: true } })
+      const { glowny, dosylka } = await zDosylka('WYSLANE', 'DO_REALIZACJI')
+      await nadajDosylke(dosylka, '1000123456791U')
+      await przebiegZapisuKanalow(db, ctx(at(M)))
+      expect(state.writeCalls.filter((c) => c.op === 'tracking')).toEqual([{ op: 'tracking', reference: expect.any(String), target: `${glowny.externalId}:1000123456791U` }])
+      expect(state.trackings.get(glowny.externalId)).toEqual([{ number: '1000123456791U', carrier: 'DPD', url: null, dosylka: true }])
+      expect(state.trackings.has(dosylka.externalId)).toBe(false)
+      expect(await db.channelWrite.findFirstOrThrow({ where: { orderId: dosylka.id, kind: 'NADANIE' } })).toMatchObject({ state: 'WYSLANE', key: '1000123456791U' })
+    })
+
+    it('dosyłka „Wysłane” nie dostaje wiersza STATUS; zamówienie główne tak jak dotąd', async () => {
+      await konto({ statusMode: 'PRACA', config: { zapisWlaczony: true } })
+      const { glowny, dosylka } = await zDosylka('WYSLANE', 'WYSLANE')
+      await przebiegZapisuKanalow(db, ctx(at(M)))
+      expect(await db.channelWrite.count({ where: { orderId: dosylka.id } })).toBe(0)
+      expect(await db.channelWrite.findFirstOrThrow({ where: { orderId: glowny.id } })).toMatchObject({ kind: 'STATUS', key: 'WYSLANE', state: 'WYSLANE' })
+      expect(state.writeCalls.filter((c) => c.op === 'status')).toEqual([{ op: 'status', reference: expect.any(String), target: `${glowny.externalId}:completed` }])
+      expect(state.statuses.has(dosylka.externalId)).toBe(false)
+    })
+
+    it('kanał z jednym numerem na zamówienie (trackingOverwrite): numer dosyłki pominięty, bez wywołania kanału', async () => {
+      const def = fakeDefinition(state, 'WOO')
+      Object.assign(def.manifest.channelBehavior!, { trackingOverwrite: true })
+      registry = new AdapterRegistry([def])
+      await konto({ trackingMode: 'PRACA', config: { zapisWlaczony: true } })
+      const { glowny, dosylka } = await zDosylka('WYSLANE', 'DO_REALIZACJI')
+      await nadajDosylke(dosylka, '1000123456792U')
+      await przebiegZapisuKanalow(db, ctx(at(M)))
+      expect(state.writeCalls.filter((c) => c.op === 'tracking')).toEqual([])
+      expect(state.trackings.has(glowny.externalId)).toBe(false)
+      const w = await db.channelWrite.findFirstOrThrow({ where: { orderId: dosylka.id, kind: 'NADANIE' } })
+      expect(w.state).toBe('WYSLANE')
+      expect(w.result).toMatch(/^pominięte: dosyłka/)
+    })
+  })
+
   it('link śledzenia do sklepu: wyłączony = sam numer; włączony = adres strony przewoźnika tylko dla paczki z modułu przewoźnika', async () => {
     await konto({ trackingMode: 'PRACA', config: { zapisWlaczony: true } })
     const nadaj = async (o: { id: string }, numer: string, adapterKey: string, carrier: 'DPD' | 'PACZKOMATY') => {

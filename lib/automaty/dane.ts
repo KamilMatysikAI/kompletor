@@ -5,6 +5,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
 import { maileZwrotowWlaczone } from '@/lib/akcje/maile-zwrotow'
+import { mailDosylkiWlaczony } from '@/lib/akcje/mail-dosylki'
 import { planWbudowanyWlaczony } from '@/lib/akcje/silnik'
 import { CARRIER_LABEL, accountDisplayName } from '@/lib/panel/format'
 import { kluczRdzenia, STATUS_ZAMOWIENIA, type StatusFirmyT } from '@/lib/panel/statusy'
@@ -84,6 +85,8 @@ export interface EkranAutomatow {
   planWbudowany: boolean
   /** Maile do klienta o zwrotach i reklamacjach włączone (`settings.akcje.maileZwrotow`, domyślnie nie) */
   maileZwrotow: boolean
+  /** Mail do klienta o drugiej paczce (dosyłce) włączony (`settings.akcje.mailDosylki`, domyślnie nie) */
+  mailDosylki: boolean
 }
 
 /** Dane ekranu: grupy, reguły w kolejności wykonania z opisami, ostrzeżenia, listy wyboru do okna edycji. */
@@ -132,6 +135,7 @@ export async function ekranAutomatow(db: Db, now = new Date()): Promise<EkranAut
     stanowiska: stan.map((s) => ({ id: s.id, nazwa: s.name })),
     planWbudowany: planWbudowanyWlaczony(org?.settings),
     maileZwrotow: maileZwrotowWlaczone(org?.settings),
+    mailDosylki: mailDosylkiWlaczony(org?.settings),
   }
 }
 
@@ -173,6 +177,29 @@ export async function ustawMaileZwrotow(db: PrismaClient, wlaczony: boolean, use
     const po = wlaczony ? { ...reszta, maileZwrotow: true, maileZwrotowOd: now.toISOString() } : { ...reszta, maileZwrotow: false }
     await tx.organization.update({ where: { id: organizationId }, data: { settings: { ...settings, akcje: po } as Prisma.InputJsonValue } })
     await tx.auditLog.create({ data: { entity: 'Organization.akcje.maileZwrotow', entityId: organizationId, actorId: `user:${userId}`, before: { maileZwrotow: przed }, after: { maileZwrotow: wlaczony, ...(wlaczony ? { od: now.toISOString() } : {}) } } })
+  })
+}
+
+/**
+ * Włączenie albo wyłączenie maila do klienta o drugiej paczce (`settings.akcje.mailDosylki`, domyślnie wyłączony).
+ * Wzór jak maile o zwrotach: blokada wiersza firmy, zmiana tylko tych kluczy, ślad w AuditLog. Każde przejście
+ * wyłączone → włączone zapisuje chwilę włączenia (`akcje.mailDosylkiOd`): mail dotyczy tylko dosyłek wysłanych od tej
+ * chwili. Wyłączenie zdejmuje chwilę włączenia.
+ */
+export async function ustawMailDosylki(db: PrismaClient, wlaczony: boolean, userId: string, now: Date = new Date()): Promise<void> {
+  const organizationId = organizationIdOf(db)
+  await db.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ settings: Prisma.JsonValue }[]>`SELECT settings FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`
+    const raw = rows[0]?.settings
+    const settings = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, Prisma.JsonValue>) : {}
+    const przed = mailDosylkiWlaczony(raw ?? null)
+    if (przed === wlaczony) return
+    const akcje = settings['akcje'] && typeof settings['akcje'] === 'object' && !Array.isArray(settings['akcje']) ? (settings['akcje'] as Record<string, Prisma.JsonValue>) : {}
+    const reszta = { ...akcje }
+    delete reszta['mailDosylkiOd']
+    const po = wlaczony ? { ...reszta, mailDosylki: true, mailDosylkiOd: now.toISOString() } : { ...reszta, mailDosylki: false }
+    await tx.organization.update({ where: { id: organizationId }, data: { settings: { ...settings, akcje: po } as Prisma.InputJsonValue } })
+    await tx.auditLog.create({ data: { entity: 'Organization.akcje.mailDosylki', entityId: organizationId, actorId: `user:${userId}`, before: { mailDosylki: przed }, after: { mailDosylki: wlaczony, ...(wlaczony ? { od: now.toISOString() } : {}) } } })
   })
 }
 

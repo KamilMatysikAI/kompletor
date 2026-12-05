@@ -19,6 +19,7 @@ import { changeLineQty, KOMUNIKAT_TOWAR_ZWOLNIONY, splitOrder } from '@/lib/rdze
 import { getPolicy, savePolicy, termsFor } from '@/lib/rdzen/polityka'
 import { checkInvariants } from '@/lib/rdzen/niezmienniki'
 import { cancelOrder, ingestOrder, markPaid, przepnijPozycjeOferty, remapOrder, resolveClarification, runReservationExpiry } from '@/lib/rdzen/zamowienia'
+import { organizationIdOf } from '@/lib/db'
 import { ORG_B, testDb, truncateAll } from './db'
 import { bundle, expectInvariants, offer, order, product, seedBase, stockOf, T0 } from './rdzen-fixtures'
 
@@ -465,6 +466,8 @@ describe('zwolnione zamówienie zamknięte przy przejściu z BaseLinkera', () =>
   }
   async function odczytBl(kiedy: Date): Promise<void> {
     await db.importRun.create({ data: { kind: 'cien-bl', status: 'OK', startedAt: kiedy, finishedAt: kiedy, stats: { journal: { complete: true, lastLogId: '1', events: 0 } } } })
+    // dziennik liczy się jako świeży dopiero z kursorem > 0 (przyniósł już jakiś wpis)
+    await db.blJournalCursor.upsert({ where: { organizationId: organizationIdOf(db) }, create: { lastLogId: 1, lastReadAt: kiedy }, update: { lastLogId: 1, lastReadAt: kiedy } })
     await zapiszUdanyPrzebieg(db, INVOICES_JOB, kiedy)
   }
 

@@ -1,13 +1,15 @@
 // PDF wystawionej faktury zamówienia: przycisk „PDF” na karcie zamówienia i punkt zaczepienia dla maila
 // „Faktura” / „Wysłane” z załącznikiem (poczta woła `pdfFakturyZamowienia` zamiast własnego pobierania).
 // Plik przychodzi z programu do faktur na żądanie i nie jest zapisywany w bazie ani na dysku (to dane klienta).
-// Dziś program wFirma (`invoices/download`); inny program dopisze się tu przez zdolność `pdf` dostawcy.
+// Program wFirma (`invoices/download`) i „KSeF bezpośrednio” (nasz generator: faktura przyjęta w KSeF albo wystawiona
+// poza KSeF dla osoby prywatnej); inny program dopisze się tu przez zdolność `pdf` dostawcy.
 import type { PrismaClient } from '@prisma/client'
 import { PODGLAD_AUDIT } from '../klienci/odczyt'
 import { WFIRMA_KEYS } from '../konfiguracja'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import type { FetchLike } from '../zrodla/http'
 import { WfirmaZapis } from '../zrodla/wfirma-zapis'
+import { STATUSY_KSEF_WYSTAWIONE } from '../rdzen/dokument-sprzedazy'
 import { ustawieniaDokumentowFirmy } from './firma'
 
 export class BladPdfFaktury extends Error {
@@ -65,10 +67,12 @@ export const CEL_PDF_FAKTURY = 'FAKTURA_PDF'
  */
 export async function pdfFakturyZamowienia(db: PrismaClient, orderId: string, deps: { secrets: SecretSource; actorId: string; fetch?: FetchLike; packageNo?: number; docId?: string }): Promise<PdfFaktury> {
   if (!deps.actorId.trim()) throw new Error('pdfFakturyZamowienia: brak actorId')
+  const u = await ustawieniaDokumentowFirmy(db)
+  // program „KSeF bezpośrednio”: PDF z naszego generatora (faktura przyjęta w KSeF albo wystawiona poza KSeF)
+  if (u.program === 'ksef') return pdfFakturyKsef(db, orderId, deps)
   const f = await wystawionaFaktura(db, orderId, deps.packageNo, deps.docId)
   if (!f?.wfirmaDocId) throw new BladPdfFaktury('To zamówienie nie ma jeszcze wystawionej faktury', 404)
-  const u = await ustawieniaDokumentowFirmy(db)
-  if (u.program !== 'wfirma') throw new BladPdfFaktury('PDF faktury jest dostępny tylko z programu wFirma', 409)
+  if (u.program !== 'wfirma') throw new BladPdfFaktury('PDF faktury jest dostępny z programu wFirma albo Faktury Kompletora + KSeF', 409)
   const k = await resolveSecrets(db, WFIRMA_KEYS, deps.secrets)
   if (!WFIRMA_KEYS.every((n) => k[n])) throw new BladPdfFaktury('Brak kluczy wFirmy w konfiguracji firmy', 409)
   const zapis = new WfirmaZapis({ accessKey: k['WFIRMA_ACCESS_KEY']!, secretKey: k['WFIRMA_SECRET_KEY']!, appKey: k['WFIRMA_APP_KEY']!, companyId: k['WFIRMA_COMPANY_ID']! }, deps.fetch ?? fetch, 0, 60_000)
@@ -80,4 +84,23 @@ export async function pdfFakturyZamowienia(db: PrismaClient, orderId: string, de
   }
   await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: orderId, actorId: deps.actorId, after: { cel: CEL_PDF_FAKTURY, zakres: 'PELNY', docId: f.wfirmaDocId } } })
   return { nazwaPliku: nazwa(f.number, f.wfirmaDocId), contentType: pdf.contentType, bytes: new Uint8Array(Buffer.from(pdf.base64, 'base64')), numer: f.number }
+}
+
+/**
+ * PDF faktury zamówienia z programu „KSeF bezpośrednio”: wystawiona faktura bieżącej paczki (albo `packageNo`, albo
+ * dokładnie wiersz `docId` = id faktury KSeF), przyjęta w KSeF albo wystawiona poza KSeF (osoba prywatna). Plik
+ * z naszego generatora (`pdfDokumentuKsef`, wpis CEL_PDF_FAKTURY w dzienniku podglądów). Brak wystawionej = 404.
+ */
+async function pdfFakturyKsef(db: PrismaClient, orderId: string, deps: { actorId: string; packageNo?: number; docId?: string }): Promise<PdfFaktury> {
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { packageNo: true } })
+  if (!o) throw new BladPdfFaktury('To zamówienie nie ma jeszcze wystawionej faktury', 404)
+  const wystawione = [...STATUSY_KSEF_WYSTAWIONE]
+  const d = await db.ksefInvoiceDraft.findFirst({
+    where: { orderId, returnId: '', rodzaj: 'VAT', numer: { not: null }, status: { in: wystawione }, ...(deps.docId ? { id: deps.docId } : { packageNo: deps.packageNo ?? o.packageNo }) },
+    select: { id: true },
+  })
+  if (!d) throw new BladPdfFaktury('To zamówienie nie ma jeszcze wystawionej faktury', 404)
+  // import w chwili użycia: pdf-ksef importuje z tego modułu (błąd i cel wpisu), więc statyczny import byłby cyklem
+  const { pdfDokumentuKsef } = await import('./pdf-ksef')
+  return pdfDokumentuKsef(db, d.id, { actorId: deps.actorId })
 }

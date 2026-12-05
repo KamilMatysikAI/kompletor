@@ -193,6 +193,8 @@ export const NAWIGACJA: { sekcja: KluczSekcji; tytul?: string; wezly: WezelNawig
               { href: '/ustawienia/poczta/wiadomosci', etykieta: 'Wiadomości do klienta', uprawnienie: 'ustawienia', dzial: 'komunikacja' },
             ],
           },
+          // pliki produktów bez stanu wysyłane mailem po opłaceniu (lib/cyfrowe/ustawienia.ts)
+          { href: '/ustawienia/produkty-cyfrowe', etykieta: 'Produkty cyfrowe', uprawnienie: 'ustawienia', dzial: 'komunikacja' },
           { href: '/ustawienia/powiadomienia', etykieta: 'Powiadomienia', uprawnienie: 'ustawienia', dzial: 'komunikacja' },
           { href: '/ustawienia/uzytkownicy', etykieta: 'Użytkownicy i uprawnienia', uprawnienie: 'uzytkownicy', dzial: 'zespol' },
           { href: '/ustawienia/dane-klientow', etykieta: 'Dane klientów', uprawnienie: 'ustawienia', dzial: 'zespol' },

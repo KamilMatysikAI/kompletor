@@ -66,14 +66,6 @@ function Akcja({ orderId, p, przewoznicy, przesylka, wymagaPrzewoznika = false, 
   return (
     <form action={przejdz} className="ui-akcja">
       <Ukryte orderId={orderId} akcja={p.akcja} />
-      {/* przesyłka już jest (z modułu albo wpisana ręcznie): jej numer zamiast pola; drugi numer dopiero po wycofaniu pierwszej */}
-      {p.numerNadania && przesylka && (
-        <p className="small" id={`cd-nadanie-${orderId}`}>
-          Numer nadania: <span className="mono">{przesylka.numer ?? '—'}</span> ({przesylka.przewoznik}
-          {przesylka.reczna ? ', nadana poza Kompletorem' : ''}).{' '}
-          {przesylka.wTrakcie ? 'Przesyłka jest w trakcie tworzenia albo do sprawdzenia: rozstrzygnij ją w bloku „Przesyłka”.' : 'Inny numer wpiszesz po wycofaniu tej przesyłki w bloku „Przesyłka”.'}
-        </p>
-      )}
       {p.numerNadania && !przesylka && <PoleTekstowe id={`cd-nadanie-${orderId}`} etykieta="Numer nadania" opcjonalne name="nadanie" maxLength={40} autoComplete="off" spellCheck={false} pattern="[A-Za-z0-9\- ]*" />}
       {p.numerNadania && !przesylka && (
         // link śledzenia w mailu do klienta tylko dla przewoźnika, którym paczka naprawdę wyszła; bez wyboru sam numer,
@@ -105,6 +97,14 @@ function Akcja({ orderId, p, przewoznicy, przesylka, wymagaPrzewoznika = false, 
       <Przycisk type="submit" wariant={wariant} className={klasa}>
         {p.etykieta}
       </Przycisk>
+      {/* przesyłka już jest (z modułu albo wpisana ręcznie): jej numer zamiast pola, pod przyciskiem (jak powód przy nieaktywnym przycisku), żeby długie zdanie nie rozciągało przycisku; drugi numer dopiero po wycofaniu pierwszej */}
+      {p.numerNadania && przesylka && (
+        <p className="ui-akcja-powod" id={`cd-nadanie-${orderId}`}>
+          Numer nadania: <span className="mono">{przesylka.numer ?? '—'}</span> ({przesylka.przewoznik}
+          {przesylka.reczna ? ', nadana poza Kompletorem' : ''}).{' '}
+          {przesylka.wTrakcie ? 'Przesyłka jest w trakcie tworzenia albo do sprawdzenia: rozstrzygnij ją w bloku „Przesyłka”.' : 'Inny numer wpiszesz po wycofaniu tej przesyłki w bloku „Przesyłka”.'}
+        </p>
+      )}
     </form>
   )
 }

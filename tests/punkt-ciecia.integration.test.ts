@@ -18,6 +18,7 @@ import { runWfirmaQueue } from '@/lib/rdzen/kolejka-wfirmy'
 import { moveOrder } from '@/lib/rdzen/przejscia'
 import { applyBlInvoice, applyBlShippedWithoutInvoice, issueInvoice, packOrder } from '@/lib/rdzen/rozchod'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
+import { organizationIdOf } from '@/lib/db'
 import { testDb, truncateAll } from './db'
 import { ACC, expectInvariants, FakeWfirma, order, product, seedBase, stockOf, T0 } from './rdzen-fixtures'
 
@@ -55,6 +56,8 @@ async function praca(channel: Channel, channelAccountId: string): Promise<void> 
 async function odczyt(kiedy: Date, o: { dziennik?: boolean; faktury?: boolean } = {}): Promise<void> {
   const journal = o.dziennik === false ? { complete: false, lastLogId: null, error: 'dziennik BL: błąd sieci' } : { complete: true, lastLogId: '1', events: 0 }
   await db.importRun.create({ data: { kind: 'cien-bl', status: 'OK', startedAt: kiedy, finishedAt: kiedy, stats: { journal } } })
+  // udany odczyt dziennika liczy się jako świeży dopiero z kursorem > 0 (dziennik przyniósł już jakiś wpis)
+  if (o.dziennik !== false) await db.blJournalCursor.upsert({ where: { organizationId: organizationIdOf(db) }, create: { lastLogId: 1, lastReadAt: kiedy }, update: { lastLogId: 1, lastReadAt: kiedy } })
   if (o.faktury !== false) await zapiszUdanyPrzebieg(db, INVOICES_JOB, kiedy)
 }
 
@@ -280,7 +283,7 @@ describe('punkt cięcia', () => {
 
     // świeża lista zamówień i faktury, ale dziennik statusów w tym przebiegu padł (kursor i tak przesunięty) → odmowa:
     // status starszych zamówień niesie tylko dziennik, a ostatni udany jest sprzed 20 min
-    await db.blJournalCursor.create({ data: { lastLogId: 1, lastReadAt: at(9 * M) } })
+    await db.blJournalCursor.update({ where: { organizationId: organizationIdOf(db) }, data: { lastLogId: 1, lastReadAt: at(9 * M) } })
     await odczyt(at(9 * M), { dziennik: false })
     const bezDziennika = await punktCiecia(db, { naSucho: false, now: at(10 * M) })
     expect(bezDziennika.odmowa).toMatch(/\(dziennik statusów odczytane [^)]*\): najpierw odśwież/)
@@ -297,6 +300,44 @@ describe('punkt cięcia', () => {
     expect(swieze.odmowa).toBeNull()
     expect(swieze.swiezosc.dziennik).toEqual(at(9 * M + 1000))
     expect(swieze.zamkniete).toBe(1)
+    expect(await status(id)).toBe('WYSLANE')
+  })
+
+  it('udany, ale pusty dziennik (kursor 0) i otwarty BL_DZIENNIK_MILCZY nie są świeżym źródłem: odmowa wprost, potem zamyka', async () => {
+    const tea = await product(db, 'HERB-PC9', 5)
+    const r = await ingestOrder(db, order([{ productId: tea, qty: 1 }], { channel: 'EMPIK' }), { now: T0 })
+    const id = r.orderId!
+    await wBl(id, 'Wysłane', 'FV/BL/A9')
+    await applyBlInvoice(db, id, 'FV/BL/A9', { [tea]: 1 }, { now: at(M) })
+    // przebieg sprzed włączenia dziennika: odczyt kompletny, 0 zdarzeń, kursor 0
+    await db.importRun.create({ data: { kind: 'cien-bl', status: 'OK', startedAt: at(9 * M), finishedAt: at(9 * M), stats: { journal: { complete: true, lastLogId: '0', events: 0 } } } })
+    await db.blJournalCursor.create({ data: { lastLogId: 0, lastReadAt: at(9 * M) } })
+    await zapiszUdanyPrzebieg(db, INVOICES_JOB, at(9 * M))
+
+    const naSucho = await punktCiecia(db, { naSucho: true, now: at(10 * M) })
+    expect(naSucho.odmowa).toBeNull()
+    expect(naSucho.swiezosc.dziennikNieSwiezy).toMatch(/kursor 0/)
+    expect(stareZrodla(naSucho.swiezosc, naSucho.sprawdzonoO)).toEqual(['dziennik'])
+    expect(opisPunktuCiecia(naSucho)).toMatch(/UWAGA: dziennik statusów BaseLinkera nie liczy się jako świeże źródło: dziennik BL nie dał jeszcze żadnego wpisu \(kursor 0\)/)
+    const zero = await punktCiecia(db, { naSucho: false, now: at(10 * M) })
+    expect(zero.odmowa).toMatch(/Dziennik statusów BaseLinkera nie liczy się jako świeże źródło: dziennik BL nie dał jeszcze żadnego wpisu \(kursor 0\)/)
+    expect(zero.zamkniete).toBe(0)
+    expect(await status(id)).toBe('DO_REALIZACJI')
+
+    // kursor > 0, ale otwarty alert „dziennik milczy” → nadal odmowa
+    await db.blJournalCursor.update({ where: { organizationId: organizationIdOf(db) }, data: { lastLogId: 77 } })
+    await db.alert.create({ data: { kind: 'BL_DZIENNIK_MILCZY', ref: 'bl-dziennik', message: 'test', dedupeKey: 'bl-dziennik-milczy:test' } })
+    const milczy = await punktCiecia(db, { naSucho: false, now: at(10 * M) })
+    expect(milczy.odmowa).toMatch(/otwarty alert BL_DZIENNIK_MILCZY/)
+    expect(milczy.odmowa).not.toMatch(/kursor 0/)
+    expect(milczy.zamkniete).toBe(0)
+
+    // alert zamknięty (dziennik przyniósł zdarzenie) → zamyka
+    await db.alert.updateMany({ where: { kind: 'BL_DZIENNIK_MILCZY' }, data: { closedAt: at(9 * M) } })
+    const ok = await punktCiecia(db, { naSucho: false, now: at(10 * M) })
+    expect(ok.odmowa).toBeNull()
+    expect(ok.swiezosc.dziennikNieSwiezy).toBeNull()
+    expect(ok.zamkniete).toBe(1)
     expect(await status(id)).toBe('WYSLANE')
   })
 

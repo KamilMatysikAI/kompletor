@@ -61,6 +61,17 @@ export const KOMUNIKATY_KARTY = {
   // resztę (sprawdzanie, wynik bez zmian, częściowy, błąd) pokazuje sama ramka
   'towar.bez-brakow': 'Nic do sprawdzenia: zamówienie nie ma już otwartych braków.',
   'towar.zamkniety': 'Braki zamknięte: towar zarezerwowany, zamówienie wraca do zwykłej realizacji.',
+  // linki do pobrania pozycji bez stanu (akcje-cyfrowe.ts)
+  'cyfrowe.nowy-link': 'Nowy link pójdzie do klienta mailem w ciągu kilku minut. Poprzedni link już nie działa.',
+  'cyfrowe.przedluzone': 'Link przedłużony: klient pobierze pliki tym samym linkiem do nowego terminu.',
+  // nowy link w miejsce niedziałającego przy zamkniętej bramce maila (moduł, poczta firmy, konto sklepu): powód przy linku
+  'cyfrowe.nowy-link-czeka': 'Nowy link gotowy, ale mail jeszcze nie wyjdzie: powód widać przy linku. Wyjdzie sam po włączeniu tego, czego brakuje.',
+  // tryb przedsprzedaży zamówienia z ramki „Przedsprzedaż” (akcje-przedsprzedaz.ts); powód czekania pokazuje sama ramka
+  'przedsprzedaz.podzielone': 'Wydzielono dosyłkę: reszta zamówienia idzie do pakowania.',
+  'przedsprzedaz.czeka': 'Zamówienie czeka w całości: powód widać w ramce przedsprzedaży.',
+  'przedsprzedaz.split': 'Tryb zmieniony: dostępny towar pójdzie od razu, przedsprzedaż osobną paczką.',
+  'przedsprzedaz.czeka-calosc': 'Zamówienie czeka w całości na towar.',
+  'przedsprzedaz.bez-zmian': 'Nic do zmiany: zamówienie ma już ten tryb.',
 } as const satisfies Record<string, string | ((n: number) => string)>
 
 export type KluczKomunikatu = keyof typeof KOMUNIKATY_KARTY

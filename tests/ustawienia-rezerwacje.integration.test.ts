@@ -79,7 +79,7 @@ const POLA = {
   failedOnlinePaymentHoldHours: '2',
   failedOnlinePaymentReminderDays: '1',
 }
-function formularz(over: Partial<Record<keyof typeof POLA | 'seasonMode' | 'wersja', string>> = {}): FormData {
+function formularz(over: Partial<Record<keyof typeof POLA | 'seasonMode' | 'presaleSplitMode' | 'wersja', string>> = {}): FormData {
   const f = new FormData()
   for (const [k, v] of Object.entries({ ...POLA, ...over })) if (v !== undefined) f.set(k, v)
   return f
@@ -145,6 +145,27 @@ describe('zapis zasad z panelu', () => {
     }
     expect(await getPolicy(a)).toMatchObject(DEFAULT_POLICY)
     expect(await a.auditLog.count()).toBe(0)
+  })
+
+  it('zamówienie z przedsprzedażą: zapis SPLIT w kolumnie i w historii; zła wartość bez zapisu', async () => {
+    await jako('wlasciciel@firma-a.test')
+    const zla = await zapiszZasady(START, formularz({ presaleSplitMode: 'INNE' }))
+    expect(zla.error).toMatch(/^Zamówienie z przedsprzedażą: wybierz/)
+    expect(zla.field).toBe('presaleSplitMode')
+    expect(zla.savedAt).toBeNull()
+    expect((await a.reservationPolicy.findFirst())?.presaleSplitMode ?? 'WAIT_ALL').toBe('WAIT_ALL')
+    expect(await a.auditLog.count()).toBe(0)
+
+    const r = await zapiszZasady(START, formularz({ presaleSplitMode: 'SPLIT' }))
+    expect(r.error).toBeNull()
+    expect(r.current.presaleSplitMode).toBe('SPLIT')
+    expect((await a.reservationPolicy.findFirstOrThrow()).presaleSplitMode).toBe('SPLIT')
+    const logs = await a.auditLog.findMany({ where: { entity: 'ReservationPolicy' } })
+    expect(logs).toHaveLength(1)
+    expect(logs[0]!.before).toMatchObject({ presaleSplitMode: 'WAIT_ALL' })
+    expect(logs[0]!.after).toMatchObject({ presaleSplitMode: 'SPLIT' })
+    const s = await reservationSettings(a)
+    expect(s.history[0]!.changes).toEqual([{ label: 'Zamówienie z przedsprzedażą', from: 'czeka całe zamówienie', to: 'wysyłka dostępnej części, reszta osobną paczką' }])
   })
 
   it('zapis bez zmian: bez wpisu w historii, baner zostaje, wersja wiersza bez zmian', async () => {

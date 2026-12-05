@@ -207,21 +207,47 @@ function dataPl(d: IsoDay): string {
 }
 
 /**
- * Zdanie o porównaniu sprzed początku danych (ekran i XLSX); null = porównanie pełne. Przy niepełnym porównaniu
- * zmiany w procentach się nie pokazują, bo zaniżona baza dałaby fałszywy wzrost.
+ * Zdanie o porównaniu sprzed początku danych (ekran i XLSX); null = porównanie pełne. Część kont bez danych za okres
+ * porównania (jest `baza`): zmiany w procentach liczą się z pozostałych kont i zdanie mówi, których kont nie obejmują.
+ * Żadne konto porównywalne: zmiany w procentach się nie pokazują, bo zaniżona baza dałaby fałszywy wzrost.
  */
-export function uwagaPorownania(p: { od: IsoDay; poczatekDanych: IsoDay | null; kontaBezDanych: readonly { nazwa: string; daneOd: IsoDay }[]; bezDanych: boolean }): string | null {
+export function uwagaPorownania(p: { od: IsoDay; poczatekDanych: IsoDay | null; kontaBezDanych: readonly { nazwa: string; daneOd: IsoDay }[]; bezDanych: boolean; baza?: unknown }): string | null {
   if (p.bezDanych)
     return p.poczatekDanych
       ? `Brak danych za okres porównania: dane w Kompletorze (z archiwum) zaczynają się ${dataPl(p.poczatekDanych)}. Wybierz późniejszy okres porównania.`
       : 'Brak danych za okres porównania.'
   if (!p.kontaBezDanych.length) return null
+  const jedno = p.kontaBezDanych.length === 1
+  if (p.baza) {
+    const lista = p.kontaBezDanych.slice(0, 4).map((k) => `${k.nazwa} (dane od ${dataPl(k.daneOd)})`)
+    const reszta = p.kontaBezDanych.length - lista.length
+    return `Zmiany w procentach liczymy bez ${jedno ? 'konta' : 'kont'} ${lista.join(', ')}${reszta > 0 ? ` i ${reszta} innych` : ''}: Kompletor nie ma ${jedno ? 'jego' : 'ich'} danych od początku porównania (${dataPl(p.od)}). Sumy obejmują wszystkie konta.`
+  }
   const lista = p.kontaBezDanych.slice(0, 4).map((k) => `${k.nazwa} od ${dataPl(k.daneOd)}`)
   const reszta = p.kontaBezDanych.length - lista.length
-  return `Porównanie niepełne: Kompletor ma dane ${p.kontaBezDanych.length === 1 ? 'konta' : 'kont'} ${lista.join(', ')}${reszta > 0 ? ` i ${reszta} innych` : ''}, a porównanie zaczyna się ${dataPl(p.od)}. Zmiany w procentach pomijamy, żeby nie pokazywać fałszywego wzrostu.`
+  return `Porównanie niepełne: Kompletor ma dane ${jedno ? 'konta' : 'kont'} ${lista.join(', ')}${reszta > 0 ? ` i ${reszta} innych` : ''}, a porównanie zaczyna się ${dataPl(p.od)}. Zmiany w procentach pomijamy, żeby nie pokazywać fałszywego wzrostu.`
 }
 
-/** Porównanie, przy którym nie pokazujemy zmiany w procentach (brak danych albo dane niepełne). */
-export function porownanieNiepelne(p: { kontaBezDanych: readonly unknown[]; bezDanych: boolean }): boolean {
-  return p.bezDanych || p.kontaBezDanych.length > 0
+/** Porównanie, przy którym nie pokazujemy zmiany w procentach (brak danych albo żadne konto raportu z pełnymi danymi). */
+export function porownanieNiepelne(p: { kontaBezDanych: readonly unknown[]; bezDanych: boolean; baza?: unknown }): boolean {
+  return p.bezDanych || (p.kontaBezDanych.length > 0 && !p.baza)
+}
+
+/** Porównanie częściowe: zmiana w procentach liczona z kont porównywalnych (`baza`), bez kont z `kontaBezDanych`. */
+export function porownanieCzesciowe(p: { bezDanych: boolean; baza?: unknown }): boolean {
+  return !p.bezDanych && !!p.baza
+}
+
+/** Krótki dopisek przy zmianie liczonej z bazy: „bez EasyTools” albo „bez 2 kont”. */
+export function opisBezKont(konta: readonly ({ nazwa: string } | string)[]): string {
+  const k = konta[0]
+  return konta.length === 1 && k !== undefined ? `bez ${typeof k === 'string' ? k : k.nazwa}` : `bez ${konta.length} kont`
+}
+
+/**
+ * Para liczb, z której liczy się zmiana w procentach: z bazy kont porównywalnych, gdy jest, inaczej z sum. Wyświetlane
+ * liczby (suma zakresu, suma porównania) zostają pełne; baza służy tylko do procentu.
+ */
+export function liczbyZmiany<M>(teraz: M, wczesniej: M, baza: { teraz: M; wczesniej: M } | null | undefined, f: (m: M) => number): { teraz: number; wczesniej: number } {
+  return baza ? { teraz: f(baza.teraz), wczesniej: f(baza.wczesniej) } : { teraz: f(teraz), wczesniej: f(wczesniej) }
 }

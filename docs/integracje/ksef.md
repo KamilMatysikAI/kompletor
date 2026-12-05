@@ -11,7 +11,7 @@ Prawo i API KSeF zmieniają się często: przed uruchomieniem wysyłki sprawdź 
 >
 > Kod klienta (token RSA-OAEP, sesja, szyfrowanie AES-256-CBC, status, UPO, dubel 440) pochodzi z naszego klienta
 > KSeF działającego produkcyjnie w systemie najmu i w DewFlow (`lib/ksef/api/`). Opis użytkownika: [Dokumenty
-> sprzedaży](../dokumenty-sprzedazy.md), sekcja „KSeF bezpośrednio”. Rozdziały niżej opisują stan z etapu szkicu
+> sprzedaży](../dokumenty-sprzedazy.md), sekcja „Faktury Kompletora + KSeF” (dawniej „KSeF bezpośrednio”). Rozdziały niżej opisują stan z etapu szkicu
 > (02.11.2026); tam, gdzie mówią „nic nie jest wysyłane”, obowiązuje ten akapit.
 
 ## 1. Obowiązek KSeF: stan na 02.11.2026

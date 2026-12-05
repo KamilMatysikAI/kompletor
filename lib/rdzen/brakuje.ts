@@ -65,7 +65,7 @@ export async function odmowaPodzialuPoEtykiecie(tx: Tx, o: { id: string; parentO
   return moduly.length ? komunikatPodzialuPoEtykiecie(await przewoznicyAnulujaZKompletora(moduly)) : null
 }
 
-async function lockOrderById(tx: Tx, orderId: string) {
+export async function lockOrderById(tx: Tx, orderId: string) {
   const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
   await advisoryLock(tx, orderLockKey(o))
   return tx.order.findUniqueOrThrow({ where: { id: orderId } })
@@ -221,6 +221,8 @@ export async function cofnijBrakNaPolceInTx(tx: Tx, orderLineId: string, product
           await tx.shortage.update({ where: { id: s.id }, data: { qtyBase: s.qtyBase - take } })
           await tx.shortage.create({ data: { orderId: line.orderId, orderLineId, productId: p.productId, qtyBase: take, ...rozwiazane } })
         }
+        // sztuki wracają do puli przedsprzedaży
+        if (s.presale) book.presalePoolChanged(s.productId)
         left -= take
       }
     }
@@ -341,6 +343,8 @@ export async function brakJednakWPaczceInTx(tx: Tx, orderLineId: string, ctx: Ct
         await tx.shortage.update({ where: { id: s.id }, data: { qtyBase: s.qtyBase - take } })
         await tx.shortage.create({ data: { orderId: o.id, orderLineId, productId: p.productId, qtyBase: take, ...zamkniety } })
       }
+      // sztuki wracają do puli przedsprzedaży
+      if (s.presale) book.presalePoolChanged(s.productId)
       left -= take
     }
   }
@@ -374,7 +378,7 @@ async function kompletPoFakturzeInTx(
     orderLineId: string
     productId: string
     parts: { productId: string; perUnit: number }[]
-    braki: { id: string; productId: string; qtyBase: number; state: string }[]
+    braki: { id: string; productId: string; qtyBase: number; state: string; presale: boolean }[]
     units: number
     now: Date
     actor: string
@@ -408,6 +412,8 @@ async function kompletPoFakturzeInTx(
         await tx.shortage.update({ where: { id: s.id }, data: { qtyBase: s.qtyBase - take } })
         await tx.shortage.create({ data: { orderId: o.id, orderLineId, productId: p.productId, qtyBase: take, ...zamkniety } })
       }
+      // sztuki wracają do puli przedsprzedaży
+      if (s.presale) book.presalePoolChanged(s.productId)
       left -= take
     }
   }
@@ -457,53 +463,88 @@ export async function moveToShortageByOffice(db: Db, orderLineId: string, produc
  * Pobranie po spakowaniu (COD_REDUCED) odpada: kwota przesyłki jest już zmniejszona.
  */
 export async function shipLater(db: Db, orderLineId: string, ctx: Ctx = {}): Promise<{ childOrderId: string; units: number }> {
+  return runTx(db, async (tx) => {
+    const r = await shipLaterInTx(tx, [orderLineId], ctx)
+    return { childOrderId: r.childOrderId, units: r.units }
+  })
+}
+
+/**
+ * „Dośle później” w podanej transakcji: jedno podzamówienie (jedna paczka dosyłki) dla wszystkich pozycji z listy.
+ * Pozycje muszą należeć do jednego zamówienia. Przy jednej pozycji brak otwartych braków to błąd; przy wielu pozycja
+ * bez braków jest pomijana, a błąd jest tylko wtedy, gdy żadna nic nie przeniosła.
+ */
+export async function shipLaterInTx(
+  tx: Tx,
+  orderLineIds: string[],
+  ctx: Ctx = {},
+  opts: { actorId?: string } = {},
+): Promise<{ childOrderId: string; units: number; lines: { orderLineId: string; units: number }[] }> {
   const now = ctx.now ?? new Date()
   const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
-  return runTx(db, async (tx) => {
-    // dosyłka z paczki dodatkowej należy do zamówienia głównego (rodzina ma jeden poziom: karta, dane klienta,
-    // etykiety i numery paczek liczą się od głównego). Blokady: najpierw główne, potem paczka — numer nowej paczki
-    // liczony z dzieci głównego nie może się zdublować z równoległym podziałem albo dosłaniem z głównego
-    const l0 = await tx.orderLine.findUniqueOrThrow({ where: { id: orderLineId }, select: { order: { select: { parentOrderId: true } } } })
-    const glowne = l0.order.parentOrderId ? await lockOrderById(tx, l0.order.parentOrderId) : null
-    const line = await lockLineOrder(tx, orderLineId)
+  const ids = [...new Set(orderLineIds)]
+  if (!ids.length) throw new Error('Brak pozycji do dosłania')
+  const wiele = ids.length > 1
+  // dosyłka z paczki dodatkowej należy do zamówienia głównego (rodzina ma jeden poziom: karta, dane klienta,
+  // etykiety i numery paczek liczą się od głównego). Blokady: najpierw główne, potem paczka — numer nowej paczki
+  // liczony z dzieci głównego nie może się zdublować z równoległym podziałem albo dosłaniem z głównego
+  const l0 = await tx.orderLine.findUniqueOrThrow({ where: { id: ids[0] }, select: { orderId: true, order: { select: { parentOrderId: true } } } })
+  const glowne = l0.order.parentOrderId ? await lockOrderById(tx, l0.order.parentOrderId) : null
+  const lines: (Awaited<ReturnType<typeof lockLineOrder>> & { productId: string })[] = []
+  for (const id of ids) {
+    const line = await lockLineOrder(tx, id)
+    if (line.orderId !== l0.orderId) throw new Error('Pozycje z różnych zamówień')
     if (!line.productId) throw new Error('Pozycja niezmapowana')
     // dosłana część zamiennika trafiłaby do paczki bez pozycji pierwotnej, a faktura, karta
     // i raport nie znają tam jej ceny za sztukę oferty — odmowa zamiast kwoty „do ustalenia” na trzech ekranach
     if (czyZamiennik(line.externalLineId)) throw new ShortageActionError('Pozycji z zamiany („Zamień produkt”) nie da się dosłać osobną paczką. Przed spakowaniem wybierz jeszcze raz „Zamień produkt” albo „Wyślij resztę” (za brak zwrot pieniędzy); po spakowaniu za brak zostaje zwrot pieniędzy.')
-    const cat = await loadCatalog(tx, [line.productId])
-    const entry = cat.get(line.productId)!
-    const parts = partsOf(entry)
-    await StockBook.lock(tx, wh, parts.map((p) => p.productId)) // kolejność blokad jak wszędzie (Stock przed resztą)
-    const open = await tx.shortage.findMany({ where: { orderLineId, state: { in: ['OPEN', 'REFUND_PENDING'] } } })
+    lines.push({ ...line, productId: line.productId })
+  }
+  const cat = await loadCatalog(tx, [...new Set(lines.map((l) => l.productId))])
+  const zCzesciami = lines.map((line) => ({ line, parts: partsOf(cat.get(line.productId)!) }))
+  // kolejność blokad jak wszędzie (Stock przed resztą), jedna blokada dla wszystkich produktów
+  await StockBook.lock(tx, wh, [...new Set(zCzesciami.flatMap((x) => x.parts.map((p) => p.productId)))])
+  type Otwarte = Awaited<ReturnType<typeof tx.shortage.findMany>>
+  const plan: { line: (typeof lines)[number]; parts: (typeof zCzesciami)[number]['parts']; open: Otwarte; units: number }[] = []
+  for (const { line, parts } of zCzesciami) {
+    const open = await tx.shortage.findMany({ where: { orderLineId: line.id, state: { in: ['OPEN', 'REFUND_PENDING'] } } })
     let units = Infinity
     for (const p of parts) units = Math.min(units, Math.floor(open.filter((s) => s.productId === p.productId).reduce((a, s) => a + s.qtyBase, 0) / p.perUnit))
-    if (!Number.isFinite(units) || units <= 0) throw new Error('Brak otwartych braków na tej pozycji')
-    const parent = line.order
-    if (parent.paymentState !== 'PAID' && parent.paymentState !== 'COD') throw new Error('„Dośle później” tylko dla zamówień opłaconych albo za pobraniem')
-    const odmowaEtykiety = await odmowaPodzialuPoEtykiecie(tx, parent)
-    if (odmowaEtykiety) throw new ShortageActionError(odmowaEtykiety)
-    const root = glowne ?? parent
-    const n = (await tx.order.count({ where: { parentOrderId: root.id } })) + 2
-    const child = await tx.order.create({
-      data: {
-        channel: parent.channel,
-        channelAccountId: parent.channelAccountId,
-        externalId: `${root.externalId}#dosle-${n}`,
-        // waluta zamówienia głównego (kwoty paczki dodatkowej są w tej samej walucie)
-        currency: root.currency,
-        status: 'DO_REALIZACJI',
-        carrier: parent.carrier,
-        shippingModule: parent.shippingModule,
-        deliveryMethod: parent.deliveryMethod,
-        paymentState: parent.paymentState,
-        paymentMethod: parent.paymentMethod,
-        totalGross: '0.00',
-        createdAtChannel: parent.createdAtChannel,
-        parentOrderId: root.id,
-        packageNo: n,
-        flags: { brakuje: true, ...(flagsOf(parent).przewoznikRecznie ? { przewoznikRecznie: true } : {}) },
-      },
-    })
+    if (!Number.isFinite(units) || units <= 0) {
+      if (!wiele) throw new Error('Brak otwartych braków na tej pozycji')
+      continue
+    }
+    plan.push({ line, parts, open, units })
+  }
+  if (!plan.length) throw new Error('Brak otwartych braków na tych pozycjach')
+  const parent = plan[0]!.line.order
+  if (parent.paymentState !== 'PAID' && parent.paymentState !== 'COD') throw new Error('„Dośle później” tylko dla zamówień opłaconych albo za pobraniem')
+  const odmowaEtykiety = await odmowaPodzialuPoEtykiecie(tx, parent)
+  if (odmowaEtykiety) throw new ShortageActionError(odmowaEtykiety)
+  const root = glowne ?? parent
+  const n = (await tx.order.count({ where: { parentOrderId: root.id } })) + 2
+  const child = await tx.order.create({
+    data: {
+      channel: parent.channel,
+      channelAccountId: parent.channelAccountId,
+      externalId: `${root.externalId}#dosle-${n}`,
+      // waluta zamówienia głównego (kwoty paczki dodatkowej są w tej samej walucie)
+      currency: root.currency,
+      status: 'DO_REALIZACJI',
+      carrier: parent.carrier,
+      shippingModule: parent.shippingModule,
+      deliveryMethod: parent.deliveryMethod,
+      paymentState: parent.paymentState,
+      paymentMethod: parent.paymentMethod,
+      totalGross: '0.00',
+      createdAtChannel: parent.createdAtChannel,
+      parentOrderId: root.id,
+      packageNo: n,
+      flags: { brakuje: true, ...(flagsOf(parent).przewoznikRecznie ? { przewoznikRecznie: true } : {}) },
+    },
+  })
+  const zgloszoneProdukty = new Set<string>()
+  for (const { line, parts, open, units } of plan) {
     const oferta = line.offerId
       ? await tx.channelOffer.findFirst({ where: { channel: parent.channel, channelAccountId: parent.channelAccountId, externalId: line.offerId }, select: { qtyBasePerOffer: true } })
       : null
@@ -519,19 +560,28 @@ export async function shipLater(db: Db, orderLineId: string, ctx: Ctx = {}): Pro
         else await tx.shortage.update({ where: { id: s.id }, data: { qtyBase: s.qtyBase - take } })
         left -= take
       }
-      await tx.shortage.create({ data: { orderId: child.id, orderLineId: childLine.id, productId: p.productId, qtyBase: units * p.perUnit, state: 'SHIP_LATER' } })
+      await tx.shortage.create({ data: { orderId: child.id, orderLineId: childLine.id, productId: p.productId, qtyBase: units * p.perUnit, state: 'SHIP_LATER', presale: open.some((s) => s.productId === p.productId && s.presale) } })
+      // brak „do zwrotu” nie zajmował puli przedsprzedaży, a jako dosłanie znowu ją zajmuje: kanały muszą to zobaczyć
+      if (!zgloszoneProdukty.has(p.productId) && open.some((s) => s.productId === p.productId && s.presale && s.state === 'REFUND_PENDING')) {
+        zgloszoneProdukty.add(p.productId)
+        await outbox(tx, 'AVAILABLE_CHANGED', p.productId, now)
+      }
     }
-    await tx.orderLine.update({ where: { id: orderLineId }, data: { qtyRejected: { increment: units } } })
-    const stillOpen = await tx.shortage.count({ where: { orderId: parent.id, state: { in: ['OPEN', 'SHIP_LATER'] } } })
-    await tx.order.update({ where: { id: parent.id }, data: { flags: mergeFlags(parent, { brakuje: stillOpen > 0 }), shortageWaitUntil: null } })
-    // zwrot pieniędzy był już zadaniem obsługi (alert przy spakowaniu), a teraz towar pójdzie: nie zwracać
-    if (open.some((s) => s.state === 'REFUND_PENDING')) {
-      await alert(tx, 'DOSLANIE_ZAMIAST_ZWROTU', parent.id, `Brak z tej paczki pójdzie dosłaniem (${child.id}): nie zwracaj za niego pieniędzy; jeśli zwrot już poszedł, rozlicz dosłanie z klientem`, `dosle-zamiast-zwrotu:${child.id}`)
-    }
-    await tx.orderEvent.create({ data: { orderId: parent.id, kind: 'DOSLE_POZNIEJ', actorId: ctx.actorId ?? 'panel', data: { childOrderId: child.id, units } } })
-    await hintAllocate(tx, child.id, now) // towar może już leżeć na stanie
-    return { childOrderId: child.id, units }
+    await tx.orderLine.update({ where: { id: line.id }, data: { qtyRejected: { increment: units } } })
+  }
+  const stillOpen = await tx.shortage.count({ where: { orderId: parent.id, state: { in: ['OPEN', 'SHIP_LATER'] } } })
+  await tx.order.update({ where: { id: parent.id }, data: { flags: mergeFlags(parent, { brakuje: stillOpen > 0 }), shortageWaitUntil: null } })
+  // zwrot pieniędzy był już zadaniem obsługi (alert przy spakowaniu), a teraz towar pójdzie: nie zwracać
+  if (plan.some((x) => x.open.some((s) => s.state === 'REFUND_PENDING'))) {
+    await alert(tx, 'DOSLANIE_ZAMIAST_ZWROTU', parent.id, `Brak z tej paczki pójdzie dosłaniem (${child.id}): nie zwracaj za niego pieniędzy; jeśli zwrot już poszedł, rozlicz dosłanie z klientem`, `dosle-zamiast-zwrotu:${child.id}`)
+  }
+  const units = plan.reduce((a, x) => a + x.units, 0)
+  const linie = plan.map((x) => ({ orderLineId: x.line.id, units: x.units }))
+  await tx.orderEvent.create({
+    data: { orderId: parent.id, kind: 'DOSLE_POZNIEJ', actorId: opts.actorId ?? ctx.actorId ?? 'panel', data: wiele ? { childOrderId: child.id, units, lines: linie } : { childOrderId: child.id, units } },
   })
+  await hintAllocate(tx, child.id, now) // towar może już leżeć na stanie
+  return { childOrderId: child.id, units, lines: linie }
 }
 
 /** Pozycja dołożona przez obsługę („zamień produkt”): kanał jej nie zna, więc porównanie z rewizją kanału ją pomija. */
@@ -568,6 +618,7 @@ export async function swapProduct(db: Db, orderLineId: string, replacementId: st
     if (units <= 0) throw new ShortageActionError('Na tej pozycji nie ma otwartego braku')
     if (book.available(replacementId) < units) throw new ShortageActionError(`Zamiennika nie ma na stanie (potrzeba ${units}, dostępne ${book.available(replacementId)})`)
     await tx.shortage.updateMany({ where: { id: { in: open.map((s) => s.id) } }, data: { state: 'CANCELLED', note: `zamiana na ${replacementId}`, resolvedAt: now, resolvedBy: ctx.actorId ?? 'panel' } })
+    for (const s of open) if (s.presale) book.presalePoolChanged(s.productId)
     await tx.orderLine.update({ where: { id: orderLineId }, data: { qtyRejected: { increment: units } } })
     const n = (await tx.orderLine.count({ where: { orderId: line.orderId, externalLineId: { contains: LINIA_ZAMIANY } } })) + 1
     const added = await tx.orderLine.create({
@@ -638,6 +689,8 @@ export async function rejectShortagesAtAcceptance(db: Db, orderId: string, ctx: 
       for (const p of parts) units = Math.min(units, Math.floor(open.filter((s) => s.productId === p.productId).reduce((a, s) => a + s.qtyBase, 0) / p.perUnit))
       if (!Number.isFinite(units) || units <= 0) continue
       await tx.shortage.updateMany({ where: { id: { in: open.map((s) => s.id) } }, data: { state: 'CANCELLED', note: 'odrzucone przy akceptacji', resolvedAt: now } })
+      // sztuki wracają do puli przedsprzedaży
+      for (const id of new Set(open.filter((s) => s.presale).map((s) => s.productId))) await outbox(tx, 'AVAILABLE_CHANGED', id, now)
       await tx.orderLine.update({ where: { id: l.id }, data: { qtyRejected: { increment: units } } })
       rejected += units
       rejectedLines.push(l.id)

@@ -14,12 +14,14 @@ export const RODZAJE_EDYTOWALNE = [
   'brak-platnosci',
   'nieudana-platnosc',
   'faktura',
+  'dosylka-wyslana',
   'gotowe-do-odbioru',
   'blad-faktury',
   'niski-stan',
   'zwrot-przyjety',
   'reklamacja-przyjeta',
   'zwrot-pieniedzy',
+  'tresc-cyfrowa',
 ] as const satisfies readonly RodzajMaila[]
 export type RodzajEdytowalny = (typeof RODZAJE_EDYTOWALNE)[number]
 
@@ -27,6 +29,7 @@ export const NAZWA_SZABLONU: Record<RodzajMaila, string> = {
   'brak-platnosci': 'Brak płatności',
   'nieudana-platnosc': 'Nieudana płatność online',
   faktura: 'Wysłane z fakturą',
+  'dosylka-wyslana': 'Druga paczka w drodze',
   'gotowe-do-odbioru': 'Gotowe do odbioru',
   'blad-faktury': 'Błąd faktury (do biura)',
   'niski-stan': 'Niski stan (do biura)',
@@ -35,6 +38,7 @@ export const NAZWA_SZABLONU: Record<RodzajMaila, string> = {
   'zwrot-przyjety': 'Zwrot dotarł',
   'reklamacja-przyjeta': 'Reklamacja dotarła',
   'zwrot-pieniedzy': 'Pieniądze zwrócone',
+  'tresc-cyfrowa': 'Pliki do pobrania',
 }
 
 export function isRodzajEdytowalny(v: string): v is RodzajEdytowalny {

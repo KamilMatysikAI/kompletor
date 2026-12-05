@@ -190,6 +190,7 @@ export async function ocenZamowienie(db: Db, z: ZamowienieStanowiska, _karta: { 
     const numer = o ? await blokadaPakowaniaFakturaBl(db, o) : null
     if (numer) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: faktura ${numer} z BaseLinkera, zamówienie kończy BaseLinker. Odłóż koszyk i przekaż kartę biuru.`, czerwona: true }
   }
+  if (z.przedsprzedaz) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: czeka na towar z przedsprzedaży. Odłóż koszyk.`, czerwona: true }
   if (z.czekaNaTowar) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: biuro czeka na towar. Odłóż koszyk. ${GDZIE_DECYZJA_O_BRAKU}`, czerwona: true }
   if (!z.pozycje.length && z.brakujace.length) return { rodzaj: 'nie_pakuj', komunikat: `NIE PAKUJ — ${z.numer}: brakuje wszystkich pozycji, nie ma czego wysłać. Odłóż koszyk.`, czerwona: true }
   if (z.tylkoBezStanu) return { rodzaj: 'nie_pakuj', komunikat: `${z.numer}: same produkty bez stanu (np. e-book) — nie ma czego pakować.`, czerwona: false }
@@ -708,6 +709,7 @@ export async function zakonczCwiczenie(
       if (await tx.packDrill.findFirst({ where: { orderId: d.orderId, outcome: 'SPAKOWANE' }, select: { id: true } })) {
         throw new BladStanowiska(`${z.numer}: już spakowane w tym ćwiczeniu`)
       }
+      if (z.przedsprzedaz) throw new BladStanowiska(`${z.numer}: czeka na towar z przedsprzedaży — odłóż koszyk („Nie spakowano”).`)
       if (z.czekaNaTowar) throw new BladStanowiska(`${z.numer}: biuro czeka na towar — odłóż koszyk („Nie spakowano”). ${GDZIE_DECYZJA_O_BRAKU}`)
       const niezebrane = linie.filter((l) => l.zebrane + l.brak < l.q)
       if (niezebrane.length) throw new BladStanowiska(`Nie wszystko zebrane (${niezebrane.length} poz.) — dozbieraj albo „Nie ma w koszyku”`)

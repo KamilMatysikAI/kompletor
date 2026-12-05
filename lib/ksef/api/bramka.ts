@@ -51,7 +51,7 @@ export function produkcjaOtwarta(nip: string | null, env: Env = process.env): { 
 }
 
 export function bramkaWysylki(w: WarunkiWysylki, env: Env = process.env): WynikBramki {
-  if (w.program !== 'ksef') return { dozwolona: false, powod: 'Firma nie ma ustawionego programu „KSeF bezpośrednio” (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży).' }
+  if (w.program !== 'ksef') return { dozwolona: false, powod: 'Firma nie ma ustawionego programu „Faktury Kompletora + KSeF” (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży).' }
   if (!w.fakturyWlaczone) return { dozwolona: false, powod: 'Wystawianie faktur z Kompletora jest wyłączone (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży → „Wystawiaj faktury z Kompletora”).' }
   const kontoOk = w.trybKonta === 'PRACA' || (w.trybKonta === null && w.kanal === 'RECZNE')
   if (!kontoOk) return { dozwolona: false, powod: 'Konto sklepu tego zamówienia jest w trybie „Tylko podgląd”: fakturę wystawia dotychczasowy system.' }

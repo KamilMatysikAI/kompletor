@@ -28,7 +28,7 @@ export const FONT_B = 'pogrubiony'
 // (26.10.2026): katalog można nadpisać zmienną WYDRUKI_FONTY (worker/skrypt z innego katalogu roboczego).
 let fonty: { zwykly: Buffer; pogrubiony: Buffer } | null = null
 
-function wczytajFonty() {
+export function wczytajFonty() {
   if (fonty) return fonty
   const katalog = process.env.WYDRUKI_FONTY?.trim() || path.join(/*turbopackIgnore: true*/ process.cwd(), 'lib', 'wydruki', 'fonty')
   const czytaj = (plik: string) => {

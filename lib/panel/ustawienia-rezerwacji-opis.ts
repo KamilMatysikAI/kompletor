@@ -3,7 +3,13 @@
 import type { Policy } from '@/lib/rdzen/polityka'
 import { FAILED_ONLINE_REMINDER_HOUR, MAX_FAILED_ONLINE_HOLD_HOURS, MAX_FAILED_ONLINE_REMINDER_DAYS, MIN_FAILED_ONLINE_REMINDER_DAYS, MIN_ONLINE_PAYMENT_IN_PROGRESS_HOLD_HOURS } from '@/lib/rdzen/polityka-limity'
 
-export type PolicyDaysKey = Exclude<keyof Policy, 'seasonMode'>
+export type PolicyDaysKey = Exclude<keyof Policy, 'seasonMode' | 'presaleSplitMode'>
+
+/** Pole wyboru (nie liczba): co z zamówieniem, w którym jest pozycja z przedsprzedaży. */
+export const PRESALE_KEY = 'presaleSplitMode' as const
+
+/** Pole formularza wskazane w błędzie (podświetlenie). */
+export type PolicyErrorField = PolicyDaysKey | typeof PRESALE_KEY | 'order' | null
 
 /** Kolejność pól w formularzu i w historii zmian. */
 export const DAY_KEYS: readonly PolicyDaysKey[] = [
@@ -36,20 +42,21 @@ export const FIELD_LABEL: Record<keyof Policy, string> = {
   allOutOfStockWaitBusinessDays: '„Brakuje wszystkiego”, oczekiwanie',
   failedOnlinePaymentHoldHours: 'Nieudana płatność online, trzymanie towaru',
   failedOnlinePaymentReminderDays: 'Nieudana płatność online, pytanie o płatność',
+  presaleSplitMode: 'Zamówienie z przedsprzedażą',
 }
 
 /** Wartości formularza tak, jak je wpisano (tekst), żeby po błędzie niczego nie gubić. */
-export type PolicyFormValues = { seasonMode: boolean } & Record<PolicyDaysKey, string>
+export type PolicyFormValues = { seasonMode: boolean; presaleSplitMode: string } & Record<PolicyDaysKey, string>
 
 /** Same pola polityki (wiersz z bazy ma też organizationId i updatedAt — nie idą do przeglądarki). */
 export function policyOf(p: Policy): Policy {
-  const out = { seasonMode: p.seasonMode } as Policy
+  const out = { seasonMode: p.seasonMode, presaleSplitMode: p.presaleSplitMode } as Policy
   for (const k of NUMBER_KEYS) out[k] = p[k]
   return out
 }
 
 export function formValuesOf(p: Policy): PolicyFormValues {
-  const out = { seasonMode: p.seasonMode } as PolicyFormValues
+  const out = { seasonMode: p.seasonMode, presaleSplitMode: p.presaleSplitMode } as PolicyFormValues
   for (const k of NUMBER_KEYS) out[k] = String(p[k])
   return out
 }
@@ -61,6 +68,10 @@ export function formValuesOf(p: Policy): PolicyFormValues {
 export function parsePolicyForm(form: { get(name: string): unknown }): { values: PolicyFormValues; patch: Policy } {
   const values = { seasonMode: form.get('seasonMode') === 'tak' } as PolicyFormValues
   const patch = { seasonMode: values.seasonMode } as Policy
+  // brak pola w formularzu = bez zmiany (nie nadpisujemy wartością domyślną); wartość sprawdza `savePolicy`
+  const presale = form.get(PRESALE_KEY)
+  values.presaleSplitMode = presale == null ? '' : String(presale).slice(0, 20)
+  if (presale != null) patch.presaleSplitMode = values.presaleSplitMode
   for (const k of NUMBER_KEYS) {
     const raw = String(form.get(k) ?? '').trim().slice(0, 20)
     values[k] = raw
@@ -72,10 +83,12 @@ export function parsePolicyForm(form: { get(name: string): unknown }): { values:
 const SAVE_FAILED = 'Nie udało się zapisać. Spróbuj ponownie.'
 
 /** Błąd walidacji z `updatePolicy` po polsku dla człowieka (z nazwą pola z ekranu zamiast nazwy kolumny). */
-export function readableError(e: unknown): { message: string; field: PolicyDaysKey | 'order' | null } {
+export function readableError(e: unknown): { message: string; field: PolicyErrorField } {
   // tylko zwykły Error to komunikat walidacji; błąd bazy pokazujemy bez szczegółów (jak w Ustawienia → Przewoźnicy)
   if (!(e instanceof Error) || e.constructor !== Error) return { message: SAVE_FAILED, field: null }
   const m = /^Nieprawidłowa wartość (\w+):/.exec(e.message)
+  if (m?.[1] === PRESALE_KEY)
+    return { message: `${FIELD_LABEL[PRESALE_KEY]}: wybierz „Czeka całe zamówienie” albo „Wyślij od razu to, co jest”.`, field: PRESALE_KEY }
   if (m && (NUMBER_KEYS as readonly string[]).includes(m[1]!)) {
     const k = m[1] as PolicyDaysKey
     const jednostka = k === HOURS_KEY ? 'godzin' : k === REMINDER_DAYS_KEY ? 'dni' : 'dni roboczych'
@@ -154,6 +167,7 @@ export const modeLabel = (season: boolean) => (season ? 'sezonowy' : 'normalny')
 
 function valueLabel(k: keyof Policy, v: unknown): string {
   if (k === 'seasonMode') return v === true ? 'włączony' : v === false ? 'wyłączony' : 'brak'
+  if (k === PRESALE_KEY) return v === 'WAIT_ALL' ? 'czeka całe zamówienie' : v === 'SPLIT' ? 'wysyłka dostępnej części, reszta osobną paczką' : 'brak'
   if (typeof v !== 'number') return 'brak'
   if (k === REMINDER_DAYS_KEY) return v === 1 ? 'po 1 dniu' : `po ${v} dniach`
   return k === HOURS_KEY ? (v === 0 ? 'bez trzymania' : hours(v)) : businessDays(v)
@@ -170,7 +184,7 @@ export function policyChanges(before: unknown, after: unknown): PolicyChange[] {
   const b = (before && typeof before === 'object' ? before : {}) as Record<string, unknown>
   const a = (after && typeof after === 'object' ? after : {}) as Record<string, unknown>
   const out: PolicyChange[] = []
-  for (const k of ['seasonMode', ...NUMBER_KEYS] as (keyof Policy)[]) {
+  for (const k of ['seasonMode', ...NUMBER_KEYS, PRESALE_KEY] as (keyof Policy)[]) {
     if (!(k in a) || b[k] === a[k]) continue
     out.push({ label: FIELD_LABEL[k], from: valueLabel(k, b[k]), to: valueLabel(k, a[k]) })
   }
@@ -183,6 +197,6 @@ export interface PolicyFormState {
   current: Policy // zapisane w bazie (po udanym zapisie — nowe)
   version: string // wersja, na której pracuje formularz (`getPolicyVersioned`)
   error: string | null
-  field: PolicyDaysKey | 'order' | null
+  field: PolicyErrorField
   savedAt: number | null
 }

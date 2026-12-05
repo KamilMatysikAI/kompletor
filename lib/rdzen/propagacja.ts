@@ -23,6 +23,11 @@ export interface PushItem {
   targetQty: number
   /** Job wymuszony (kanał sam zmienił stan, „Wypchnij teraz”, noc, powrót kanału): rejestr synchronizacji nie pomija. */
   force?: boolean
+  /**
+   * początek ostatniego udanego odczytu zamówień konta (ISO). Adapter wznawia ofertę zakończoną przez kanał z braku
+   * stanu dopiero, gdy ten odczyt zaczął się po jej zakończeniu (lib/adaptery/allegro-zapis.ts).
+   */
+  odczytZamowienAt?: string
 }
 
 export interface PushResult {
@@ -80,6 +85,28 @@ const CHANNEL_ALERT_AFTER_MS = 15 * 60_000
 /** target = max(0, floor((available − bufor) / qtyBasePerOffer)) (6.1). */
 export function targetFor(available: number, buffer: number, qtyBasePerOffer: number): number {
   return Math.max(0, Math.floor((available - buffer) / Math.max(1, qtyBasePerOffer)))
+}
+
+/**
+ * Pula przedsprzedaży doliczana do stanu wysyłanego na kanały: limit minus sztuki czekające w otwartych brakach
+ * z przedsprzedaży, nie mniej niż 0. Brak limitu przy włączonej przedsprzedaży = 0.
+ * Tryb bez limitu (bezLimitu): limit to liczba sztuk pokazywanych ponad stan, czekające jej nie pomniejszają.
+ */
+export function pulaPrzedsprzedazy(limit: number | null, czeka: number, bezLimitu = false): number {
+  if (bezLimitu) return Math.max(0, limit ?? 0)
+  return Math.max(0, (limit ?? 0) - czeka)
+}
+
+/** Alert o kończącej się puli przedsprzedaży: zostało ≤ 10% limitu (w tym 0). */
+export const PRZEDSPRZEDAZ_PROG_ALERTU = 0.1
+
+/**
+ * Zwolnienie klucza alertów o puli produktu (nowa przedsprzedaż, zmiana limitu albo trybu, koniec przedsprzedaży):
+ * otwarte zamknięte, a klucz zdjęty także z zamkniętych, żeby kolejna pula mogła dać nowy alert.
+ */
+export async function zwolnijAlertyPuli(tx: Tx, productId: string, now: Date): Promise<void> {
+  await tx.alert.updateMany({ where: { kind: 'PRZEDSPRZEDAZ_LIMIT', ref: productId, closedAt: null }, data: { closedAt: now, dedupeKey: null } })
+  await tx.alert.updateMany({ where: { kind: 'PRZEDSPRZEDAZ_LIMIT', ref: productId, dedupeKey: { not: null } }, data: { dedupeKey: null } })
 }
 
 /**
@@ -144,6 +171,30 @@ export async function runFanout(db: Db, ctx: { now?: Date; limit?: number } = {}
       const stockIds = [...new Set([...changed, ...comps.map((c) => c.componentId)])]
       const stocks = await tx.stock.findMany({ where: { productId: { in: stockIds }, warehouseId: DEFAULT_WAREHOUSE } })
       const sMap = new Map(stocks.map((s) => [s.productId, s]))
+      // przedsprzedaż: do stanu fizycznie dostępnego doliczamy wolną pulę (limit − czekające braki z przedsprzedaży)
+      const presale = await tx.product.findMany({ where: { id: { in: stockIds }, presale: true }, select: { id: true, presaleLimit: true, presaleUnlimited: true } })
+      const pula = new Map<string, number>()
+      if (presale.length) {
+        const czeka = await tx.shortage.groupBy({
+          by: ['productId'],
+          where: { productId: { in: presale.map((p) => p.id) }, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } },
+          _sum: { qtyBase: true },
+        })
+        const czekaMap = new Map(czeka.map((c) => [c.productId, c._sum.qtyBase ?? 0]))
+        for (const p of presale) {
+          const wolne = pulaPrzedsprzedazy(p.presaleLimit, czekaMap.get(p.id) ?? 0, p.presaleUnlimited)
+          pula.set(p.id, wolne)
+          // tryb bez limitu nie ma kończącej się puli, więc bez alertu
+          if (p.presaleUnlimited) continue
+          const limit = p.presaleLimit ?? 0
+          if (wolne <= limit * PRZEDSPRZEDAZ_PROG_ALERTU)
+            await alert(tx, 'PRZEDSPRZEDAZ_LIMIT', p.id, `Przedsprzedaż: zostało ${wolne} z ${limit} szt. puli`, `przedsprzedaz-limit:${p.id}:${wolne === 0 ? 'zero' : 'malo'}`)
+        }
+      }
+      const availOf = (productId: string): number => {
+        const s = sMap.get(productId)
+        return (s ? availableOf(s) : 0) + (pula.get(productId) ?? 0)
+      }
       const configs = await tx.channelConfig.findMany()
       const bufCfg = new Map(configs.map((c) => [`${c.channel}:${c.channelAccountId}`, c.defaultSafetyBuffer]))
       const jobs = new Map((await tx.stockSyncJob.findMany({ where: { offerId: { in: offers.map((o) => o.id) } } })).map((j) => [j.offerId, j]))
@@ -157,7 +208,7 @@ export async function runFanout(db: Db, ctx: { now?: Date; limit?: number } = {}
         const isBundle = bundleIds.includes(o.productId) && !sMap.has(o.productId)
         if (!isBundle) {
           const s = sMap.get(o.productId)
-          avail = s ? availableOf(s) : 0
+          avail = availOf(o.productId)
           pending = !!s?.allocationPendingSince
           version = s?.version ?? 0
           first = firstAt.get(o.productId)!
@@ -167,7 +218,7 @@ export async function runFanout(db: Db, ctx: { now?: Date; limit?: number } = {}
           first = now
           for (const c of cs) {
             const s = sMap.get(c.componentId)
-            avail = Math.min(avail, Math.floor((s ? availableOf(s) : 0) / c.qtyBase))
+            avail = Math.min(avail, Math.floor(availOf(c.componentId) / c.qtyBase))
             pending ||= !!s?.allocationPendingSince
             version += s?.version ?? 0
             const f = firstAt.get(c.componentId)
@@ -361,7 +412,12 @@ export async function runStockPush(
       }
     }
     const mode = configs.get(o.channelAccountId)?.stockMode ?? 'CIEN'
-    toSend.push({ job, item: { offerId: o.id, externalId: o.externalId, channelAccountId: o.channelAccountId, targetQty: job.targetQty, ...(job.force ? { force: true } : {}) }, shadow: mode !== 'PRACA' })
+    const odczyt = lastPoll.get(o.channelAccountId)
+    toSend.push({
+      job,
+      item: { offerId: o.id, externalId: o.externalId, channelAccountId: o.channelAccountId, targetQty: job.targetQty, ...(job.force ? { force: true } : {}), ...(odczyt ? { odczytZamowienAt: odczyt.toISOString() } : {}) },
+      shadow: mode !== 'PRACA',
+    })
   }
   const done = async (job: (typeof jobs)[number], shadow: boolean) => {
     // CIEN: tylko „wysłałbym” — lastPushedQty zostaje prawdą o tym, co NAPRAWDĘ poszło na kanał (inaczej po

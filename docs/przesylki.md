@@ -195,6 +195,19 @@ Ograniczenia tego etapu: tylko ten sam przewoźnik co w zamówieniu (inny przewo
 
 Pobranie i zmiany zamówienia: dodatkowa przesyłka jest zawsze bez pobrania, więc nie liczy się jako etykieta paczki. Lista zamówień pokazuje stan i numer głównej przesyłki; kwota pobrania paczek zamówienia podzielonego, zmiana pozycji i podział zamówienia za pobraniem patrzą tylko na główne przesyłki paczek (sama dosyłka, np. po anulowaniu głównej, ich nie blokuje).
 
+## Dosyłka przedsprzedaży
+
+To coś innego niż dodatkowa przesyłka opisana wyżej. Gdy firma ma tryb „Wyślij od razu to, co jest” ([Rezerwacje, „Zamówienie z przedsprzedażą”](rezerwacje.md#zamówienie-z-przedsprzedażą)), Kompletor sam wydziela pozycje czekające na towar z przedsprzedaży do osobnej paczki z numerem zamówienia z dopiskiem „#dosle-2”. Ta paczka ma własne pozycje, własną fakturę i własną etykietę, a do pakowania idzie sama, gdy towar wejdzie na stan.
+
+Co dostaje sklep:
+
+- status w sklepie ma tylko zamówienie główne;
+- Allegro dostaje numer nadania dosyłki jako kolejny numer przesyłki tego zamówienia;
+- WooCommerce dostaje notatkę do zamówienia „Druga paczka (dosyłka) w drodze: przewoźnik numer”; pole z numerem pierwszej paczki zostaje bez zmian;
+- Empik przyjmuje jeden numer na zamówienie, więc numeru dosyłki nie dostaje (zamówienia z Empiku i tak nie dzielą się same).
+
+Klient dostaje numer przesyłki dosyłki w mailu z fakturą, jeśli firma wystawia faktury w Kompletorze. Osobnego maila o drugiej paczce jeszcze nie ma ([Co jeszcze nie działa](co-jeszcze-nie-dziala.md)).
+
 ### Powrót do starszej wersji
 
 Wersje Kompletora sprzed dodatkowej przesyłki biorą każdą aktywną przesyłkę zamówienia za główną (numer do sklepu, „Wysłane”, „Odebrane”, karta, etykieta). Przed cofnięciem wersji sprawdź w bazie:

@@ -14,7 +14,7 @@ describe('bramkaWysylki', () => {
   })
 
   it('każdy warunek osobno zamyka wysyłkę z powodem po polsku', () => {
-    expect(bramkaWysylki({ ...W, program: 'wfirma' }, {})).toMatchObject({ dozwolona: false, powod: expect.stringMatching(/KSeF bezpośrednio/) })
+    expect(bramkaWysylki({ ...W, program: 'wfirma' }, {})).toMatchObject({ dozwolona: false, powod: expect.stringMatching(/Faktury Kompletora \+ KSeF/) })
     expect(bramkaWysylki({ ...W, fakturyWlaczone: false }, {})).toMatchObject({ dozwolona: false, powod: expect.stringMatching(/Wystawiaj faktury z Kompletora/) })
     expect(bramkaWysylki({ ...W, trybKonta: 'CIEN' }, {})).toMatchObject({ dozwolona: false, powod: expect.stringMatching(/Tylko podgląd/) })
     expect(bramkaWysylki({ ...W, trybKonta: null }, {})).toMatchObject({ dozwolona: false })

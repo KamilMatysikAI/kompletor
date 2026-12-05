@@ -19,6 +19,7 @@ import { createOrgClient, createSystemClient } from '../lib/db'
 import { przebiegRetencji } from '../lib/klienci/retencja'
 import { uzupelnijDaneKlientow } from '../lib/klienci/uzupelnij'
 import { reencryptCustomers, wersjeKluczyKlientow } from '../lib/klienci/szyfr'
+import { przeszyfrujTresciFaktur } from '../lib/klienci/tresc-faktury'
 import { uzupelnijNazwyDoSzukania } from '../lib/klienci/nazwy-uzupelnij'
 import { uzupelnijSkrotyKont } from '../lib/klienci/konta-uzupelnij'
 import { bramkaOpcji } from '../lib/cli/opcje'
@@ -100,6 +101,10 @@ async function main(): Promise<number> {
           `[klienci] ${org.slug}: przeszyfrowane ${r.przeszyfrowane} kluczem v${r.keyVersion}, przeliczone skróty ${r.przeliczoneSkroty}, pominięte (zmienione w trakcie) ${r.pominiete}, starszym kluczem zostało ${r.pozostale}, błędy ${r.bledy} (numery zamówień wyżej)`,
         )
         if (r.pozostale || r.bledy) kod = 1
+        // zamrożone treści faktur poza KSeF są zaszyfrowane tym samym pierścieniem: rotacja obejmuje i je
+        const t = await przeszyfrujTresciFaktur(db, process.env)
+        console.log(`[klienci] ${org.slug}: treści faktur przeszyfrowane ${t.przeszyfrowane}, błędy ${t.bledy}`)
+        if (t.bledy) kod = 1
       }
     } catch (e) {
       kod = 1

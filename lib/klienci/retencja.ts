@@ -19,6 +19,7 @@ import { organizationIdOf } from '../db'
 import type { Env } from '../sekrety'
 import { PUSTY_REKORD } from './rekord'
 import { kluczeKlientowZEnv, zaszyfrujKlienta } from './szyfr'
+import { BEZ_TRESCI } from './tresc-faktury'
 import { rodzinaZamowienia, usunWiadomosciZamowienia } from './wiadomosc'
 import { ustawieniaKlientow, type UstawieniaKlientow } from './ustawienia'
 
@@ -270,6 +271,9 @@ export async function usunDaneKlientow(
         await db.orderCustomer.update({ where: { id: r.id }, data: { ...s, emailHash: null, phoneHash: null, nipHash: null, buyerLoginHash: null, buyerIdHash: null, country: null, searchName: null, purgedAt: o.now } })
         // etykieta przewoźnika ma adres odbiorcy: znika razem z danymi klienta (numer nadania zostaje)
         await db.shipment.updateMany({ where: { orderId: r.orderId, labelCiphertext: { not: null } }, data: { labelCiphertext: null, labelIv: null, labelAuthTag: null, labelKeyVersion: null, labelError: ETYKIETA_USUNIETA } })
+        // zamrożona treść faktur i korekt poza KSeF (nabywca z adresem) znika razem z danymi klienta; numer, data i sumy
+        // wiersza zostają
+        await db.ksefInvoiceDraft.updateMany({ where: { orderId: r.orderId, trescCiphertext: { not: null } }, data: BEZ_TRESCI })
         // wiadomości do klienta z karty (treść i temat) znikają razem z danymi klienta; autor, czas i maska adresu zostają
         await usunWiadomosciZamowienia(db, r.orderId, o.now)
         usuniete++

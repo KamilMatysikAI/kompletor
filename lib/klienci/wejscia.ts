@@ -234,10 +234,23 @@ export async function loginDoWiadomosci(
  * MailDelivery (tam tylko maska), logu ani alertu. Imię = pierwszy wyraz imienia i nazwiska, nigdy nazwa firmy.
  */
 export async function kontaktDoMaila(db: PrismaClient, orderId: string, deps: { env?: Record<string, string | undefined> } = {}): Promise<KontaktDoMaila> {
+  return kontaktZBazy(db, orderId, 'system:poczta', 'MAIL', deps.env ?? process.env)
+}
+
+/**
+ * Adres e-mail kupującego do stopki PDF-a przy pobraniu pliku cyfrowego (automat `system:cyfrowe`, cel ZNAK_WODNY,
+ * ślad KLIENT_PODGLAD). Ten sam odczyt co `kontaktDoMaila`, ale we własnym celu: dziennik podglądów nie może
+ * pokazywać automatu poczty przy pobraniu, kiedy żaden mail nie wychodzi.
+ */
+export async function emailDoZnakuWodnego(db: PrismaClient, orderId: string, deps: { env?: Record<string, string | undefined> } = {}): Promise<KontaktDoMaila> {
+  return kontaktZBazy(db, orderId, 'system:cyfrowe', 'ZNAK_WODNY', deps.env ?? process.env)
+}
+
+async function kontaktZBazy(db: PrismaClient, orderId: string, actorId: string, cel: 'MAIL' | 'ZNAK_WODNY', env: Record<string, string | undefined>): Promise<KontaktDoMaila> {
   // paczka dodatkowa (podzamówienie „dośle”) nie ma własnych danych klienta — adresat
   // z zamówienia głównego, jak nabywca faktury w adapterze zapisu wFirmy
   const o = await db.order.findUnique({ where: { id: orderId }, select: { parentOrderId: true } })
-  const d = await daneKlienta(db, o?.parentOrderId ?? orderId, { actorId: 'system:poczta', zakres: 'PELNY', cel: 'MAIL', env: deps.env ?? process.env })
+  const d = await daneKlienta(db, o?.parentOrderId ?? orderId, { actorId, zakres: 'PELNY', cel, env })
   switch (d.stan) {
     case 'PELNY': {
       const email = d.rekord.email?.trim() ?? ''

@@ -4,8 +4,9 @@
 import type { OrderStatus } from '@prisma/client'
 import { addReservation, hasOpenShortage, mergeFlags } from './rezerwacja'
 import { kontoWPodgladzie } from './faktura-bl'
-import { alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, orderLockKey, outbox, partsOf, runTx, StockBook, tryAdvisoryLock } from './stan'
+import { alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, orderLockKey, outbox, partsOf, runTx, StockBook, tryAdvisoryLock, type Tx } from './stan'
 import { BEFORE_PICKING } from './statusy'
+import { zwolnijAlertyPuli } from './propagacja'
 
 /** Zdarzenie zastosowanej faktury BL (lib/rdzen/rozchod.ts, `applyBlInvoice`). */
 const FAKTURA_BL = 'FAKTURA_BL'
@@ -151,11 +152,78 @@ export async function allocate(
       book.set(productId, { allocationPendingSince: null })
       flagCleared = true
     }
+    // przedsprzedaż gaśnie, gdy towar fizycznie wszedł na stan (także gdy nikt na niego nie czekał)
+    const presaleEnded = await zakonczPrzedsprzedaz(tx, productId, book.get(productId)?.physical ?? 0, now)
     const changed = await book.flush(tx, now)
-    // wstrzymany wzrost musi zostać przeliczony na kanały, także gdy `available` się nie zmieniło w tej transakcji
-    if (flagCleared && !changed.includes(productId)) await outbox(tx, 'AVAILABLE_CHANGED', productId, now)
+    // wstrzymany wzrost musi zostać przeliczony na kanały, także gdy `available` się nie zmieniło w tej transakcji;
+    // po końcu przedsprzedaży stan na kanałach liczy się już bez puli przedsprzedaży
+    if ((flagCleared || presaleEnded) && !changed.includes(productId)) await outbox(tx, 'AVAILABLE_CHANGED', productId, now)
     return { allocatedUnits, skippedLocked, flagCleared, orders: [...touchedOrders] }
   })
+}
+
+/**
+ * Koniec przedsprzedaży: produkt ze znacznikiem przedsprzedaży ma stan fizyczny > 0 → znacznik zdjęty
+ * (limit i data wysyłki zostają do ponownego użycia), wpis w historii zmian i alert informacyjny.
+ * true = znacznik został zdjęty w tej transakcji.
+ */
+async function zakonczPrzedsprzedaz(tx: Tx, productId: string, physical: number, now: Date): Promise<boolean> {
+  if (physical <= 0) return false
+  const product = await tx.product.findUnique({ where: { id: productId }, select: { presale: true, presaleUnlimited: true, presaleLimit: true, presaleShipFrom: true } })
+  if (product?.presale !== true) return false
+  // tryb bez limitu: sprzedaż ciągła, znacznik zostaje po dostawie
+  if (product.presaleUnlimited) return false
+  await tx.product.update({ where: { id: productId }, data: { presale: false } })
+  await tx.auditLog.create({ data: { entity: 'Product', entityId: productId, actorId: 'system:allocate', before: { presale: true }, after: { presale: false } } })
+  await zwolnijAlertyPuli(tx, productId, now)
+  // dostawa może być częściowa: liczba zamówień, które dalej czekają (różne zamówienia, nie braki)
+  const czeka = (await tx.shortage.findMany({ where: { productId, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } }, distinct: ['orderId'], select: { orderId: true } })).length
+  await alert(
+    tx,
+    'PRZEDSPRZEDAZ_ZAKONCZONA',
+    productId,
+    `Towar wszedł na stan, przedsprzedaż wyłączona.${czeka > 0 ? ` Czeka jeszcze zamówień: ${czeka}.` : ''}`,
+    `przedsprzedaz-koniec:${productId}:${now.toISOString().slice(0, 10)}`,
+  )
+  return true
+}
+
+/**
+ * Przedsprzedaż po terminie: data „wysyłka od” minęła (dzień warszawski), a towaru nie ma.
+ * Tryb puli: zawsze (znacznik gaśnie sam po dostawie). Tryb bez limitu: tylko gdy ktoś czeka (brak OPEN/SHIP_LATER).
+ * Jeden alert na produkt i datę wysyłki. Zwraca liczbę nowych alertów.
+ */
+export async function alertyPrzedsprzedazyPoTerminie(db: Db, now: Date): Promise<number> {
+  const dzis = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
+  // kolumna @db.Date przychodzi jako północ UTC, więc porównanie z północą UTC dnia warszawskiego
+  const produkty = await db.product.findMany({
+    where: { presale: true, presaleShipFrom: { not: null, lt: new Date(`${dzis}T00:00:00.000Z`) } },
+    select: { id: true, presaleUnlimited: true, presaleShipFrom: true },
+  })
+  if (produkty.length === 0) return 0
+  const bezLimitu = produkty.filter((p) => p.presaleUnlimited).map((p) => p.id)
+  const czekajace = new Map<string, Set<string>>()
+  if (bezLimitu.length > 0) {
+    const braki = await db.shortage.findMany({
+      where: { productId: { in: bezLimitu }, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } },
+      select: { productId: true, orderId: true },
+    })
+    for (const b of braki) czekajace.set(b.productId, (czekajace.get(b.productId) ?? new Set()).add(b.orderId))
+  }
+  let nowe = 0
+  for (const p of produkty) {
+    try {
+      const data = p.presaleShipFrom!.toISOString().slice(0, 10)
+      const zamowien = czekajace.get(p.id)?.size ?? 0
+      if (p.presaleUnlimited && zamowien === 0) continue
+      const ddmm = `${data.slice(8, 10)}.${data.slice(5, 7)}`
+      const tresc = `Przedsprzedaż po terminie: wysyłka miała ruszyć ${ddmm}, towaru nie ma na stanie` + (p.presaleUnlimited ? `, czeka zamówień: ${zamowien}` : '')
+      if (await alert(db, 'PRZEDSPRZEDAZ_PO_TERMINIE', p.id, tresc, `przedsprzedaz-po-terminie:${p.id}:${data}`)) nowe++
+    } catch (e) {
+      console.error('[przedsprzedaz-po-terminie]', p.id, e)
+    }
+  }
+  return nowe
 }
 
 /** Worker: zdarzenia ALLOCATE z outboxa, per produkt osobno (błąd jednego nie zatrzymuje reszty). */

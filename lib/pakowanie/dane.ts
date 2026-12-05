@@ -4,6 +4,7 @@
 // zleca tylko operację w tle „Wysłane” (wyslane-po-przyjezdzie.ts).
 import type { Carrier, Channel, PaymentState, Prisma, PrismaClient, Unit } from '@prisma/client'
 import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
+import { czekajaceNaPrzedsprzedaz } from '@/lib/rdzen/rezerwacja'
 import { glowneZdjecia } from '../produkty/zdjecia'
 import { plikLogo } from '../firma/logo'
 import { organizationIdOf } from '@/lib/db'
@@ -160,18 +161,26 @@ async function zoneRules(db: Db): Promise<ZoneRuleT[]> {
   return (await db.productZoneRule.findMany({ orderBy: { priority: 'asc' } })).map((r) => ({ priority: r.priority, pattern: r.pattern, zone: r.zone }))
 }
 
+
 /** Zamówienia przed wysyłką jako wiersze kolejki (strefa, tryb konta, produkty). */
-async function queueRows(
+export async function queueRows(
   db: Db,
   now: Date,
   accs: Awaited<ReturnType<typeof accounts>>,
   limit: number,
 ): Promise<{ rows: QueueRow[]; truncated: boolean; hidden: number; konczyBl: PackingQueue['konczyBl'] }> {
   const packedSince = new Date(now.getTime() - PACKED_WINDOW_DAYS * 86_400_000)
+  // czekające na towar z przedsprzedaży nie trafiają do kolejki; lista liczona w kodzie, nie filtrem w SQL
+  const czekajace = [...(await czekajaceNaPrzedsprzedaz(db, undefined, QUEUE_STATUSES))]
   const where: Prisma.OrderWhereInput = {
-    OR: [
-      { status: { in: QUEUE_STATUSES.filter((s) => s !== 'SPAKOWANE') } },
-      { status: 'SPAKOWANE', updatedAt: { gte: packedSince } },
+    AND: [
+      {
+        OR: [
+          { status: { in: QUEUE_STATUSES.filter((s) => s !== 'SPAKOWANE') } },
+          { status: 'SPAKOWANE', updatedAt: { gte: packedSince } },
+        ],
+      },
+      ...(czekajace.length ? [{ id: { notIn: czekajace } }] : []),
     ],
   }
   const [rules, list] = await Promise.all([

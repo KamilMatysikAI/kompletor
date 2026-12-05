@@ -242,6 +242,7 @@ async function shortagesAsIssued(db: PrismaClient, orderId: string, per: Record<
     for (const r of res) left[r.productId] = (left[r.productId] ?? 0) - r.qtyBase
     let moved = 0
     const touched = new Set<string>()
+    const pula = new Set<string>()
     for (const s of sh) {
       const take = Math.min(s.qtyBase, Math.max(0, left[s.productId] ?? 0))
       if (take <= 0) continue
@@ -254,9 +255,12 @@ async function shortagesAsIssued(db: PrismaClient, orderId: string, per: Record<
       }
       left[s.productId] = (left[s.productId] ?? 0) - take
       touched.add(s.productId)
+      if (s.presale) pula.add(s.productId)
       moved += take
     }
     for (const productId of [...touched].sort()) await outbox(tx, 'WFIRMA_READ', productId, now)
+    // sztuki wracają do puli przedsprzedaży
+    for (const productId of [...pula].sort()) await outbox(tx, 'AVAILABLE_CHANGED', productId, now)
     const open = await tx.shortage.count({ where: { orderId, state: { in: ['OPEN', 'SHIP_LATER'] } } })
     if (!open && flagsOf(o).brakuje) await tx.order.update({ where: { id: orderId }, data: { flags: mergeFlags(o, { brakuje: false }) } })
     return moved

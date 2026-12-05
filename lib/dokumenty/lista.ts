@@ -6,12 +6,29 @@
 // albo „osoba prywatna”, a filtr „nabywca” szuka po e-mailu, telefonie albo NIP-ie skrótem (jak wyszukiwarka zamówień,
 // lib/klienci/odczyt.ts), nazwisk nie przeszukujemy. Pełne dane nabywcy są na karcie zamówienia i w PDF.
 import { type InvoiceAttempt, type KsefInvoiceDraft, type PrismaClient, type Return } from '@prisma/client'
+import { fakturyDoKorekty, opisDoKorekty } from '../ksef/do-korekty'
 import type { Ton } from '../panel/statusy'
 import { STATUS_KSEF_LABEL, type StatusKsef } from '../ksef/szkice'
 import { fromWarsaw, toWarsaw } from '../rdzen/kalendarz'
 
 export type ZakladkaFaktur = 'faktury' | 'korekty'
 export type StanDokumentu = 'WYSTAWIONA' | 'W_KOLEJCE' | 'BLAD' | 'SZKIC' | 'POZA_KSEF'
+
+/**
+ * Filtr „Stan” listy: wszystkie wystawione (wFirma, przyjęte w KSeF, wystawione poza KSeF), tylko faktury w KSeF
+ * (zwykle firmy z NIP-em), tylko wystawione poza KSeF (osoby prywatne), do wystawienia albo w drodze (szkice, kolejka),
+ * błąd wystawienia.
+ */
+export const FILTRY_STANU = ['wystawione', 'ksef', 'poza_ksef', 'w_toku', 'blad'] as const
+export type FiltrStanu = (typeof FILTRY_STANU)[number]
+export const ETYKIETA_FILTRU_STANU: Record<FiltrStanu, string> = {
+  wystawione: 'Wystawione (wszystkie)',
+  ksef: 'Wysłane do KSeF',
+  poza_ksef: 'Wystawione poza KSeF (osoby prywatne)',
+  w_toku: 'Do wystawienia albo w drodze',
+  blad: 'Błąd wystawienia',
+}
+export const filtrStanu = (v: string | null | undefined): FiltrStanu | null => ((FILTRY_STANU as readonly string[]).includes(v ?? '') ? (v as FiltrStanu) : null)
 
 export interface WierszFaktury {
   /** Klucz akcji: `w:<próba>` (wFirma), `k:<wiersz KSeF>`, `z:<zwrot>` (korekta wFirmy). */
@@ -27,6 +44,10 @@ export interface WierszFaktury {
   nabywca: 'firma' | 'osoba prywatna'
   bruttoGr: number | null
   data: Date
+  /** Data wystawienia (RRRR-MM-DD) dokumentu programu wbudowanego z numerem; null = szkic albo wFirma (pokazujemy `data`). */
+  dataWystawienia: string | null
+  /** Faktura do korekty (brak z rozliczeniem albo anulowanie po wystawieniu): tekst znacznika; null = nie. */
+  doKorekty: string | null
   stan: StanDokumentu
   stanTekst: string
   ton: Ton
@@ -52,6 +73,8 @@ export interface FiltryFaktur {
   /** Zamówienia z wyszukiwania po e-mailu, telefonie albo NIP-ie (null = bez filtra). */
   zamowieniaNabywcy?: string[] | null
   tylkoBledy?: boolean
+  /** Stan dokumentu (null = wszystkie); `tylkoBledy` = to samo co `blad` (stary adres `blad=tak`). */
+  stan?: FiltrStanu | null
   /** Strona: ile dokumentów (domyślnie 50, najwyżej 250) i ile pominąć od początku. */
   ile?: number
   pomin?: number
@@ -81,6 +104,7 @@ export function stanKsef(status: string, ksefNumer: string | null): { stan: Stan
   const s = status as StatusKsef
   // numer KSeF osobną linią na liście (długi ciąg bez spacji nie mieści się w odznace na 390 px)
   if (s === 'PRZYJETA') return { stan: 'WYSTAWIONA', tekst: ksefNumer ? 'Wysłana do KSeF' : 'Przyjęta w KSeF' }
+  if (s === 'WYSTAWIONA_POZA_KSEF') return { stan: 'WYSTAWIONA', tekst: 'Wystawiona poza KSeF (osoba prywatna)' }
   if (s === 'WYSYLANA' || s === 'WYSLANA') return { stan: 'W_KOLEJCE', tekst: STATUS_KSEF_LABEL[s] }
   if (s === 'ODRZUCONA' || s === 'BLAD_WYSYLKI' || s === 'BLAD_WALIDACJI') return { stan: 'BLAD', tekst: STATUS_KSEF_LABEL[s] }
   if (s === 'POZA_KSEF') return { stan: 'POZA_KSEF', tekst: 'Poza KSeF (osoba prywatna)' }
@@ -106,7 +130,8 @@ function zakresDat(f: FiltryFaktur): { gte: Date; lt: Date } | null {
 
 // Filtry seria/numer/stan i porządek liczy baza (jedno zapytanie na stronę razem z liczbą wszystkich), więc lista
 // ma strony bez górnego limitu. Jedno stałe zapytanie na zakładkę, wszystkie filtry jako parametry: filtr pusty
-// (null) jest wyłączony warunkiem `param IS NULL OR …`. `src`: w = próba wFirmy (ostatnia próba paczki),
+// (null) jest wyłączony warunkiem `param IS NULL OR …`. Dokument programu wbudowanego z numerem liczy się po dacie
+// wystawienia (północ w Warszawie), jak eksport CSV dla księgowej; szkic bez numeru po chwili utworzenia. `src`: w = próba wFirmy (ostatnia próba paczki),
 // z = korekta wFirmy (zwrot), k = dokument KSeF. Daty jako ISO przeliczone na UTC (kolumny `timestamp` Prismy
 // trzymają czas UTC). Wynik: zawsze co najmniej jeden wiersz z liczbą `n`; `src`/`id` puste, gdy strona jest pusta.
 type WierszStrony = { n: number; src: 'w' | 'z' | 'k' | null; id: string | null }
@@ -122,25 +147,30 @@ function parametry(f: FiltryFaktur) {
     seria,
     numer,
     bledy: !!f.tylkoBledy,
+    stan: f.stan ?? null,
   }
 }
 
+
 function stronaFaktur(db: PrismaClient, f: FiltryFaktur, ile: number, pomin: number): Promise<WierszStrony[]> {
-  const { od, do: przed, zam, seria, numer, bledy } = parametry(f)
+  const { od, do: przed, zam, seria, numer, bledy, stan } = parametry(f)
   return db.$queryRaw<WierszStrony[]>`WITH d AS (
       SELECT * FROM (SELECT DISTINCT ON (p."orderId", p."packageNo") 'w'::text AS src, p.id, p."orderId" AS order_id,
-          p.number AS numer, NULL::text AS ksef, p.state = 'FAILED' AS blad, p."createdAt" AS data
+          p.number AS numer, NULL::text AS ksef, p.state = 'FAILED' AS blad, p."createdAt" AS data,
+          CASE WHEN p.state = 'ISSUED' THEN 'wystawiona' WHEN p.state = 'FAILED' THEN 'blad' ELSE 'w_toku' END AS st
         FROM "InvoiceAttempt" p
         WHERE (${od}::timestamptz IS NULL OR p."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
           AND (${przed}::timestamptz IS NULL OR p."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
           AND (${zam}::text[] IS NULL OR p."orderId" = ANY(${zam}::text[]))
         ORDER BY p."orderId", p."packageNo", p."attemptNo" DESC) w
       UNION ALL
-      SELECT 'k'::text, k.id, k."orderId", k.numer, k."ksefNumer", k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI'), k."createdAt"
+      SELECT 'k'::text, k.id, k."orderId", k.numer, k."ksefNumer", k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI'), (CASE WHEN k.numer IS NOT NULL AND k."dataWystawienia" IS NOT NULL THEN ((k."dataWystawienia"::date)::timestamp AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'UTC' ELSE k."createdAt" END),
+          CASE WHEN k.status = 'PRZYJETA' THEN 'ksef' WHEN k.status = 'WYSTAWIONA_POZA_KSEF' THEN 'poza_ksef'
+            WHEN k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI') THEN 'blad' ELSE 'w_toku' END
         FROM "KsefInvoiceDraft" k
         WHERE k.rodzaj = 'VAT'
-          AND (${od}::timestamptz IS NULL OR k."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
-          AND (${przed}::timestamptz IS NULL OR k."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${od}::timestamptz IS NULL OR (CASE WHEN k.numer IS NOT NULL AND k."dataWystawienia" IS NOT NULL THEN ((k."dataWystawienia"::date)::timestamp AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'UTC' ELSE k."createdAt" END) >= (${od}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${przed}::timestamptz IS NULL OR (CASE WHEN k.numer IS NOT NULL AND k."dataWystawienia" IS NOT NULL THEN ((k."dataWystawienia"::date)::timestamp AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'UTC' ELSE k."createdAt" END) < (${przed}::timestamptz AT TIME ZONE 'UTC'))
           AND (${zam}::text[] IS NULL OR k."orderId" = ANY(${zam}::text[]))
     ), x AS (
       SELECT d.src, d.id, d.data FROM d LEFT JOIN "Order" o ON o.id = d.order_id
@@ -149,26 +179,31 @@ function stronaFaktur(db: PrismaClient, f: FiltryFaktur, ile: number, pomin: num
           OR strpos(lower(coalesce(o."channelNumber", o."externalId", d.order_id)), ${numer}::text) > 0
           OR strpos(lower(coalesce(d.ksef, '')), ${numer}::text) > 0)
         AND (NOT ${bledy}::boolean OR d.blad)
+        AND (${stan}::text IS NULL OR d.st = ${stan}::text OR (${stan}::text = 'wystawione' AND d.st IN ('wystawiona', 'ksef', 'poza_ksef')))
     ), s AS (SELECT x.src, x.id, x.data FROM x ORDER BY x.data DESC, x.src, x.id DESC LIMIT ${ile}::int OFFSET ${pomin}::int)
     SELECT (SELECT count(*)::int FROM x) AS n, s.src, s.id FROM (SELECT 1) j LEFT JOIN s ON true ORDER BY s.data DESC, s.src, s.id DESC`
 }
 
 function stronaKorekt(db: PrismaClient, f: FiltryFaktur, ile: number, pomin: number): Promise<WierszStrony[]> {
-  const { od, do: przed, zam, seria, numer, bledy } = parametry(f)
+  const { od, do: przed, zam, seria, numer, bledy, stan } = parametry(f)
   return db.$queryRaw<WierszStrony[]>`WITH d AS (
       SELECT 'z'::text AS src, r.id, r."orderId" AS order_id, r."correctionDocId" AS numer, NULL::text AS ksef,
-          (r."correctionDocId" IS NULL AND COALESCE(r."correctionState"::text, 'FAILED') = 'FAILED') AS blad, r."updatedAt" AS data
+          (r."correctionDocId" IS NULL AND COALESCE(r."correctionState"::text, 'FAILED') = 'FAILED') AS blad, r."updatedAt" AS data,
+          CASE WHEN r."correctionDocId" IS NOT NULL THEN 'wystawiona'
+            WHEN COALESCE(r."correctionState"::text, 'FAILED') = 'FAILED' THEN 'blad' ELSE 'w_toku' END AS st
         FROM "Return" r
         WHERE r."invoiceDocId" IS NOT NULL AND (r."correctionState" IS NOT NULL OR r."correctionDocId" IS NOT NULL)
           AND (${od}::timestamptz IS NULL OR r."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
           AND (${przed}::timestamptz IS NULL OR r."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
           AND (${zam}::text[] IS NULL OR r."orderId" = ANY(${zam}::text[]))
       UNION ALL
-      SELECT 'k'::text, k.id, k."orderId", k.numer, k."ksefNumer", k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI'), k."createdAt"
+      SELECT 'k'::text, k.id, k."orderId", k.numer, k."ksefNumer", k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI'), (CASE WHEN k.numer IS NOT NULL AND k."dataWystawienia" IS NOT NULL THEN ((k."dataWystawienia"::date)::timestamp AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'UTC' ELSE k."createdAt" END),
+          CASE WHEN k.status = 'PRZYJETA' THEN 'ksef' WHEN k.status = 'WYSTAWIONA_POZA_KSEF' THEN 'poza_ksef'
+            WHEN k.status IN ('ODRZUCONA', 'BLAD_WYSYLKI', 'BLAD_WALIDACJI') THEN 'blad' ELSE 'w_toku' END
         FROM "KsefInvoiceDraft" k
         WHERE k.rodzaj = 'KOR'
-          AND (${od}::timestamptz IS NULL OR k."createdAt" >= (${od}::timestamptz AT TIME ZONE 'UTC'))
-          AND (${przed}::timestamptz IS NULL OR k."createdAt" < (${przed}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${od}::timestamptz IS NULL OR (CASE WHEN k.numer IS NOT NULL AND k."dataWystawienia" IS NOT NULL THEN ((k."dataWystawienia"::date)::timestamp AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'UTC' ELSE k."createdAt" END) >= (${od}::timestamptz AT TIME ZONE 'UTC'))
+          AND (${przed}::timestamptz IS NULL OR (CASE WHEN k.numer IS NOT NULL AND k."dataWystawienia" IS NOT NULL THEN ((k."dataWystawienia"::date)::timestamp AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'UTC' ELSE k."createdAt" END) < (${przed}::timestamptz AT TIME ZONE 'UTC'))
           AND (${zam}::text[] IS NULL OR k."orderId" = ANY(${zam}::text[]))
     ), x AS (
       SELECT d.src, d.id, d.data FROM d LEFT JOIN "Order" o ON o.id = d.order_id
@@ -177,6 +212,7 @@ function stronaKorekt(db: PrismaClient, f: FiltryFaktur, ile: number, pomin: num
           OR strpos(lower(coalesce(o."channelNumber", o."externalId", d.order_id)), ${numer}::text) > 0
           OR strpos(lower(coalesce(d.ksef, '')), ${numer}::text) > 0)
         AND (NOT ${bledy}::boolean OR d.blad)
+        AND (${stan}::text IS NULL OR d.st = ${stan}::text OR (${stan}::text = 'wystawione' AND d.st IN ('wystawiona', 'ksef', 'poza_ksef')))
     ), s AS (SELECT x.src, x.id, x.data FROM x ORDER BY x.data DESC, x.src, x.id DESC LIMIT ${ile}::int OFFSET ${pomin}::int)
     SELECT (SELECT count(*)::int FROM x) AS n, s.src, s.id FROM (SELECT 1) j LEFT JOIN s ON true ORDER BY s.data DESC, s.src, s.id DESC`
 }
@@ -214,7 +250,10 @@ export async function listaFaktur(db: PrismaClient, f: FiltryFaktur): Promise<{ 
       (o) => [o.id, { numer: o.channelNumber ?? o.externalId, firma: o.wantInvoiceNip, brutto: Math.round(Number(o.totalGross) * 100) }] as const,
     ),
   )
+  const faktKsef = ksef.filter((k) => k.rodzaj === 'VAT' && k.numer).map((k) => k.id)
+  const doKorekty = new Map((await fakturyDoKorekty(db, { ids: faktKsef })).map((x) => [`k:${x.id}`, opisDoKorekty(x)]))
   for (const w of wiersze) {
+    w.doKorekty = doKorekty.get(w.klucz) ?? null
     const zm = zamowienia.get(w.orderId)
     w.zamowienie = zm?.numer ?? w.orderId
     w.nabywca = zm?.firma ? 'firma' : 'osoba prywatna'
@@ -236,6 +275,8 @@ function wierszWfirmy(p: InvoiceAttempt): WierszFaktury {
     nabywca: 'osoba prywatna',
     bruttoGr: null,
     data: p.createdAt,
+    dataWystawienia: null,
+    doKorekty: null,
     stan: s.stan,
     stanTekst: s.tekst,
     ton: TON[s.stan],
@@ -261,6 +302,8 @@ function wierszKorektyWfirmy(r: Return): WierszFaktury {
     nabywca: 'osoba prywatna',
     bruttoGr: null,
     data: r.updatedAt,
+    dataWystawienia: null,
+    doKorekty: null,
     stan: s.stan,
     stanTekst: s.tekst,
     ton: TON[s.stan],
@@ -286,6 +329,8 @@ function wierszKsef(k: KsefInvoiceDraft, korygowane: Map<string, string | null>)
     nabywca: 'osoba prywatna',
     bruttoGr: k.bruttoGr,
     data: k.createdAt,
+    dataWystawienia: k.numer && k.dataWystawienia ? k.dataWystawienia : null,
+    doKorekty: null,
     stan: s.stan,
     stanTekst: s.tekst,
     ton: TON[s.stan],
@@ -293,9 +338,11 @@ function wierszKsef(k: KsefInvoiceDraft, korygowane: Map<string, string | null>)
     // WYSLANA z komunikatem = stan do sprawdzenia po nieudanym odczycie: pokazujemy go, bez tonu błędu;
     // PRZYJETA z komunikatem = dubel albo numer KSeF/UPO do sprawdzenia ręcznie
     blad: s.stan === 'BLAD' ? (k.lastError ?? s.tekst) : k.status === 'WYSLANA' || k.status === 'PRZYJETA' ? k.lastError : null,
-    // PDF tylko dokumentu przyjętego w KSeF: wizualizacja niewysłanej faktury mogłaby trafić do klienta jako faktura
-    pdf: k.status === 'PRZYJETA' && k.numer && k.dataWystawienia ? { draftId: k.id } : null,
-    ponow: k.status === 'ODRZUCONA' || k.status === 'BLAD_WYSYLKI' || k.status === 'ZLOZONA' || k.status === 'ODLOZONA' || k.status === 'WYSLANA' ? 'ksef' : null,
+    // PDF tylko dokumentu przyjętego w KSeF albo wystawionego poza KSeF (osoba prywatna): wizualizacja niewysłanej
+    // faktury mogłaby trafić do klienta jako faktura
+    pdf: (k.status === 'PRZYJETA' || k.status === 'WYSTAWIONA_POZA_KSEF') && k.numer && k.dataWystawienia ? { draftId: k.id } : null,
+    // szkic poza KSeF (osoba prywatna): „Wystaw fakturę” tym samym torem (wyslijDoKsef kieruje go do wystawienia w Kompletorze)
+    ponow: k.status === 'ODRZUCONA' || k.status === 'BLAD_WYSYLKI' || k.status === 'ZLOZONA' || k.status === 'ODLOZONA' || k.status === 'WYSLANA' || k.status === 'POZA_KSEF' ? 'ksef' : null,
     returnId: k.returnId || null,
     korygowana: k.korygowanaId ? (korygowane.get(k.korygowanaId) ?? null) : null,
   }

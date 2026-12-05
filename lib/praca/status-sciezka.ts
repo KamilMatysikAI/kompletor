@@ -412,6 +412,8 @@ export function komunikatZatrzymania(s: Pick<ZatrzymanieSciezki, 'kod' | 'powod'
       return `${gdzie} Ktoś ma je otwarte na stanowisku pakowania. Gdy stanowisko je spakuje (a gdy nikt nie spakuje, automat po zamknięciu okna, najpóźniej po 30 minutach), status przejdzie sam na „${cel}”. „Nie spakowano” albo przerwane zbieranie wyłącza to dokończenie. ${doba}`
     case 'BRAKI':
       return `${gdzie} Brakuje towaru, więc nie zostało spakowane. Co zrobić: spakuj je przyciskiem „Spakuj” na karcie i tam zdecyduj o brakach (paczka bez nich = zwrot pieniędzy albo mniejsze pobranie) albo poczekaj na dostawę (lista „Braki towaru”). Po spakowaniu wybierz „${cel}” na liście „Nowy status” jeszcze raz.`
+    case 'PRZEDSPRZEDAZ':
+      return `${gdzie} Czeka na towar z przedsprzedaży, więc nie zostało spakowane. Co zrobić: poczekaj na dostawę (lista „Braki towaru”); gdy towar wejdzie na stan, ${jeszczeRaz}`
     case 'NIEOPLACONE':
       return `${gdzie} Nie jest opłacone. Co zrobić: sprawdź wpłatę i kliknij „Oznacz jako opłacone” na karcie, ${jeszczeRaz}`
     case 'DO_WYJASNIENIA':

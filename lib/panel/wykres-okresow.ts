@@ -5,7 +5,7 @@
 // porównania, ta sama oś Y. Znacznik zamiast drugiego słupka: przy 31–92 dniach dwa słupki obok siebie byłyby po 2–3 px,
 // a linia łącząca punkty sugerowałaby ciągłość tam, gdzie okres nie ma pary (29.02, nadmiar dni).
 // Czysta funkcja — test w wykres-okresow.test.ts.
-import { dniPary, dniSlownie, opisZakresu, zmianaProcent } from '@/lib/api/raporty-porownanie'
+import { dniPary, dniSlownie, opisBezKont, opisZakresu, zmianaProcent } from '@/lib/api/raporty-porownanie'
 import { niceStep } from './wykres'
 
 export const WO = { W: 720, H: 220, L: 84, R: 8, T: 16, B: 26 }
@@ -52,6 +52,8 @@ interface ParaOkresu {
   daneNiepelne: boolean
   od: string
   do: string
+  /** miary kont porównywalnych (okres i para), gdy część kont nie ma danych za okres porównania: procent z nich */
+  baza?: { teraz: { wartoscBrutto: number; zamowien: number }; wczesniej: { wartoscBrutto: number; zamowien: number }; bez?: string[] } | null
 }
 
 /**
@@ -69,6 +71,8 @@ export function punktyPorownania(
     if (poprzedni.bezDanych) return { wartosc: null, stan: 'brak-danych' }
     if (!o.porownanie) return { wartosc: null, stan: 'bez-pary' }
     if (o.porownanie.daneNiepelne) return { wartosc: null, stan: 'niepelne' }
+    // para z `baza` (część kont bez danych za okres porównania) zostaje na wykresie: znacznik to suma okresu porównania,
+    // legenda mówi, którego konta nie obejmuje, a procent w podpowiedzi liczy się z kont porównywalnych
     if (zakres && o.okres && o.okresDo) {
       const d = dniPary({ okres: o.okres, okresDo: o.okresDo }, zakres, o.porownanie, zakres.grupuj)
       if (!d.porownywalna) return { wartosc: null, stan: 'rozna-dlugosc', dni: { teraz: d.teraz, wczesniej: d.wczesniej } }
@@ -89,7 +93,7 @@ export function dopisekDni(d: { teraz: number; wczesniej: number }): string {
 export function podpowiedzPorownania(
   o: { wartoscBrutto: number; zamowien: number; porownanie: ParaOkresu | null },
   p: PunktPorownania,
-  v: { miara: 'kwota' | 'liczba'; poprzedni: { od: string; do: string } | null; rok: string; fmt: (v: number) => string; procent: (v: number) => string },
+  v: { miara: 'kwota' | 'liczba'; poprzedni: { od: string; do: string } | null; rok: string; fmt: (v: number) => string; procent: (v: number) => string; bezKont?: string },
 ): string {
   if (p.stan === 'brak-trybu' || !v.poprzedni) return ''
   if (p.stan === 'brak-danych') return `\nPorównanie (${opisZakresu(v.poprzedni.od, v.poprzedni.do, v.rok)}): brak danych`
@@ -100,8 +104,10 @@ export function podpowiedzPorownania(
   const wczesniej = kwota ? b.wartoscBrutto : b.zamowien
   if (p.stan === 'niepelne') return `\nPorównanie (${opis}): ${v.fmt(wczesniej)} (dane niepełne)`
   if (p.stan === 'rozna-dlugosc' && p.dni) return `\nPorównanie (${opis}): ${v.fmt(wczesniej)} ${dopisekDni(p.dni)}`
-  const z = zmianaProcent(kwota ? o.wartoscBrutto : o.zamowien, wczesniej)
-  return `\nPorównanie (${opis}): ${v.fmt(wczesniej)}${z === null ? '' : ` · ${z > 0 ? '+' : z < 0 ? '−' : ''}${v.procent(Math.abs(z))}`}`
+  // część kont bez danych za okres porównania: procent z kont porównywalnych, liczba porównania zostaje sumą
+  const f = (m: { wartoscBrutto: number; zamowien: number }) => (kwota ? m.wartoscBrutto : m.zamowien)
+  const z = b.baza ? zmianaProcent(f(b.baza.teraz), f(b.baza.wczesniej)) : zmianaProcent(f(o), wczesniej)
+  return `\nPorównanie (${opis}): ${v.fmt(wczesniej)}${z === null ? '' : ` · ${z > 0 ? '+' : z < 0 ? '−' : ''}${v.procent(Math.abs(z))}${b.baza ? ` ${b.baza.bez?.length ? opisBezKont(b.baza.bez) : (v.bezKont ?? '')}`.trimEnd() : ''}`}`
 }
 
 export function wykresOkresow(

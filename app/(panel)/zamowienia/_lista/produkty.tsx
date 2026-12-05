@@ -35,6 +35,8 @@ function Linia({ l }: { l: ListLine }) {
           {l.digital && <span className="zp-z"> (bez stanu)</span>}
         </span>
         {miss && <span className="zp-brak">{missingText(l)}</span>}
+        {/* brak z przedsprzedaży: towar dopiero przyjdzie, to nie zwykły brak */}
+        {miss && l.przedsprzedaz && <span className="chip blue" style={{ marginLeft: 6 }}>Przedsprzedaż</span>}
       </span>
     </li>
   )
@@ -72,12 +74,12 @@ export function ProduktyKody({ lines }: { lines: ListLine[] }) {
       {lines.map((l, i) => {
         const miss = isMissing(l)
         return (
-          <li key={i} className={miss ? 'miss' : undefined} title={`${amount(l)} ${l.title}${miss ? ` (${missingText(l)})` : ''}`}>
+          <li key={i} className={miss ? 'miss' : undefined} title={`${amount(l)} ${l.title}${miss ? ` (${missingText(l)}${l.przedsprzedaz ? ', przedsprzedaż' : ''})` : ''}`}>
             <Miniatura title={l.title} size={20} zdjecie={l.zdjecie} />
             <span className="zp-q num">{amount(l)}</span>
             <span className="sr">
               {l.title}
-              {miss ? `, ${missingText(l)}` : ''}
+              {miss ? `, ${missingText(l)}${l.przedsprzedaz ? ', przedsprzedaż' : ''}` : ''}
             </span>
           </li>
         )

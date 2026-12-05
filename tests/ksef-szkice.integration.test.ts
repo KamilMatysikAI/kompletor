@@ -223,7 +223,11 @@ describe('prepareKsefDay i polecenie', () => {
     const r = await prepareKsefDay(db, { dzien: DZIEN, ...opts() })
     expect(r).toMatchObject({ dotyczy: true, zamowienia: 4, nieDotyczy: 1, perStatus: { ZLOZONA: 1, POZA_KSEF: 1, BLAD_WALIDACJI: 1, ODLOZONA: 0 }, bledy: [] })
     expect(r.numery).toMatchObject({ ZLOZONA: ['K-1'], POZA_KSEF: ['K-2'], BLAD_WALIDACJI: ['K-3'] })
-    expect(r.listaProblemow).toEqual([{ numerZamowienia: 'K-3', kody: ['stawka-nieznana'] }])
+    // osoba prywatna poza KSeF bez danych klienta w bazie: faktura imienna wymaga nazwy i adresu, brak jako kod problemu
+    expect(r.listaProblemow).toEqual([
+      { numerZamowienia: 'K-2', kody: ['brak-danych-nabywcy-b2c'] },
+      { numerZamowienia: 'K-3', kody: ['stawka-nieznana'] },
+    ])
     const t = renderKsefPodglad(r)
     expect(t).toContain('nic nie zostało wysłane')
     expect(t).toContain('K-3: stawka-nieznana')

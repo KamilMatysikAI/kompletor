@@ -2,7 +2,7 @@
 // `raportSprzedazy`, bez danych klientów. Kwoty jako liczby z formatem, produkt bez ceny zakupu z opisem zamiast marży.
 import type { Miary, RaportSprzedazy } from '@/lib/api/raporty-sprzedaz'
 import { rozbicieWalut, zmianaProcent } from '@/lib/api/raporty-sprzedaz'
-import { dniPary, dniSlownie, OPIS_TRYBU, porownanieNiepelne, uwagaPorownania } from '@/lib/api/raporty-porownanie'
+import { dniPary, dniSlownie, opisBezKont, OPIS_TRYBU, porownanieNiepelne, uwagaPorownania } from '@/lib/api/raporty-porownanie'
 import type { Arkusz, KolumnaArkusza, Komorka, TypKolumny } from '@/lib/arkusz/xlsx'
 import { notkaWalut, obceZApi, opisWalut } from '@/lib/panel/sumy-walut'
 
@@ -79,7 +79,9 @@ export function arkuszeRaportuSprzedazy(r: RaportSprzedazy, opisKonta: string): 
       ...PODSUMOWANIE.map(([n, typ, f]): Komorka[] => {
         const a = f(r.razem)
         const b = P ? pv(f(P.razem)) : null
-        return [n, { v: a, typ }, ...kolP({ v: b, typ }, typ === 'procent' ? null : zm(a, b))]
+        // część kont bez danych za okres porównania: zmiana z kont porównywalnych (`baza`), liczby z sum
+        const z = P?.baza ? zm(f(P.baza.teraz), f(P.baza.wczesniej)) : zm(a, b)
+        return [n, { v: a, typ }, ...kolP({ v: b, typ }, typ === 'procent' ? null : z)]
       }),
       // przy porównaniu bez danych (liczby porównania puste) waluty porównania też puste (przegląd r1)
       ...(r.razem.inneWaluty.length || walutyP.length
@@ -108,12 +110,12 @@ export function arkuszeRaportuSprzedazy(r: RaportSprzedazy, opisKonta: string): 
         { naglowek: 'Porównanie: uwagi', typ: 'tekst', szerokosc: 28 },
       ]
     : []
-  const miaryPor = (a: Miary, b: Miary | null, niepelnyWiersz: boolean, uw: string | null): Komorka[] =>
+  const miaryPor = (a: Miary, b: Miary | null, niepelnyWiersz: boolean, uw: string | null, baza?: { teraz: Miary; wczesniej: Miary; bez?: string[] } | null): Komorka[] =>
     !P
       ? []
       : !b || P.bezDanych
         ? [null, null, null, null, null, uw ?? (P.bezDanych ? 'brak danych' : 'bez pary')]
-        : [b.zamowien, b.wartoscBrutto, b.produktyNetto, b.marza, niepelnyWiersz ? null : zmianaProcent(a.wartoscBrutto, b.wartoscBrutto), uw]
+        : [b.zamowien, b.wartoscBrutto, b.produktyNetto, b.marza, niepelnyWiersz ? null : baza ? zmianaProcent(baza.teraz.wartoscBrutto, baza.wczesniej.wartoscBrutto) : zmianaProcent(a.wartoscBrutto, b.wartoscBrutto), uw ?? (baza && P ? `zmiana ${opisBezKont(baza.bez ?? P.kontaBezDanych)}` : null)]
   const okresy: Arkusz = {
     nazwa: 'Okresy',
     kolumny: [
@@ -132,7 +134,7 @@ export function arkuszeRaportuSprzedazy(r: RaportSprzedazy, opisKonta: string): 
         o.okresDo,
         ...miary(o),
         ...(P ? [o.porownanie?.od ?? null, o.porownanie?.do ?? null] : []),
-        ...miaryPor(o, o.porownanie, (o.porownanie?.daneNiepelne ?? true) || !!inneDni, o.porownanie?.daneNiepelne ? 'dane niepełne' : inneDni),
+        ...miaryPor(o, o.porownanie, (o.porownanie?.daneNiepelne ?? true) || !!inneDni, o.porownanie?.daneNiepelne ? 'dane niepełne' : inneDni, o.porownanie?.baza),
       ]
     }),
   }

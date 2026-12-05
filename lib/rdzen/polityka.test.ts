@@ -1,7 +1,7 @@
 // Terminy nieopłaconego zamówienia: zwykłe (dni robocze, tryb sezonowy) i termin zwolnienia towaru po nieudanej
 // płatności online (godziny zegarowe). Bez bazy.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_POLICY, failedOnlineRemindAt, onlineConfirmingExpiresAt, stockReleaseAtFor, termsFor } from './polityka'
+import { DEFAULT_POLICY, PRESALE_SPLIT_MODES, failedOnlineRemindAt, onlineConfirmingExpiresAt, savePolicy, stockReleaseAtFor, termsFor } from './polityka'
 
 const T = new Date('2026-11-14T20:36:00Z') // sobota wieczorem
 
@@ -110,5 +110,14 @@ describe('failedOnlineRemindAt (pytanie o płatność po nieudanej płatności o
     // zwykłe przypomnienie jeszcze przed nami: zostaje
     const zwyklePrzed = new Date('2026-11-12T22:00:00Z')
     expect(failedOnlineRemindAt(stare, DEFAULT_POLICY, zwyklePrzed, anulowanie, wieczorem)).toEqual(zwyklePrzed)
+  })
+})
+
+describe('savePolicy: tryb zamówienia z przedsprzedażą', () => {
+  it('domyślnie czeka całe zamówienie; wartość spoza listy odrzucona przed dotknięciem bazy', async () => {
+    expect(DEFAULT_POLICY.presaleSplitMode).toBe('WAIT_ALL')
+    expect(PRESALE_SPLIT_MODES).toEqual(['WAIT_ALL', 'SPLIT'])
+    const bezBazy = {} as Parameters<typeof savePolicy>[0]
+    await expect(savePolicy(bezBazy, { presaleSplitMode: 'INNE' }, 'u')).rejects.toThrow(/^Nieprawidłowa wartość presaleSplitMode: INNE/)
   })
 })

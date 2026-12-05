@@ -4,6 +4,7 @@
 // (lib/files/trasa-wgrywania.ts). Trasa jest poza proxy, więc Basic Auth i CSRF też sprawdza sama.
 import type { NextRequest } from 'next/server'
 import { akcjaZdjec } from '@/app/(panel)/produkty/[id]/produkt-akcje'
+import { akcjaPlikow } from '@/app/(panel)/produkty/[id]/pliki-akcje'
 import { importujCsv } from '@/app/(panel)/produkty/csv/akcje'
 import { dodajProdukt, zapiszNowyProdukt } from '@/app/(panel)/produkty/nowy/akcje'
 import { wgrajLogoFirmy } from '@/app/(panel)/ustawienia/firma/akcje'
@@ -11,7 +12,7 @@ import { dodajZdjecie, stworzZwrot } from '@/app/(panel)/zwroty/akcje'
 import type { Permission } from '@/lib/auth/uprawnienia'
 import { LOGO_POLICY } from '@/lib/firma/logo'
 import { obsluzWgrywanie, type CelWgrywania } from '@/lib/files/trasa-wgrywania'
-import { CSV_POLICY, UPLOAD_ROUTE_MAX_BYTES } from '@/lib/files/upload-guard'
+import { CSV_POLICY, cyfrowyMaxBytes, cyfrowyPolicy, tooBigMessage, UPLOAD_ROUTE_MAX_BYTES } from '@/lib/files/upload-guard'
 import { requirePermissionApi } from '@/lib/stanowisko/sesja-api'
 import { ZDJECIE_ZWROTU_POLICY } from '@/lib/zwroty/zdjecie'
 
@@ -34,6 +35,20 @@ const CELE: Record<string, CelWgrywania> = {
     wykonaj: (f) => {
       f.set('co', 'wgraj')
       return akcjaZdjec({ ok: true, komunikat: null }, f)
+    },
+  },
+  // plik produktu bez stanu (e-book do 40 MB przy magazynie plików w bazie, do 100 MB przy S3): jedyny cel z sufitem
+  // ponad ogólny limit trasy; limit liczony przy każdym żądaniu z bieżącej konfiguracji magazynu
+  'produkt-plik-cyfrowy': {
+    get maxBajtow() {
+      return cyfrowyMaxBytes() + ZAPAS
+    },
+    sufitCyfrowy: true,
+    komunikatZaDuzy: () => tooBigMessage(cyfrowyPolicy()),
+    sprawdzDostep: dostep('produkty.dodawanie'),
+    wykonaj: (f) => {
+      f.set('co', 'wgraj')
+      return akcjaPlikow({ ok: false, komunikat: null }, f)
     },
   },
   'produkt-nowy': { maxBajtow: UPLOAD_ROUTE_MAX_BYTES, sprawdzDostep: dostep('produkty.dodawanie'), wykonaj: (f) => zapiszNowyProdukt({ error: null, field: null }, f) },

@@ -24,7 +24,7 @@ export interface Podglad {
 }
 
 type Vars = Record<string, unknown>
-type RodzajPlanu = 'brak-platnosci' | 'nieudana-platnosc' | 'faktura' | 'gotowe-do-odbioru' | 'blad-faktury' | 'niski-stan' | 'zwrot-przyjety' | 'reklamacja-przyjeta' | 'zwrot-pieniedzy'
+type RodzajPlanu = 'brak-platnosci' | 'nieudana-platnosc' | 'faktura' | 'gotowe-do-odbioru' | 'blad-faktury' | 'niski-stan' | 'zwrot-przyjety' | 'reklamacja-przyjeta' | 'zwrot-pieniedzy' | 'tresc-cyfrowa' | 'dosylka-wyslana'
 
 /** Skąd podgląd bierze markę i dane spoza planu. */
 export interface ZrodloPodgladu {
@@ -40,6 +40,8 @@ export interface ZrodloPodgladu {
   /** Numer przesyłki i link śledzenia do maila „Faktura” (jak w wysyłce); brak = mail bez nich. */
   numerPrzesylki?: string | null
   linkSledzenia?: string | null
+  /** Przewoźnik do maila „Druga paczka w drodze” (nazwa znana klientowi); brak = bez wiersza. */
+  przewoznik?: string | null
   /** Nazwa produktu do maila „Niski stan”. */
   nazwaProduktu?: string | null
   /** Adres panelu do linków w mailach do biura; null = bez linku. */
@@ -63,6 +65,11 @@ export interface ZrodloPodgladu {
   informacje?: string[]
   /** Towar zamówienia już zwolniony po nieudanej płatności online. */
   towarZwolniony?: boolean
+  /**
+   * „Pliki do pobrania”: pozycja cyfrowa planu i zdanie o paczce tak, jak w wysyłce (`pozycjaDoMaila` w lib/cyfrowe);
+   * brak pola = dane przykładowe.
+   */
+  plikDoPobrania?: { produkt: PozycjaMaila; zPaczka: boolean } | null
   /** Braki wykryte przy zbieraniu danych (np. numer faktury); dopisywane do listy z ustawień. */
   braki?: string[]
   uwaga: string
@@ -140,6 +147,18 @@ export function daneMaila<R extends RodzajPlanu>(rodzaj: R, vars: Vars, z: Zrodl
   const przyklad = z.kontekst === KONTEKST_PRZYKLADOWY
   const pozycje = z.pozycje ?? null
   switch (rodzaj) {
+    case 'dosylka-wyslana': {
+      // przesyłka i pozycje paczki z wysyłki (lib/poczta/wysylka.ts, mailDosylkiWyslanej); przykład: dane przykładu
+      const d = DANE_PRZYKLADOWE['dosylka-wyslana']
+      return {
+        imie: null,
+        numerZamowienia: nr,
+        pozycje: przyklad ? (d.pozycje ?? null) : pozycje,
+        przewoznik: przyklad ? d.przewoznik : (z.przewoznik ?? null),
+        numerPrzesylki: z.numerPrzesylki ?? (przyklad ? d.numerPrzesylki : '—'),
+        linkSledzenia: z.linkSledzenia ?? (przyklad ? d.linkSledzenia : null),
+      } as DaneMaili[R]
+    }
     case 'zwrot-przyjety':
     case 'reklamacja-przyjeta':
     case 'zwrot-pieniedzy':
@@ -187,6 +206,20 @@ export function daneMaila<R extends RodzajPlanu>(rodzaj: R, vars: Vars, z: Zrodl
       } as DaneMaili[R]
     case 'gotowe-do-odbioru':
       return { imie: null, numerZamowienia: nr, odbiorDo: null, pozycje } as DaneMaili[R]
+    case 'tresc-cyfrowa': {
+      // link w podglądzie zawsze przykładowy: prawdziwy token istnieje tylko w chwili wysyłki (lib/poczta/wysylka.ts)
+      const d = DANE_PRZYKLADOWE['tresc-cyfrowa']
+      return {
+        imie: null,
+        numerZamowienia: nr,
+        // jedna pozycja cyfrowa planu, jak w wysyłce (nie wszystkie pozycje zamówienia)
+        produkty: przyklad || !z.plikDoPobrania ? d.produkty : [z.plikDoPobrania.produkt],
+        link: `${z.panel ?? 'https://panel.example.com'}/pobierz/przyklad-linku-do-podgladu`,
+        waznyDo: date(vars.waznyDo) ?? d.waznyDo,
+        limitPobran: num(vars.limitPobran, d.limitPobran),
+        zPaczka: przyklad ? d.zPaczka : (z.plikDoPobrania?.zPaczka ?? false),
+      } as DaneMaili[R]
+    }
     case 'niski-stan':
       return { sku: str(vars.sku, '—'), nazwa: z.nazwaProduktu ?? null, dostepne: num(vars.dostepne, 0), prog: num(vars.prog, 0), linkDoProduktu: null } as DaneMaili[R]
     default:

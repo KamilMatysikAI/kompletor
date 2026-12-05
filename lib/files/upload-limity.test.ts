@@ -7,7 +7,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PUBLIC_FORM_BODY_MAX_BYTES } from '../auth/limit-tresci'
 import nextConfig from '../../next.config'
-import { CSV_POLICY, IMAGE_POLICY, PANEL_BODY_LIMIT_BYTES, readUploads, UPLOAD_REQUEST_MAX_BYTES, UPLOAD_ROUTE_MAX_BYTES } from './upload-guard'
+import { CSV_POLICY, IMAGE_POLICY, PANEL_BODY_LIMIT_BYTES, readUploads, UPLOAD_REQUEST_MAX_BYTES, UPLOAD_ROUTE_MAX_BYTES, UPLOAD_ROUTE_MAX_BYTES_CYFROWE } from './upload-guard'
 import { LOGO_POLICY } from '../firma/logo'
 import { ZDJECIE_ZWROTU_POLICY } from '../zwroty/zdjecie'
 import { config as proxyConfig } from '../../proxy'
@@ -43,10 +43,15 @@ describe('limity uploadu: osłona ↔ next.config.ts', () => {
     expect(PUBLIC_FORM_BODY_MAX_BYTES).toBe(64 * 1024)
     expect(PUBLIC_FORM_BODY_MAX_BYTES).toBeLessThan(PANEL_BODY_LIMIT_BYTES / 10)
     const docs = readFileSync(path.join(__dirname, '../../docs/instalacja.md'), 'utf8')
-    expect(docs).toContain('max_size 64KB')
-    expect(docs).toContain(`max_size ${PANEL_BODY_LIMIT_BYTES / 1024 / 1024}MB`)
-    expect(docs).toContain(`max_size ${UPLOAD_ROUTE_MAX_BYTES / 1024 / 1024}MB`)
-    expect(docs).toContain('@wgrywanie path /api/wgraj/*')
+    // Caddy: jednostki binarne (MiB), bo „MB” to dla niego 10^6 bajtów, a limity panelu są w MiB
+    expect(docs).toContain('max_size 64KiB')
+    expect(docs).toContain(`max_size ${PANEL_BODY_LIMIT_BYTES / 1024 / 1024}MiB`)
+    expect(docs).toContain(`max_size ${UPLOAD_ROUTE_MAX_BYTES / 1024 / 1024}MiB`)
+    expect(docs).toContain('path /api/wgraj/*')
+    // plik produktu bez stanu: własna reguła z wyższym limitem, wyjęta z ogólnej (w Caddy wygrywa mniejszy limit)
+    expect(docs).toContain('not path /api/wgraj/produkt-plik-cyfrowy')
+    expect(docs).toContain(`max_size ${UPLOAD_ROUTE_MAX_BYTES_CYFROWE / 1024 / 1024}MiB`)
+    expect(docs).not.toMatch(/max_size d+[KM]B/)
   })
 
   it('readUploads: suma rozmiarów ponad limit = odmowa przed czytaniem bajtów', async () => {

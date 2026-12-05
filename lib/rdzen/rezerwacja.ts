@@ -1,6 +1,6 @@
 // Operacje na rezerwacjach i „brakuje” wewnątrz transakcji (spec 3.2, 3.7, 4.2). Wołane wyłącznie przy
 // zablokowanych wierszach Stock (StockBook) i po blokadzie doradczej zamówienia.
-import type { Order, Prisma } from '@prisma/client'
+import type { Order, OrderStatus, Prisma } from '@prisma/client'
 import { BEFORE_PICKING } from './statusy'
 import { type CatalogEntry, DEFAULT_WAREHOUSE, partsOf, type StockBook, type Tx } from './stan'
 
@@ -87,7 +87,17 @@ export type Flags = {
    * (wpłata z kanału dalej przechodzi), a pobrania odczyt kanału i tak nie zdejmuje (zmiana tylko nieopłacone → opłacone).
    */
   platnoscZKarty?: 'COD' | 'UNPAID'
+  /**
+   * Tryb przedsprzedaży nadpisany dla tego zamówienia: „WAIT_ALL” = całe zamówienie czeka, aż towar z przedsprzedaży
+   * wejdzie na stan; „SPLIT” = automat wydziela dosyłkę, reszta idzie do pakowania. Brak pola = ustawienie firmy
+   * (`ReservationPolicy.presaleSplitMode`).
+   */
+  przedsprzedazTryb?: TrybPrzedsprzedazy
+  /** Dlaczego automat nie wydzielił dosyłki towaru z przedsprzedaży (tryb „SPLIT”); brak pola = nic nie wstrzymuje. */
+  przedsprzedazPowod?: string
 }
+
+export type TrybPrzedsprzedazy = 'WAIT_ALL' | 'SPLIT'
 
 export function flagsOf(o: Pick<Order, 'flags'>): Flags {
   return (o.flags ?? {}) as Flags
@@ -159,9 +169,18 @@ export async function reserveUnits(
   if (entry.kind === 'BUNDLE' && parts.length === 0) k = 0
   for (const p of parts) {
     if (k > 0) await addReservation(tx, book, { orderId, orderLineId, productId: p.productId, qty: k * p.perUnit })
+    if (units - k > 0 && p.presale) book.presalePoolChanged(p.productId)
     if (units - k > 0)
       await tx.shortage.create({
-        data: { orderId, orderLineId, productId: p.productId, qtyBase: (units - k) * p.perUnit, state: opts.shortageState ?? 'OPEN' },
+        data: {
+          orderId,
+          orderLineId,
+          productId: p.productId,
+          qtyBase: (units - k) * p.perUnit,
+          state: opts.shortageState ?? 'OPEN',
+          // brak z przedsprzedaży: znacznik części w chwili tworzenia braku
+          presale: p.presale,
+        },
       })
   }
   return { reservedUnits: k, shortUnits: units - k }
@@ -189,6 +208,7 @@ export async function reduceUnits(
     for (const s of shortages) {
       if (left <= 0) break
       const take = Math.min(left, s.qtyBase)
+      if (s.presale) book.presalePoolChanged(p.productId)
       if (take === s.qtyBase) await tx.shortage.update({ where: { id: s.id }, data: { state: 'CANCELLED', note: reason, resolvedAt: now } })
       else await tx.shortage.update({ where: { id: s.id }, data: { qtyBase: s.qtyBase - take } })
       left -= take
@@ -217,6 +237,8 @@ export async function releaseOrder(tx: Tx, book: StockBook, orderId: string, rea
       where: { id: { in: active.map((r) => r.id) } },
       data: { state: 'RELEASED', releasedReason: reason, releasedAt: now },
     })
+  const presaleOpen = await tx.shortage.findMany({ where: { orderId, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } }, select: { productId: true } })
+  for (const s of presaleOpen) book.presalePoolChanged(s.productId)
   await tx.shortage.updateMany({
     where: { orderId, state: { in: ['OPEN', 'SHIP_LATER'] } },
     data: { state: 'CANCELLED', resolvedAt: now, note: reason },
@@ -236,6 +258,59 @@ export async function productsOfOrder(tx: Tx, orderId: string): Promise<string[]
 /** Czy zamówienie ma jeszcze otwarte braki (flaga `brakuje`). */
 export async function hasOpenShortage(tx: Tx, orderId: string): Promise<boolean> {
   return (await tx.shortage.count({ where: { orderId, state: { in: ['OPEN', 'SHIP_LATER'] } } })) > 0
+}
+
+/** Czy zamówienie ma otwarty brak z przedsprzedaży: takie zamówienie czeka na dostawę bez terminu oczekiwania. */
+export async function hasOpenPresaleShortage(tx: Tx, orderId: string): Promise<boolean> {
+  return (await tx.shortage.count({ where: { orderId, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } } })) > 0
+}
+
+/** Tryb przedsprzedaży ustawiony dla firmy (RLS: jedyny widoczny wiersz polityki); brak wiersza = „WAIT_ALL”. */
+export async function trybPrzedsprzedazyFirmy(tx: Tx): Promise<TrybPrzedsprzedazy> {
+  const row = await tx.reservationPolicy.findFirst({ select: { presaleSplitMode: true } })
+  return row?.presaleSplitMode === 'SPLIT' ? 'SPLIT' : 'WAIT_ALL'
+}
+
+/** Tryb przedsprzedaży zamówienia: nadpisanie z flag, a bez niego ustawienie firmy (`trybFirmy` podany = bez odczytu). */
+export async function trybPrzedsprzedazy(tx: Tx, order: Pick<Order, 'flags'>, trybFirmy?: TrybPrzedsprzedazy): Promise<TrybPrzedsprzedazy> {
+  const wlasny = flagsOf(order).przedsprzedazTryb
+  if (wlasny === 'WAIT_ALL' || wlasny === 'SPLIT') return wlasny
+  return trybFirmy ?? (await trybPrzedsprzedazyFirmy(tx))
+}
+
+/** Odmowa pakowania zamówienia, które czeka na towar z przedsprzedaży. */
+export const ODMOWA_PRZEDSPRZEDAZ = 'Zamówienie czeka na towar z przedsprzedaży. Spakujesz je, gdy towar wejdzie na stan.'
+
+/**
+ * Zamówienia, które czekają na towar z przedsprzedaży: mają otwarty brak (OPEN albo SHIP_LATER) z przedsprzedaży na
+ * pozycji, o której obsługa nie zdecydowała „wyślij resztę”. Takiego zamówienia nie zbieramy ani nie pakujemy, dopóki
+ * towar nie wejdzie na stan. Tryb („WAIT_ALL”/„SPLIT”) tu nie decyduje: steruje tylko automatem dosyłki, który w trybie
+ * „SPLIT” przenosi brak do osobnej paczki (zamówienie główne przestaje wtedy czekać, czeka dosyłka).
+ * `orderIds` pominięte = wszystkie zamówienia firmy; `statusy` zawęża do zamówień w podanych statusach (kolejka pakowania).
+ */
+export async function czekajaceNaPrzedsprzedaz(tx: Tx, orderIds?: string[], statusy?: readonly OrderStatus[]): Promise<Set<string>> {
+  if (orderIds && !orderIds.length) return new Set()
+  const braki = await tx.shortage.findMany({
+    where: {
+      presale: true,
+      state: { in: ['OPEN', 'SHIP_LATER'] },
+      ...(orderIds ? { orderId: { in: orderIds } } : {}),
+      ...(statusy ? { order: { status: { in: [...statusy] } } } : {}),
+    },
+    select: { orderId: true, orderLineId: true },
+  })
+  if (!braki.length) return new Set()
+  const decyzje = await tx.shortageDecision.findMany({
+    where: { orderLineId: { in: [...new Set(braki.map((b) => b.orderLineId))] }, action: 'WYSLIJ_RESZTE', dryRun: false },
+    select: { orderLineId: true },
+  })
+  const zwolnione = new Set(decyzje.map((d) => d.orderLineId))
+  return new Set(braki.filter((b) => !zwolnione.has(b.orderLineId)).map((b) => b.orderId))
+}
+
+/** Czy to zamówienie czeka na towar z przedsprzedaży (patrz `czekajaceNaPrzedsprzedaz`). */
+export async function czekaNaPrzedsprzedaz(tx: Tx, order: Pick<Order, 'id'>): Promise<boolean> {
+  return (await czekajaceNaPrzedsprzedaz(tx, [order.id])).has(order.id)
 }
 
 /**

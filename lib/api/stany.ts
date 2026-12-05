@@ -108,12 +108,23 @@ async function stockItems(db: PrismaClient, ids: string[]): Promise<StockItemOut
       title: true,
       kind: true,
       unit: true,
-      bundleComponents: { select: { componentId: true, qtyBase: true } },
+      presale: true,
+      bundleComponents: { select: { componentId: true, qtyBase: true, component: { select: { presale: true } } } },
       offers: { where: { active: true }, select: { channel: true, channelAccountId: true, externalId: true, qtyBasePerOffer: true }, orderBy: [{ channel: 'asc' }, { channelAccountId: 'asc' }, { externalId: 'asc' }] },
     },
     orderBy: [{ sku: 'asc' }, { id: 'asc' }],
   })
-  const entries = new Map<string, CatalogEntry>(products.map((p) => [p.id, { id: p.id, kind: p.kind, components: p.kind === 'BUNDLE' ? p.bundleComponents : [] }]))
+  const entries = new Map<string, CatalogEntry>(
+    products.map((p) => [
+      p.id,
+      {
+        id: p.id,
+        kind: p.kind,
+        presale: p.presale,
+        components: p.kind === 'BUNDLE' ? p.bundleComponents.map((c) => ({ componentId: c.componentId, qtyBase: c.qtyBase, presale: c.component.presale })) : [],
+      },
+    ]),
+  )
   const partIds = new Set<string>()
   for (const e of entries.values()) for (const part of partsOf(e)) partIds.add(part.productId)
   const stocks = new Map(

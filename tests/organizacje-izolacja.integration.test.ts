@@ -74,6 +74,8 @@ describe('strażnik schematu: każda tabela danych pod RLS', () => {
     for (const t of ['MailSettings', 'MailTemplate', 'MailDelivery']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // wiadomości do klienta z karty zamówienia i ich szablony
     for (const t of ['OrderMessageTemplate', 'OrderMessage']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
+    // treść cyfrowa produktów i dostarczenia (linki do pobrania)
+    for (const t of ['DigitalAsset', 'DigitalDelivery']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // strefy magazynu firmy
     expect(tables.find((x) => x.name === 'PackingZoneDef')).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // logo firmy w bazie
@@ -547,6 +549,9 @@ describe('strażnik kodu: klient systemowy tylko w kodzie systemowym', () => {
     // w firmie zadania, a strona /nowe-haslo sprawdza link po skrócie tokenu (osoba bez sesji)
     'lib/poczta/zadanie.ts',
     'app/nowe-haslo/page.tsx',
+    // link do pobrania treści cyfrowej (osoba bez sesji, firma nieznana): wyłącznie odnalezienie dostarczenia po
+    // skrócie tokenu (unikalny indeks), dalej klient firmy z RLS; strona i trasa wołają tylko ten moduł
+    'lib/cyfrowe/pobranie.ts',
   ])
   const files: string[] = []
   const walk = (dir: string) => {

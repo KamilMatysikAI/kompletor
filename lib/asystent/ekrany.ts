@@ -24,6 +24,7 @@ export const POMOC_EKRANOW: readonly { sciezka: string; slug: string; nazwa: str
   { sciezka: '/ustawienia/automaty', slug: 'automatyczne-akcje', nazwa: 'Automatyczne akcje' },
   { sciezka: '/ustawienia/poczta', slug: 'poczta', nazwa: 'Poczta' },
   { sciezka: '/ustawienia/poczta/wiadomosci', slug: 'poczta', nazwa: 'Wiadomości do klienta', kotwica: 'wiadomosci-do-klienta' },
+  { sciezka: '/ustawienia/produkty-cyfrowe', slug: 'poczta', nazwa: 'Produkty cyfrowe', kotwica: 'pliki-do-pobrania' },
   { sciezka: '/ustawienia/powiadomienia', slug: 'powiadomienia', nazwa: 'Powiadomienia' },
   { sciezka: '/ustawienia/dane-klientow', slug: 'dane-klienta', nazwa: 'Dane klienta' },
   { sciezka: '/ustawienia/dokumenty', slug: 'dokumenty-sprzedazy', nazwa: 'Dokumenty sprzedaży' },

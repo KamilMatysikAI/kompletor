@@ -1,12 +1,16 @@
 // GET /api/faktury/pdf: PDF faktury albo korekty z listy faktur.
 //   ?d=<wiersz KSeF>           jeden dokument z naszego generatora (program „KSeF bezpośrednio”),
 //   ?k=w:<próba>&k=k:<wiersz>  kilka dokumentów naraz w jednym pliku (najwyżej 50): wFirma z programu, KSeF z generatora.
+//   ?zakres=1&<filtry listy>   zbiorczy PDF za filtr listy (faktury i korekty, jak CSV: rok, miesiąc, seria, stan, nabywca; najwyżej
+//                              ZAKRES_MAX dokumentów z PDF, w tym faktury wystawione poza KSeF), np. za miesiąc dla księgowej.
 // Sesja i uprawnienie `zamowienia.faktury` oraz `klienci.dane` (faktura niesie dane nabywcy); każde pobranie = wpis
 // w dzienniku podglądów danych klienta. Plik nie jest zapisywany po naszej stronie. Żądanie z obcej strony dostaje 403.
 // Dokument, który się nie złożył, jest pomijany, a liczba pominiętych idzie w nagłówku `x-pominiete`.
 import type { NextRequest } from 'next/server'
 import { BladPdfFaktury, naglowekPobrania, pdfFakturyZamowienia, type PdfFaktury } from '@/lib/dokumenty/pdf'
 import { pdfDokumentuKsef, polaczPdf } from '@/lib/dokumenty/pdf-ksef'
+import { listaFaktur, NA_STRONE_MAX } from '@/lib/dokumenty/lista'
+import { filtryZAdresu, parametryZUrl } from '@/lib/dokumenty/lista-adres'
 import { appModeOf } from '@/lib/organizacje'
 import { requirePermissionApi } from '@/lib/stanowisko/sesja-api'
 
@@ -14,6 +18,31 @@ export const dynamic = 'force-dynamic'
 
 const ID = /^[a-z0-9]{1,40}$/i
 const MAX = 50
+/** Najwięcej dokumentów w zbiorczym PDF za filtr (dłuższy okres: pobieranie po miesiącach). */
+const ZAKRES_MAX = 200
+/** Najwięcej przejrzanych wierszy listy przy zbieraniu dokumentów z PDF (szkice i błędy nie mają pliku). */
+const ZAKRES_SKAN = 2000
+
+/**
+ * Klucze dokumentów z PDF z całej listy za filtr (strona po stronie), najwyżej `ZAKRES_MAX`; `obciete` = było więcej.
+ * Ten sam zbiór co CSV dla księgowej: faktury i korekty razem (bez względu na otwartą zakładkę), dokumenty programu
+ * wbudowanego po dacie wystawienia, kolejność od najstarszego (data, faktura przed korektą, numer).
+ */
+async function kluczeZakresu(ctx: Exclude<Awaited<ReturnType<typeof requirePermissionApi>>, Response>, sp: URLSearchParams): Promise<{ klucze: string[]; obciete: boolean }> {
+  const { f } = await filtryZAdresu(ctx.db, parametryZUrl(sp), { env: process.env, organizationId: ctx.organization.organizationId, userId: ctx.user.id, mozeKlient: true })
+  const zebrane: { klucz: string; data: string; korekta: boolean; numer: string }[] = []
+  let obciete = false
+  for (const zakladka of ['faktury', 'korekty'] as const) {
+    for (let pomin = 0; pomin < ZAKRES_SKAN; pomin += NA_STRONE_MAX) {
+      const { wiersze, razem } = await listaFaktur(ctx.db, { ...f, zakladka, ile: NA_STRONE_MAX, pomin })
+      for (const w of wiersze) if (w.pdf) zebrane.push({ klucz: w.klucz, data: w.dataWystawienia ?? w.data.toISOString().slice(0, 10), korekta: w.rodzaj === 'korekta', numer: w.numer ?? '' })
+      if (pomin + NA_STRONE_MAX >= razem) break
+    }
+  }
+  zebrane.sort((a, b) => a.data.localeCompare(b.data) || Number(a.korekta) - Number(b.korekta) || a.numer.localeCompare(b.numer, 'pl', { numeric: true }))
+  if (zebrane.length > ZAKRES_MAX) obciete = true
+  return { klucze: zebrane.slice(0, ZAKRES_MAX).map((z) => z.klucz), obciete }
+}
 
 export async function GET(req: NextRequest): Promise<Response> {
   const ctx = await requirePermissionApi('zamowienia.faktury')
@@ -40,8 +69,9 @@ export async function GET(req: NextRequest): Promise<Response> {
       const pdf = await jeden1(pojedynczy)
       return new Response(new Uint8Array(pdf.bytes), { headers: { 'content-type': pdf.contentType, 'content-disposition': naglowekPobrania(pdf.nazwaPliku), 'cache-control': 'no-store' } })
     }
-    const klucze = [...new Set(req.nextUrl.searchParams.getAll('k'))].slice(0, MAX)
-    if (!klucze.length) return Response.json({ error: 'Nie wybrano dokumentów' }, { status: 400 })
+    const zakres = req.nextUrl.searchParams.get('zakres') === '1' ? await kluczeZakresu(ctx, req.nextUrl.searchParams) : null
+    const klucze = zakres ? zakres.klucze : [...new Set(req.nextUrl.searchParams.getAll('k'))].slice(0, MAX)
+    if (!klucze.length) return Response.json({ error: zakres ? 'W tym filtrze nie ma dokumentów z PDF' : 'Nie wybrano dokumentów' }, { status: zakres ? 404 : 400 })
     const pliki: Uint8Array[] = []
     let pominiete = 0
     // po kolei: wFirma ma wspólny limit wywołań, a błąd jednego dokumentu nie zatrzymuje reszty
@@ -56,7 +86,9 @@ export async function GET(req: NextRequest): Promise<Response> {
     }
     if (!pliki.length) return Response.json({ error: 'Żaden z wybranych dokumentów nie ma jeszcze PDF' }, { status: 404 })
     const razem = await polaczPdf(pliki)
-    return new Response(new Uint8Array(razem), { headers: { 'content-type': 'application/pdf', 'content-disposition': 'inline; filename="faktury.pdf"', 'cache-control': 'no-store', 'x-pominiete': String(pominiete) } })
+    return new Response(new Uint8Array(razem), {
+      headers: { 'content-type': 'application/pdf', 'content-disposition': 'inline; filename="faktury.pdf"', 'cache-control': 'no-store', 'x-pominiete': String(pominiete), ...(zakres?.obciete ? { 'x-obciete': String(ZAKRES_MAX) } : {}) },
+    })
   } catch (e) {
     if (e instanceof BladPdfFaktury) return Response.json({ error: e.message }, { status: e.status })
     throw e

@@ -72,6 +72,47 @@ Każdy mail ma treść domyślną. W Szablonach zmienisz temat, tekst podglądu 
 
 Maile z linkiem do nowego hasła i z zaproszeniem do firmy mają treść stałą.
 
+## Pliki do pobrania
+
+Mail „Pliki do pobrania” niesie link do strony pobierania pliku albo linku przypiętego do produktu bez stanu
+([Produkty](produkty.md), „Plik albo link dla klienta”). Działa tylko w firmie z włączoną wysyłką plików
+(**Ustawienia → Komunikacja i poczta → Produkty cyfrowe**: włącznik, ważność linku w dniach, limit pobrań, znak wodny na PDF-ach opisany w [Produkty](produkty.md)) i na koncie
+„Aktywny”, jak pozostałe maile. Ten sam ekran pokazuje stan każdego warunku: wysyłka plików, wysyłka maili na
+instalacji, poczta firmy włączona albo wyłączona, ile kont sklepów jest w trybie aktywnym.
+
+- **Kiedy**: zamówienie jest opłacone (nie za pobraniem: tam klient płaci przy paczce) i nieanulowane. Status paczki
+  nie ma znaczenia: zamówienie mieszane dostaje plik od razu, paczka idzie normalnie. Mail wychodzi w najbliższym
+  przebiegu planu akcji i poczty (zwykle w ciągu kilku minut od wpłaty).
+- **Ile maili**: jeden na pozycję z plikiem (jeden link, własny termin i limit). Drugi przebieg nie wysyła drugiego
+  maila. „Wyślij ponownie” na karcie zamówienia tworzy nowy link (stary przestaje działać) i nowy mail.
+- **W treści**: produkty z linku, przycisk „Pobierz pliki”, do kiedy link działa i ile razy można pobrać pliki. Po
+  wygaśnięciu klient odpowiada na mail, a biuro wysyła nowy link z karty zamówienia.
+- **Dane klienta jeszcze nie pobrane**: mail czeka jak inne maile (do doby), a link nie jest zużyty.
+- **Plik niedostarczony**: mail z plikiem jest jedyną drogą dostarczenia opłaconego towaru, więc trwała przeszkoda nie
+  jest cichym pominięciem jak w innych mailach, tylko błędem z alertem dla biura („Plik niedostarczony: …”): brak
+  adresu e-mail w danych klienta, konto sklepu przełączone na podgląd, link wygasły przed wysyłką, mail, który nie
+  wyszedł przez tydzień. Karta zamówienia pokazuje powód i przycisk „Wyślij ponownie” (np. po uzupełnieniu adresu).
+  Gdy mail z tym linkiem wyjdzie, alert zamyka się sam. Pozycja usunięta albo w całości odrzucona alertu nie daje.
+  Instancja bez `PANEL_URL` nie zbuduje linku: też błąd z alertem.
+- **Bez alertu** zostają powody z woli sklepu: zamówienie anulowane albo nieopłacone, pozycja usunięta albo w całości
+  odrzucona, link już wysłany. Wysyłka plików wyłączona w ustawieniach po zaplanowaniu maila: mail czeka (link nie jest
+  zużyty) i wychodzi z tego samego planu po ponownym włączeniu, jeśli od zaplanowania minęło mniej niż 7 dni; później
+  biuro wysyła link przyciskiem „Wyślij ponownie”.
+- **Przerwana wysyłka**: gdy mail wyszedł, a zapis „link wysłany” się nie udał (np. restart serwera w tej chwili),
+  najbliższy przebieg planu oznacza link jako wysłany na podstawie historii wysyłki; drugi mail nie wychodzi. Wysyłka
+  z wynikiem niepewnym (mail mógł nie dojść) zostaje do decyzji biura. Produkt, który w chwili wysyłki nie ma aktywnego pliku (sklep go podmienia), wstrzymuje mail do czasu
+  wgrania pliku: link z pustą stroną pobierania nie wychodzi.
+- **Od kiedy**: linki dostają zamówienia złożone po włączeniu wysyłki plików i po dodaniu pliku do produktu.
+  Włączenie modułu albo dopięcie pliku nie wysyła maili do starszych zamówień. Podmiana pliku (nowy dodany, stary
+  usunięty) nie odcina zamówień złożonych przed nią: liczy się, że produkt miał plik w chwili zamówienia, a klient
+  dostaje aktualne pliki.
+- **Anulowanie** zamówienia gasi link (także wysłany). Anulowanie w toku (faktura w drodze) wstrzymuje mail do
+  rozstrzygnięcia.
+- Link nie trafia do planu akcji ani do historii wysyłki: zostaje tylko w mailu. Treść zmienisz w Szablonach, adresu
+  przycisku nie.
+- Konto „Tylko podgląd” zapisuje tylko „wysłałbym” i nie tworzy linków. Krok „Wyślij e-mail” w automatycznych akcjach
+  tego maila nie wysyła.
+
 ## Wiadomości do klienta
 
 Szablony wiadomości, które biuro wysyła ręcznie z karty zamówienia („Napisz do klienta”, opis w

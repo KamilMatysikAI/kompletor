@@ -16,7 +16,7 @@ export const REGULY = {
     bl: [10],
     cel: 'ZAMOWIENIE',
     mail: 'faktura',
-    opis: 'Status Wysłane albo Odebrane i wystawiona faktura (z Kompletora albo, przy koncie „Tylko podgląd”, z BaseLinkera); jeden mail na fakturę.',
+    opis: 'Status Wysłane albo Odebrane i wystawiona faktura (z Kompletora albo, przy koncie „Tylko podgląd”, z BaseLinkera); jeden mail na fakturę. Przy fakturach Kompletora wystawianych „po opłaceniu” mail wychodzi zaraz po wystawieniu faktury.',
   },
   'mail.blad-faktury': {
     nazwa: 'Mail „Błąd przy wystawianiu faktury”',
@@ -61,6 +61,24 @@ export const REGULY = {
     cel: 'ZAMOWIENIE',
     mail: 'zwrot-pieniedzy',
     opis: 'Zwrot pieniędzy oznaczony przy zwrocie albo reklamacji; jeden mail na zwrot, do klienta.',
+  },
+  // Treść cyfrowa: bez odpowiednika w automatach BL; działa tylko z włączonym modułem firmy `settings.cyfrowe.wlaczone`
+  // (lib/cyfrowe/ustawienia.ts). Krok „Wyślij e-mail” automatów go nie wysyła: link istnieje tylko w tej wysyłce.
+  'mail.tresc-cyfrowa': {
+    nazwa: 'Mail „Pliki do pobrania”',
+    bl: [],
+    cel: 'ZAMOWIENIE',
+    mail: 'tresc-cyfrowa',
+    opis: 'Opłacone zamówienie z produktem bez stanu, który ma plik albo link: jeden mail z linkiem do pobrania na pozycję, niezależnie od statusu paczki. Ponowny mail po „Wyślij ponownie” na karcie zamówienia.',
+  },
+  // Druga paczka (dosyłka): bez odpowiednika w automatach BL; działa tylko z włączonym wyłącznikiem firmy
+  // `settings.akcje.mailDosylki` (lib/akcje/mail-dosylki.ts, domyślnie wyłączony).
+  'mail.dosylka-wyslana': {
+    nazwa: 'Mail „Druga paczka w drodze”',
+    bl: [],
+    cel: 'ZAMOWIENIE',
+    mail: 'dosylka-wyslana',
+    opis: 'Dosyłka (druga paczka zamówienia) w statusie Wysłane z numerem przesyłki; jeden mail na dosyłkę, do klienta. Tylko paczki wysłane od włączenia maila.',
   },
 } as const satisfies Record<string, { nazwa: string; bl: readonly (number | string)[]; cel: 'ZAMOWIENIE' | 'PRODUKT'; mail: RodzajMaila; opis: string }>
 

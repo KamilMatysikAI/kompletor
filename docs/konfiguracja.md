@@ -161,7 +161,7 @@ Podpowiedź opisu produktu (przycisk „Podpowiedz opis (AI)” na karcie produk
 | Magazyn i strefy | Strefy magazynu, Zasady rezerwacji | `/ustawienia/dzial/magazyn` |
 | Wysyłka i druk | Przewoźnicy (w nim przycisk „Konta przewoźników”), Druk | `/ustawienia/dzial/wysylka` |
 | Dokumenty i faktury | Dane firmy, Dokumenty sprzedaży (program do faktur albo „bez programu”, numeracja i KSeF) | `/ustawienia/dzial/dokumenty` |
-| Komunikacja i poczta | Poczta, Szablony maili, Powiadomienia | `/ustawienia/dzial/komunikacja` |
+| Komunikacja i poczta | Poczta, Szablony maili, Wiadomości do klienta, Produkty cyfrowe, Powiadomienia | `/ustawienia/dzial/komunikacja` |
 | Zespół i dostęp | Użytkownicy i uprawnienia, Dane klientów, Zmiana hasła | `/ustawienia/dzial/zespol` |
 | Integracje i agenci AI | Integracje (wszystkie połączenia na jednej liście), Klucze API, Agenci AI | `/ustawienia/dzial/integracje` |
 | Przejście z BaseLinkera | Przeprowadzka (tylko firma z BaseLinkerem) | `/ustawienia/dzial/bl` |
@@ -182,6 +182,8 @@ Zakładkę widzisz tylko z uprawnieniem, którego ekran wymaga (np. „Użytkown
 | Drugie konto przewoźnika | Ustawienia → Wysyłka i druk → Przewoźnicy → „Konta przewoźników” → karta „Drugie konto przewoźnika” |
 | Dostęp innych systemów (API) | Ustawienia → Integracje i agenci AI → Klucze API |
 | Alerty na Zulip | Ustawienia → Komunikacja i poczta → Powiadomienia |
+| Wysyłka plików produktów bez stanu (e-book) po opłaceniu, ważność linku, limit pobrań | Ustawienia → Komunikacja i poczta → Produkty cyfrowe |
+| Pliki i linki dla klienta przy produkcie bez stanu | Produkty → produkt → „Pliki dla klienta” |
 | Osoby w firmie, rola i uprawnienia osoby | Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia → „Szczegóły” w wierszu osoby; nowa osoba: „Dodaj osobę” nad tabelą |
 | Własne hasło | menu konta (prawy górny róg) → „Zmiana hasła” albo Ustawienia → Zespół i dostęp → Zmiana hasła |
 | Próg automatycznego wyłączania integracji | Ustawienia → Komunikacja i poczta → Powiadomienia → „Automatyczne wyłączanie integracji” |

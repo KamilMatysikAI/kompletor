@@ -25,6 +25,7 @@ i licznik. Pod wybranym statusem z kolejką magazynu widać przewoźników z lic
 |---|---|
 | Wszystkie | wszystkie zamówienia firmy; ten widok otwiera się po kliknięciu „Zamówienia” |
 | Wymaga działania | zamówienia, przy których ktoś musi coś zrobić: do wyjaśnienia, braki towaru, faktura, która się nie wystawiła, i nieopłacone wymagające decyzji (opis niżej, „Nieopłacone”); licznik w kolorze ostrzeżenia, gdy jest ich więcej niż zero |
+| Czeka na towar | zamówienia z produktem sprzedanym w przedsprzedaży, który jeszcze nie przyszedł; pozycja pokazuje się tylko wtedy, gdy coś czeka. Przy takiej pozycji na liście stoi plakietka „Przedsprzedaż” (opis w [Produktach, „Przedsprzedaż”](produkty.md#przedsprzedaż)). Braki z przedsprzedaży nie liczą się do „Wymaga działania” ani do licznika „Braki towaru”; dosyłka wydzielona z przedsprzedaży ma numer z dopiskiem „#dosle-2” ([Rezerwacje, „Zamówienie z przedsprzedażą”](rezerwacje.md#zamówienie-z-przedsprzedażą)) |
 | Po terminie | zamówienia, których planowany dzień wysyłki minął, a paczka jeszcze nie pojechała (opis niżej, „Termin wysyłki”); licznik czerwony, gdy jest ich więcej niż zero. Pozycja jest tylko u firmy z ustawionymi odbiorami przewoźników |
 | Nowe | czekają na płatność albo przyjęcie |
 | Do realizacji | opłacone, do zebrania z półek; pod spodem liczba per przewoźnik |

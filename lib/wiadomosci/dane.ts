@@ -13,9 +13,8 @@
 import type { PrismaClient } from '@prisma/client'
 import type { DaneKlienta } from '../klienci/odczyt'
 import { formatujKwote } from '../maile/formaty'
-import { accountDisplayName, channelPrefix } from '../panel/format'
 import { kontekstKontaKanalu, ustawieniaMarki } from '../poczta/marka'
-import { numerDoMaila, zamowienieDoMaila } from '../poczta/wysylka'
+import { numerKlienta, zamowienieDoMaila } from '../poczta/wysylka'
 import { kwotyZwrotuBrakow } from '../zwroty/kwota-braku'
 import { maskujTelefon, type WartosciWiadomosci } from './zmienne'
 
@@ -57,7 +56,7 @@ export async function daneDoWiadomosci(db: Db, orderId: string, klient: KlientWi
     db.shortage.findMany({ where: { orderId, state: { in: [...STANY_BRAKOW] } }, orderBy: { createdAt: 'asc' }, select: { id: true, orderId: true, orderLineId: true, productId: true, qtyBase: true, state: true } }),
   ])
   const { kontekst } = await kontekstKontaKanalu(db, marka, o.channel, o.channelAccountId)
-  const numer = numerDoMaila(`${channelPrefix(o.channel, accountDisplayName(o.channel, o.channelAccountId, konto?.name, konto?.config))} ${o.externalId}`, o)
+  const numer = numerKlienta(o, konto)
 
   let brakujace: string | null = null
   let bezKtorychWysylamy: string | null = null

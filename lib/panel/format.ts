@@ -155,6 +155,8 @@ const EVENT_LABEL: Record<string, string> = {
   ANULOWANIE_ODLOZONE_ZDJETE: 'Odłożone anulowanie zdjęte: klient coś wpłacił',
   COFNIETY_STATUS: 'Kanał cofnął status',
   DOSLE_POZNIEJ: 'Dośle później',
+  PRZEDSPRZEDAZ_DOSYLKA: 'Przedsprzedaż: wydzielono dosyłkę',
+  PRZEDSPRZEDAZ_TRYB: 'Przedsprzedaż: zmieniono tryb zamówienia', // tryb w danych zdarzenia
   DECYZJA_BRAK: 'Decyzja o braku',
   ZAMIANA_PRODUKTU: 'Zamiana produktu',
   ZWROCONE: 'Zwrot pieniędzy zrobiony',
@@ -166,6 +168,12 @@ const EVENT_LABEL: Record<string, string> = {
   FAKTURA_WALUTA: 'Faktura w walucie zamówienia sprawdzona w wFirmie (waluta, kwota, kurs NBP)',
   ZAMKNIETE_PRZY_PRZEJSCIU: 'Zamknięte przy przejściu z BaseLinkera (obsłużone w BaseLinkerze)',
   WZ_WFIRMY: 'Rozliczone dokumentem WZ z wFirmy',
+  // treść cyfrowa (lib/cyfrowe/dostarczenia.ts); pozycja i nazwa pliku w danych zdarzenia, bez tokenu
+  CYFROWE_WYSLANE: 'Link do pobrania wysłany klientowi',
+  CYFROWE_POBRANE: 'Klient pobrał plik z linku',
+  CYFROWE_NOWY_LINK: 'Nowy link do pobrania (poprzedni przestał działać)',
+  CYFROWE_PRZEDLUZONE: 'Link do pobrania przedłużony',
+  CYFROWE_UNIEWAZNIONE: 'Linki do pobrania unieważnione',
   WZ_WYSTAWIONE: 'WZ wystawione w wFirmie',
   DOKUMENT_WYSTAWIONY_RECZNIE: 'Biuro potwierdziło dokument wystawiony ręcznie w programie do faktur',
   POPRAWIONE_W_WFIRMIE: 'Biuro potwierdziło poprawkę w wFirmie: pozycja „Do poprawy w wFirmie” zamknięta, stan wraca do stanu z wFirmy',

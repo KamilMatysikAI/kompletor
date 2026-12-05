@@ -1,0 +1,36 @@
+Temat: Druga paczka do zamówienia ZAM-2026-00123 jest w drodze
+Do: (adres klienta)
+Odpowiedź do: sklep@example.com
+
+Żółwik
+Druga paczka jest w drodze
+
+Dzień dobry Jan,
+
+pozostała część zamówienia ZAM-2026-00123 ze sklepu Żółwik została właśnie wysłana osobną paczką.
+
+W tej paczce:
+- 1 × Kubek ceramiczny 300 ml
+
+Numer zamówienia: ZAM-2026-00123
+Przewoźnik: InPost
+Numer przesyłki: 620000000000000000000000
+
+Drogę paczki można sprawdzić na stronie przewoźnika.
+
+Śledź przesyłkę: https://inpost.pl/sledzenie-przesylek?number=620000000000000000000000
+
+W razie pytań wystarczy odpowiedzieć na ten e-mail.
+
+Dziękujemy za zakupy.
+
+Pozdrawiamy
+Zespół sklepu Żółwik
+
+-- 
+Firma Testowa sp. z o.o.
+ul. Przykładowa 1, 00-000 Testowo
+NIP 000-000-00-00
+Kontakt: kontakt@example.com, +48 000 000 000
+Ta wiadomość dotyczy zamówienia w sklepie Żółwik. Na pytania odpowiadamy pod adresem sklep@example.com.
+https://sklep.example.com

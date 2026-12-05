@@ -61,6 +61,14 @@ export const DANE_PRZYKLADOWE: { [R in RodzajMaila]: DaneMaili[R] } = {
     numerZamowienia: 'ZAM-2026-00123',
     pdf: { tresc: PDF_PRZYKLADOWY },
   },
+  'dosylka-wyslana': {
+    imie: 'Jan',
+    numerZamowienia: 'ZAM-2026-00123',
+    pozycje: [{ nazwa: 'Kubek ceramiczny 300 ml', ilosc: 1 }],
+    przewoznik: 'InPost',
+    numerPrzesylki: '620000000000000000000000',
+    linkSledzenia: 'https://inpost.pl/sledzenie-przesylek?number=620000000000000000000000',
+  },
   'gotowe-do-odbioru': {
     imie: 'Jan',
     numerZamowienia: 'ZAM-2026-00123',
@@ -94,4 +102,13 @@ export const DANE_PRZYKLADOWE: { [R in RodzajMaila]: DaneMaili[R] } = {
   'zwrot-przyjety': { imie: 'Jan', numerZamowienia: 'ZAM-2026-00123', pozycje: [{ nazwa: 'Kubek ceramiczny 300 ml', ilosc: 1 }] },
   'reklamacja-przyjeta': { imie: 'Jan', numerZamowienia: 'ZAM-2026-00123', pozycje: [{ nazwa: 'Kubek ceramiczny 300 ml', ilosc: 1 }] },
   'zwrot-pieniedzy': { imie: 'Jan', numerZamowienia: 'ZAM-2026-00123', pozycje: [{ nazwa: 'Kubek ceramiczny 300 ml', ilosc: 1 }] },
+  'tresc-cyfrowa': {
+    imie: 'Jan',
+    numerZamowienia: 'ZAM-2026-00123',
+    produkty: [{ nazwa: 'Poradnik o parzeniu w PDF', ilosc: 1 }],
+    link: 'https://panel.example.com/pobierz/przyklad-linku-do-podgladu',
+    waznyDo: new Date('2026-11-24T13:05:00Z'),
+    limitPobran: 5,
+    zPaczka: true,
+  },
 }

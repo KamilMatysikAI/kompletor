@@ -48,7 +48,7 @@ describe('zasady rezerwacji: formularz', () => {
     const { values, patch } = parsePolicyForm(
       fd({ seasonMode: 'tak', normalReminderBusinessDays: ' 2 ', normalReleaseBusinessDays: '40', seasonReminderBusinessDays: '', seasonReleaseBusinessDays: 'abc', allOutOfStockWaitBusinessDays: '1,5' }),
     )
-    expect(values).toEqual({ seasonMode: true, normalReminderBusinessDays: '2', normalReleaseBusinessDays: '40', seasonReminderBusinessDays: '', seasonReleaseBusinessDays: 'abc', allOutOfStockWaitBusinessDays: '1,5', failedOnlinePaymentHoldHours: '', failedOnlinePaymentReminderDays: '' })
+    expect(values).toEqual({ seasonMode: true, normalReminderBusinessDays: '2', normalReleaseBusinessDays: '40', seasonReminderBusinessDays: '', seasonReleaseBusinessDays: 'abc', allOutOfStockWaitBusinessDays: '1,5', failedOnlinePaymentHoldHours: '', failedOnlinePaymentReminderDays: '', presaleSplitMode: '' })
     expect(patch.seasonMode).toBe(true)
     expect(patch.normalReminderBusinessDays).toBe(2)
     expect(patch.normalReleaseBusinessDays).toBe(40)
@@ -84,6 +84,32 @@ describe('zasady rezerwacji: historia zmian', () => {
     ])
     expect(policyChanges(null, { normalReminderBusinessDays: 1 })).toEqual([{ label: 'Tryb normalny, przypomnienie', from: 'brak', to: '1 dzień roboczy' }])
     expect(policyChanges(before, before)).toEqual([])
+  })
+})
+
+describe('zasady rezerwacji: zamówienie z przedsprzedażą', () => {
+  it('wybór z formularza idzie do zapisu; brak pola = bez zmiany', () => {
+    const split = parsePolicyForm(fd({ presaleSplitMode: 'SPLIT' }))
+    expect(split.patch.presaleSplitMode).toBe('SPLIT')
+    expect(split.values.presaleSplitMode).toBe('SPLIT')
+    expect(parsePolicyForm(fd({ presaleSplitMode: 'WAIT_ALL' })).patch.presaleSplitMode).toBe('WAIT_ALL')
+    expect('presaleSplitMode' in parsePolicyForm(fd({})).patch).toBe(false)
+    expect(formValuesOf(DEFAULT_POLICY).presaleSplitMode).toBe('WAIT_ALL')
+  })
+
+  it('błąd zapisu wskazuje pole po polsku', () => {
+    expect(readableError(new Error('Nieprawidłowa wartość presaleSplitMode: INNE (WAIT_ALL albo SPLIT)'))).toEqual({
+      message: 'Zamówienie z przedsprzedażą: wybierz „Czeka całe zamówienie” albo „Wyślij od razu to, co jest”.',
+      field: 'presaleSplitMode',
+    })
+  })
+
+  it('zmiana trybu widoczna w historii', () => {
+    expect(policyChanges({ ...DEFAULT_POLICY }, { ...DEFAULT_POLICY, presaleSplitMode: 'SPLIT' })).toEqual([
+      { label: 'Zamówienie z przedsprzedażą', from: 'czeka całe zamówienie', to: 'wysyłka dostępnej części, reszta osobną paczką' },
+    ])
+    // stary wpis historii bez tego pola: zmiany nie pokazujemy
+    expect(policyChanges({ seasonMode: false }, { seasonMode: false })).toEqual([])
   })
 })
 

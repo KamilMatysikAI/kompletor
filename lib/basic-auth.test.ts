@@ -44,6 +44,17 @@ describe('bramka Basic Auth (do logowania)', () => {
     expect(basicAuthDecision('/api/cokolwiek', null, env)).toEqual({ kind: 'challenge' })
   })
 
+  it('link do pobrania z maila otwarty bez hasła (bramką jest token), reszta ścieżek pobierania nie', () => {
+    const t = 'A'.repeat(43)
+    expect(basicAuthDecision(`/pobierz/${t}`, null, env)).toEqual({ kind: 'pass' })
+    expect(basicAuthDecision(`/api/pobierz/${t}/plik-1`, null, env)).toEqual({ kind: 'pass' })
+    expect(basicAuthDecision(`/pobierz/${t}`, null, { NODE_ENV: 'production' })).toEqual({ kind: 'pass' })
+    expect(basicAuthDecision('/pobierz', null, env)).toEqual({ kind: 'challenge' })
+    expect(basicAuthDecision(`/pobierz/${t}/x`, null, env)).toEqual({ kind: 'challenge' })
+    expect(basicAuthDecision(`/api/pobierz/${t}`, null, env)).toEqual({ kind: 'challenge' })
+    expect(basicAuthDecision('/pobierzx/abc', null, env)).toEqual({ kind: 'challenge' })
+  })
+
   it('401 z nagłówkiem WWW-Authenticate', () => {
     const r = basicAuthResponse('/', null, env)
     expect(r?.status).toBe(401)

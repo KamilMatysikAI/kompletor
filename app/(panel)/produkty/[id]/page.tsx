@@ -23,6 +23,12 @@ import { ToastZAdresuZapisu } from '@/app/ui'
 import { KategoriaProduktu } from './kategoria'
 import { AktywnoscProduktu } from './aktywnosc'
 import { przeszkodyWylaczenia } from '@/lib/produkty/aktywnosc'
+import { ustawieniaFirmy } from '@/lib/cyfrowe/dostarczenia'
+import { opisWpisuTresci } from '@/lib/cyfrowe/historia'
+import { listaProduktu } from '@/lib/cyfrowe/zasoby'
+import { ZNAK_MAX_BAJTOW } from '@/lib/cyfrowe/znak-wodny'
+import { cyfrowyMaxBytes } from '@/lib/files/upload-guard'
+import { PlikiCyfrowe } from './pliki-cyfrowe'
 
 export const metadata = { title: 'Produkt' }
 
@@ -45,6 +51,8 @@ const liczbaPl = (n: number) => String(n).replace('.', ',')
 function wartoscPola(k: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return '—'
   if (k === 'active' && typeof v === 'boolean') return v ? 'włączony' : 'wyłączony'
+  if (k === 'presale' && typeof v === 'boolean') return v ? 'włączona' : 'wyłączona'
+  if (k === 'presaleUnlimited' && typeof v === 'boolean') return v ? 'bez limitu' : 'jednorazowa pula'
   if (typeof v === 'number') {
     if (k === 'priceGross' || k === 'purchasePriceNet') return money(v)
     if (k === 'weightG') return `${liczbaPl(v)} g`
@@ -66,6 +74,8 @@ function opisZmiany(before: unknown, after: unknown): string {
   if (a['zdjeciaZOfertyBledy']) return 'nie wszystkie zdjęcia z oferty sklepu udało się pobrać'
   if (a['powiazanie']) return opisPowiazania(a)
   if (a['towarWfirmy']) return `powiązany z towarem wFirmy „${String(a['towarWfirmy'])}”`
+  const tresc = opisWpisuTresci(a)
+  if (tresc) return tresc
   // produkt przeniesiony przy usunięciu kategorii
   const keys = Object.keys(a).filter((k) => k !== 'zUsunietej')
   if (!keys.length) return 'zmiana'
@@ -93,6 +103,8 @@ export default async function Produkt({ params, searchParams }: Props) {
     drzewoKategorii(ctx.db),
     canEdit && p.active ? przeszkodyWylaczenia(ctx.db, [p.id]) : Promise.resolve(new Map<string, string[]>()), // wyłączanie
   ])
+  // pliki i linki dla klienta (tylko produkt bez stanu) i ustawienia modułu firmy
+  const [zasobyCyfrowe, modulCyfrowy] = p.kind === 'DIGITAL' ? await Promise.all([listaProduktu(ctx.db, p.id), ustawieniaFirmy(ctx.db)]) : [[], null]
   const kategoria = p.categoryId ? (kategorie.find((k) => k.id === p.categoryId) ?? null) : null
   // pozostałe warianty z tej samej grupy
   const warianty = p.groupId
@@ -109,6 +121,12 @@ export default async function Produkt({ params, searchParams }: Props) {
   const physical = p.stocks.reduce((s, r) => s + r.physical, 0)
   const reserved = p.stocks.reduce((s, r) => s + r.reserved, 0)
   const available = Math.max(0, physical - reserved)
+  // pula przedsprzedaży: limit minus sztuki w otwartych brakach przedsprzedaży
+  const pulaLimit = p.presaleLimit ?? 0
+  const pulaZajeta = p.presale
+    ? ((await ctx.db.shortage.aggregate({ where: { productId: p.id, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } }, _sum: { qtyBase: true } }))._sum.qtyBase ?? 0)
+    : 0
+  const pulaZostalo = Math.max(0, pulaLimit - pulaZajeta)
   const wfirma = p.stocks.reduce((s, r) => s + r.wfirmaCount, 0)
   const pending = p.stocks.reduce((s, r) => s + r.pendingDelta, 0)
   const readAt = p.stocks.map((s) => s.wfirmaReadAt).sort((a, b) => b.getTime() - a.getTime())[0]
@@ -139,6 +157,10 @@ export default async function Produkt({ params, searchParams }: Props) {
     lokalizacja: p.stocks.find((s) => s.location)?.location ?? '',
     grupa: p.groupId ?? '',
     maStan: p.stocks.length > 0,
+    przedsprzedaz: p.presale,
+    przedsprzedazLimit: p.presaleLimit === null ? '' : String(p.presaleLimit),
+    przedsprzedazOd: p.presaleShipFrom ? p.presaleShipFrom.toISOString().slice(0, 10) : '',
+    przedsprzedazBezLimitu: p.presaleUnlimited,
   }
   const moznaZestawow = ileZestawow(
     p.bundleComponents.map((c) => ({ qtyBase: c.qtyBase, dostepne: Math.max(0, stanySkladnikow.filter((x) => x.productId === c.componentId).reduce((a, x) => a + x.physical - x.reserved, 0)) })),
@@ -157,6 +179,11 @@ export default async function Produkt({ params, searchParams }: Props) {
             </div>
             <div className="chips pr-mt-s">
               <span className="chip">{ZRODLO_LABEL[p.dataSource]}</span>
+              {p.presale && (
+                <span className="chip">
+                  {p.presaleUnlimited ? 'Przedsprzedaż bez limitu' : 'Przedsprzedaż'}{p.presaleShipFrom ? ` · wysyłka od ${p.presaleShipFrom.toISOString().slice(0, 10).split('-').reverse().join('.')}` : ''}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -168,6 +195,11 @@ export default async function Produkt({ params, searchParams }: Props) {
         <a href="#zdjecia">
           Zdjęcia<span className="cnt">{zdjecia.length}</span>
         </a>
+        {isDigital && (
+          <a href="#pliki">
+            Pliki dla klienta<span className="cnt">{zasobyCyfrowe.length}</span>
+          </a>
+        )}
         {!isDigital && <a href={isBundle ? '#sklad' : '#stan'}>{isBundle ? 'Skład zestawu' : 'Stan i magazyn'}</a>}
         <a href="#powiazania">
           Powiązania<span className="cnt">{p.offers.filter((o) => o.active).length}</span>
@@ -237,6 +269,23 @@ export default async function Produkt({ params, searchParams }: Props) {
         </section>
       )}
 
+      {isDigital && modulCyfrowy && (
+        <section className="card" id="pliki" aria-labelledby="h-pliki">
+          <div className="card-head">
+            <h2 id="h-pliki">Pliki dla klienta</h2>
+            <span className="muted small">{modulCyfrowy.wlaczone ? 'wysyłka po opłaceniu włączona' : 'wysyłka wyłączona w ustawieniach'}</span>
+          </div>
+          <PlikiCyfrowe
+            produkt={p.id}
+            zasoby={zasobyCyfrowe.map((z) => ({ id: z.id, rodzaj: z.kind, nazwa: z.fileName, mime: z.mime, rozmiar: z.size, dodano: z.createdAt.toISOString() }))}
+            canEdit={canEdit}
+            modul={{ wlaczone: modulCyfrowy.wlaczone, waznoscDni: modulCyfrowy.waznoscDni, limitPobran: modulCyfrowy.limitPobran, ustawienia: ctx.permissions.has('ustawienia') }}
+            znak={modulCyfrowy.znakWodny ? { maxBajtow: ZNAK_MAX_BAJTOW } : null}
+            maxMb={Math.round(cyfrowyMaxBytes() / 1024 / 1024)}
+          />
+        </section>
+      )}
+
       {!isBundle && !isDigital && (
         <section className="card" id="stan" aria-labelledby="h-stan">
           <div className="card-head">
@@ -271,11 +320,30 @@ export default async function Produkt({ params, searchParams }: Props) {
                 <div className="why">zamówienia: {new Set(p.reservations.map((r) => r.orderId)).size}</div>
               </div>
               <div className="op">=</div>
-              <div className={`term result${available === 0 ? ' zero' : ''}`}>
+              <div className={`term result${available === 0 && !p.presale ? ' zero' : ''}`}>
                 <div className="k">Dostępne</div>
                 <div className="v">{qty(available, p.unit)}</div>
-                <div className="why">{physical - reserved < 0 ? `nadmiar rezerwacji: ${qty(reserved - physical, p.unit)}` : 'tyle mogą sprzedać kanały'}</div>
+                <div className="why">{physical - reserved < 0 ? `nadmiar rezerwacji: ${qty(reserved - physical, p.unit)}` : p.presale ? 'na półce; sklepy widzą więcej (przedsprzedaż)' : 'tyle mogą sprzedać kanały'}</div>
               </div>
+              {p.presale && (
+                <div className="term" style={{ gridColumn: '1 / -1' }}>
+                  {p.presaleUnlimited ? (
+                    <>
+                      <div className="k">Przedsprzedaż bez limitu</div>
+                      <div className="v">Sklepy widzą stan + {qty(pulaLimit, p.unit)}</div>
+                      <div className="why">czeka na towar: {qty(pulaZajeta, p.unit)}</div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="k">Pula przedsprzedaży</div>
+                      <div className="v">
+                        zostało {qty(pulaZostalo, p.unit)} z {qty(pulaLimit, p.unit)}
+                      </div>
+                      <div className="why">zamówione w przedsprzedaży: {qty(pulaZajeta, p.unit)}</div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {korekta === 'ok' && (

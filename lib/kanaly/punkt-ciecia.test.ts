@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { klasyfikuj, MAKS_WIEK_KOPII_MS, opisPunktuCiecia, powodStarejKopii, stareZrodla, type PozycjaPunktuCiecia, type SwiezoscKopii, type WynikPunktuCiecia } from './punkt-ciecia'
+import { dziennikNieSwiezy, klasyfikuj, MAKS_WIEK_KOPII_MS, opisPunktuCiecia, powodStarejKopii, stareZrodla, type PozycjaPunktuCiecia, type SwiezoscKopii, type WynikPunktuCiecia } from './punkt-ciecia'
 
 const baza = { statusBl: null as string | null, fakturaBl: null as string | null, aktywneRezerwacje: 0, pracaKompletora: null as string | null, pendingAction: null as string | null }
 
@@ -54,7 +54,7 @@ describe('opisPunktuCiecia', () => {
       wKolejcePakowania: 3,
       wKolejceZFakturaBl: 1,
       towarCzekal: 1,
-      swiezosc: { zamowienia: new Date('2026-11-19T07:55:00Z'), dziennik: new Date('2026-11-19T07:00:00Z'), faktury: null, perKonto: [{ channel: 'EMPIK', channelAccountId: 'm1', ostatniaKopia: null }], maksWiekMs: MAKS_WIEK_KOPII_MS },
+      swiezosc: { zamowienia: new Date('2026-11-19T07:55:00Z'), dziennik: new Date('2026-11-19T07:00:00Z'), faktury: null, dziennikNieSwiezy: null, perKonto: [{ channel: 'EMPIK', channelAccountId: 'm1', ostatniaKopia: null }], maksWiekMs: MAKS_WIEK_KOPII_MS },
       sprawdzonoO: new Date('2026-11-19T08:00:00Z'),
       odmowa: null,
     }
@@ -75,7 +75,7 @@ describe('opisPunktuCiecia', () => {
 
 describe('powodStarejKopii', () => {
   const now = new Date('2026-11-19T08:00:00Z')
-  const s = (zamowienia: Date | null, faktury: Date | null, maksWiekMs = MAKS_WIEK_KOPII_MS, dziennik: Date | null = zamowienia): SwiezoscKopii => ({ zamowienia, dziennik, faktury, perKonto: [], maksWiekMs })
+  const s = (zamowienia: Date | null, faktury: Date | null, maksWiekMs = MAKS_WIEK_KOPII_MS, dziennik: Date | null = zamowienia, nieSwiezy: string | null = null): SwiezoscKopii => ({ zamowienia, dziennik, faktury, dziennikNieSwiezy: nieSwiezy, perKonto: [], maksWiekMs })
   const min = (n: number) => new Date(now.getTime() - n * 60_000)
 
   it('świeża lista zamówień, dziennik i faktury → brak odmowy', () => {
@@ -101,6 +101,67 @@ describe('powodStarejKopii', () => {
   it('próg z parametru', () => {
     expect(powodStarejKopii(s(min(50), min(50), 60 * 60_000), now)).toBeNull()
     expect(powodStarejKopii(s(min(50), min(50), 30 * 60_000), now)).toMatch(/starsza niż 30 min/)
+  })
+})
+
+// udany, ale pusty dziennik (kursor 0) albo otwarty alert „dziennik milczy” nie jest świeżym źródłem
+describe('dziennikNieSwiezy', () => {
+  it('kursor 0 albo brak kursora: dziennik nie dał jeszcze żadnego wpisu', () => {
+    expect(dziennikNieSwiezy(0n, false)).toMatch(/nie dał jeszcze żadnego wpisu \(kursor 0\)/)
+    expect(dziennikNieSwiezy(null, false)).toMatch(/kursor 0/)
+  })
+  it('otwarty alert BL_DZIENNIK_MILCZY', () => {
+    expect(dziennikNieSwiezy(120n, true)).toMatch(/otwarty alert BL_DZIENNIK_MILCZY/)
+    expect(dziennikNieSwiezy(0n, true)).toMatch(/kursor 0.*; otwarty alert BL_DZIENNIK_MILCZY/)
+  })
+  it('kursor > 0 bez alertu: liczy się czas odczytu', () => {
+    expect(dziennikNieSwiezy(1n, false)).toBeNull()
+  })
+})
+
+describe('świeżość dziennika z kursorem 0 albo otwartym BL_DZIENNIK_MILCZY', () => {
+  const now = new Date('2026-11-19T08:00:00Z')
+  const min = (n: number) => new Date(now.getTime() - n * 60_000)
+  const kopia = (nieSwiezy: string | null): SwiezoscKopii => ({ zamowienia: min(1), dziennik: min(1), faktury: min(1), dziennikNieSwiezy: nieSwiezy, perKonto: [], maksWiekMs: MAKS_WIEK_KOPII_MS })
+
+  it('kursor 0: świeży czasowo dziennik blokuje zapis, powód wprost w odmowie', () => {
+    const k = kopia(dziennikNieSwiezy(0n, false))
+    expect(stareZrodla(k, now)).toEqual(['dziennik'])
+    const p = powodStarejKopii(k, now)
+    expect(p).toMatch(/^Dziennik statusów BaseLinkera nie liczy się jako świeże źródło: dziennik BL nie dał jeszcze żadnego wpisu \(kursor 0\)/)
+    expect(p).not.toMatch(/starsza niż/)
+    expect(p).toMatch(/Nic nie zamknięto\.$/)
+  })
+
+  it('otwarty BL_DZIENNIK_MILCZY: blokuje zapis; razem ze starą listą zamówień oba powody', () => {
+    const k = kopia(dziennikNieSwiezy(55n, true))
+    expect(stareZrodla(k, now)).toEqual(['dziennik'])
+    expect(powodStarejKopii(k, now)).toMatch(/otwarty alert BL_DZIENNIK_MILCZY/)
+    const obie = { ...k, zamowienia: min(30) }
+    expect(stareZrodla(obie, now)).toEqual(['zamowienia', 'dziennik'])
+    expect(powodStarejKopii(obie, now)).toMatch(/starsza niż 15 min \(lista zamówień z okna odczytane [^)]*\): najpierw odśwież.*Dziennik statusów BaseLinkera nie liczy się jako świeże źródło: .*BL_DZIENNIK_MILCZY/)
+  })
+
+  it('raport na sucho mówi to wprost: osobna linia i oznaczenie przy dzienniku', () => {
+    const w: WynikPunktuCiecia = {
+      naSucho: true,
+      konta: [{ channel: 'EMPIK', channelAccountId: 'm1' }],
+      kontaWPracy: 0,
+      pozycje: [],
+      liczby: { DO_ZAMKNIECIA: 0, NIESKONCZONE_Z_FAKTURA_BL: 0, NIESKONCZONE_BEZ_FAKTURY: 0, CZEKA_NA_ROZLICZENIE: 0, DO_SPRAWDZENIA: 0, BEZ_PARY_W_BL: 0 },
+      zamkniete: 0,
+      bledy: [],
+      wKolejcePakowania: 0,
+      wKolejceZFakturaBl: 0,
+      towarCzekal: 0,
+      swiezosc: kopia(dziennikNieSwiezy(0n, false)),
+      sprawdzonoO: now,
+      odmowa: null,
+    }
+    const md = opisPunktuCiecia(w)
+    expect(md).toMatch(/dziennik statusów 19\.11\.2026, 08:59:00 \(nie liczy się: dziennik BL nie dał jeszcze żadnego wpisu \(kursor 0\)[^;]*; blokuje zapis\)/)
+    expect(md).toMatch(/\nUWAGA: dziennik statusów BaseLinkera nie liczy się jako świeże źródło: dziennik BL nie dał jeszcze żadnego wpisu \(kursor 0\)/)
+    expect(md).not.toMatch(/za stare/)
   })
 })
 
@@ -138,7 +199,7 @@ describe('klasyfikuj: konto w trybie pracy', () => {
       wKolejcePakowania: 0,
       wKolejceZFakturaBl: 0,
       towarCzekal: 0,
-      swiezosc: { zamowienia: null, dziennik: null, faktury: null, perKonto: [], maksWiekMs: MAKS_WIEK_KOPII_MS },
+      swiezosc: { zamowienia: null, dziennik: null, faktury: null, dziennikNieSwiezy: null, perKonto: [], maksWiekMs: MAKS_WIEK_KOPII_MS },
       sprawdzonoO: new Date('2026-11-19T08:00:00Z'),
       odmowa: null,
     }

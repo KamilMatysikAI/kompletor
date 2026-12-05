@@ -54,12 +54,21 @@ po tym samym kursie NBP, zwroty odjęte, archiwum zamówień wliczone.
 **Okres porównania przed początkiem danych.** Kompletor zna sprzedaż konta od najwcześniejszego z dni: pierwszego
 pełnego dnia, w którym sam czyta konto (dzień po pierwszym odczycie, bo zamówienia zrealizowane przed nim zostają poza
 raportem), albo początku wgranego archiwum zamówień tego konta (początek zakresu importu). Tylko gdy żadnej z tych
-granic nie ma, liczy się pierwsze zamówienie konta; pojedyncze starsze zamówienie nie przesuwa początku danych. Gdy okres porównania zaczyna się wcześniej niż dane któregoś konta z raportu,
-nad kaflami pojawia się ostrzeżenie „Porównanie niepełne” z nazwą konta i dniem, od którego są jego dane. Liczby
-porównania mają wtedy dopisek „(dane niepełne)”, a zmian w procentach nie pokazujemy, żeby zaniżona baza nie dawała
-fałszywego wzrostu. Gdy cały okres porównania jest przed danymi, ekran pisze „Brak danych za okres porównania” zamiast
-zer. W tabeli „Kanały” dopisek dotyczy tylko konta, którego dane zaczynają się później; wybierz to konto w polu „Kanał”,
-żeby porównać pozostałe bez niego.
+granic nie ma, liczy się pierwsze zamówienie konta; pojedyncze starsze zamówienie nie przesuwa początku danych. 
+
+**Nowe źródło zamówień nie wyłącza porównania.** Gdy okres porównania zaczyna się wcześniej niż dane któregoś konta
+z raportu (np. kanał podłączony w tym miesiącu), zmiany w procentach liczą się z pozostałych kont: ich sprzedaż teraz
+wobec ich sprzedaży w okresie porównania. Nad kaflami jest informacja „Zmiany w procentach bez części kont” z nazwą
+konta i dniem, od którego są jego dane, a przy procencie dopisek, np. „bez EasyTools”. Sumy (kafle, okresy, wykres)
+obejmują wszystkie konta, także nowe; pominięte jest tylko w procencie, żeby brak jego historii nie dawał fałszywego
+wzrostu. Zamówienia ręczne wpisane w panelu nie są „nowym źródłem”: wchodzą do porównania razem z resztą (raport samych
+zamówień ręcznych ocenia się po dacie pierwszego z nich). W podziale na okresy każda para ocenia się osobno: konto
+wchodzi do procentu od pierwszej pary, która zaczyna się nie wcześniej niż jego dane. W tabeli „Kanały” konto bez danych ma dopisek „(dane
+niepełne)” i nie ma procentu.
+
+„Porównanie niepełne” (liczby z dopiskiem „(dane niepełne)”, bez zmian w procentach) pojawia się tylko wtedy, gdy
+żadne konto raportu nie ma danych od początku okresu porównania. Gdy cały okres porównania jest przed danymi, ekran
+pisze „Brak danych za okres porównania” zamiast zer.
 
 ## Co widać na ekranie
 
@@ -76,7 +85,8 @@ zer. W tabeli „Kanały” dopisek dotyczy tylko konta, którego dane zaczynaj�
   dłuższy własny zakres porównania) nie ma kreski ani procentu: liczba ma dopisek, np. „(2 dni wobec 1)”. Wyjątek to
   dwa pełne miesiące (luty 28 wobec 29 dni, miesiąc 30 wobec 31): porównują się normalnie. Legenda nad wykresem podaje
   daty obu okresów, a podpowiedź przy słupku: wartość bieżącą, wartość porównania i zmianę w procentach. Okres bez
-  pary (np. 29.02 rok do roku) nie ma kreski. Przy „Porównanie niepełne”
+  pary (np. 29.02 rok do roku) nie ma kreski. Przy koncie bez danych za okres porównania kreska zostaje (suma okresu
+  porównania, bez tego konta; słupek je obejmuje, o czym mówi legenda), a procent w podpowiedzi liczy się bez tego konta. Przy „Porównanie niepełne”
   kreska jest tylko tam, gdzie dane okresu porównania są pełne (liczba z dopiskiem „dane niepełne” zostaje w
   podpowiedzi i tabeli); przy „Brak danych za okres porównania” i „Bez porównania” wykres jest bez kresek. Kreska
   działa w obu zakładkach („Kwota brutto”, „Liczba”) i w podziale na dni, tygodnie i miesiące.

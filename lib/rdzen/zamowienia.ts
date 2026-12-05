@@ -10,10 +10,12 @@ import { POWOD_ZMIANY_W_KANALE, zmianyWKanale } from './edycja'
 import { addBusinessDays } from './kalendarz'
 import { failedOnlineRemindAt, getPolicy, onlineConfirmingExpiresAt, stockReleaseAtFor, termsFor, type Policy, type Terms } from './polityka'
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
+import { ALERT_LINK_NIEPRZYWROCONY, przywrocLinki, uniewaznij } from '../cyfrowe/dostarczenia'
 import { fakturaZBl } from './faktura-bl'
 import { BEZ_CELU_SCIEZKI, zamknijSciezkeTx } from './sciezka-cel'
 import { forcePushForOrder } from './propagacja'
 import { loadCarrierRules } from './przewoznicy'
+import { alertyPrzedsprzedazyPoTerminie } from './przydzial'
 import { normalizujWalute } from './waluta'
 import { zmienWaluteZamowienia } from './zmiana-waluty'
 import {
@@ -35,6 +37,7 @@ import {
   clarifyReasons,
   type Flags,
   flagsOf,
+  hasOpenPresaleShortage,
   hasOpenShortage,
   hintAllocate,
   mergeFlags,
@@ -911,7 +914,9 @@ async function updateOrder(
   const opcjeOk = !(await daneKlientaUsuniete(tx, order.id))
   const cat = await loadCatalog(tx, [...order.lines.map((l) => l.productId), ...incoming.map((l) => l.productId)].filter((x): x is string => !!x))
   assertManualFromCatalog(input, cat)
-  const book = await StockBook.lock(tx, wh, [...partIds(cat, order.lines.map((l) => l.productId)), ...partIds(cat, incoming.map((l) => l.productId)), ...(await productsOfOrder(tx, order.id))])
+  // anulowanie w kanale rusza też dosyłki: ich blokady przed blokadą stanów (główne → dosyłki → Stock)
+  const dosylki = input.cancelled && order.status !== 'ANULOWANE' ? await zablokujDosylki(tx, order) : []
+  const book = await StockBook.lock(tx, wh, [...partIds(cat, order.lines.map((l) => l.productId)), ...partIds(cat, incoming.map((l) => l.productId)), ...(await productsOfOrder(tx, order.id)), ...dosylki])
   const base = { externalRevision: input.externalRevision ?? order.externalRevision }
   let reserved = 0
   let short = 0
@@ -1026,7 +1031,11 @@ async function updateOrder(
       if (l.removed || isLocalLine(l)) continue
       const inc = incomingByExt.get(l.externalLineId)
       const entry = l.productId ? cat.get(l.productId) : undefined
-      if (!inc) {
+      if (!inc && entry && l.qtyRejected > 0) {
+        // usunięta w kanale pozycja ma sztuki już w dosyłce albo zamienione (`qtyRejected`): bez cichego usunięcia,
+        // dosyłka z tym towarem czeka, decyzja obsługi (jak cięcie ilości poniżej dosłanej niżej)
+        patch = { ...patch, ...setClarify({ ...order, ...patch } as Order, `pozycja usunięta w sklepie jest już w dosyłce lub zamianie: ${l.externalLineId}`) }
+      } else if (!inc) {
         if (entry) await reduceUnits(tx, book, l.id, entry, l.qty - l.qtyRejected, 'LINE_CHANGED', now)
         await tx.orderLine.update({ where: { id: l.id }, data: { removed: true } })
       } else if (entry && (inc.productId ?? null) !== l.productId) {
@@ -1330,6 +1339,9 @@ async function reactivateInTx(
   if (short > 0) reasons.push('przywrócone w kanale po anulowaniu: brak towaru')
   if (order.lines.some((l) => !l.removed && !l.productId)) reasons.push('niezmapowana oferta')
   if (order.carrier === 'BRAK') reasons.push(powodNieznanejDostawy(order.deliveryMethod))
+  // dosyłka anulowana razem z zamówieniem nie wraca sama: jej pozycje nie są już w zamówieniu głównym
+  const anulowaneDzieci = await tx.order.findMany({ where: { parentOrderId: order.id, status: 'ANULOWANE' }, select: { externalId: true } })
+  if (anulowaneDzieci.some((d) => DOSYLKA.test(d.externalId))) reasons.push('przywrócone w kanale po anulowaniu: anulowana dosyłka wymaga decyzji')
   const upd: Partial<Order> = {
     status: reasons.length ? 'DO_WYJASNIENIA' : natural,
     statusBeforeClarify: reasons.length ? natural : null,
@@ -1342,7 +1354,7 @@ async function reactivateInTx(
     reservationDeadline: terms?.reservationDeadline ?? null,
     stockReleaseAt,
     stockReleasedAt: null,
-    shortageWaitUntil: short > 0 && reserved === 0 ? addBusinessDays(now, policy.allOutOfStockWaitBusinessDays) : null,
+    shortageWaitUntil: short > 0 && reserved === 0 && !(await hasOpenPresaleShortage(tx, order.id)) ? addBusinessDays(now, policy.allOutOfStockWaitBusinessDays) : null,
     // nowy termin płatności: znacznik niedopłaty po terminie schodzi (po nowym terminie znów decyduje obsługa)
     flags: mergeFlags(order, {
       brakuje: short > 0 || undefined,
@@ -1357,6 +1369,12 @@ async function reactivateInTx(
   // zamówienie znów otwarte: wpłata klienta należy do niego, nie jest już do zwrotu
   await zamknijAlertyZwrotu(tx, order.id, now)
   await tx.orderEvent.create({ data: { orderId: order.id, kind: eventKind, actorId, data: { reserved, short, status: upd.status } } })
+  // linki do pobrania zgaszone przy anulowaniu: opłacone zamówienie dostaje nowe (plan akcji wyśle je mailem);
+  // nieopłacone czeka, biuro ma „Wyślij ponownie” na karcie. Błąd linku nie cofa przywrócenia, tylko alert
+  if (input.paymentState === 'PAID') {
+    const l = await przywrocLinki(tx, order, { actorId, now })
+    if (l.bledy) await alert(tx, ALERT_LINK_NIEPRZYWROCONY, order.id, `Zamówienie wróciło po anulowaniu, ale ${l.bledy} link(i) do pobrania nie dało się odnowić. Użyj „Wyślij ponownie” na karcie zamówienia.`, `cyfrowe-przywrocenie:${order.id}:${now.getTime()}`)
+  }
   if (stockReleaseAt && stockReleaseAt <= now && upd.status === 'NOWE' && input.paymentState === 'UNPAID') {
     await releaseStockInTx(tx, book, order.id, actorId, now)
     return { order: await tx.order.findUniqueOrThrow({ where: { id: order.id } }), reserved: 0, short: 0 }
@@ -1638,10 +1656,10 @@ async function lockOrderById(tx: Tx, orderId: string): Promise<Order> {
   return tx.order.findUniqueOrThrow({ where: { id: orderId } })
 }
 
-async function bookForOrder(tx: Tx, orderId: string, wh: string): Promise<{ book: StockBook; cat: Map<string, CatalogEntry> }> {
+async function bookForOrder(tx: Tx, orderId: string, wh: string, extra: readonly string[] = []): Promise<{ book: StockBook; cat: Map<string, CatalogEntry> }> {
   const lines = await tx.orderLine.findMany({ where: { orderId }, select: { productId: true } })
   const cat = await loadCatalog(tx, lines.map((l) => l.productId).filter((x): x is string => !!x))
-  const book = await StockBook.lock(tx, wh, [...partIds(cat, lines.map((l) => l.productId)), ...(await productsOfOrder(tx, orderId))])
+  const book = await StockBook.lock(tx, wh, [...partIds(cat, lines.map((l) => l.productId)), ...(await productsOfOrder(tx, orderId)), ...extra])
   return { book, cat }
 }
 
@@ -1770,10 +1788,11 @@ export async function cofnijPobraniePodBlokada(tx: Tx, order: Order, ctx: Ctx = 
 export async function cancelInTx(
   tx: Tx,
   book: StockBook,
-  order: Pick<Order, 'id' | 'flags' | 'status'>,
+  order: Pick<Order, 'id' | 'flags' | 'status' | 'parentOrderId'>,
   reason: 'CANCELLED' | 'EXPIRED_UNPAID',
   actorId: string,
   now: Date,
+  opts: { zGlownym?: string } = {},
 ): Promise<OrderStatus> {
   if (order.status === 'ANULOWANE') return 'ANULOWANE'
   // faktura samej usługi (zamówienie bez wysyłki) nie ma rezerwacji: w drodze i po fakturze liczy próba faktury
@@ -1806,12 +1825,78 @@ export async function cancelInTx(
     },
   })
   await zwolnijKoszykPoStatusie(tx, order.id, 'ANULOWANE') // anulowane wychodzi z koszyka
+  // linki do pobrania treści cyfrowej gasną razem z anulowaniem (także wysłane); anulowanie odłożone ich nie gasi,
+  // robi to dopiero faktyczne anulowanie po rozstrzygnięciu faktury (lib/rdzen/rozchod.ts)
+  await uniewaznij(tx, order.id, now)
   // klient coś wpłacił (częściowo w kanale albo wpłata na karcie): pieniądze do zwrotu, alert z kwotą
   const doZwrotu = await alertZwrotuWplaty(tx, fresh, now)
-  await tx.orderEvent.create({ data: { orderId: order.id, kind: 'ANULOWANE', actorId, data: { reason, released, poFakturze: consumed > 0, ...doZwrotu } } })
+  const zGlownym = opts.zGlownym ? { zGlownym: opts.zGlownym, powod: 'anulowano razem z zamówieniem głównym' } : {}
+  await tx.orderEvent.create({ data: { orderId: order.id, kind: 'ANULOWANE', actorId, data: { reason, released, poFakturze: consumed > 0, ...doZwrotu, ...zGlownym } } })
   await zamknijSciezkeTx(tx, order.id, now) // cel ścieżki zdjęty i alerty ścieżki zamknięte razem z anulowaniem
   await forcePushForOrder(tx, fresh, now) // kanał oddał sobie sztuki anulowanego zamówienia (6.1 pkt 4)
+  if (!order.parentOrderId) await dosylkiPoAnulowaniuGlownego(tx, book, order.id, actorId, now)
   return 'ANULOWANE'
+}
+
+/** Dosyłka (podzamówienie na brakujący towar), w odróżnieniu od paczki z ręcznego podziału (`#paczka-n`). */
+const DOSYLKA = /#dosle-\d+$/
+/** Dosyłka jeszcze przed zbieraniem: anulowana razem z głównym. */
+const DOSYLKA_DO_ANULOWANIA: readonly OrderStatus[] = ['NOWE', 'DO_REALIZACJI']
+/** Dosyłka już w obróbce (albo w „Do wyjaśnienia”): bez automatu, decyzja obsługi. */
+const DOSYLKA_W_TOKU: readonly OrderStatus[] = ['ZBIERANIE', 'ZEBRANE', 'SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU', 'DO_WYJASNIENIA']
+export const POWOD_DOSYLKA_PO_ANULOWANIU = 'Zamówienie główne anulowane: zdecyduj, co z dosyłką.'
+
+async function dosylkiGlownego(tx: Tx, glowneId: string, opts: { wszystkieNieanulowane?: boolean } = {}): Promise<{ id: string }[]> {
+  const dzieci = await tx.order.findMany({
+    where: { parentOrderId: glowneId, status: opts.wszystkieNieanulowane ? { not: 'ANULOWANE' } : { in: [...DOSYLKA_DO_ANULOWANIA, ...DOSYLKA_W_TOKU] } },
+    select: { id: true, externalId: true },
+    orderBy: { id: 'asc' },
+  })
+  return dzieci.filter((d) => DOSYLKA.test(d.externalId))
+}
+
+/** Produkty (z częściami zestawów) do blokady Stock przed zmianą zamówienia. */
+async function produktyDoBlokady(tx: Tx, orderId: string): Promise<string[]> {
+  const lines = await tx.orderLine.findMany({ where: { orderId }, select: { productId: true } })
+  const cat = await loadCatalog(tx, lines.map((l) => l.productId).filter((x): x is string => !!x))
+  return [...partIds(cat, lines.map((l) => l.productId)), ...(await productsOfOrder(tx, orderId))]
+}
+
+/**
+ * Przed anulowaniem zamówienia głównego: blokady jego dosyłek, które anulowanie może zmienić. Wołane po blokadzie
+ * głównego i PRZED blokadą stanów (kolejność jak przy wydzielaniu dosyłki: główne → dosyłka → Stock). Zwraca
+ * produkty dosyłek do dołożenia do blokady Stock. Nowa dosyłka nie powstanie w międzyczasie (wydzielenie blokuje główne).
+ */
+async function zablokujDosylki(tx: Tx, order: Pick<Order, 'id' | 'parentOrderId'>): Promise<string[]> {
+  if (order.parentOrderId) return []
+  const produkty: string[] = []
+  // także wysłane i odebrane: cofnięcie ich statusu w równoległej transakcji nie może wprowadzić dosyłki do obróbki
+  // już po blokadzie stanów (blokada zamówienia po blokadzie stanów = odwrócona kolejność)
+  for (const d of await dosylkiGlownego(tx, order.id, { wszystkieNieanulowane: true })) {
+    await lockOrderById(tx, d.id)
+    produkty.push(...(await produktyDoBlokady(tx, d.id)))
+  }
+  return produkty
+}
+
+/**
+ * Po anulowaniu zamówienia głównego: dosyłka przed zbieraniem anulowana tą samą drogą (rezerwacje i braki zwolnione,
+ * pula przedsprzedaży przeliczona przez `releaseOrder`), dosyłka już w obróbce do „Do wyjaśnienia” z powodem.
+ * Wysłane, odebrane, anulowane i reklamacje bez zmian; paczki z ręcznego podziału bez zmian.
+ */
+async function dosylkiPoAnulowaniuGlownego(tx: Tx, book: StockBook, glowneId: string, actorId: string, now: Date): Promise<void> {
+  for (const { id } of await dosylkiGlownego(tx, glowneId)) {
+    // blokada dosyłki zwykle już trzymana (`zablokujDosylki` przed blokadą stanów); tu tylko siatka bezpieczeństwa
+    const d = await lockOrderById(tx, id)
+    if (DOSYLKA_DO_ANULOWANIA.includes(d.status)) {
+      await book.lockMore(tx, await produktyDoBlokady(tx, d.id))
+      await cancelInTx(tx, book, d, 'CANCELLED', actorId, now, { zGlownym: glowneId })
+    } else if (DOSYLKA_W_TOKU.includes(d.status)) {
+      if (d.status === 'DO_WYJASNIENIA' && (flagsOf(d).doWyjasnienia ?? '').includes(POWOD_DOSYLKA_PO_ANULOWANIU)) continue
+      await tx.order.update({ where: { id: d.id }, data: setClarify(d, POWOD_DOSYLKA_PO_ANULOWANIU) as never })
+      await tx.orderEvent.create({ data: { orderId: d.id, kind: 'DO_WYJASNIENIA', actorId, data: { reason: POWOD_DOSYLKA_PO_ANULOWANIU, zGlownym: glowneId } } })
+    }
+  }
 }
 
 export async function cancelOrder(db: Db, orderId: string, ctx: Ctx = {}): Promise<OrderStatus> {
@@ -1819,7 +1904,8 @@ export async function cancelOrder(db: Db, orderId: string, ctx: Ctx = {}): Promi
   const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
   return runTx(db, async (tx) => {
     const order = await lockOrderById(tx, orderId)
-    const { book } = await bookForOrder(tx, orderId, wh)
+    const dosylki = order.status !== 'ANULOWANE' ? await zablokujDosylki(tx, order) : []
+    const { book } = await bookForOrder(tx, orderId, wh, dosylki)
     const st = await cancelInTx(tx, book, order, 'CANCELLED', ctx.actorId ?? 'system:anulowanie', now)
     await book.flush(tx, now)
     return st
@@ -2037,7 +2123,8 @@ export async function refreshShortageWait(tx: Tx, orderId: string, now: Date): P
   const o = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { shortageWaitUntil: true, status: true } })
   const open = o.status !== 'ANULOWANE' && (await hasOpenShortage(tx, orderId))
   const held = open ? await tx.reservation.count({ where: { orderId, state: { in: ['ACTIVE', 'CONSUMING', 'CONSUMED'] } } }) : 0
-  if (open && held === 0) {
+  // brak z przedsprzedaży: zamówienie czeka na dostawę bez terminu (nie idzie do wyjaśnienia)
+  if (open && held === 0 && !(await hasOpenPresaleShortage(tx, orderId))) {
     if (!o.shortageWaitUntil) {
       const policy = await getPolicy(tx)
       await tx.order.update({ where: { id: orderId }, data: { shortageWaitUntil: addBusinessDays(now, policy.allOutOfStockWaitBusinessDays) } })
@@ -2151,7 +2238,7 @@ export async function runReservationExpiry(db: Db, ctx: Ctx = {}): Promise<Expir
             await niedoplataPoTerminieInTx(tx, o, wplata, 'system:reservation-expiry', now)
             return ['wyjasnienie']
           }
-          const { book } = await bookForOrder(tx, id, wh)
+          const { book } = await bookForOrder(tx, id, wh, await zablokujDosylki(tx, o))
           await cancelInTx(tx, book, o, 'EXPIRED_UNPAID', 'system:reservation-expiry', now)
           await book.flush(tx, now)
           return ['zwolnione']
@@ -2193,7 +2280,8 @@ export async function runReservationExpiry(db: Db, ctx: Ctx = {}): Promise<Expir
         const o = await lockOrderById(tx, id)
         if (!o.shortageWaitUntil || o.shortageWaitUntil > now || !['NOWE', 'DO_REALIZACJI'].includes(o.status)) return false
         const active = await tx.reservation.count({ where: { orderId: id, state: { in: ['ACTIVE', 'CONSUMING', 'CONSUMED'] } } })
-        if (active > 0 || !(await hasOpenShortage(tx, id))) {
+        // bezpiecznik: brak z przedsprzedaży nie idzie do wyjaśnienia po terminie
+        if (active > 0 || !(await hasOpenShortage(tx, id)) || (await hasOpenPresaleShortage(tx, id))) {
           await tx.order.update({ where: { id }, data: { shortageWaitUntil: null } })
           return false
         }
@@ -2205,6 +2293,13 @@ export async function runReservationExpiry(db: Db, ctx: Ctx = {}): Promise<Expir
       stats.errors++
       await recordOrderError(db, id, e)
     }
+  }
+  // alerty o przedsprzedaży po terminie wysyłki; porażka nie przerywa przebiegu
+  try {
+    await alertyPrzedsprzedazyPoTerminie(db, now)
+  } catch (e) {
+    stats.errors++
+    console.error('[przedsprzedaz-po-terminie]', e)
   }
   return stats
 }

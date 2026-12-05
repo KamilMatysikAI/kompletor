@@ -22,7 +22,7 @@ export interface StanKarty {
 }
 
 const ID = /^[a-z0-9]{1,40}$/i
-const POLA = ['sku', 'nazwa', 'ean', 'opis', 'waga', 'dlugosc', 'szerokosc', 'wysokosc', 'prog', 'lokalizacja', 'cena', 'vat', 'cenaZakupu', 'grupa']
+const POLA = ['sku', 'nazwa', 'ean', 'opis', 'waga', 'dlugosc', 'szerokosc', 'wysokosc', 'prog', 'lokalizacja', 'cena', 'vat', 'cenaZakupu', 'grupa', 'przedsprzedaz', 'przedsprzedazLimit', 'przedsprzedazOd', 'przedsprzedazTryb']
 
 export async function zapiszKarte(_prev: StanKarty, form: FormData): Promise<StanKarty> {
   const ctx = await requirePermission('produkty.dodawanie')
@@ -30,6 +30,8 @@ export async function zapiszKarte(_prev: StanKarty, form: FormData): Promise<Sta
   if (!ID.test(id)) return { ok: false, error: 'Nie ma takiego produktu.', field: null }
   const pola: Record<string, unknown> = {}
   for (const k of POLA) if (form.has(k)) pola[k] = form.get(k)
+  // niezaznaczony checkbox nie trafia do FormData: ukryte pole mówi, że formularz ma blok przedsprzedaży
+  if (form.has('przedsprzedazJest')) pola.przedsprzedaz = form.get('przedsprzedaz') === 'tak' ? 'tak' : 'nie'
   const r = await edytujProdukt(ctx.db, id, pola, ctx.user.id)
   if (!r.ok) return { ok: false, error: r.error, field: r.field ?? null, istniejacyId: r.istniejacyId ?? null }
   revalidatePath(`/produkty/${id}`)

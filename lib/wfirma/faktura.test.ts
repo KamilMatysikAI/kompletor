@@ -166,12 +166,15 @@ describe('formaPlatnosci', () => {
     ['Płatność przy odbiorze', 'cod'],
     ['cod', 'cod'],
     ['Płatność z góry', 'transfer'],
+    ['Opłacone', 'transfer'], // domyślna metoda zamówienia opłaconego z panelu i API
+    ['EasyTools (Stripe), opłacone', 'transfer'],
   ])('%s → %s', (m, f) => expect(formaPlatnosci(m, 'PAID')).toBe(f))
 
   it('stan COD rozstrzyga, nieznana i pusta metoda = null', () => {
     expect(formaPlatnosci('Cokolwiek', 'COD')).toBe('cod')
     expect(formaPlatnosci('Bitcoin', 'PAID')).toBeNull()
     expect(formaPlatnosci('', 'PAID')).toBeNull()
+    expect(formaPlatnosci('Opłacone kartą u kuriera', 'PAID')).toBeNull() // „opłacone” tylko jako cała nazwa
   })
 
   it('reguła firmy dopisuje metodę i ma pierwszeństwo przed domyślną', () => {

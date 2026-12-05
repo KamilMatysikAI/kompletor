@@ -11,7 +11,7 @@ import { organizationIdOf } from '@/lib/db'
 import { fromWarsaw } from '@/lib/rdzen/kalendarz'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { PRZED_SPAKOWANIEM, zamowieniaZFakturaBl } from '@/lib/rdzen/faktura-bl'
-import { accountKey, accounts, OPEN_SHORTAGE, viewWhere, type AccountRef } from './dane'
+import { accountKey, accounts, CZEKA_NA_TOWAR, OPEN_SHORTAGE, viewWhere, type AccountRef } from './dane'
 import type { SortTabeli } from './tabela'
 import { kluczRdzenia, warunekStatusuFirmy, type GrupaStatusowT, type StatusFirmyT } from './statusy'
 import { statusyFirmy, wierszeStatusow, zlozLicznikiStatusow, zlozPrzewoznikowStatusow, type StatusyFirmy } from './statusy-firmy-dane'
@@ -51,7 +51,7 @@ export const GRUPY_PANELU: readonly GrupaPanelu[] = [
 ]
 
 /** Widoki z pulpitu i dawnych zakładek (stare linki dalej działają). */
-const STARE_WIDOKI = ['w_pakowaniu', 'do_spakowania', 'do_wyjasnienia', 'nieoplacone', 'blad_faktury'] as const
+const STARE_WIDOKI = ['w_pakowaniu', 'do_spakowania', 'do_wyjasnienia', 'nieoplacone', 'blad_faktury', 'czeka_na_towar'] as const
 /**
  * widoki liczone z danych spoza statusu: „Po terminie” (termin wysyłki z harmonogramu odbiorów, pozycja
  * w menu) i „Przesyłki bez ruchu” (alert nad listą: wysłane, przesyłka starsza niż `DNI_BEZ_RUCHU`, bez doręczenia).
@@ -70,6 +70,7 @@ export const NAZWY_STARYCH: Record<(typeof STARE_WIDOKI)[number] | WidokTerminu,
   do_wyjasnienia: 'Do wyjaśnienia',
   nieoplacone: 'Nieopłacone z rezerwacją',
   blad_faktury: 'Faktura się nie wystawiła',
+  czeka_na_towar: 'Czeka na towar',
 }
 
 /** lista bez parametru `widok` pokazuje „Wszystkie”; „Wymaga działania” to drugi widok. */
@@ -125,6 +126,8 @@ export interface LicznikiPanelu {
   }
   /** zamówienia po terminie wysyłki; brak = firma nie ma aktywnego harmonogramu odbiorów (pozycji w menu nie ma) */
   poTerminie?: number
+  /** zamówienia z brakiem z przedsprzedaży; brak = nic nie czeka (pozycji w menu nie ma) */
+  czekaNaTowar?: number
 }
 
 /** Czysta część liczników (testy jednostkowe): wiersze `groupBy(status, carrier)` → grupy i przewoźnicy. */
@@ -163,10 +166,11 @@ export const licznikiPanelu = cache(async (db: Db): Promise<LicznikiPanelu> => {
   // jedno groupBy(status, carrier, companyStatus) na indeksie pokrywającym zamiast dwóch;
   // liczniki rdzenia sumują wiersze po `companyStatus`, statusy firmy biorą je wprost. Licznik „Po terminie” tylko
   // u firmy z aktywnym harmonogramem odbiorów.
-  const [rows, wymaga, sf, terminy] = await Promise.all([wierszeStatusow(db), db.order.count({ where: viewWhere('wymaga') }), statusyFirmyNaZadanie(db), daneTerminowNaZadanie(db)])
+  const [rows, wymaga, sf, terminy, czeka] = await Promise.all([wierszeStatusow(db), db.order.count({ where: viewWhere('wymaga') }), statusyFirmyNaZadanie(db), daneTerminowNaZadanie(db), db.order.count({ where: CZEKA_NA_TOWAR })])
   const out = zlozLiczniki(sumujPoStatusieIPrzewozniku(rows), wymaga)
   if (sf.statusy.length) out.firmy = { ...sf, ile: Object.fromEntries(zlozLicznikiStatusow(sf.statusy, rows)), przewoznicy: Object.fromEntries(zlozPrzewoznikowStatusow(sf.statusy, rows)) }
   if (terminy.harmonogramy.length) out.poTerminie = await db.order.count({ where: warunekPoTerminie(terminy.harmonogramy, terminy.przyjazdy, terminy.now, terminy.cien) })
+  if (czeka > 0) out.czekaNaTowar = czeka
   return out
 })
 

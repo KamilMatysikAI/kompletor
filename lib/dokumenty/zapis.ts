@@ -14,6 +14,7 @@ import {
   ETYKIETA_PROGRAMU,
   MOMENTY_WYSTAWIENIA,
   type MomentWystawienia,
+  PROGRAMY_MOMENTU_OPLACENIA,
   parseUstawieniaDokumentow,
   PROGRAMY_WBUDOWANE,
   type ProgramDokumentow,
@@ -48,7 +49,11 @@ export function programyDoWyboru(manifesty: readonly AdapterManifest[]): Program
   const out: ProgramDoWyboru[] = [
     { program: 'brak', nazwa: ETYKIETA_PROGRAMU.brak, opis: 'Kompletor nie wystawia dokumentów: zamówienie zamyka się po wysyłce bez faktury. Faktury wystawiasz poza systemem.' },
     { program: 'wfirma', nazwa: ETYKIETA_PROGRAMU.wfirma, opis: 'Faktury wystawiane w wFirmie z Kompletora (po włączeniu „Wystawiaj faktury z Kompletora”), numer i PDF na karcie zamówienia. Wymaga kluczy wFirmy w konfiguracji firmy.' },
-    { program: 'ksef', nazwa: ETYKIETA_PROGRAMU.ksef, opis: 'Kompletor sam nadaje numer z serii i wysyła fakturę FA(3) do KSeF (po włączeniu „Wystawiaj faktury z Kompletora”); numer KSeF, UPO i PDF na liście faktur. Wymaga tokenu KSeF firmy. Domyślnie środowisko testowe KSeF.' },
+    {
+      program: 'ksef',
+      nazwa: ETYKIETA_PROGRAMU.ksef,
+      opis: 'Kompletor sam nadaje numer z serii i wystawia fakturę: firmom (z NIP-em) wysyła ją do KSeF jako FA(3), a osobom prywatnym wystawia fakturę imienną poza KSeF (chyba że włączysz niżej „Faktury dla osób prywatnych też do KSeF”). Numer, PDF i mail „Faktura” do klienta; numer KSeF i UPO przy fakturach w KSeF. Po włączeniu „Wystawiaj faktury z Kompletora”. Wysyłka do KSeF wymaga tokenu KSeF firmy; domyślnie środowisko testowe KSeF.',
+    },
   ]
   for (const m of manifesty) {
     if (m.kind !== 'invoicing' || programZWartosci(m.adapterKey) === 'ksef') continue
@@ -231,16 +236,19 @@ function planDokumentow(db: PrismaClient, input: FormularzDokumentow, actorId: s
   const program = programZWartosci(input.program)
   if (!program || !programy.some((p) => p.program === program)) throw new UstawieniaDokumentowError('Wybierz program do faktur z listy')
   if (!(MOMENTY_WYSTAWIENIA as readonly string[]).includes(input.wystawiajPrzy)) throw new UstawieniaDokumentowError('Wybierz, kiedy wystawiać dokument')
+  // moment „po opłaceniu” filtruje zamówienia po płatności tylko w automacie KSeF; kolejka wFirmy wystawiłaby fakturę
+  // nieopłaconemu zamówieniu (odczyt ustawień i tak zamienia go wtedy na „po spakowaniu”)
+  if (input.wystawiajPrzy === 'OPLACONE' && !PROGRAMY_MOMENTU_OPLACENIA.includes(program)) throw new UstawieniaDokumentowError('„Po opłaceniu” działa dziś tylko z programem Faktury Kompletora + KSeF: wybierz inny moment wystawienia')
   if (!(RODZAJE_DOKUMENTU as readonly string[]).includes(input.rodzaj)) throw new UstawieniaDokumentowError('Wybierz rodzaj dokumentu')
   if (input.rodzaj === 'paragon') throw new UstawieniaDokumentowError('Żaden podłączony program nie wystawia jeszcze paragonów: zostaw „faktura”')
   if (program === 'brak' && input.przedWysylka) throw new UstawieniaDokumentowError('„Dokument przed wysyłką” wymaga programu do faktur')
   if (input.wzBezFaktury && program !== 'wfirma') throw new UstawieniaDokumentowError('„WZ przy wysyłce bez faktury” działa tylko z programem wFirma')
   if (input.korektyWlaczone && program !== 'wfirma') throw new UstawieniaDokumentowError('„Korekty faktur przy zwrotach z Kompletora” działają dziś tylko z programem wFirma')
-  if (input.walutaZamowienia && program !== 'wfirma') throw new UstawieniaDokumentowError('„Faktury w walucie zamówienia” działają dziś tylko z programem wFirma (KSeF bezpośrednio wystawia tylko w PLN)')
+  if (input.walutaZamowienia && program !== 'wfirma') throw new UstawieniaDokumentowError('„Faktury w walucie zamówienia” działają dziś tylko z programem wFirma (Faktury Kompletora + KSeF wystawia tylko w PLN)')
   if (input.wzBezFaktury && !ZAPIS_WZ_DOSTEPNY) throw new UstawieniaDokumentowError(`„WZ przy wysyłce bez faktury”: ${POWOD_WZ_NIEDOSTEPNE}`)
   // wystawianie z Kompletora działa dziś z wFirmą; inne programy dostaną je razem z adapterem zapisu
   // także z programem KSeF bezpośrednio (wysyłka do KSeF z numerem z serii)
-  if (input.fakturyWlaczone && program !== 'wfirma' && program !== 'ksef') throw new UstawieniaDokumentowError('„Wystawiaj faktury z Kompletora” działa dziś z programem wFirma albo KSeF bezpośrednio')
+  if (input.fakturyWlaczone && program !== 'wfirma' && program !== 'ksef') throw new UstawieniaDokumentowError('„Wystawiaj faktury z Kompletora” działa dziś z programem wFirma albo Faktury Kompletora + KSeF')
   const seriaKod = tekst(input.seriaKod)
   const seriaWzor = tekst(input.seriaWzor) ?? WZOR_FAKTUR
   const seriaReset = (OKRESY_RESETU as readonly string[]).includes(input.seriaReset) ? (input.seriaReset as OkresResetu) : 'ROK'

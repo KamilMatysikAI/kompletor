@@ -17,6 +17,7 @@ const ID = /^[a-z0-9]{1,40}$/i
 
 function opis(w: WynikWysylki): WynikAkcji {
   if (w.wynik === 'przyjeta') return { blad: null, komunikat: `Faktura ${w.numer} przyjęta w KSeF${w.ksefNumer ? `: ${w.ksefNumer}` : ''}` }
+  if (w.wynik === 'wystawiona') return { blad: null, komunikat: `Dokument ${w.numer} wystawiony poza KSeF (osoba prywatna)` }
   if (w.wynik === 'w_toku') return { blad: null, komunikat: w.powod }
   return { blad: w.powod }
 }

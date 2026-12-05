@@ -150,6 +150,16 @@ export class StockBook {
     this.touched.add(productId)
   }
 
+  /**
+   * Zmieniła się pula przedsprzedaży produktu (powstał albo zamknął się brak z przedsprzedaży): stan na kanałach
+   * trzeba przeliczyć, choć `available` stoi w miejscu. `flush` dopisze wtedy AVAILABLE_CHANGED.
+   */
+  presalePoolChanged(productId: string): void {
+    this.presalePool.add(productId)
+  }
+
+  private readonly presalePool = new Set<string>()
+
   /** Zapis zmian + outbox. Zwraca produkty, którym zmienił się `available`. */
   async flush(tx: Tx, now: Date): Promise<string[]> {
     const changed: string[] = []
@@ -179,6 +189,12 @@ export class StockBook {
       this.before.set(id, { ...r })
     }
     this.touched.clear()
+    // pula przedsprzedaży: przeliczenie stanu na kanałach bez zmiany `available` (nie wraca w `changed`)
+    for (const id of [...this.presalePool].sort(byProductId)) {
+      if (changed.includes(id)) continue
+      await tx.outboxEvent.create({ data: { kind: 'AVAILABLE_CHANGED', productId: id, version: this.rows.get(id)?.version, createdAt: now } })
+    }
+    this.presalePool.clear()
     return changed
   }
 }
@@ -188,7 +204,9 @@ export class StockBook {
 export interface CatalogEntry {
   id: string
   kind: 'STOCKED' | 'BUNDLE' | 'DIGITAL'
-  components: { componentId: string; qtyBase: number }[]
+  /** produkt w przedsprzedaży; dla zestawu liczy się `presale` składników */
+  presale: boolean
+  components: { componentId: string; qtyBase: number; presale: boolean }[]
 }
 
 export async function loadCatalog(tx: Tx | Db, productIds: Iterable<string>): Promise<Map<string, CatalogEntry>> {
@@ -197,9 +215,20 @@ export async function loadCatalog(tx: Tx | Db, productIds: Iterable<string>): Pr
   if (!ids.length) return map
   const rows = await tx.product.findMany({
     where: { id: { in: ids } },
-    select: { id: true, kind: true, bundleComponents: { select: { componentId: true, qtyBase: true } } },
+    select: {
+      id: true,
+      kind: true,
+      presale: true,
+      bundleComponents: { select: { componentId: true, qtyBase: true, component: { select: { presale: true } } } },
+    },
   })
-  for (const r of rows) map.set(r.id, { id: r.id, kind: r.kind, components: r.kind === 'BUNDLE' ? r.bundleComponents : [] })
+  for (const r of rows) {
+    const components =
+      r.kind === 'BUNDLE'
+        ? r.bundleComponents.map((c) => ({ componentId: c.componentId, qtyBase: c.qtyBase, presale: c.component.presale }))
+        : []
+    map.set(r.id, { id: r.id, kind: r.kind, presale: r.presale, components })
+  }
   return map
 }
 
@@ -214,13 +243,13 @@ export function qtyChannelPodzamowienia(offerId: string | null, units: number, p
 
 /**
  * Składniki magazynowe pozycji: STOCKED → [(produkt, 1)], BUNDLE → [(składnik, qtyBase)], DIGITAL → [] (bez stanu,
- * nic nie blokuje, nie rezerwuje i nie trafia do „brakuje”).
+ * nic nie blokuje, nie rezerwuje i nie trafia do „brakuje”). `presale`: znacznik przedsprzedaży części.
  */
-export function partsOf(entry: CatalogEntry): { productId: string; perUnit: number }[] {
+export function partsOf(entry: CatalogEntry): { productId: string; perUnit: number; presale: boolean }[] {
   if (entry.kind === 'DIGITAL') return []
   return entry.kind === 'BUNDLE'
-    ? entry.components.map((c) => ({ productId: c.componentId, perUnit: c.qtyBase }))
-    : [{ productId: entry.id, perUnit: 1 }]
+    ? entry.components.map((c) => ({ productId: c.componentId, perUnit: c.qtyBase, presale: c.presale }))
+    : [{ productId: entry.id, perUnit: 1, presale: entry.presale }]
 }
 
 export async function outbox(tx: Tx, kind: 'ALLOCATE' | 'WFIRMA_READ' | 'AVAILABLE_CHANGED', productId: string, now: Date): Promise<void> {

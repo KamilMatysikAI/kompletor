@@ -237,6 +237,11 @@ export interface ChannelBehavior {
    * próby). Numer z błędem trwałym statusu nie blokuje.
    */
   trackingBeforeStatus?: boolean
+  /**
+   * true = kanał trzyma jeden numer nadania na zamówienie i nowy nadpisuje poprzedni (Mirakl OR23). Host nie wysyła
+   * tam numeru dosyłki (zgubiłby numer głównej paczki), tylko zapisuje pominięcie z powodem.
+   */
+  trackingOverwrite?: boolean
 }
 
 // ─── Kontekst i port bazowy ──────────────────────────────────────────────────
@@ -522,6 +527,32 @@ export interface StockWriteItem {
   zakonczonaPrzezNasAt?: string
   /** dobowy limit zakończeń ofert konta wyczerpany: przy stanie 0 adapter NIE kończy oferty (błąd pozycji). */
   bezKonczenia?: boolean
+  /**
+   * automatyczne wznawianie włączone dla tej oferty (pole oferty, a gdy puste, ustawienie konta): przy stanie dodatnim
+   * adapter wznawia ofertę, którą kanał zakończył sam z braku stanu (Allegro: endedBy = EMPTY_STOCK). Oferty zakończonej
+   * ręcznie albo z innego powodu nie wznawia nigdy; gdy kanał nie podaje, kto zakończył, też nie.
+   */
+  wznawiajPoBrakuStanu?: boolean
+  /**
+   * początek ostatniego udanego odczytu zamówień konta (ISO). Wznowienie oferty zakończonej przez kanał z braku stanu
+   * tylko wtedy, gdy ten odczyt zaczął się po zakończeniu oferty (zamówienie, które ją zakończyło, jest już policzone
+   * w stanie); inaczej sama ilość i ponowienie. Brak = nie wiadomo = bez wznowienia.
+   */
+  odczytZamowienAt?: string
+  /**
+   * zapamiętany werdykt „nie wznawiać”: oferta zakończona w tej chwili (ISO, `endedAt` z kanału) została już sprawdzona
+   * (zakończona ręcznie albo nie wiadomo przez kogo). Dopóki `endedAt` się nie zmieni, adapter nie pyta kanału drugi raz.
+   */
+  bezWznowieniaEndedAt?: string
+}
+
+/** opcje jednej paczki stanów (host → adapter); adapter, który ich nie potrzebuje, je pomija. */
+export interface OpcjePaczkiStanow {
+  /**
+   * ile automatycznych wznowień zostało w dobowym limicie konta (ustawienie „limitWznowienDoba”). Pozycje ponad limit:
+   * sama ilość, bez wznowienia, zmiana WZNOWIENIE_LIMIT. Brak = bez limitu po stronie adaptera.
+   */
+  wznowienZostalo?: number
 }
 
 /** pozycja paczki stanów, która się nie udała (reszta paczki przeszła). */
@@ -534,6 +565,13 @@ export interface FailedWriteItem {
    * powtórka nie zmieni (kanał odmówił zakończenia albo wznowienia oferty, wyczerpany dobowy limit zakończeń).
    */
   odstaw?: boolean
+  /** czas ponowienia podany przez kanał (429, Retry-After) dla tej pozycji. */
+  retryAfterMs?: number
+  /**
+   * pozycja odłożona, nie nieudana: ilość jest zapisana, a reszta (wznowienie oferty) czeka na warunek po stronie hosta.
+   * Host ponawia bez liczenia próby, bez alertu i bez wpływu na zdrowie kanału.
+   */
+  odlozone?: boolean
 }
 
 /**
@@ -541,14 +579,29 @@ export interface FailedWriteItem {
  *   - ZAKONCZONA: Kompletor zakończył ofertę (stan 0); host zapamiętuje to na powiązaniu oferty;
  *   - WZNOWIONA: Kompletor wznowił ofertę, którą sam zakończył (stan dodatni); host czyści znacznik;
  *   - JUZ_ZAKONCZONA: stan 0, a oferta już nie jest aktywna: bez zapisu w kanale;
- *   - ZAKONCZONA_POZA: stan dodatni, oferta zakończona przez człowieka albo kanał: bez wznowienia, bez zapisu;
- *   - AKTYWNA: oferta ze znacznikiem „zakończona przez nas” jest znowu aktywna (wznowił ją ktoś inny): host czyści znacznik.
+ *   - ZAKONCZONA_POZA: stan dodatni, oferta zakończona przez człowieka albo kanał: bez wznowienia, bez zapisu (oferta
+ *     ze znacznikiem „zakończona przez nas”); przy automatycznym wznawianiu także oferta zakończona z innego powodu niż
+ *     brak stanu (np. ręcznie): bez wznowienia, ilość idzie jak dawniej;
+ *   - AKTYWNA: oferta ze znacznikiem „zakończona przez nas” jest znowu aktywna (wznowił ją ktoś inny): host czyści znacznik;
+ *   - WZNOWIONA_AUTO: automatyczne wznawianie: Kompletor wznowił ofertę, którą kanał zakończył sam z braku stanu
+ *     (stan dodatni); host czyści znacznik i wpisuje to do dziennika;
+ *   - ZAKONCZONA_NIEZNANE: automatyczne wznawianie włączone, oferta zakończona, ale kanał nie podał, kto ją zakończył:
+ *     bez wznowienia (bezpieczniej zostawić zakończoną), sama ilość;
+ *   - WZNOWIENIE_LIMIT: oferta do automatycznego wznowienia, ale dobowy limit wznowień konta jest wyczerpany: sama ilość,
+ *     bez wznowienia; host wysyła alert.
+ * WZNOWIONA_AUTO pojawia się także wtedy, gdy kanał przyjął komendę wznowienia, a jej wynik jeszcze nie przyszedł (jak
+ * ZAKONCZONA przy komendzie zakończenia w toku), żeby każde wznowienie miało ślad w dzienniku.
  */
-export type RodzajZmianyPublikacji = 'ZAKONCZONA' | 'WZNOWIONA' | 'JUZ_ZAKONCZONA' | 'ZAKONCZONA_POZA' | 'AKTYWNA'
+export type RodzajZmianyPublikacji = 'ZAKONCZONA' | 'WZNOWIONA' | 'JUZ_ZAKONCZONA' | 'ZAKONCZONA_POZA' | 'AKTYWNA' | 'WZNOWIONA_AUTO' | 'ZAKONCZONA_NIEZNANE' | 'WZNOWIENIE_LIMIT'
 
 export interface ZmianaPublikacji {
   offerExternalId: string
   zmiana: RodzajZmianyPublikacji
+  /**
+   * chwila zakończenia oferty w kanale (ISO) przy werdykcie „nie wznawiać” (ZAKONCZONA_POZA, ZAKONCZONA_NIEZNANE
+   * z automatycznego wznawiania): host zapamiętuje ją na powiązaniu oferty i odsyła w `bezWznowieniaEndedAt`.
+   */
+  endedAt?: string
 }
 
 export type WriteOutcome =
@@ -608,8 +661,8 @@ export interface StockImportStatusReader {
 }
 
 export interface StockWriter {
-  /** Zapis paczki stanów pod referencją (deterministyczny klucz idempotencji od hosta). */
-  pushStock(items: StockWriteItem[], reference: string): Promise<WriteOutcome>
+  /** Zapis paczki stanów pod referencją (deterministyczny klucz idempotencji od hosta); `opcje` = ustawienia paczki od hosta. */
+  pushStock(items: StockWriteItem[], reference: string, opcje?: OpcjePaczkiStanow): Promise<WriteOutcome>
 }
 
 export type ReferenceLookup = { found: true; externalRef?: string } | { found: false }
@@ -633,6 +686,11 @@ export interface TrackingInfo {
   /** Przewoźnik Kompletora (enum Carrier) albo nazwa z kanału. */
   carrier: string
   url?: string | null
+  /**
+   * true = numer drugiej paczki (dosyłki) zamówienia: `orderExternalId` to numer zamówienia głównego, które ma już
+   * numer głównej paczki. Adapter dopisuje numer obok, nigdy nie nadpisuje numeru głównej paczki.
+   */
+  dosylka?: boolean
 }
 
 export interface TrackingWriter {

@@ -70,16 +70,21 @@ export const CARD_VIEWS = {
   nieoplacone: 'Nieopłacone z rezerwacją',
   blad_faktury: 'Faktura się nie wystawiła',
 } as const
+/** Widoki z pozycji menu bez kafelka na pulpicie. */
+export const MENU_VIEWS = {
+  czeka_na_towar: 'Czeka na towar',
+} as const
 export type TabView = keyof typeof ORDER_VIEWS
 export type CardView = keyof typeof CARD_VIEWS
-export type OrderView = TabView | CardView
+export type MenuView = keyof typeof MENU_VIEWS
+export type OrderView = TabView | CardView | MenuView
 
 export function isOrderView(v: string | undefined): v is OrderView {
-  return !!v && (Object.prototype.hasOwnProperty.call(ORDER_VIEWS, v) || Object.prototype.hasOwnProperty.call(CARD_VIEWS, v))
+  return !!v && [ORDER_VIEWS, CARD_VIEWS, MENU_VIEWS].some((m) => Object.prototype.hasOwnProperty.call(m, v))
 }
 
 export function viewLabel(v: OrderView): string {
-  return (ORDER_VIEWS as Record<string, string>)[v] ?? (CARD_VIEWS as Record<string, string>)[v] ?? v
+  return (ORDER_VIEWS as Record<string, string>)[v] ?? (CARD_VIEWS as Record<string, string>)[v] ?? (MENU_VIEWS as Record<string, string>)[v] ?? v
 }
 
 /** Brak „otwarty” (także „do zwrotu” po wysyłce) — lista zamówień, karta produktu, API raportów. */
@@ -89,6 +94,13 @@ export const OPEN_SHORTAGE: Prisma.ShortageWhereInput = { state: { in: ['OPEN', 
  * (lib/panel/braki.ts), plakietka w menu i kafelek na pulpicie. Braki „do zwrotu” mają własną zakładkę i licznik.
  */
 export const BRAK_DO_DECYZJI_OTWARTY: Prisma.ShortageWhereInput = { state: { in: ['OPEN', 'SHIP_LATER'] }, order: { status: { notIn: ['WYSLANE', 'ODEBRANE', 'ANULOWANE'] } } }
+/**
+ * Brak, który naprawdę czeka na decyzję obsługi: plakietka w menu i alert nad listą.
+ * Brak z przedsprzedaży czeka na dostawę, nie na decyzję (zamówienie samo pójdzie do pakowania).
+ */
+export const BRAK_WYMAGA_DECYZJI: Prisma.ShortageWhereInput = { ...BRAK_DO_DECYZJI_OTWARTY, presale: false }
+/** Otwarte zamówienie z brakiem z przedsprzedaży, który jeszcze czeka na dostawę. */
+export const CZEKA_NA_TOWAR: Prisma.OrderWhereInput = { status: { notIn: ['WYSLANE', 'ODEBRANE', 'ANULOWANE'] }, shortages: { some: { presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } } } }
 /** Brak ze stanowiska w cieniu (PackDrillFix). Wpisy PRACA (`closedBy: system:praca`) pomijamy: niesie je Shortage rdzenia. */
 export const ZGLOSZONY_W_CIENIU: Prisma.PackDrillFixWhereInput = { state: { not: 'WITHDRAWN' }, OR: [{ closedBy: null }, { closedBy: { not: 'system:praca' } }] }
 const NOT_DONE: Prisma.OrderWhereInput = { status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } }
@@ -104,11 +116,14 @@ export function viewWhere(view: OrderView, now: Date = new Date()): Prisma.Order
       return { status: 'NOWE', paymentState: { in: ['UNPAID', 'PARTIAL'] } }
     case 'blad_faktury':
       return { ...NOT_DONE, invoices: { some: { state: 'FAILED' } } }
+    case 'czeka_na_towar':
+      return CZEKA_NA_TOWAR
     case 'wymaga':
       return {
         OR: [
           { status: 'DO_WYJASNIENIA' },
-          { shortages: { some: OPEN_SHORTAGE }, status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } },
+          // braki z przedsprzedaży mają własny widok „Czeka na towar”
+          { shortages: { some: { ...OPEN_SHORTAGE, presale: false } }, status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } },
           // nieopłacone w terminie płatności prowadzi automat (przypomnienie, anulowanie); tu tylko te z ruchem człowieka
           warunekNieoplaconychDoDecyzji(now),
           { invoices: { some: { state: 'FAILED' } }, status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } },
@@ -282,6 +297,8 @@ export interface ProductInfo {
   /** EAN i stawka VAT z katalogu (karta zamówienia). */
   ean?: string | null
   vatRate?: string | null
+  /** Przedsprzedaż: data „wysyłka od” (dzień kalendarzowy, UTC). */
+  presaleShipFrom?: Date | null
 }
 
 export async function productInfo(db: Db, ids: string[]): Promise<Map<string, ProductInfo>> {
@@ -289,7 +306,7 @@ export async function productInfo(db: Db, ids: string[]): Promise<Map<string, Pr
   if (!ids.length) return new Map()
   const rows = await db.product.findMany({
     where: { id: { in: [...new Set(ids)] } },
-    select: { id: true, title: true, sku: true, unit: true, kind: true, ean: true, vatRate: true, stocks: { select: { location: true } } },
+    select: { id: true, title: true, sku: true, unit: true, kind: true, ean: true, vatRate: true, presaleShipFrom: true, stocks: { select: { location: true } } },
   })
   return new Map(rows.map(({ stocks, ...r }) => [r.id, { ...r, location: stocks.find((s) => s.location)?.location ?? null }]))
 }
@@ -763,7 +780,7 @@ export async function dashboard(db: Db, now = new Date(), opts: { shadowEnabled?
   const shadow = await loadShadowReading(db, { enabled: opts.shadowEnabled ?? shadowEnabled(process.env), now })
   const [toPack, shortageAgg, shortageAll, shortageOrders, shortageOrdersAll, clarify, unpaid, invoiceFailed, wfirmaFix, overcommit, monthRows, health, polls, alerts, kursy] = await Promise.all([
     db.order.count({ where: viewWhere('do_spakowania') }),
-    db.shortage.count({ where: BRAK_DO_DECYZJI_OTWARTY }), // = zakładka „Brakuje” na /braki i plakietka w menu
+    db.shortage.count({ where: BRAK_DO_DECYZJI_OTWARTY }), // = zakładka „Brakuje” na /braki (z przedsprzedażą; plakietka w menu bez niej)
     db.shortage.count({ where: OPEN_SHORTAGE }),
     db.order.count({ where: { shortages: { some: { state: { in: ['OPEN', 'SHIP_LATER'] } } }, status: { notIn: ['WYSLANE', 'ODEBRANE', 'ANULOWANE'] } } }),
     db.order.count({ where: { shortages: { some: OPEN_SHORTAGE } } }),
@@ -827,5 +844,5 @@ export async function dashboard(db: Db, now = new Date(), opts: { shadowEnabled?
  */
 export async function navCounts(db: Db): Promise<{ shortages: number }> {
   assertOrg(db)
-  return { shortages: await db.shortage.count({ where: BRAK_DO_DECYZJI_OTWARTY }) }
+  return { shortages: await db.shortage.count({ where: BRAK_WYMAGA_DECYZJI }) }
 }

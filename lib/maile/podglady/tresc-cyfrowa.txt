@@ -1,0 +1,35 @@
+Temat: Pliki do pobrania z zamówienia ZAM-2026-00123
+Do: (adres klienta)
+Odpowiedź do: sklep@example.com
+
+Żółwik
+Pliki do pobrania
+
+Dzień dobry Jan,
+
+dziękujemy za zamówienie w sklepie Żółwik. Płatność do nas dotarła, a zamówione pliki są gotowe do pobrania.
+
+Numer zamówienia: ZAM-2026-00123
+Link działa do: 24 listopada 2026, 14:05
+
+Do pobrania:
+- 1 × Poradnik o parzeniu w PDF
+
+Pobierz pliki: https://panel.example.com/pobierz/przyklad-linku-do-podgladu
+
+Pliki można pobrać 5 razy (każdy pobrany plik to jedno pobranie). Gdy link wygaśnie albo pobrania się skończą, wystarczy odpowiedzieć na ten e-mail, a wyślemy nowy.
+
+Pozostałe produkty z tego zamówienia wyślemy osobno, w paczce.
+
+Dziękujemy za zakupy.
+
+Pozdrawiamy
+Zespół sklepu Żółwik
+
+-- 
+Firma Testowa sp. z o.o.
+ul. Przykładowa 1, 00-000 Testowo
+NIP 000-000-00-00
+Kontakt: kontakt@example.com, +48 000 000 000
+Ta wiadomość dotyczy zamówienia w sklepie Żółwik. Na pytania odpowiadamy pod adresem sklep@example.com.
+https://sklep.example.com

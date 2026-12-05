@@ -444,6 +444,7 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
         f !== 'app/api/health/route.ts' &&
         f !== 'app/api/mcp/route.ts' &&
         f !== 'app/api/kanaly/woo/klucze/route.ts' &&
+        f !== 'app/api/pobierz/[token]/[assetId]/route.ts' &&
         !f.startsWith('app/api/v1/') &&
         !f.startsWith('app/api/druk/'),
     )
@@ -452,7 +453,30 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
     const pages = appFiles.filter((f) => /page\.tsx$/.test(f) && !f.startsWith('app/(panel)/'))
     // /zaproszenie publiczne z założenia (proxy.ts), GET niczego nie przyjmuje
     // /nie-pamietam-hasla i /nowe-haslo publiczne z założenia (reset hasła mailem, proxy.ts), GET niczego nie zmienia
-    expect(pages.sort()).toEqual(['app/(stanowisko)/stanowisko/page.tsx', 'app/logowanie/page.tsx', 'app/nie-pamietam-hasla/page.tsx', 'app/nowe-haslo/page.tsx', 'app/page.tsx', 'app/start/page.tsx', 'app/zaproszenie/page.tsx'])
+    // /pobierz/[token] publiczne z założenia (link do pobrania treści cyfrowej z maila), GET niczego nie zmienia
+    expect(pages.sort()).toEqual(['app/(stanowisko)/stanowisko/page.tsx', 'app/logowanie/page.tsx', 'app/nie-pamietam-hasla/page.tsx', 'app/nowe-haslo/page.tsx', 'app/page.tsx', 'app/pobierz/[token]/page.tsx', 'app/start/page.tsx', 'app/zaproszenie/page.tsx'])
+  })
+
+  it('link do pobrania: strona i trasa pliku bez sesji idą wyłącznie przez lib/cyfrowe/pobranie.ts (token przed bazą)', () => {
+    const routes = appFiles.filter((f) => f.startsWith('app/api/pobierz/') && /route\.ts$/.test(f))
+    expect(routes).toEqual(['app/api/pobierz/[token]/[assetId]/route.ts'])
+    for (const f of [...routes, 'app/pobierz/[token]/page.tsx']) {
+      const src = readFileSync(path.join(ROOT, f), 'utf8')
+      // bez własnego klienta bazy: odnalezienie po skrócie tokenu i klient firmy tylko w module pobierania
+      expect(src, f).not.toMatch(/@\/lib\/db|systemPrisma|createSystemClient|createOrgClient|prismaForOrg/)
+      expect(src, f).toMatch(/@\/lib\/cyfrowe\/pobranie/)
+    }
+    const route = readFileSync(path.join(ROOT, routes[0]!), 'utf8')
+    // GET (pobranie) i jawny HEAD z odmową 405 (bez bazy, bez licznika); plik zawsze jako załącznik z nosniff i bez
+    // zakresów: nagłówki ze wspólnej funkcji modułu pobierania (wartości sprawdza też test jednostkowy)
+    expect([...route.matchAll(/export (?:async )?function (\w+)/g)].map((m) => m[1])).toEqual(['GET', 'HEAD'])
+    expect(route).toMatch(/status: 405/)
+    expect(route).toMatch(/naglowkiPliku\(/)
+    const pobranie = readFileSync(path.join(ROOT, 'lib/cyfrowe/pobranie.ts'), 'utf8')
+    const naglowki = pobranie.slice(pobranie.indexOf('export function naglowkiPliku'))
+    expect(naglowki).toMatch(/naglowekZalacznika\(/)
+    expect(naglowki).toMatch(/'X-Content-Type-Options': 'nosniff'/)
+    expect(naglowki).toMatch(/'Accept-Ranges': 'none'/)
   })
 
   it('jedyna trasa /api/kanaly bez sesji to klucze ze sklepu Woo; bramką jest przyjmijKluczeWoo (podpis przed bazą)', () => {
@@ -663,6 +687,18 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
     expect(go('/api/przesylki/protokol?z=abc').status).toBe(401)
     expect(go('/logowanie').headers.get('x-middleware-next')).toBe('1')
     expect(go('/api/health').headers.get('x-middleware-next')).toBe('1')
+    // link do pobrania treści cyfrowej: bez sesji, z nagłówkami jak /nowe-haslo (token w adresie)
+    for (const p of ['/pobierz/abc', '/api/pobierz/abc/def']) {
+      const r = go(p)
+      expect(r.headers.get('x-middleware-next'), p).toBe('1')
+      expect(r.headers.get('referrer-policy'), p).toBe('no-referrer')
+      expect(r.headers.get('x-robots-tag'), p).toBe('noindex, nofollow')
+      expect(r.headers.get('cache-control'), p).toBe('no-store')
+    }
+    // tylko te dwa kształty: nic głębiej ani obok nie jest publiczne
+    expect(go('/pobierz').status).toBe(307)
+    expect(go('/pobierz/abc/def').status).toBe(307)
+    expect(go('/api/pobierz/abc').status).toBe(401)
     expect(go('/pulpit', 'kompletor_sesja=cos').headers.get('x-middleware-next')).toBe('1') // dalej sprawdza requireSession
   })
 })

@@ -71,3 +71,18 @@ describe('„Po terminie” w menu', () => {
     expect(f.slice(0, 3).map((x) => x.etykieta)).toEqual(['Wszystkie', 'Wymaga działania', 'Po terminie'])
   })
 })
+
+describe('„Czeka na towar” w menu', () => {
+  const l = zlozLiczniki(wiersze, 5)
+  it('zaraz po „Po terminie” z licznikiem; bez harmonogramu zaraz pod „Wymaga działania”', () => {
+    const p = pozycjeStatusow({ ...l, poTerminie: 1, czekaNaTowar: 3 })
+    expect(p.slice(0, 4).map((x) => x.widok!.widok)).toEqual(['wszystkie', 'wymaga', 'po_terminie', 'czeka_na_towar'])
+    expect(p[3]).toMatchObject({ etykieta: 'Czeka na towar', licznik: 3, licznikTon: 'neutralny', href: '/zamowienia?widok=czeka_na_towar' })
+    expect(pozycjeStatusow({ ...l, czekaNaTowar: 3 })[2]!.widok!.widok).toBe('czeka_na_towar')
+    const f = pozycjeStatusow({ ...l, czekaNaTowar: 2, firmy: { grupy: [], statusy: [], ile: {}, przewoznicy: {} } })
+    expect(f.slice(0, 3).map((x) => x.etykieta)).toEqual(['Wszystkie', 'Wymaga działania', 'Czeka na towar'])
+  })
+  it('bez licznika (nic nie czeka) pozycji nie ma', () => {
+    expect(pozycjeStatusow(l).some((x) => x.widok?.widok === 'czeka_na_towar')).toBe(false)
+  })
+})

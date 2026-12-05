@@ -3,7 +3,8 @@
 //
 // źródło idzie przez program do faktur firmy (Ustawienia → Dokumenty sprzedaży, lib/dokumenty):
 // `brak` → BRAK (firma nie wystawia dokumentów w Kompletorze; reguła i tak nie planuje maila bez wystawionej faktury),
-// `wfirma` → plik z wFirmy (`zrodloPdfZProgramu`), inny program → dostawca dokumentów ze zdolnością `pdf`
+// `wfirma` → plik z wFirmy (`zrodloPdfZProgramu`), `ksef` → nasz generator przez tę samą funkcję (faktura przyjęta
+// w KSeF albo wystawiona poza KSeF dla osoby prywatnej), inny program → dostawca dokumentów ze zdolnością `pdf`
 // (`umiePdf(d)` i `d.pdf(docId)`). Dostawca bez tej zdolności = BRAK, chwilowy błąd dostawcy = POZNIEJ. Numer
 // dokumentu do tematu maila z próby wystawienia (InvoiceAttempt.number), gdy program go podał.
 // Testy wstrzykują własne źródło (`deps.pdf` w lib/poczta/wysylka.ts) albo fabrykę dostawcy (`zrodloPdfZDokumentow`).
@@ -79,7 +80,8 @@ export function zrodloPdfZDokumentow(deps: { env?: Record<string, string | undef
     async pobierz(db, p) {
       const { program } = await ustawieniaDokumentowFirmy(db)
       if (program === 'brak') return { stan: 'BRAK', powod: 'firma nie wystawia dokumentów sprzedaży w Kompletorze (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży)' }
-      if (program === 'wfirma') return wfirma.pobierz(db, p)
+      // wFirma i „KSeF bezpośrednio” (nasz generator; `docId` = id faktury KSeF) przez `pdfFakturyZamowienia`
+      if (program === 'wfirma' || program === 'ksef') return wfirma.pobierz(db, p)
       let d: DostawcaDokumentow | null
       try {
         d = await fabryka(db, program)

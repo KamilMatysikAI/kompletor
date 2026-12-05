@@ -155,19 +155,29 @@ model Product {
   categorySetAt     DateTime?
   // klucz złożony z firmą: produkt nie wskaże kategorii innej firmy nawet z pominięciem kodu (jak Stock → Warehouse)
   category          ProductCategory?  @relation(fields: [organizationId, categoryId], references: [organizationId, id], onDelete: Restrict)
+  // Przedsprzedaż: sprzedaż bez stanu do limitu sztuk, pakowanie po dostawie. Znacznik gaśnie sam po
+  // przydziale dostawy; limit i data zostają do wglądu. presaleLimit: CHECK >= 0 w migracji.
+  presale           Boolean           @default(false)
+  // Tryb bez limitu (sprzedaż ciągła, produkcja nadgania): na kanał idzie stan + presaleLimit sztuk ponad stan,
+  // bez odejmowania czekających; bez alertu o puli, znacznik presale nie gaśnie po dostawie.
+  presaleUnlimited  Boolean           @default(false)
+  presaleLimit      Int?
+  presaleShipFrom   DateTime?         @db.Date
   active            Boolean           @default(true)
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
 
-  bundleComponents BundleComponent[] @relation("Bundle")
-  usedInBundles    BundleComponent[] @relation("Component")
-  stocks           Stock[]
-  movements        StockMovement[]
-  offers           ChannelOffer[]
-  blProducts       BlProduct[]
-  packDrillFixes   PackDrillFix[]
-  images           ProductImage[]
-  priceEntries     PriceListEntry[]
+  bundleComponents  BundleComponent[] @relation("Bundle")
+  usedInBundles     BundleComponent[] @relation("Component")
+  stocks            Stock[]
+  movements         StockMovement[]
+  offers            ChannelOffer[]
+  blProducts        BlProduct[]
+  packDrillFixes    PackDrillFix[]
+  images            ProductImage[]
+  priceEntries      PriceListEntry[]
+  digitalAssets     DigitalAsset[]
+  digitalDeliveries DigitalDelivery[]
 
   @@unique([organizationId, sku])
   @@unique([organizationId, wfirmaGoodId])
@@ -309,7 +319,8 @@ model StockMovement {
 // ─── Kanały (spec 2.4, 2.5) ──────────────────────────────────────────────────
 
 // wyzwalacze `ChannelOffer_rejestr_zmiana` i `ChannelOffer_rejestr_usuniecie` (migracja 20261109116700)
-// kasują wpis `ChannelSyncState` przy zmianie active / productId / qtyBasePerOffer / externalId / konta i przy usunięciu
+// kasują wpis `ChannelSyncState` przy zmianie active / productId / qtyBasePerOffer / externalId / konta / autoResume
+// (od migracji 20261204120000) i przy usunięciu
 // oferty. Prisma ich nie widzi: odtworzenie tabeli albo zmiana klucza wymaga ponownego założenia wyzwalaczy (pilnuje
 // tego test tests/rejestr-synchronizacji.integration.test.ts).
 model ChannelOffer {
@@ -335,6 +346,14 @@ model ChannelOffer {
   // kanał zakończył ofertę na polecenie Kompletora (stan 0); przy stanie dodatnim Kompletor wznawia tylko
   // taką ofertę. Pusta = nie my (zakończona ręcznie albo przez kanał zostaje zakończona).
   endedByZeroStockAt    DateTime?
+  // automatyczne wznawianie oferty zakończonej przez kanał z braku stanu (Allegro endedBy = EMPTY_STOCK), gdy stan
+  // wraca powyżej 0: true = wznawiaj, false = nie, null = jak ustawienie konta „wznawiajPoBrakuStanu”. Oferty
+  // zakończonej ręcznie Kompletor nie wznawia nigdy. Zmiana kasuje skrót rejestru (wyzwalacz, migracja 20261204120000).
+  autoResume            Boolean?
+  // zapamiętany werdykt „nie wznawiać”: chwila zakończenia oferty (`endedAt` z kanału), dla której kanał podał inny powód
+  // niż brak stanu albo nie podał powodu. Dopóki oferta nie zakończy się ponownie (inne `endedAt`), Kompletor nie pyta
+  // kanału drugi raz. Poza wyzwalaczem rejestru (nie zmienia treści zapisu stanu).
+  autoResumeSkipEndedAt DateTime?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 
@@ -692,6 +711,7 @@ model Order {
   channelWrites     ChannelWrite[]
   packBasket        PackBasket?
   automationRuns    AutomationRun[]
+  digitalDeliveries DigitalDelivery[]
 
   @@unique([organizationId, channel, channelAccountId, externalId])
   @@unique([organizationId, cardNo])
@@ -735,9 +755,10 @@ model OrderLine {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
-  order        Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  reservations Reservation[]
-  shortages    Shortage[]
+  order           Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  reservations    Reservation[]
+  shortages       Shortage[]
+  digitalDelivery DigitalDelivery?
 
   @@unique([orderId, externalLineId])
 }
@@ -780,6 +801,8 @@ model Shortage {
   createdAt      DateTime      @default(now())
   resolvedAt     DateTime?
   resolvedBy     String?
+  // brak z przedsprzedaży: produkt miał presale = true przy tworzeniu braku; indeks częściowy w migracji
+  presale        Boolean       @default(false)
 
   order Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   line  OrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
@@ -1079,6 +1102,9 @@ model ReservationPolicy {
   // Ta sama nieudana płatność: po ilu dniach kalendarzowych od złożenia (rano, 9:00 czasu polskiego) przypomnienie
   // z pytaniem o problem z płatnością i danymi do przelewu; zwykłe przypomnienie (dni robocze wyżej) jej nie dotyczy.
   failedOnlinePaymentReminderDays Int          @default(1)
+  // Przedsprzedaż: WAIT_ALL = zamówienie czeka w całości na towar, SPLIT = wysyłka dostępnych pozycji i dosyłka
+  // (etap 2). Tekst, nie enum; nadpisanie na zamówieniu w Order.flags.przedsprzedazTryb.
+  presaleSplitMode                String       @default("WAIT_ALL")
   updatedAt                       DateTime     @updatedAt
 }
 
@@ -1235,6 +1261,8 @@ model Organization {
   priceListEntries       PriceListEntry[]
   channelPriceRules      ChannelPriceRule[]
   channelOfferPrices     ChannelOfferPrice[]
+  digitalAssets          DigitalAsset[]
+  digitalDeliveries      DigitalDelivery[]
 }
 
 // Reguły „metoda dostawy z kanału → przewoźnik i moduł wysyłki” (spec 7.2), pierwsza pasująca wygrywa.
@@ -2495,6 +2523,13 @@ model KsefInvoiceDraft {
   ponowieniaAuto    Int          @default(0)
   nastepnaProbaOd   DateTime?
   probyUzupelnienia Int          @default(0)
+  // treść faktury albo korekty wystawionej poza KSeF z chwili wystawienia (`WejscieFa3`), zaszyfrowana pierścieniem
+  // danych klientów (lib/klienci/tresc-faktury.ts); PDF, CSV i hash czytają ją zamiast składać treść z bieżących danych.
+  // Retencja danych klienta zeruje ją razem z danymi zamówienia. Null = wiersz sprzed zamrożenia albo faktura w KSeF.
+  trescCiphertext   Bytes?
+  trescIv           Bytes?
+  trescAuthTag      Bytes?
+  trescKeyVersion   Int?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -3234,4 +3269,72 @@ model ChannelOfferPrice {
   priceGross     Decimal      @db.Decimal(12, 2)
   setBy          String?
   setAt          DateTime     @default(now())
+}
+
+// ─── Treść cyfrowa produktów bez stanu (lib/cyfrowe/) ────────────────────────────────────────────────────────
+
+enum DigitalAssetKind {
+  PLIK // plik w magazynie plików firmy (StoredFile, ścieżka `cyfrowe/<productId>/<id>`)
+  LINK // adres zewnętrzny (np. materiał wideo); po sprawdzeniu linku klient dostaje przekierowanie
+}
+
+// Plik albo link przypięty do produktu DIGITAL: to, co klient dostaje po opłaceniu. Jeden produkt może mieć kilka
+// pozycji (np. PDF i EPUB). Nic nie jest kasowane: „usuń” w panelu = `active: false` + `archivedAt`, a plik zostaje
+// w magazynie (licznik miejsca firmy liczy go dalej, jak archiwum zdjęć).
+model DigitalAsset {
+  organizationId String           @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String           @id
+  productId      String
+  kind           DigitalAssetKind
+  /// ścieżka w magazynie plików firmy (tylko PLIK)
+  fileKey        String?
+  /// nazwa pliku dla klienta (PLIK) albo opis linku (LINK)
+  fileName       String
+  mime           String?
+  size           Int?
+  /// adres https (tylko LINK)
+  url            String?
+  active         Boolean          @default(true)
+  actorId        String
+  createdAt      DateTime         @default(now())
+  archivedAt     DateTime?
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, productId, active])
+}
+
+// Dostarczenie treści cyfrowej jednej pozycji zamówienia: link z terminem i limitem pobrań. Jedna pozycja = jeden
+// wiersz (unikalne `orderLineId`), więc ponowne przygotowanie niczego nie dubluje. W bazie tylko SHA-256 tokenu
+// (`tokenHash`, jak PasswordReset); sam token żyje zaszyfrowany (`sealed*`, klucz główny sekretów, AAD = firma + id)
+// tylko do wysyłki maila przez worker, potem jest czyszczony. „Wyślij ponownie” podmienia skrót, więc stary link
+// przestaje działać. `downloads` = liczba pobranych plików (jeden plik = jedno pobranie), zwiększana atomowo.
+model DigitalDelivery {
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String       @id
+  orderId        String
+  orderLineId    String       @unique
+  productId      String
+  tokenHash      String       @unique
+  sealedToken    Bytes?
+  sealedIv       Bytes?
+  sealedTag      Bytes?
+  keyVersion     Int?
+  expiresAt      DateTime
+  maxDownloads   Int
+  downloads      Int          @default(0)
+  lastDownloadAt DateTime?
+  sentAt         DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderLine OrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, orderId])
+  @@index([organizationId, sentAt])
 }

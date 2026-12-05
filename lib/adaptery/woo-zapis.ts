@@ -84,6 +84,20 @@ export function wooTrackingNote(t: TrackingInfo): string {
   return `Numer nadania: ${t.number}${t.carrier && t.carrier !== 'BRAK' ? ` (${t.carrier})` : ''}${t.url ? ` ${t.url}` : ''}`
 }
 
+/** Początek notatki z numerem dosyłki (druga paczka zamówienia); pole meta numeru zostaje przy głównej paczce. */
+export const WOO_NOTATKA_DOSYLKI = 'Druga paczka (dosyłka) w drodze: '
+
+/** Notatka z numerem dosyłki, np. „Druga paczka (dosyłka) w drodze: INPOST 6200…”, z linkiem śledzenia, gdy jest. */
+export function wooNotatkaDosylki(t: TrackingInfo): string {
+  return `${WOO_NOTATKA_DOSYLKI}${t.carrier && t.carrier !== 'BRAK' ? `${t.carrier} ` : ''}${t.number}${t.url ? ` ${t.url}` : ''}`
+}
+
+/** Czy notatka to nasza notatka z tym numerem nadania (zwykła „Numer nadania: …” albo dosyłki). */
+export function notatkaZNumerem(note: string, number: string): boolean {
+  if (note === `Numer nadania: ${number}` || note.startsWith(`Numer nadania: ${number} `)) return true
+  return note.startsWith(WOO_NOTATKA_DOSYLKI) && note.slice(WOO_NOTATKA_DOSYLKI.length).split(/\s+/).includes(number)
+}
+
 export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder {
   private writerInstance: WooWriter | null = null
   /** Co zapis pod daną referencją miał ustawić (odszukanie po referencji w tym samym przebiegu hosta). */
@@ -252,10 +266,7 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
     }
     if (!Array.isArray(r.body)) return false
     // tylko nasza notatka („Numer nadania: <nr>”), nie dowolna notatka zawierająca ten ciąg
-    return r.body.some((n) => {
-      const note = String(asObj(n)?.['note'] ?? '')
-      return note === `Numer nadania: ${number}` || note.startsWith(`Numer nadania: ${number} `)
-    })
+    return r.body.some((n) => notatkaZNumerem(String(asObj(n)?.['note'] ?? ''), number))
   }
 
   private static metaValue(order: Record<string, unknown>, key: string): string | null {
@@ -268,8 +279,9 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
     const why = this.blocked()
     if (why) return { kind: 'TRWALY', reference, message: why }
     if (!/^\d+$/.test(orderExternalId) || !/^[A-Za-z0-9-]{4,64}$/.test(t.number)) return { kind: 'TRWALY', reference, message: 'zły numer zamówienia albo numer nadania' }
-    const note = this.ctx.config['nadanieNotatka'] !== false
-    const metaKey = this.metaKey()
+    // dosyłka: pole meta trzyma numer głównej paczki (nadpisanie by go zgubiło), więc numer dosyłki idzie zawsze notatką
+    const note = t.dosylka === true || this.ctx.config['nadanieNotatka'] !== false
+    const metaKey = t.dosylka === true ? null : this.metaKey()
     if (!note && !metaKey) return { kind: 'TRWALY', reference, message: 'konto nie ma miejsca na numer nadania (notatka wyłączona, brak pola meta)' }
     this.expected.set(reference, { orderId: orderExternalId, tracking: t.number, metaKey, note })
     try {
@@ -281,7 +293,7 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
         if (r.status < 200 || r.status >= 300) return { kind: r.status === 429 || r.status >= 500 ? 'PRZEJSCIOWY' : 'TRWALY', reference, message: `numer nadania w polu meta: HTTP ${r.status}` }
       }
       if (note && !(await this.hasNote(orderExternalId, t.number))) {
-        const r = await this.writer.send('POST', `/orders/${orderExternalId}/notes`, { note: wooTrackingNote(t), customer_note: this.ctx.config['nadanieDlaKlienta'] === true })
+        const r = await this.writer.send('POST', `/orders/${orderExternalId}/notes`, { note: t.dosylka === true ? wooNotatkaDosylki(t) : wooTrackingNote(t), customer_note: this.ctx.config['nadanieDlaKlienta'] === true })
         // dopisanie notatki nie jest idempotentne: 5xx = nie wiadomo, czy jest (rozstrzyga odszukanie)
         if (r.status < 200 || r.status >= 300) return { kind: httpKind(r.status), reference, message: `notatka z numerem nadania: HTTP ${r.status}` }
       }

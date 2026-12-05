@@ -447,6 +447,149 @@ Produkt bez stanu dodany ekranem „Dodaj produkt” trafia na tę listę sam.
 - Usunięcie SKU z listy nie kasuje produktu i nie zmienia jego rodzaju.
 - Każda zmiana zostaje w historii zmian.
 
+### Plik albo link dla klienta
+
+Produkt bez stanu (e-book, pakiet cyfrowy) może mieć przypięty plik albo link. Gdy firma ma włączoną wysyłkę plików
+(**Ustawienia → Komunikacja i poczta → Produkty cyfrowe**, adres `/ustawienia/produkty-cyfrowe`), klient opłaconego
+zamówienia z takim produktem dostaje mail „Pliki do pobrania” z linkiem do strony pobierania ([Poczta](poczta.md),
+„Pliki do pobrania”).
+
+**Gdzie**: karta produktu bez stanu, sekcja **„Pliki dla klienta”** (zakładka o tej nazwie w pasku karty). Sekcję
+zmienia osoba z uprawnieniem do dodawania i edycji produktów (to samo co przy zdjęciach).
+
+- **Dodaj plik**: PDF, EPUB, MOBI (także AZW3) albo ZIP, do 40 MB, a do 100 MB, gdy instalacja trzyma pliki
+  w zasobniku S3 (`MAGAZYN_PLIKOW=s3`, opis w [instalacji, sekcja „Magazyn plików”](instalacja.md#magazyn-plików)).
+  Obowiązujący limit karta podaje przy przycisku. Rodzaj pliku Kompletor sprawdza po jego treści,
+  nie po nazwie: plik udający PDF zostanie odrzucony. ZIP i EPUB nie są rozpakowywane, klient dostaje je w całości.
+  Plik zajmuje miejsce w pakiecie firmy jak zdjęcia.
+- **Dodaj link**: nazwa widoczna dla klienta i adres zaczynający się od `https://` (np. nagranie). Klient otwiera link
+  ze strony pobierania; każde otwarcie liczy się jak jedno pobranie.
+- **Usuń** (z potwierdzeniem): plik albo link przestaje trafiać do klientów, także w linkach już wysłanych. Kopia
+  zostaje w archiwum i dalej liczy się do miejsca firmy.
+- Lista pokazuje nazwę, rodzaj (plik albo link), rozmiar i datę dodania. Gdy wysyłka plików jest wyłączona, sekcja
+  pokazuje to wprost z odnośnikiem do ustawień; pliki możesz dodać wcześniej.
+
+Zasady linku:
+
+- Linki idą do zamówień złożonych po włączeniu wysyłki plików i po dodaniu pliku do produktu. Zamówieniom
+  wcześniejszym (obsłużonym przed włączeniem modułu albo sprzed dopięcia pliku) nic nie wychodzi samo. Podmiana
+  pliku (nowy dodany, stary usunięty) nie odcina zamówień złożonych przed nią: link dostaje zamówienie, w chwili
+  którego produkt miał plik, a klient pobiera aktualne pliki.
+- Link działa przez ustaloną liczbę dni (domyślnie 30) i pozwala pobrać pliki ustaloną liczbę razy (domyślnie 5;
+  każdy pobrany plik to jedno pobranie). Obie wartości ustawiasz w
+  Ustawienia → Komunikacja i poczta → Produkty cyfrowe; zmiana nie przestawia linków już wysłanych.
+- Duże pliki (ponad 5 MB) pobierają się najwyżej po trzy naraz na serwer. Kolejna osoba dostaje wtedy „spróbuj ponownie
+  za chwilę” (kod 503), a to pobranie nie zużywa limitu. Nieudany odczyt pliku z magazynu też nie zużywa pobrania.
+- Pobieranie nie obsługuje wznawiania (`Range`, odpowiedź mówi `Accept-Ranges: none`): przerwane pobranie trzeba
+  zacząć od nowa i zużywa ono kolejne pobranie z limitu. Zapytanie samych nagłówków (`HEAD`) pobrania nie zużywa.
+- Stan linku (wysłany, pobrany ile razy, do kiedy ważny, czeka na wysyłkę z powodem) i przyciski „Wyślij ponownie”
+  oraz „Przedłuż” są na karcie zamówienia ([Karta zamówienia](karta-zamowienia.md), „Pliki dla klienta”).
+- Zamówienie mieszane (książka i e-book): plik idzie od razu po wpłacie, paczka idzie swoim torem przez pakowanie.
+- Produkt bez stanu bez pliku i bez linku zachowuje się jak dotąd: nic nie wychodzi.
+- Anulowanie zamówienia gasi link, także już wysłany. Gdy opłacone zamówienie wróci po anulowaniu, dostaje nowy link
+  i nowy mail; przy nieopłaconym biuro wysyła link przyciskiem „Wyślij ponownie” po wpłacie.
+- Usunięcie pozycji z zamówienia albo odrzucenie jej w całości (np. przy akceptacji zamówienia) gasi jej link; mail
+  dla niej nie wychodzi, a „Wyślij ponownie” i „Przedłuż” odmawiają.
+- Czego nie ma: zwrotu i korekty pozycji cyfrowej (robisz je ręcznie). Przy programie do faktur, który wystawia
+  fakturę po spakowaniu, faktura za zamówienie mieszane powstaje dopiero po spakowaniu paczki (sam plik idzie wcześniej).
+
+Znak wodny na PDF-ach:
+
+- **Co robi**: przy każdym pobraniu PDF-a z linku Kompletor dokłada na dole każdej strony drobną szarą stopkę
+  z adresem e-mail kupującego i numerem zamówienia. Oznaczona jest kopia wysyłana klientowi, oryginał pliku zostaje
+  bez zmian. Klient bez adresu e-mail dostaje stopkę z samym numerem zamówienia.
+- **Gdzie się włącza**: Ustawienia → Komunikacja i poczta → Produkty cyfrowe, przełącznik „Oznaczaj pliki PDF danymi
+  kupującego” w sekcji „Wysyłka plików”. Domyślnie wyłączony. Dotyczy pobrań z linków, także już wysłanych: gdy wyłączysz wysyłkę nowych
+  plików, wcześniej wysłane linki dalej dają oznaczone PDF-y. Gdy znak jest włączony,
+  sekcja „Pliki dla klienta” na karcie produktu mówi to jedną linią.
+- **Czego dotyczy**: tylko plików PDF. EPUB, MOBI, ZIP i linki idą bez zmian.
+- **Plik, którego nie da się oznaczyć** (zaszyfrowany albo chroniony hasłem, uszkodzony, bez stron, za duży: ponad
+  30 MB albo bardzo złożony, czyli wiele stron lub grafik): klient i tak dostaje plik, tyle że oryginał bez stopki, a biuro dostaje
+  alert „Plik do pobrania bez znaku wodnego” z nazwą pliku, produktem i powodem (jeden alert na plik). Plik ponad limit rozmiaru karta produktu
+  oznacza od razu przy pozycji; złożoność pliku sprawdza dopiero pobranie. Alert zamykasz, wgrywając poprawiony plik
+  (np. bez hasła albo mniejszy) i usuwając obecny (trafia do archiwum). Wyłączenie znaku wodnego też zamyka te
+  powiadomienia; po ponownym włączeniu plik bez znaku znowu da alert.
+- **Wiele pobrań naraz**: pliki są oznaczane po kolei, więc gdy kilku klientów pobiera w tej samej chwili, ktoś może
+  chwilę poczekać albo zobaczyć prośbę o ponowienie. Pobranie się nie traci: ponowienie nie zużywa limitu.
+- **Czego nie robi**: znak zniechęca do puszczania pliku dalej i pozwala wskazać, czyj egzemplarz wyciekł, ale nie
+  blokuje kopiowania: kto się uprze, wytnie stopkę. Oznaczenie unieważnia podpis cyfrowy PDF-a, jeśli plik go ma.
+- Pobranie dużego pliku trwa przez oznaczanie kilka sekund dłużej.
+- Prywatność: adres e-mail kupującego jest tylko w pobranym pliku (nie trafia do logów ani do alertu biura).
+
+## Przedsprzedaż
+
+Przedsprzedaż pozwala sprzedawać towar, którego jeszcze nie ma na półce. Włączasz ją na karcie produktu, w edycji,
+sekcja **„Magazyn”**. Działa tylko dla zwykłego towaru ze stanem (nie dla zestawu i nie dla usługi). Domyślnie jest
+wyłączona: firma, która jej nie włączy, nie widzi żadnej zmiany.
+
+Stan fizyczny produktu nigdy nie jest zawyżany. Pula przedsprzedaży jest liczona obok stanu.
+
+### Dwa tryby
+
+**Jednorazowa pula.** Podajesz, ile sztuk wolno sprzedać, zanim towar przyjedzie (liczba większa od zera, pole
+wymagane). Ten tryb włączysz tylko wtedy, gdy stan fizyczny wynosi 0. Sklepy i kanały widzą: wolny stan plus pula
+minus sztuki już zamówione, które czekają na towar.
+
+Przykład: pula 100, stan 0, czeka 30 zamówionych sztuk. Kanały widzą 70.
+
+- Gdy pula się wyczerpie, kanały widzą 0 i oferta zachowuje się jak przy zwykłym braku stanu.
+- Gdy towar wejdzie na stan (dostawa, korekta stanu, odczyt z programu magazynowego), przedsprzedaż wyłącza się sama.
+  Dzieje się tak także przy dostawie częściowej. W historii produktu zostaje wpis, a przychodzi powiadomienie
+  „Przedsprzedaż zakończona”. Zamówienia, których dostawa nie pokryła, czekają dalej.
+
+**Bez limitu.** Sprzedaż ciągła, a produkcja nadgania. Liczba oznacza, ile sztuk pokazywać w sklepach ponad stan.
+Nie maleje o czekające zamówienia: kanały widzą wolny stan plus tę liczbę. Ten tryb włączysz także przy stanie
+większym od zera. Nie wyłącza się po dostawie, wyłącza go człowiek. Każda dostawa idzie najpierw do najstarszych
+czekających zamówień.
+
+Który tryb wybrać:
+
+- nakład z drukarni (np. książka przed premierą) albo jedna partia w produkcji: **jednorazowa pula**;
+- towar, który stale się wyprzedaje, a produkcja nadgania (np. sezonowy produkt robiony na bieżąco): **bez limitu**.
+
+### Data „wysyłka od”
+
+Pole nieobowiązkowe, tylko informacyjne. Datę widać na karcie produktu, na karcie zamówienia przy pozycji i na
+stanowisku pakowania.
+
+### Co widać na karcie produktu
+
+- plakietka „Przedsprzedaż” przy rodzaju produktu;
+- kafelek „Pula przedsprzedaży: zostało X z Y” (tryb puli) albo „Sklepy widzą stan + Y” (tryb bez limitu).
+
+### Zestawy
+
+Składnik w przedsprzedaży wnosi do dostępności zestawu swój stan powiększony o pulę. Zestaw ma tyle, ile najmniej
+dostępny składnik.
+
+### Zamówienia z przedsprzedaży
+
+- Zamówienie przyjmuje się normalnie. Pozycja ma brak oznaczony plakietką „Przedsprzedaż”.
+- Takie zamówienie nie dostaje terminu „brakuje wszystkiego” i nie trafia samo do „Do wyjaśnienia”
+  ([Rezerwacje](rezerwacje.md)).
+- Domyślnie czeka całe zamówienie, także pozycje, które są na stanie (ich rezerwacja zostaje). Zamówienia nie ma w
+  kolejce pakowania i nie da się go spakować ([Pakowanie](pakowanie.md)). Firma może zamiast tego wysyłać dostępną
+  część od razu, a przedsprzedaż dosyłać osobną paczką ([Rezerwacje, „Zamówienie z przedsprzedażą”](rezerwacje.md#zamówienie-z-przedsprzedażą)).
+- Gdy towar wejdzie na stan, zamówienia zwalniają się same, od najstarszego.
+- Na liście zamówień jest widok „Czeka na towar” ([Lista zamówień](lista-zamowien.md)).
+
+### Wyłączenie ręczne
+
+Gdy wyłączasz przedsprzedaż, a zamówienia czekają na towar, zapis przejdzie z ostrzeżeniem, ile zamówień czeka. Te
+zamówienia dalej czekają na towar.
+
+### Powiadomienia
+
+W grupie Magazyn ([Powiadomienia](powiadomienia.md)):
+
+- „Przedsprzedaż: kończy się pula”: zostało 10% puli albo mniej, albo pula wynosi 0. Tylko w trybie puli.
+- „Przedsprzedaż po terminie wysyłki”: data „wysyłka od” minęła, a przedsprzedaż dalej jest włączona. W trybie bez
+  limitu tylko wtedy, gdy jakieś zamówienie czeka. Bez daty to powiadomienie nie przychodzi.
+- „Przedsprzedaż zakończona”: towar wszedł na stan i przedsprzedaż wyłączyła się sama.
+
+Czego jeszcze nie ma: osobnego maila do klienta o drugiej paczce z przedsprzedażą
+([Co jeszcze nie działa](co-jeszcze-nie-dziala.md)).
+
 ## Ceny w kanałach
 
 Przycisk **„Ceny w kanałach”** nad listą: jaka cena powinna być w każdej ofercie (z cennika detalicznego, hurtowego

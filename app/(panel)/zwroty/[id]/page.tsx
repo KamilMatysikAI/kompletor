@@ -27,9 +27,12 @@ export default async function KartaZwrotu({ params }: { params: Promise<{ id: st
   if (!k) notFound()
   const now = new Date()
   // korekta KSeF tego zwrotu (wiersz KOR), stan słowem jak na liście faktur
-  const kor = k.korekta.szkicKsef ? await ctx.db.ksefInvoiceDraft.findFirst({ where: { returnId: k.id }, select: { status: true, numer: true, ksefNumer: true, lastError: true } }) : null
+  const kor = k.korekta.szkicKsef ? await ctx.db.ksefInvoiceDraft.findFirst({ where: { returnId: k.id }, select: { id: true, status: true, numer: true, ksefNumer: true, lastError: true } }) : null
   const korKsef = kor ? { ...stanKsef(kor.status, kor.ksefNumer), numer: kor.numer, blad: kor.lastError } : null
-  const powodKor = k.korekta.szkicKsef ? await powodBrakuWysylki(ctx.db, k.order.id) : null
+  // korekta faktury wystawionej poza KSeF (osoba prywatna): bramka bez warunku środowiska KSeF, wystawienie w Kompletorze
+  const pozaKsef = !!k.korekta.pozaKsef
+  const powodKor = k.korekta.szkicKsef ? await powodBrakuWysylki(ctx.db, k.order.id, process.env, { pozaKsef }) : null
+  const pdfKorekty = pozaKsef && kor && korKsef?.stan === 'WYSTAWIONA' && ctx.permissions.has('zamowienia.faktury') && ctx.permissions.has('klienci.dane')
   const nr = `${channelPrefix(k.order.channel as Channel, accountName(accs, k.order.channel as Channel, k.order.channelAccountId))} ${numerDoPokazania(k.order)}`
   const przyjecie = ctx.permissions.has('zwroty.przyjecie')
   const brakPrzyjecia = przyjecie ? null : 'Brak uprawnienia „Zwroty i reklamacje: odbiór paczki”'
@@ -114,20 +117,30 @@ export default async function KartaZwrotu({ params }: { params: Promise<{ id: st
                   </>
                 ))}
               {k.status === 'ZAKONCZONY' && k.correctionDocId && <p>Korekta wystawiona: dokument {k.correctionDocId}.</p>}
-              {k.status === 'ZAKONCZONY' && !k.correctionDocId && k.korekta.powod && <p className="muted">{k.korekta.powod}</p>}
+              {/* po wystawieniu korekty poza KSeF zdanie „wystawiasz przyciskiem…” jest nieaktualne */}
+              {k.status === 'ZAKONCZONY' && !k.correctionDocId && k.korekta.powod && !(pozaKsef && korKsef?.stan === 'WYSTAWIONA') && <p className="muted">{k.korekta.powod}</p>}
               {k.korekta.szkicKsef && korKsef && (
-                <p>
-                  Korekta w KSeF: <Odznaka ton={korKsef.stan === 'BLAD' ? 'blad' : korKsef.stan === 'WYSTAWIONA' ? 'sukces' : 'info'}>{korKsef.tekst}</Odznaka>
+                <p style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                  {pozaKsef ? 'Korekta:' : 'Korekta w KSeF:'} <Odznaka ton={korKsef.stan === 'BLAD' ? 'blad' : korKsef.stan === 'WYSTAWIONA' ? 'sukces' : 'info'}>{korKsef.tekst}</Odznaka>
                   {korKsef.numer ? <span className="mono"> {korKsef.numer}</span> : null}
                   {korKsef.blad ? <span className="small"> {korKsef.blad}</span> : null}
+                  {pdfKorekty ? (
+                    <>
+                      {' '}
+                      <a className="btn small" href={`/api/faktury/pdf?d=${kor!.id}`} target="_blank" rel="noopener">
+                        Pobierz PDF korekty
+                      </a>
+                    </>
+                  ) : null}
                 </p>
               )}
               {k.korekta.szkicKsef && korKsef?.stan !== 'WYSTAWIONA' && (
                 <p>
-                  <WyslijKorekte returnId={k.id} powodWylaczenia={!ctx.permissions.has('zwroty.korekty') ? 'Brak uprawnienia „Zwroty: zlecenie korekty faktury”' : powodKor} />
+                  <WyslijKorekte returnId={k.id} pozaKsef={pozaKsef} powodWylaczenia={!ctx.permissions.has('zwroty.korekty') ? 'Brak uprawnienia „Zwroty: zlecenie korekty faktury”' : powodKor} />
                 </p>
               )}
-              {k.korekta.szkicKsef && (
+              {/* szkic FA(3) do sprawdzenia ma sens przed wystawieniem; po wystawieniu korekty poza KSeF jest PDF korekty */}
+              {k.korekta.szkicKsef && !(pozaKsef && korKsef?.stan === 'WYSTAWIONA') && (
                 <p>
                   {ctx.permissions.has('klienci.dane') ? (
                     <>

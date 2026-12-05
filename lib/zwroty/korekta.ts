@@ -37,6 +37,11 @@ export interface StanDoKorekty {
    * znalazło korekty). Dokument mógł jednak powstać: przed „poza Kompletorem” trzeba sprawdzić wFirmę.
    */
   poNiewiadomej?: boolean
+  /**
+   * program KSeF: faktura zamówienia wystawiona w Kompletorze poza KSeF (osoba prywatna przy wyłączonym „Konsumenci do
+   * KSeF”). Korektę wystawia Kompletor z serii korekt, bez wysyłki do KSeF („Wystaw korektę”).
+   */
+  fakturaPozaKsef?: boolean
 }
 
 export interface MozliwoscKorekty {
@@ -48,6 +53,8 @@ export interface MozliwoscKorekty {
   recznie: boolean
   /** Szkic korekty FA(3) do pobrania (program KSeF, bez wysyłki). */
   szkicKsef: boolean
+  /** Korekta faktury wystawionej poza KSeF: przycisk „Wystaw korektę” zamiast „Wyślij korektę do KSeF”. */
+  pozaKsef?: boolean
   /** „Ponów korektę” aktywne (tylko po błędzie korekty; false = ponowienie znowu by odmówiło, powód w `powod`). */
   ponowienie?: boolean
   /** Ostrzeżenie przy korekcie w kolejce (inna korekta tej faktury, poprzednia próba bez odpowiedzi wFirmy). */
@@ -70,6 +77,8 @@ export function mozliwoscKorekty(s: StanDoKorekty): MozliwoscKorekty {
   if (s.invoiceDocId === null) {
     // stan Kompletora: rozliczenie towaru przy odbiorze; korekta dokumentu sprzedaży zależy od programu
     if (!s.maDokument || s.program === 'brak') return { ...nic, powod: 'Korekta nie jest potrzebna: firma nie wystawia faktur w Kompletorze albo zamówienie nie ma dokumentu sprzedaży.' }
+    if (s.program === 'ksef' && s.fakturaPozaKsef)
+      return { ...nic, szkicKsef: true, pozaKsef: true, powod: 'Korektę faktury wystawionej poza KSeF (osoba prywatna) wystawiasz w Kompletorze przyciskiem „Wystaw korektę”: numer z serii korekt i PDF, bez wysyłki do KSeF.' }
     if (s.program === 'ksef') return { ...nic, szkicKsef: true, powod: 'Korektę FA(3) wysyłasz do KSeF przyciskiem „Wyślij korektę do KSeF” (gdy faktura jest przyjęta w KSeF). Szkic do sprawdzenia możesz pobrać.' }
     return { ...nic, powod: `Dokument sprzedaży skoryguj w programie ${NAZWA(s.program)}: towar wrócił na stan przy odbiorze paczki.` }
   }

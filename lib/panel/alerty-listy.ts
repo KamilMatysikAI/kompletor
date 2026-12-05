@@ -7,7 +7,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
 import { organizationIdOf } from '../db'
-import { BRAK_DO_DECYZJI_OTWARTY } from './dane'
+import { BRAK_WYMAGA_DECYZJI } from './dane'
 import { warunekPoTerminie } from './termin-wysylki'
 import { daneTerminowNaZadanie } from './termin-wysylki-dane'
 import { DNI_BEZ_RUCHU, warunekBezRuchu } from './zamowienia-lista'
@@ -78,7 +78,7 @@ export async function daneAlertow(db: PrismaClient, o: { poTerminie?: number; no
   const [terminy, bezRuchu, braki, ponadStan] = await Promise.all([
     'poTerminie' in o ? null : daneTerminowNaZadanie(db),
     db.order.count({ where: warunekBezRuchu(now) }),
-    db.shortage.count({ where: BRAK_DO_DECYZJI_OTWARTY }),
+    db.shortage.count({ where: BRAK_WYMAGA_DECYZJI }),
     db.stock.count({ where: { warehouseId: DEFAULT_WAREHOUSE, overcommitListedAt: { not: null } } }),
   ])
   const poTerminie = terminy ? (terminy.harmonogramy.length ? await db.order.count({ where: warunekPoTerminie(terminy.harmonogramy, terminy.przyjazdy, terminy.now, terminy.cien) }) : undefined) : o.poTerminie

@@ -166,9 +166,19 @@ export async function zdecydujMasowo(db: Db, orderLineIds: readonly string[], ak
     const porcja = wszystkie.slice(i, i + 1000)
     for (const d of await db.shortageDecision.findMany({ where: { orderLineId: { in: porcja }, action: akcja, replacementProductId: null }, select: { orderLineId: true } })) juz.add(d.orderLineId)
   }
-  const doZapisu = wszystkie.filter((x) => !juz.has(x))
+  // „wyślij resztę” na pozycji z przedsprzedaży oznacza zwrot pieniędzy za towar, który ma dopiero przyjść: taka
+  // decyzja zapada świadomie na karcie zamówienia, nie hurtem z listy
+  const zPrzedsprzedazy = new Set<string>()
+  if (akcja === 'WYSLIJ_RESZTE') {
+    for (let i = 0; i < wszystkie.length; i += 1000) {
+      const porcja = wszystkie.slice(i, i + 1000)
+      for (const s of await db.shortage.findMany({ where: { orderLineId: { in: porcja }, presale: true, state: { in: ['OPEN', 'SHIP_LATER'] } }, select: { orderLineId: true } })) zPrzedsprzedazy.add(s.orderLineId)
+    }
+  }
+  const doZapisu = wszystkie.filter((x) => !juz.has(x) && !zPrzedsprzedazy.has(x))
   const ids = doZapisu.slice(0, LIMIT_MASOWY)
   const w: WynikMasowy = { zapisane: 0, bezZmian: juz.size, pominiete: doZapisu.length - ids.length, bledy: [] }
+  for (const orderLineId of zPrzedsprzedazy) if (!juz.has(orderLineId)) w.bledy.push({ orderLineId, komunikat: 'Pozycja czeka na towar z przedsprzedaży: „wyślij resztę” wybierz na karcie zamówienia' })
   for (const orderLineId of ids) {
     try {
       const r = await zdecydujOBraku(db, { orderLineId, akcja, userId })

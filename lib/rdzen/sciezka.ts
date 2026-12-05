@@ -31,7 +31,7 @@ import { STATUS_LABEL } from '../panel/format'
 import { kluczBlokadyPakowania, OKNO_PAKOWANIA_MS } from './okno-pakowania'
 import { fakturaZBl } from './faktura-bl'
 import { bezPaczki, faktyPrzejscia, lockOrder, moveOrderInTx, type FaktyPrzejscia } from './przejscia'
-import { flagsOf, mergeFlags } from './rezerwacja'
+import { czekaNaPrzedsprzedaz, flagsOf, mergeFlags } from './rezerwacja'
 import { PackError, packOrderInTx } from './rozchod'
 import { alertSciezki, RANGA_STATUSU as RANGA, SCIEZKA_ZATRZYMANA, zamknijAlertySciezki } from './sciezka-alerty'
 import { SCIEZKA_WSTRZYMANA, wstrzymanyTx } from './sciezka-cel'
@@ -71,6 +71,7 @@ export const KODY_ZATRZYMANIA = [
   'SPRZECZNY_CEL', // np. „Do wysłania” przy odbiorze osobistym, sama usługa bez paczki
   'OKNO_STANOWISKA', // CZEKA: zamówienie otwarte na stanowisku pakowania (< 30 min)
   'BRAKI', // otwarte braki, bez `zBrakami`
+  'PRZEDSPRZEDAZ', // otwarty brak z przedsprzedaży w trybie „WAIT_ALL”: czeka na dostawę, także przy `zBrakami`
   'ODMOWA_PAKOWANIA', // `packOrder` odmówił (faktura z BaseLinkera, nic do spakowania)
   'FAKTURA_W_DRODZE', // CZEKA: wydanie czeka na fakturę z kolejki faktur
   'BLAD_FAKTURY', // flaga błędu faktury: „Ponów fakturę” na karcie
@@ -464,9 +465,11 @@ async function fakturaNiePowstanieSama(db: Db, orderId: string, f: FaktyPrzejsci
 
 
 /** Warunki spakowania, których `packOrder` nie sprawdza, bo człowiek na stanowisku decyduje o nich sam (pod blokadami). */
-async function przeszkodyPakowania(tx: Tx, orderId: string, z: ZlecenieSciezki, now: Date): Promise<Przeszkoda | null> {
+export async function przeszkodyPakowania(tx: Tx, orderId: string, z: ZlecenieSciezki, now: Date): Promise<Przeszkoda | null> {
   const okno = await tx.packDrill.findFirst({ where: { orderId, outcome: null, startedAt: { gt: new Date(now.getTime() - OKNO_PAKOWANIA_MS) } }, orderBy: { startedAt: 'desc' }, select: { startedAt: true } })
   if (okno) return { rodzaj: 'CZEKA', kod: 'OKNO_STANOWISKA', powod: `Zamówienie jest otwarte na stanowisku pakowania (od ${godzina(okno.startedAt)}): spakowanie zapisze stanowisko.` }
+  const zam = await tx.order.findUnique({ where: { id: orderId }, select: { id: true, flags: true } })
+  if (zam && (await czekaNaPrzedsprzedaz(tx, zam))) return { rodzaj: 'ODMOWA', kod: 'PRZEDSPRZEDAZ', powod: 'Zamówienie czeka na towar z przedsprzedaży.' }
   const braki = await tx.shortage.count({ where: { orderId, state: { in: ['OPEN', 'SHIP_LATER'] } } })
   if (braki && !z.zBrakami)
     return {

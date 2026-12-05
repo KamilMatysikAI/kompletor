@@ -44,6 +44,24 @@ export interface JournalPage {
   old: number
   /** Największe id wpisu na stronie (także pominiętego innego typu); null = strona bez czytelnego id. */
   maxLogId: bigint | null
+  /**
+   * opis odpowiedzi bez czytelnej listy wpisów (brak pola `logs`, zły typ, odpowiedź nie-obiekt, wpisy
+   * bez ani jednego czytelnego id) — same nazwy kluczy/pól i typ, bez treści; null = kształt znany (tablica albo
+   * obiekt-mapa, także pusty).
+   */
+  unknownShape: string | null
+}
+
+/** Lista wpisów strony: tablica albo mapa id → wpis (PHP `json_encode` tablicy z kluczami). Inny kształt = opis. */
+function journalEntries(raw: unknown): { entries: unknown[] } | { unknownShape: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { unknownShape: 'odpowiedź nie jest obiektem' }
+  const r = raw as Record<string, unknown>
+  const keys = Object.keys(r).sort().join(', ')
+  if (!('logs' in r)) return { unknownShape: `brak pola logs (klucze: ${keys})` }
+  const logs = r['logs']
+  if (Array.isArray(logs)) return { entries: logs }
+  if (logs && typeof logs === 'object') return { entries: Object.values(logs as Record<string, unknown>) }
+  return { unknownShape: `logs typu ${logs === null ? 'null' : typeof logs} (klucze: ${keys})` }
 }
 
 const int = (v: unknown): number | null => {
@@ -61,10 +79,13 @@ const bigId = (v: unknown): bigint | null => {
 
 /** Strona `getJournalList` → zdarzenia zmiany statusu po kursorze. Czysta funkcja; zły wpis = licznik, nie błąd. */
 export function parseJournalPage(raw: unknown, afterLogId: bigint): JournalPage {
-  const out: JournalPage = { events: [], bad: 0, otherType: 0, old: 0, maxLogId: null }
-  const logs = raw && typeof raw === 'object' ? (raw as Record<string, unknown>)['logs'] : undefined
-  if (!Array.isArray(logs)) return out
-  for (const e of logs) {
+  const out: JournalPage = { events: [], bad: 0, otherType: 0, old: 0, maxLogId: null, unknownShape: null }
+  const list = journalEntries(raw)
+  if ('unknownShape' in list) {
+    out.unknownShape = list.unknownShape
+    return out
+  }
+  for (const e of list.entries) {
     if (!e || typeof e !== 'object') {
       out.bad++
       continue
@@ -93,7 +114,20 @@ export function parseJournalPage(raw: unknown, afterLogId: bigint): JournalPage 
     }
     out.events.push({ logId, blOrderId, statusId, at: new Date(date * 1000) })
   }
+  // są wpisy, ale żaden nie dał czytelnego id (id pod innym kluczem, `logs` z licznikiem
+  // i podlistą) — odpowiedzi nie rozumiemy, więc „0 zdarzeń” nie może dać odczytu kompletnego
+  if (list.entries.length > 0 && out.maxLogId === null)
+    out.unknownShape = `${list.entries.length} wpisów bez czytelnego id (pierwszy: ${opisWpisu(list.entries[0])})`
   return out
+}
+
+/** Kształt wpisu bez wartości: nazwy pól obiektu albo sam typ. */
+function opisWpisu(e: unknown): string {
+  if (e === null) return 'null'
+  if (Array.isArray(e)) return `tablica (${e.length})`
+  if (typeof e !== 'object') return typeof e
+  const keys = Object.keys(e as Record<string, unknown>).sort()
+  return keys.length ? `pola ${keys.join(', ')}` : 'pusty obiekt'
 }
 
 /** Z kilku zdarzeń jednego zamówienia liczy się najnowsze (największe id wpisu; przy równym — późniejsza data). */
@@ -115,8 +149,13 @@ export interface JournalFetch {
   pages: number
   /** Nowy kursor: największe id przeczytanego wpisu (bez zmian, gdy nic nowego). */
   lastLogId: bigint
-  /** false: przekroczony limit stron albo błąd na kolejnej stronie (zdarzenia z wcześniejszych stron są). */
+  /**
+   * false: przekroczony limit stron, błąd na kolejnej stronie (zdarzenia z wcześniejszych stron są) albo odpowiedź
+   * bez czytelnej listy wpisów.
+   */
   complete: boolean
+  /** strony z odpowiedzią bez czytelnej listy wpisów (odczyt przerwany na pierwszej takiej). */
+  unknownShape: number
   errors: string[]
 }
 
@@ -132,6 +171,7 @@ export async function fetchBlJournal(bl: BaseLinkerReadOnly, lastLogId: bigint, 
   let skipped = 0
   let pages = 0
   let complete = true
+  let unknownShape = 0
   for (;;) {
     if (pages >= maxPages) {
       errors.push(`dziennik BL: ponad ${maxPages} stron — reszta w następnym przebiegu`)
@@ -151,13 +191,20 @@ export async function fetchBlJournal(bl: BaseLinkerReadOnly, lastLogId: bigint, 
     }
     pages++
     const p = parseJournalPage(raw, cursor)
+    if (p.unknownShape !== null) {
+      // nie wiemy, co BL odpowiedział: odczyt się nie liczy (punkt cięcia nie uzna dziennika za świeży), kursor zostaje
+      unknownShape++
+      errors.push(`dziennik BL: odpowiedź getJournalList bez czytelnej listy wpisów (${p.unknownShape}), 0 zdarzeń nie znaczy „bez zmian”`)
+      complete = false
+      break
+    }
     all.push(...p.events)
     skipped += p.bad + p.otherType + p.old
     // brak postępu (pusta strona albo same stare wpisy) = koniec dziennika
     if (p.maxLogId === null || p.maxLogId <= cursor) break
     cursor = p.maxLogId
   }
-  return { events: latestPerOrder(all), read: all.length, skipped, pages, lastLogId: cursor, complete, errors }
+  return { events: latestPerOrder(all), read: all.length, skipped, pages, lastLogId: cursor, complete, unknownShape, errors }
 }
 
 // ─── Przebieg z bazą ─────────────────────────────────────────────────────────
@@ -174,6 +221,8 @@ export interface JournalRun {
   /** Wpisy pominięte: nieczytelne, innego typu, o id ≤ kursor. */
   skipped: number
   complete: boolean
+  /** strony bez czytelnej listy wpisów (> 0 = „0 zdarzeń” nic nie mówi, odczyt niepełny). */
+  unknownShape: number
   /** Kursor po przebiegu (tekst: wynik idzie do JSON w ImportRun.stats); null = odczyt się nie udał. */
   lastLogId: string | null
   /** Błąd odczytu dziennika (porównanie idzie dalej; ten sam tekst w `blErrors`). */
@@ -181,7 +230,7 @@ export interface JournalRun {
 }
 
 /** Wynik przebiegu, w którym dziennika nie dało się przeczytać. */
-export const journalFailed = (error: string): JournalRun => ({ events: 0, applied: 0, withoutSnapshot: 0, olderThanSnapshot: 0, skipped: 0, complete: false, lastLogId: null, error })
+export const journalFailed = (error: string): JournalRun => ({ events: 0, applied: 0, withoutSnapshot: 0, olderThanSnapshot: 0, skipped: 0, complete: false, unknownShape: 0, lastLogId: null, error })
 
 /**
  * Czyta dziennik od kursora firmy (brak kursora = 0, czyli 3 dni wstecz), stosuje najnowsze zdarzenie per zamówienie
@@ -215,7 +264,7 @@ export async function applyBlJournal(db: PrismaClient, bl: BaseLinkerReadOnly, s
       `bl-dziennik-luka:${cur.lastReadAt.toISOString()}`,
     )
   const f = await fetchBlJournal(bl, cur.lastLogId)
-  const r: JournalRun = { events: f.read, applied: 0, withoutSnapshot: 0, olderThanSnapshot: 0, skipped: f.skipped, complete: f.complete, lastLogId: f.lastLogId.toString() }
+  const r: JournalRun = { events: f.read, applied: 0, withoutSnapshot: 0, olderThanSnapshot: 0, skipped: f.skipped, complete: f.complete, unknownShape: f.unknownShape, lastLogId: f.lastLogId.toString() }
   const snaps = f.events.length
     ? await db.blOrderSnapshot.findMany({ where: { organizationId, blOrderId: { in: f.events.map((e) => e.blOrderId) } }, select: { blOrderId: true, statusId: true, fetchedAt: true } })
     : []
@@ -240,15 +289,19 @@ export async function applyBlJournal(db: PrismaClient, bl: BaseLinkerReadOnly, s
     })
     r.applied++
   }
+  // pierwsza strona bez czytelnej listy wpisów = odczyt nieudany (nic nie zrozumieliśmy): bez przesunięcia
+  // chwili udanego odczytu (alert o luce po 72 h zostaje możliwy) i bez zamykania alertu o błędzie dziennika
+  const zrozumiany = f.unknownShape === 0 || f.pages > 1
   // kursor po zapisaniu zdarzeń: przerwany przebieg powtórzy te same wpisy z tym samym wynikiem
   await db.blJournalCursor.upsert({
     where: { organizationId },
-    create: { lastLogId: f.lastLogId, lastReadAt: now, lastEventAt: f.read ? now : null, createdAt: now },
-    update: { lastLogId: f.lastLogId, lastReadAt: now, ...(f.read ? { lastEventAt: now } : {}) },
+    create: { lastLogId: f.lastLogId, lastReadAt: zrozumiany ? now : null, lastEventAt: f.read ? now : null, createdAt: now },
+    update: { lastLogId: f.lastLogId, ...(zrozumiany ? { lastReadAt: now } : {}), ...(f.read ? { lastEventAt: now } : {}) },
   })
   // udany odczyt kończy epizod błędu, a zdarzenie w dzienniku — epizod milczenia. Alert o luce zostaje
   // otwarty: dotyczy zdarzeń, które już przepadły, kolejny odczyt ich nie przywróci.
-  await db.alert.updateMany({ where: { organizationId, kind: { in: f.read ? [ALERT_JOURNAL_ERROR, ALERT_JOURNAL_SILENT] : [ALERT_JOURNAL_ERROR] }, closedAt: null }, data: { closedAt: now } })
+  if (zrozumiany)
+    await db.alert.updateMany({ where: { organizationId, kind: { in: f.read ? [ALERT_JOURNAL_ERROR, ALERT_JOURNAL_SILENT] : [ALERT_JOURNAL_ERROR] }, closedAt: null }, data: { closedAt: now } })
   return { ...r, errors: f.errors }
 }
 

@@ -9,7 +9,7 @@ import type { EkranAutomatow, RegulaEkranu } from '@/lib/automaty/dane'
 import { KROKI, MIEJSCA_PRZYCISKU, PRZEWOZNICY_WARUNKU, SZABLONY_MAILI, WARUNKI, ZDARZENIA, type TypKroku, type TypWarunku, type Zdarzenie } from '@/lib/automaty/schemat'
 import type { BladReguly } from '@/lib/automaty/schemat'
 import { CARRIER_LABEL } from '@/lib/panel/format'
-import { duplikujAkcja, grupaAkcja, kolejnoscAkcja, kolejnoscGrupAkcja, planWbudowanyAkcja, maileZwrotowAkcja, podgladAkcja, przelaczAkcja, usunAkcja, usunGrupeAkcja, zapiszReguleAkcja, type WynikAkcji } from './akcje'
+import { duplikujAkcja, grupaAkcja, kolejnoscAkcja, kolejnoscGrupAkcja, planWbudowanyAkcja, maileZwrotowAkcja, mailDosylkiAkcja, podgladAkcja, przelaczAkcja, usunAkcja, usunGrupeAkcja, zapiszReguleAkcja, type WynikAkcji } from './akcje'
 
 /** widok zwarty (jedna linia na regułę, jak lista w BaseLinkerze); wybór zapamiętany w przeglądarce. */
 const KLUCZ_ZWARTY = 'kompletor.automaty.zwarty'
@@ -51,6 +51,24 @@ function MaileZwrotow({ wlaczony, trwa, onZmien }: { wlaczony: boolean; trwa: bo
         {wlaczony
           ? 'Włączone: klient dostaje mail, gdy paczka ze zwrotem albo reklamacją dotrze do magazynu oraz gdy przy zwrocie zapisany jest zwrot pieniędzy. Dotyczy zwrotów odebranych od chwili włączenia; wcześniejsze nie dostają maila. Zwrot odrzucony nie dostaje maila. Na koncie w trybie „Tylko podgląd” mail się tylko zapisuje, nie wychodzi. Treść zmienisz w Poczcie, w szablonach.'
           : 'Wyłączone: klient nie dostaje maili o zwrotach i reklamacjach z Kompletora. Po włączeniu maile dotyczą tylko zwrotów odebranych od tej chwili.'}
+      </p>
+    </div>
+  )
+}
+
+/** Mail do klienta o drugiej paczce (dosyłce) po jej wysłaniu; domyślnie wyłączony. */
+function MailDosylki({ wlaczony, trwa, onZmien }: { wlaczony: boolean; trwa: boolean; onZmien: (v: boolean) => void }) {
+  return (
+    <div className="aut-plan" role="group" aria-labelledby="aut-dosylka-t">
+      <label className="aut-check">
+        <input type="checkbox" role="switch" checked={wlaczony} disabled={trwa} onChange={(e) => onZmien(e.target.checked)} />
+        <span id="aut-dosylka-t">Mail o drugiej paczce (dosyłka)</span>
+      </label>
+      <p className="aut-objasnienie">
+        Gdy dosyłka zostanie wysłana, klient dostaje mail z numerem przesyłki. Treść zmienisz w Ustawienia → Komunikacja i poczta → Szablony maili.
+        {wlaczony
+          ? ' Włączone: dotyczy dosyłek wysłanych od chwili włączenia. Na koncie w trybie „Tylko podgląd” mail się tylko zapisuje, nie wychodzi.'
+          : ' Wyłączone: po włączeniu mail dotyczy tylko dosyłek wysłanych od tej chwili.'}
       </p>
     </div>
   )
@@ -128,6 +146,7 @@ export function ListaAutomatow({ ekran: start, widok }: { ekran: Ekran; widok: '
       </div>
       <PlanWbudowany wlaczony={ekran.planWbudowany} trwa={trwa} onZmien={(v) => akcja(() => planWbudowanyAkcja(v))} />
       <MaileZwrotow wlaczony={ekran.maileZwrotow} trwa={trwa} onZmien={(v) => akcja(() => maileZwrotowAkcja(v))} />
+      <MailDosylki wlaczony={ekran.mailDosylki} trwa={trwa} onZmien={(v) => akcja(() => mailDosylkiAkcja(v))} />
       {pusto && (
         <PustyStan
           tytul="Nie masz jeszcze automatycznych akcji"

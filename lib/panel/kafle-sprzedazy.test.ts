@@ -14,7 +14,7 @@ function miary(v: Partial<Miary> = {}): Miary {
   return { zamowien: 0, wartoscBrutto: 0, inneWaluty: [], sredniaWartosc: null, produktyBrutto: 0, produktyNetto: 0, sztuk: 0, kg: 0, zwrotyBrutto: 0, koszt: 0, marza: null, marzaProcent: null, bezCenyZakupuNetto: 0, nieznanaStawkaPozycji: 0, anulowanych: 0, anulowaneBrutto: 0, anulowaneInneWaluty: [], ...v }
 }
 
-function raport(p: { razem: Partial<Miary>; poprzedni: Partial<Miary>; poczatekDanych?: string | null; kontaBezDanych?: { konto: string; nazwa: string; daneOd: string }[]; bezDanych?: boolean; od?: string; do?: string; pOd?: string; pDo?: string }): RaportSprzedazy {
+function raport(p: { razem: Partial<Miary>; poprzedni: Partial<Miary>; poczatekDanych?: string | null; kontaBezDanych?: { konto: string; nazwa: string; daneOd: string }[]; baza?: { teraz: Partial<Miary>; wczesniej: Partial<Miary> }; bezDanych?: boolean; od?: string; do?: string; pOd?: string; pDo?: string }): RaportSprzedazy {
   return {
     od: p.od ?? '2026-10-27',
     do: p.do ?? '2026-11-25',
@@ -31,6 +31,7 @@ function raport(p: { razem: Partial<Miary>; poprzedni: Partial<Miary>; poczatekD
       poczatekDanych: p.poczatekDanych === undefined ? '2025-01-01' : p.poczatekDanych,
       kontaBezDanych: p.kontaBezDanych ?? [],
       bezDanych: p.bezDanych ?? false,
+      baza: p.baza ? { teraz: miary(p.baza.teraz), wczesniej: miary(p.baza.wczesniej) } : null,
     },
     okresy: [],
     konta: [],
@@ -127,7 +128,23 @@ describe('model kafli', () => {
     expect(modelKafli(raport({ razem: {}, poprzedni: {}, bezDanych: true, poczatekDanych: null }), 0, U, 'rok').kafle[0]!.podpis).toBe('brak danych do porównania')
   })
 
-  it('część kont z danymi dopiero po początku okresu odniesienia: „dane niepełne” z datą, bez procentu (zaniżona baza nie daje fałszywego wzrostu)', () => {
+  it('nowe źródło zamówień bez danych za okres odniesienia: procent z kont porównywalnych, liczby z sum, dopisek „bez …”', () => {
+    const r = raport({
+      razem: { zamowien: 130, wartoscBrutto: 16000, sztuk: 10 },
+      poprzedni: { zamowien: 100, wartoscBrutto: 20000, sztuk: 0 },
+      kontaBezDanych: [{ konto: 'EASYTOOLS:et', nazwa: 'Kursy', daneOd: '2026-11-20' }],
+      baza: { teraz: { zamowien: 120, wartoscBrutto: 15000, sztuk: 10 }, wczesniej: { zamowien: 100, wartoscBrutto: 20000, sztuk: 0 } },
+    })
+    const m = modelKafli(r, 3, U, 'rok')
+    // 120 wobec 100 (bez nowego konta), nie 130 wobec 100
+    expect(m.kafle[0]).toMatchObject({ wartosc: 130, wczesniej: 100, zmiana: 20, stan: 'zmiana', podpis: 'vs. 27.10–25.11.2025, bez Kursy' })
+    expect(m.kafle[1]).toMatchObject({ wartosc: 16000, wczesniej: 20000, zmiana: -25, stan: 'zmiana' })
+    expect(m.kafle[2]).toMatchObject({ stan: 'bez-bazy', zmiana: null })
+    expect(m.objasnienie).toContain('Zmiany w procentach liczymy bez konta Kursy (dane od 20.11.2026)')
+    expect(m.objasnienie).not.toContain('Porównanie niepełne')
+  })
+
+  it('żadne konto z danymi od początku okresu odniesienia: „dane niepełne” z datą, bez procentu (zaniżona baza nie daje fałszywego wzrostu)', () => {
     const r = raport({
       razem: { zamowien: 120, wartoscBrutto: 15000 },
       poprzedni: { zamowien: 10, wartoscBrutto: 900 },

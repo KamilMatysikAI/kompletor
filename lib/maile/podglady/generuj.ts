@@ -23,6 +23,7 @@ export function main(): void {
   zapisz('brak-platnosci')
   zapisz('nieudana-platnosc')
   zapisz('faktura')
+  zapisz('dosylka-wyslana')
   zapisz('gotowe-do-odbioru')
   zapisz('blad-faktury')
   zapisz('niski-stan')
@@ -31,6 +32,7 @@ export function main(): void {
   zapisz('zwrot-przyjety')
   zapisz('reklamacja-przyjeta')
   zapisz('zwrot-pieniedzy')
+  zapisz('tresc-cyfrowa')
 }
 
 // Zapisy tylko przy uruchomieniu jako skrypt; import tego pliku niczego nie nadpisuje (zasada repo).

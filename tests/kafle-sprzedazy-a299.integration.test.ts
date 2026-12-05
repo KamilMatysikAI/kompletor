@@ -156,7 +156,7 @@ describe('kafle sprzedaży na Pulpicie', () => {
     expect(kafel(t, 'zamowienia')).toMatchObject({ wartosc: 1, wczesniej: 0, stan: 'bez-bazy', zmiana: null })
   })
 
-  it('rok do roku, gdy tylko część kont ma archiwum: dane niepełne z datą, bez procentu', async () => {
+  it('rok do roku, gdy tylko część kont ma archiwum: procent z kont z archiwum, konto bez danych nazwane', async () => {
     await odczytOd('WOO_SD', '2026-11-19')
     await odczytOd('ALLEGRO', '2026-11-19')
     const runW = await archiwumOd('WOO_SD', '2025-01-01')
@@ -164,8 +164,10 @@ describe('kafle sprzedaży na Pulpicie', () => {
     await zam('WOO_SD', 'w1', '2026-11-20', '300.00')
     await zam('ALLEGRO', 'al1', '2026-11-21', '100.00')
     const k = await kafleSprzedazy(a, { zakres: '30', odniesienie: 'rok' }, NOW)
-    expect(kafel(k, 'przychod')).toMatchObject({ stan: 'niepelne', zmiana: null, wczesniej: 150, podpis: 'vs. 26.10–24.11.2025: dane części kont dopiero od 19.11.2026' })
-    expect(kafel(k, 'przychod').objasnienie).toContain('Porównanie niepełne')
+    // 300 zł sklepu wobec 150 zł rok wcześniej; 100 zł Allegro (bez archiwum) jest w sumie, nie w procencie
+    expect(kafel(k, 'przychod')).toMatchObject({ stan: 'zmiana', zmiana: 100, wartosc: 400, wczesniej: 150 })
+    expect(kafel(k, 'przychod').podpis).toMatch(/^vs\. 26\.10–24\.11\.2025, bez /)
+    expect(kafel(k, 'przychod').objasnienie).toContain('Zmiany w procentach liczymy bez konta')
   })
 
   it('aktywne oferty: tylko aktywne i zatwierdzone na aktywnych kontach kanałów, bez zakończonych przy stanie 0', async () => {

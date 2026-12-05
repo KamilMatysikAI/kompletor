@@ -70,7 +70,7 @@ Korektę wystawia program do faktur firmy:
 | Program | Co robi Kompletor |
 |---|---|
 | wFirma, stan z wFirmy | „Zleć korektę faktury” wysyła korektę do wFirmy w kolejce (status „W trakcie”, potem „Zakończone”). Działa tylko przy włączonych „Wystawiaj faktury z Kompletora” i „Korekty faktur przy zwrotach z Kompletora” (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży → „Wystawianie z Kompletora”) oraz koncie sklepu w trybie Aktywny. Inaczej przycisk jest nieaktywny z powodem, a zwrot kończysz przyciskiem „Korekta wystawiona poza Kompletorem” po wystawieniu korekty w wFirmie. |
-| KSeF bezpośrednio | „Pobierz szkic korekty FA(3)”: plik XML korekty sprawdzony schematem, bez wysyłki do KSeF. |
+| Faktury Kompletora + KSeF | „Wyślij korektę do KSeF”, gdy faktura jest przyjęta w KSeF; „Wystaw korektę” (numer z serii korekt i PDF, bez KSeF), gdy faktura osoby prywatnej jest wystawiona poza KSeF. Do sprawdzenia „Pobierz szkic korekty FA(3)”. |
 | Bez programu do faktur | Korekta nie jest potrzebna. Zwrot kończy się przy odbiorze paczki. |
 | wFirma, stan prowadzi Kompletor | Dokument sprzedaży korygujesz w wFirmie; Kompletor pokazuje alert „Faktura do korekty”. |
 

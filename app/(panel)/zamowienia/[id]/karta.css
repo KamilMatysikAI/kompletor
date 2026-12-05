@@ -222,3 +222,8 @@ details.kz-historia > :not(summary) + :not(summary) { margin-top: 0; }
 .kz-wiad-tresc { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* podgląd wiadomości w kanale sprzedaży: sam tekst, ta sama rama co podgląd maila */
 .kz-wiad-tekst { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r); background: #fff; max-height: 520px; overflow: auto; }
+
+/* tryb przedsprzedaży w ramce braków: przycisk pod tekstem, na telefonie nie wychodzi poza ramkę */
+.kz-przedsprzedaz-tryb { display: block; margin: var(--odstep-2, 8px) 0 var(--odstep-3, 12px); max-width: 100%; }
+.kz-przedsprzedaz-tryb small { display: block; margin-top: 4px; }
+.kz-przedsprzedaz-tryb .btn { max-width: 100%; white-space: normal; }

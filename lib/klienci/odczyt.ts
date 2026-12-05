@@ -24,14 +24,15 @@ export const PODGLAD_AUDIT = 'KLIENT_PODGLAD'
 
 // POPRAWKA: odczyt do poprawy adresu i punktu odbioru przed nadaniem (osobny wpis w dzienniku podglądów)
 // MAIL: automat poczty (adres e-mail i imię do maila z planu akcji, lib/klienci/wejscia.ts kontaktDoMaila)
+// ZNAK_WODNY: stopka PDF-a przy pobraniu pliku cyfrowego z linku (adres e-mail, lib/klienci/wejscia.ts emailDoZnakuWodnego)
 // PAKOWANIE: sam tekst uwag klienta do okna pakowania i karty pakowania (`uwagiKlientaDoPakowania`); `daneKlienta` z tym
 // celem zawsze odmawia, bo ten cel nie daje rekordu, tylko jedno pole
-export const CELE_ODCZYTU = ['PODGLAD', 'KOPIA', 'WYDRUK', 'PRZESYLKA', 'FAKTURA', 'MAIL', 'WYSZUKIWANIE', 'EKSPORT', 'POPRAWKA', 'PAKOWANIE'] as const
+export const CELE_ODCZYTU = ['PODGLAD', 'KOPIA', 'WYDRUK', 'PRZESYLKA', 'FAKTURA', 'MAIL', 'ZNAK_WODNY', 'WYSZUKIWANIE', 'EKSPORT', 'POPRAWKA', 'PAKOWANIE'] as const
 export type CelOdczytu = (typeof CELE_ODCZYTU)[number]
 export type ZakresOdczytu = 'PELNY' | 'SKROT'
 
 /** Automaty z pełnym odczytem tylko do własnego celu (przesyłka, faktura); inne cele systemu = odmowa. */
-const CELE_SYSTEMU: ReadonlySet<CelOdczytu> = new Set<CelOdczytu>(['PRZESYLKA', 'FAKTURA', 'MAIL'])
+const CELE_SYSTEMU: ReadonlySet<CelOdczytu> = new Set<CelOdczytu>(['PRZESYLKA', 'FAKTURA', 'MAIL', 'ZNAK_WODNY'])
 
 export type DaneKlienta =
   | { stan: 'PELNY'; rekord: RekordKlienta; zrodlo: CustomerDataSource; odczytano: Date; rewizja: number }

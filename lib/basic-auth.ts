@@ -19,7 +19,10 @@ export type BasicAuthDecision =
 // /api/mcp — serwer MCP; agent wysyła `Authorization: Bearer <klucz API agenta>`, trasa bez klucza = 401 sama
 // /api/kanaly/woo/klucze — POST z kluczami wysyła serwer sklepu WooCommerce (wc-auth), bez hasła Basic;
 // bramką jest podpisany jednorazowy `user_id` w samej trasie (lib/kanaly/woo-autoryzacja.ts)
-const OPEN_PATHS = [/^\/api\/health$/, /^\/api\/v1(\/|$)/, /^\/api\/mcp$/, /^\/api\/druk(\/|$)/, /^\/api\/kanaly\/woo\/klucze$/]
+// /pobierz/<token> i /api/pobierz/<token>/<plik> — link do pobrania pliku z maila do klienta sklepu, który hasła do
+// panelu nie zna; bramką jest sam link (losowy token z terminem i limitem pobrań, sprawdzany w lib/cyfrowe/pobranie.ts),
+// a strona i trasa bez ważnego tokenu odpowiadają jednym komunikatem „link nie działa”
+const OPEN_PATHS = [/^\/api\/health$/, /^\/api\/v1(\/|$)/, /^\/api\/mcp$/, /^\/api\/druk(\/|$)/, /^\/api\/kanaly\/woo\/klucze$/, /^\/pobierz\/[^/]+$/, /^\/api\/pobierz\/[^/]+\/[^/]+$/]
 
 /** Porównanie w czasie niezależnym od miejsca pierwszej różnicy (długość może wyciec, treść nie). */
 export function safeEqual(a: string, b: string): boolean {

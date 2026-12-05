@@ -11,7 +11,7 @@ import { umiePrzygotowacKorekte } from '../dokumenty/kontrakt'
 import { dostawcaDokumentow } from '../dokumenty/dostawcy'
 import type { NabywcaFa3, ProblemFa3, WejscieFa3, WierszFa3 } from '../ksef/fa3/typy'
 import { parseKonfiguracjaKsef, programFaktur } from '../ksef/konfiguracja'
-import { idSzkicu, NABYWCA_ZASTEPCZY } from '../ksef/szkice'
+import { idSzkicu, NABYWCA_ZASTEPCZY, nabywcaB2C, problemNabywcyB2C } from '../ksef/szkice'
 import { toWarsaw } from '../rdzen/kalendarz'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { wartoscCzesciGr } from '../rdzen/zamiana'
@@ -80,11 +80,11 @@ export type WynikSzkicuKorekty = { ok: true; xml: string; nazwaPliku: string; we
  * `opts.actorId` = osoba pobierająca szkic (User.id z sesji): nabywca czytany wg jej uprawnień, ślad KLIENT_PODGLAD na
  * nią (audyt bezpieczeństwa). Bez niego automat `system:ksef` (wysyłka z workera, PDF korekty, sumy przed wysyłką).
  */
-export async function szkicKorektyKsef(db: PrismaClient, returnId: string, opts: { now?: Date; wysylka?: { numer: string; dataWystawienia: string }; actorId?: string } = {}): Promise<WynikSzkicuKorekty> {
+export async function szkicKorektyKsef(db: PrismaClient, returnId: string, opts: { now?: Date; wysylka?: { numer: string; dataWystawienia: string }; actorId?: string; pozaKsef?: boolean } = {}): Promise<WynikSzkicuKorekty> {
   const organizationId = organizationIdOf(db)
   const now = opts.now ?? new Date()
   const org = await db.organization.findFirst({ select: { settings: true } })
-  if (programFaktur(org?.settings, { maWfirme: (await zrodloStanu(db)) === 'WFIRMA' }) !== 'ksef') return { ok: false, powod: 'Firma nie ma ustawionego programu „KSeF bezpośrednio”.', problemy: [] }
+  if (programFaktur(org?.settings, { maWfirme: (await zrodloStanu(db)) === 'WFIRMA' }) !== 'ksef') return { ok: false, powod: 'Firma nie ma ustawionego programu „Faktury Kompletora + KSeF”.', problemy: [] }
   const r = await db.return.findUnique({ where: { id: returnId }, select: { id: true, kind: true, status: true, orderId: true, lines: { select: { orderLineId: true, productId: true, qty: true } } } })
   if (!r) return { ok: false, powod: 'Nie ma takiego zwrotu.', problemy: [] }
   if (r.status === 'ODRZUCONY') return { ok: false, powod: 'Zwrot odrzucony: korekta nie jest potrzebna.', problemy: [] }
@@ -113,7 +113,10 @@ export async function szkicKorektyKsef(db: PrismaClient, returnId: string, opts:
     )
   }
   const cfgK = parseKonfiguracjaKsef(org?.settings ?? null)
-  const zBazy = await nabywcaKsef(db, o.id, undefined, opts.actorId)
+  // korekta faktury wystawionej poza KSeF (osoba prywatna): nabywca z imieniem, nazwiskiem i adresem jak na fakturze
+  const b2c = opts.pozaKsef ? await nabywcaB2C(db, o.id, opts.actorId) : null
+  if (b2c && !b2c.ok) return { ok: false, powod: 'Brak danych nabywcy do korekty.', problemy: [problemNabywcyB2C(b2c.braki)] }
+  const zBazy = b2c?.ok ? b2c.nabywca : await nabywcaKsef(db, o.id, undefined, opts.actorId)
   const nabywca: NabywcaFa3 = zBazy ?? { nip: null, nazwa: opts.wysylka ? 'Osoba prywatna' : NABYWCA_ZASTEPCZY }
   if (opts.wysylka && !zBazy && wantNip) return { ok: false, powod: 'Brak danych nabywcy do korekty.', problemy: [{ kod: 'brak-nabywcy', pole: 'Podmiot2', tekst: 'Brak danych nabywcy do faktury (NIP, nazwa, adres): uzupełnij je na karcie zamówienia.' }] }
   const numer = draft.numer ?? `SZKIC-${idSzkicu(organizationId, o.id, o.packageNo)}`

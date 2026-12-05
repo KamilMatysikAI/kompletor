@@ -24,8 +24,15 @@
 // (starsze zamówienia: tylko on przenosi ich status) i faktury BL. Liczy się ostatni UDANY odczyt każdego z nich
 // osobno, nigdy „nowszy z dwóch”; raport pokazuje każdy czas i oznacza te, które blokują. Przy zamknięciu status
 // z kopii sprawdzany jest jeszcze raz pod blokadą zamówienia.
+// udany odczyt dziennika nie liczy się jako świeży, gdy dziennik nie dał jeszcze żadnego wpisu (kursor 0:
+// pusty odczyt nie dowodzi braku zmian, mógł też być nieczytelny albo metoda wyłączona) albo gdy otwarty jest alert
+// BL_DZIENNIK_MILCZY (getOrders widzi zmiany statusu, których dziennik od doby nie przyniósł).
+// Otwarty alert BL_DZIENNIK_LUKA (przerwa w odczycie dziennika dłuższa niż jego przechowywanie) świadomie NIE blokuje
+// punktu cięcia: kopie zamówień zmienionych w czasie luki nadrabia odświeżanie zapasowe, a operator sprawdza ten
+// alert przed punktem cięcia (alert zostaje otwarty, więc blokada wymagałaby ręcznego zamknięcia).
 import type { Channel, OrderStatus, PrismaClient } from '@prisma/client'
 import { blStatusFamily, type BlFamily } from '../cien/bl-porownanie'
+import { ALERT_JOURNAL_SILENT } from '../cien/dziennik-bl'
 import { INVOICES_JOB } from '../cien/faktury-bl'
 import { ostatniUdanyPrzebieg } from '../cien/przebiegi'
 import { lockOrder } from '../rdzen/przejscia'
@@ -113,6 +120,11 @@ export interface SwiezoscKopii {
   dziennik: Date | null
   /** Start ostatniego pełnego odczytu faktur BL. */
   faktury: Date | null
+  /**
+   * powód, dla którego dziennik nie liczy się jako świeże źródło mimo udanego odczytu (kursor 0, otwarty
+   * alert BL_DZIENNIK_MILCZY); null = liczy się czas odczytu.
+   */
+  dziennikNieSwiezy: string | null
   /** Najnowszy wpis kopii zamówień BL per konto (informacyjnie: konto bez zmian w BL go nie odświeża). */
   perKonto: { channel: Channel; channelAccountId: string; ostatniaKopia: Date | null }[]
   maksWiekMs: number
@@ -141,7 +153,7 @@ const czas = (d: Date) => d.toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw',
  * błędem, dlatego dziennik liczy się z wyniku przebiegu porównania (`ImportRun.stats.journal.complete`).
  */
 export async function swiezoscKopii(db: PrismaClient, konta: readonly { channel: Channel; channelAccountId: string }[], maksWiekMs: number): Promise<SwiezoscKopii> {
-  const [lista, dziennik, faktury, kopie] = await Promise.all([
+  const [lista, dziennik, faktury, kopie, kursor, milczy] = await Promise.all([
     // OK = kompletna lista zamówień z okna (PARTIAL = lista urwana)
     db.importRun.findFirst({ where: { kind: 'cien-bl', status: 'OK' }, orderBy: { startedAt: 'desc' }, select: { startedAt: true } }),
     // dziennik niezależnie od kompletności listy: przebieg OK albo PARTIAL, w którym dziennik doczytał się do końca
@@ -152,30 +164,54 @@ export async function swiezoscKopii(db: PrismaClient, konta: readonly { channel:
     }),
     ostatniUdanyPrzebieg(db, INVOICES_JOB),
     konta.length ? db.blOrderSnapshot.groupBy({ by: ['channel', 'channelAccountId'], where: { OR: [...konta] }, _max: { fetchedAt: true } }) : [],
+    // klient firmy: kursor i alerty tylko tej firmy
+    db.blJournalCursor.findFirst({ select: { lastLogId: true } }),
+    db.alert.count({ where: { kind: ALERT_JOURNAL_SILENT, closedAt: null } }),
   ])
   const perKonto = konta.map((k) => ({ ...k, ostatniaKopia: kopie.find((x) => x.channel === k.channel && x.channelAccountId === k.channelAccountId)?._max.fetchedAt ?? null }))
-  return { zamowienia: lista?.startedAt ?? null, dziennik: dziennik?.startedAt ?? null, faktury, perKonto, maksWiekMs }
+  return { zamowienia: lista?.startedAt ?? null, dziennik: dziennik?.startedAt ?? null, faktury, dziennikNieSwiezy: dziennikNieSwiezy(kursor?.lastLogId ?? null, milczy > 0), perKonto, maksWiekMs }
+}
+
+/**
+ * czy udany odczyt dziennika można uznać za świeże źródło. Kursor 0 (albo brak kursora) = dziennik nie dał
+ * jeszcze żadnego wpisu; otwarty BL_DZIENNIK_MILCZY = dziennik pomija zmiany widoczne w getOrders. null = może.
+ */
+export function dziennikNieSwiezy(lastLogId: bigint | null, milczyOtwarty: boolean): string | null {
+  const powody: string[] = []
+  if (lastLogId === null || lastLogId <= 0n) powody.push('dziennik BL nie dał jeszcze żadnego wpisu (kursor 0): pusty odczyt nie dowodzi braku zmian statusu')
+  if (milczyOtwarty) powody.push('otwarty alert BL_DZIENNIK_MILCZY (BaseLinker zmienia statusy, a dziennik od doby nic nie przyniósł)')
+  return powody.length ? powody.join('; ') : null
 }
 
 const NAZWY_ZRODEL: Record<ZrodloKopii, string> = { zamowienia: 'lista zamówień z okna', dziennik: 'dziennik statusów', faktury: 'faktury' }
 const ZRODLA = Object.keys(NAZWY_ZRODEL) as ZrodloKopii[]
 
-/** Źródła starsze niż próg albo nigdy nieodczytane; każde z nich osobno blokuje wykonanie. */
-export function stareZrodla(s: SwiezoscKopii, now: Date): ZrodloKopii[] {
-  return ZRODLA.filter((z) => {
-    const d = s[z]
-    return !d || now.getTime() - d.getTime() > s.maksWiekMs
-  })
+const zaStare = (s: SwiezoscKopii, z: ZrodloKopii, now: Date): boolean => {
+  const d = s[z]
+  return !d || now.getTime() - d.getTime() > s.maksWiekMs
 }
 
-/** Powód odmowy wykonania przy zbyt starej kopii (null = wszystkie źródła świeże). */
+/**
+ * Źródła starsze niż próg albo nigdy nieodczytane, a także dziennik, który nie liczy się jako świeży (pole
+ * `dziennikNieSwiezy`); każde z nich osobno blokuje wykonanie.
+ */
+export function stareZrodla(s: SwiezoscKopii, now: Date): ZrodloKopii[] {
+  return ZRODLA.filter((z) => zaStare(s, z, now) || (z === 'dziennik' && !!s.dziennikNieSwiezy))
+}
+
+/** Powód odmowy wykonania przy zbyt starej albo niepewnej kopii (null = wszystkie źródła świeże). */
 export function powodStarejKopii(s: SwiezoscKopii, now: Date): string | null {
-  const braki = stareZrodla(s, now).map((z) => {
+  const braki = ZRODLA.filter((z) => zaStare(s, z, now)).map((z) => {
     const d = s[z]
     return `${NAZWY_ZRODEL[z]} ${d ? `odczytane ${czas(d)}` : 'nigdy nieodczytane'}`
   })
-  if (!braki.length) return null
-  return `Kopia z BaseLinkera starsza niż ${Math.round(s.maksWiekMs / 60_000)} min (${braki.join(', ')}): najpierw odśwież odczyt (porównanie zamówień z BaseLinkerem razem z dziennikiem statusów i odczyt faktur BL), potem powtórz polecenie. Nic nie zamknięto.`
+  const zdania: string[] = []
+  if (braki.length)
+    zdania.push(`Kopia z BaseLinkera starsza niż ${Math.round(s.maksWiekMs / 60_000)} min (${braki.join(', ')}): najpierw odśwież odczyt (porównanie zamówień z BaseLinkerem razem z dziennikiem statusów i odczyt faktur BL), potem powtórz polecenie.`)
+  if (s.dziennikNieSwiezy)
+    zdania.push(`Dziennik statusów BaseLinkera nie liczy się jako świeże źródło: ${s.dziennikNieSwiezy}. Status starszych zamówień niesie tylko dziennik, więc najpierw sprawdź, czy przynosi zdarzenia (npm run cien -- dziennik-diagnoza, w kontenerze node dist/cien.cjs dziennik-diagnoza), potem powtórz polecenie.`)
+  if (!zdania.length) return null
+  return `${zdania.join(' ')} Nic nie zamknięto.`
 }
 
 /** Klasyfikacja jednego zamówienia (czysta funkcja, testy jednostkowe). */
@@ -368,10 +404,14 @@ export function opisPunktuCiecia(w: WynikPunktuCiecia): string {
     out.push(`Konta w trybie pracy, zamówienia z fakturą BaseLinkera: ${zPracy.length}${ile.length ? ` (${ile.join(', ')})` : ''}`)
   }
   const s = w.swiezosc
-  const kiedy =(d: Date | null) => (d ? czas(d) : 'nigdy')
-  const stare = new Set(stareZrodla(s, w.sprawdzonoO))
-  const zrodla = ZRODLA.map((z) => `${NAZWY_ZRODEL[z]} ${kiedy(s[z])}${stare.has(z) ? ' (za stare: blokuje zapis)' : ''}`).join(', ')
+  const kiedy = (d: Date | null) => (d ? czas(d) : 'nigdy')
+  const oznacz = (z: ZrodloKopii) => {
+    if (z === 'dziennik' && s.dziennikNieSwiezy) return ` (${zaStare(s, z, w.sprawdzonoO) ? 'za stare; ' : ''}nie liczy się: ${s.dziennikNieSwiezy}; blokuje zapis)`
+    return zaStare(s, z, w.sprawdzonoO) ? ' (za stare: blokuje zapis)' : ''
+  }
+  const zrodla = ZRODLA.map((z) => `${NAZWY_ZRODEL[z]} ${kiedy(s[z])}${oznacz(z)}`).join(', ')
   out.push(`Ostatni udany odczyt z BaseLinkera (wszystkie konta firmy): ${zrodla}; zapis wymaga każdego z nich nie starszego niż ${Math.round(s.maksWiekMs / 60_000)} min`)
+  if (s.dziennikNieSwiezy) out.push(`UWAGA: dziennik statusów BaseLinkera nie liczy się jako świeże źródło: ${s.dziennikNieSwiezy}. Zapis (--zapisz) odmówi, dopóki dziennik nie przyniesie zdarzenia.`)
   if (s.perKonto.length) out.push(`Najnowszy wpis kopii zamówień BL per konto: ${s.perKonto.map((k) => `${k.channel}/${k.channelAccountId} ${kiedy(k.ostatniaKopia)}`).join(', ')}`)
   if (w.odmowa) out.push(`ODMOWA: ${w.odmowa}`)
   if (!w.naSucho && !w.odmowa) out.push(`Zamknięte teraz: ${w.zamkniete}${w.bledy.length ? `, błędy: ${w.bledy.length}` : ''}`)

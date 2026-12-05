@@ -7,6 +7,10 @@
 // Allegro nie przyjmuje ilości 0 na aktywnej ofercie (INVALID_OFFER_QUANTITY). Przy ustawieniu konta
 // `stanZerowy` = ZAKONCZ (domyślne) stan 0 kończy ofertę (`PUT /sale/offer-publication-commands/{commandId}`, END), a stan
 // dodatni wznawia ofertę zakończoną przez Kompletor (ilość, potem ACTIVATE). Ten sam zakres co stany (`sale:offers:write`).
+// Automatyczne wznawianie (pozycja z `wznawiajPoBrakuStanu`): ofertę zakończoną przez samo Allegro po sprzedaży ostatniej
+// sztuki (`publication.endedBy` = EMPTY_STOCK) też wznawia przy stanie dodatnim. Lista ofert (`GET /sale/offers`, schemat
+// OfferListingDtoV1Publication) nie podaje `endedBy`, więc dla zakończonych ofert z flagą adapter czyta szczegół oferty
+// (`GET /sale/product-offers/{id}`, schemat Publication). Inny powód (USER, ADMIN, EXPIRATION…) albo brak `endedBy` = bez wznowienia.
 // Źródło: developer.allegro.pl/swagger.yaml (changePublicationStatusUsingPUT) i poradnik „Jak zarządzać ofertami”.
 //
 // Stany: `PUT /sale/offer-quantity-change-commands/{commandId}` (stan bezwzględny FIXED). Jedna komenda = jedna wartość,
@@ -37,6 +41,7 @@ import {
   type ChannelBehavior,
   type FailedWriteItem,
   type FailureKind,
+  type OpcjePaczkiStanow,
   type OrderMessageRequest,
   type OrderMessageResult,
   type OrderMessageSender,
@@ -54,7 +59,7 @@ import {
   WYSTAWIANIE_WYLACZONE,
   wystawianieOfertWlaczone,
 } from './kontrakt'
-import { konczyPrzyZerze, POLE_LIMITU_ZAKONCZEN, POLE_STANU_ZEROWEGO } from './stan-zerowy'
+import { konczyPrzyZerze, POLE_LIMITU_WZNOWIEN, POLE_LIMITU_ZAKONCZEN, POLE_STANU_ZEROWEGO, POLE_WZNAWIANIA } from './stan-zerowy'
 import { obiekt, obiektZJson, tekst } from '../pomocniki/json'
 
 export const ALLEGRO_ZAPIS_KEY = 'allegro.zapis.v1'
@@ -132,6 +137,9 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
     // stan 0 = zakończenie oferty (Allegro nie przyjmuje ilości 0 na aktywnej ofercie), dobowy bezpiecznik
     POLE_STANU_ZEROWEGO,
     POLE_LIMITU_ZAKONCZEN,
+    // oferta zakończona przez Allegro po sprzedaży ostatniej sztuki (endedBy EMPTY_STOCK) wraca przy stanie dodatnim
+    POLE_WZNAWIANIA,
+    POLE_LIMITU_WZNOWIEN,
     {
       key: WIADOMOSCI_KLUCZ,
       type: 'boolean',
@@ -163,9 +171,46 @@ export const STATUS_IDS_PER_QUERY = 15
 export const ZAKONCZENIE_TOLERANCJA_MS = 10 * 60_000
 export const LIMIT_ZAKONCZEN_WYCZERPANY = 'dobowy limit zakończeń ofert konta wyczerpany: oferta zostaje aktywna ze starą liczbą sztuk (ustawienie konta „limitZakonczenDoba”)'
 
+/** `publication.endedBy`: Allegro zakończyło ofertę, bo sprzedało ostatnią sztukę (jedyny powód automatycznego wznowienia). */
+export const ENDED_BY_BRAK_STANU = 'EMPTY_STOCK'
+/**
+ * Najwięcej odczytów szczegółu oferty (kto zakończył) w jednej paczce. Żądania idą po kolei w jednym zapisie, którego
+ * limit tempa konta nie rozbija, więc reszta ofert wraca w następnym przebiegu (wynik przejściowy).
+ */
+export const ODCZYTY_SZCZEGOLU_LIMIT = 100
+export const WZNOWIENIE_PO_ODCZYCIE_ZAMOWIEN =
+  'liczba sztuk zapisana; ofertę zakończoną przez Allegro z braku stanu wznowię dopiero po odczycie zamówień, który zaczął się po jej zakończeniu (ponowienie)'
+
+/**
+ * Odczyt zamówień konta zaczął się po zakończeniu oferty: zamówienie, które ją zakończyło, jest już policzone w stanie.
+ * Brak którejś daty = nie wiadomo = false (bez wznowienia).
+ */
+export function odczytPoZakonczeniu(endedAt: string | null, odczytAt: string | undefined): boolean {
+  if (!endedAt || !odczytAt) return false
+  const e = Date.parse(endedAt)
+  const o = Date.parse(odczytAt)
+  return Number.isFinite(e) && Number.isFinite(o) && o > e
+}
+
+/** Ta sama chwila zakończenia (zapamiętany werdykt dotyczy tego samego zakończenia oferty). */
+function toSamoZakonczenie(endedAt: string | null, zapamietane: string | undefined): boolean {
+  if (!endedAt || !zapamietane) return false
+  const a = Date.parse(endedAt)
+  return Number.isFinite(a) && a === Date.parse(zapamietane)
+}
+
+/** Rodzaj błędu odczytu (status, szczegół oferty) i czas ponowienia z 429. */
+function bladOdczytu(e: unknown): { kind: FailureKind; message: string; retryAfterMs?: number } {
+  const kind: FailureKind = (e instanceof AdapterError && e.kind === 'TRWALY') || e instanceof AllegroAccountError ? 'TRWALY' : 'PRZEJSCIOWY'
+  const ra = e instanceof AdapterError && e.retryAfterMs ? { retryAfterMs: e.retryAfterMs } : {}
+  return { kind, message: e instanceof Error ? e.message : String(e), ...ra }
+}
+
 interface StanPublikacji {
   status: string
   endedAt: string | null
+  /** kto zakończył ofertę (`publication.endedBy`); null = źródło nie podało */
+  endedBy: string | null
 }
 
 /** Oferta zakończona wyraźnie później niż nasze zakończenie (ktoś ją wznowił i zakończył sam) = nie wznawiamy. */
@@ -311,9 +356,21 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
    *   - stan dodatni na ofercie zakończonej przez Kompletor → komenda ilości, potem ACTIVATE (Allegro: zakończoną ofertę
    *     z zerowym stanem najpierw trzeba uzupełnić, dopiero potem aktywować);
    *   - stan dodatni na ofercie zakończonej później przez kogoś innego → bez zapisu i bez wznowienia, OK z wpisem.
+   * Automatyczne wznawianie (`wznawiajPoBrakuStanu`, niezależnie od ustawienia stanu 0): oferta ze stanem dodatnim też
+   * dostaje odczyt statusu; zakończona (ENDED) przez Allegro z braku stanu (`endedBy` = EMPTY_STOCK) → ilość, potem
+   * ACTIVATE (WZNOWIONA_AUTO); zakończona z innego powodu → ilość bez wznowienia (ZAKONCZONA_POZA); kanał nie podał, kto
+   * zakończył → ilość bez wznowienia (ZAKONCZONA_NIEZNANE). Szkic (INACTIVE) i oferta aktywna: sama ilość.
+   * Osłony wznawiania (każda daje samą ilość, bez wznowienia):
+   *   - wznowienie tylko po odczycie zamówień, który zaczął się po zakończeniu oferty (`odczytZamowienAt` > `endedAt`):
+   *     inaczej zamówienie, które ofertę zakończyło, nie jest jeszcze w stanie; wynik przejściowy, wznowienie przy ponowieniu;
+   *   - nieodczytana lista ofert: pozycja sprawdzana tylko z powodu flagi idzie komendą ilości, wynik przejściowy;
+   *   - odczyt szczegółu: najwyżej ODCZYTY_SZCZEGOLU_LIMIT na paczkę, seria przerwana po pierwszym błędzie przejściowym
+   *     (429, 5xx) albo błędzie konta; pominięte i nieudane = wynik przejściowy; werdykt „nie wznawiać” zapamiętany przy
+   *     tym samym `endedAt` (`bezWznowieniaEndedAt`) = bez odczytu;
+   *   - dobowy limit wznowień konta (`opcje.wznowienZostalo`): ponad limit WZNOWIENIE_LIMIT.
    * Reszta ofert idzie komendą ilości jak dawniej. Odmowa Allegro przy END/ACTIVATE = TRWALY z treścią i `odstaw`.
    */
-  async pushStock(items: StockWriteItem[], reference: string): Promise<WriteOutcome> {
+  async pushStock(items: StockWriteItem[], reference: string, opcje: OpcjePaczkiStanow = {}): Promise<WriteOutcome> {
     if (!this.enabled) return this.off(reference)
     if (!items.length) return { kind: 'OK', reference }
     const bad = items.filter((it) => !OFFER_RE.test(it.offerExternalId) || !Number.isInteger(it.qty) || it.qty < 0)
@@ -323,19 +380,75 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
     let doIlosci: StockWriteItem[] = good
     const doZakonczenia: StockWriteItem[] = []
     const doWznowienia: StockWriteItem[] = []
-    const sprawdz = konczyPrzyZerze(this.ctx.config) ? good.filter((it) => it.qty === 0 || !!it.zakonczonaPrzezNasAt) : []
+    const doAutoWznowienia: StockWriteItem[] = []
+    // sama ilość teraz, wznowienie przy ponowieniu: błąd pozycji (zwykle przejściowy) dopisany po komendzie ilości, tylko
+    // gdy ilość przeszła (nieudana ilość ma już własny błąd)
+    const poIlosci = new Map<string, FailedWriteItem>()
+    const odloz = (it: StockWriteItem, b: { kind: FailureKind; message: string; retryAfterMs?: number }) =>
+      poIlosci.set(it.offerExternalId, { offerExternalId: it.offerExternalId, kind: b.kind, message: b.message.slice(0, 300), ...(b.retryAfterMs ? { retryAfterMs: b.retryAfterMs } : {}), ...(b.kind === 'PRZEJSCIOWY' ? { odlozone: true } : {}) })
+    const konczy = konczyPrzyZerze(this.ctx.config)
+    // znacznik „zakończona przez nas” liczy się tylko na koncie, które przy stanie 0 kończy oferty (jak dawniej)
+    const nasza = (it: StockWriteItem) => konczy && !!it.zakonczonaPrzezNasAt
+    // pozycja, której bez statusu nie da się zapisać (stan 0 albo znacznik); pozostałe sprawdzane są tylko z powodu flagi
+    const wymagaStatusu = (it: StockWriteItem) => konczy && (it.qty === 0 || nasza(it))
+    const sprawdz = good.filter((it) => wymagaStatusu(it) || (it.qty > 0 && !!it.wznawiajPoBrakuStanu))
     if (sprawdz.length) {
       doIlosci = good.filter((it) => !sprawdz.includes(it))
       let stany: Map<string, StanPublikacji> | null = null
       try {
         stany = await this.stanyPublikacji(sprawdz.map((it) => it.offerExternalId))
       } catch (e) {
-        const o = e instanceof Error ? e.message : String(e)
-        const kind: FailureKind = e instanceof AdapterError && e.kind === 'TRWALY' ? 'TRWALY' : 'PRZEJSCIOWY'
-        for (const it of sprawdz) failed.push({ offerExternalId: it.offerExternalId, kind, message: `status oferty Allegro nieodczytany: ${o}`.slice(0, 300) })
+        const b = bladOdczytu(e)
+        for (const it of sprawdz) {
+          if (wymagaStatusu(it)) failed.push({ offerExternalId: it.offerExternalId, kind: b.kind, message: `status oferty Allegro nieodczytany: ${b.message}`.slice(0, 300), ...(b.retryAfterMs ? { retryAfterMs: b.retryAfterMs } : {}) })
+          else {
+            // sama flaga wznawiania: ilość jak przed wznawianiem (błąd odczytu nie wstrzymuje stanów), wznowienie przy ponowieniu
+            doIlosci.push(it)
+            odloz(it, { ...b, message: `liczba sztuk zapisana, status oferty Allegro nieodczytany (wznowienie przy ponowieniu): ${b.message}` })
+          }
+        }
+      }
+      // kto zakończył: tylko oferty ENDED z flagą wznawiania, których nie wznawiamy jako własnych, i bez endedBy z listy
+      const zapamietane = new Set<string>()
+      if (stany) {
+        const doSzczegolu: StockWriteItem[] = []
+        for (const it of sprawdz) {
+          const s = stany.get(it.offerExternalId)
+          if (!(it.qty > 0 && !!it.wznawiajPoBrakuStanu && s?.status === 'ENDED' && s.endedBy === null && !(nasza(it) && !zakonczonaPozniej(s.endedAt, it.zakonczonaPrzezNasAt)))) continue
+          // werdykt „nie wznawiać” dla tego samego zakończenia już jest (i jest w dzienniku): bez pytania Allegro
+          if (toSamoZakonczenie(s.endedAt, it.bezWznowieniaEndedAt)) zapamietane.add(it.offerExternalId)
+          else doSzczegolu.push(it)
+        }
+        let przerwane: { kind: FailureKind; message: string; retryAfterMs?: number } | null = null
+        let odczyty = 0
+        for (const it of doSzczegolu) {
+          if (przerwane) {
+            odloz(it, { ...przerwane, message: `nie wiadomo, kto zakończył ofertę Allegro (odczyty przerwane po błędzie, ponowienie): ${przerwane.message}` })
+            continue
+          }
+          if (odczyty >= ODCZYTY_SZCZEGOLU_LIMIT) {
+            odloz(it, { kind: 'PRZEJSCIOWY', message: `nie wiadomo, kto zakończył ofertę Allegro (najwyżej ${ODCZYTY_SZCZEGOLU_LIMIT} odczytów w jednym przebiegu, reszta w następnym)` })
+            continue
+          }
+          odczyty++
+          try {
+            stany.get(it.offerExternalId)!.endedBy = await this.ktoZakonczyl(it.offerExternalId)
+          } catch (e) {
+            // bez wiedzy, kto zakończył, nie wznawiamy; ilość jak dawniej (oferta zakończona, ilość nie sprzedaje), ponowienie
+            const b = bladOdczytu(e)
+            odloz(it, { ...b, message: `nie wiadomo, kto zakończył ofertę Allegro (odczyt nieudany): ${b.message}` })
+            // 429, 5xx albo błąd konta: kolejne odczyty skończyłyby się tak samo, więc reszta paczki bez pytania
+            if (b.kind === 'PRZEJSCIOWY' || e instanceof AllegroAccountError) przerwane = b
+          }
+        }
       }
       if (stany)
         for (const it of sprawdz) {
+          if (poIlosci.has(it.offerExternalId)) {
+            // oferta bez znacznika dostaje ilość jak dawniej; ze znacznikiem i zakończona później bez zapisu (jak ZAKONCZONA_POZA)
+            if (!nasza(it)) doIlosci.push(it)
+            continue
+          }
           const s = stany.get(it.offerExternalId)
           // oferty nie ma na liście konta: zapis ilości jak dawniej (Allegro odpowie w wyniku komendy)
           if (!s) {
@@ -350,29 +463,62 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
             continue
           }
           if (s.status !== 'ENDED') {
-            // znacznik „zakończona przez nas”, a oferta znowu aktywna (albo szkic): wznowił ją ktoś inny, zwykły zapis ilości
-            publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'AKTYWNA' })
+            // znacznik „zakończona przez nas”, a oferta znowu aktywna (albo szkic): wznowił ją ktoś inny, zwykły zapis ilości;
+            // bez znacznika (sama flaga wznawiania): oferta aktywna albo szkic, sama ilość, szkicu nie publikujemy nigdy
+            if (nasza(it)) publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'AKTYWNA' })
             doIlosci.push(it)
-          } else if (zakonczonaPozniej(s.endedAt, it.zakonczonaPrzezNasAt)) publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'ZAKONCZONA_POZA' })
-          else doWznowienia.push(it)
+          } else if (nasza(it) && !zakonczonaPozniej(s.endedAt, it.zakonczonaPrzezNasAt)) doWznowienia.push(it)
+          else if (it.wznawiajPoBrakuStanu) {
+            // oferta bez znacznika dostaje ilość jak dawniej (Allegro przyjmuje ilość na zakończonej ofercie)
+            if (zapamietane.has(it.offerExternalId)) {
+              // werdykt „nie wznawiać” dla tego zakończenia zapamiętany i wpisany do dziennika wcześniej: sama ilość
+              if (!nasza(it)) doIlosci.push(it)
+            } else if (s.endedBy === ENDED_BY_BRAK_STANU && s.endedAt) {
+              // automatyczne wznawianie: tylko oferta, którą Allegro zakończyło samo po sprzedaży ostatniej sztuki, i dopiero
+              // gdy zamówienie, które ją zakończyło, jest już w stanie (odczyt zamówień po zakończeniu); inaczej wznowienie
+              // mogłoby wystawić sztuki, które Allegro właśnie sprzedało
+              if (odczytPoZakonczeniu(s.endedAt, it.odczytZamowienAt)) doAutoWznowienia.push(it)
+              else {
+                if (!nasza(it)) doIlosci.push(it)
+                odloz(it, { kind: 'PRZEJSCIOWY', message: WZNOWIENIE_PO_ODCZYCIE_ZAMOWIEN })
+              }
+            } else {
+              publikacja.push({ offerExternalId: it.offerExternalId, zmiana: s.endedBy && s.endedBy !== ENDED_BY_BRAK_STANU ? 'ZAKONCZONA_POZA' : 'ZAKONCZONA_NIEZNANE', ...(s.endedAt ? { endedAt: s.endedAt } : {}) })
+              if (!nasza(it)) doIlosci.push(it)
+            }
+          } else publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'ZAKONCZONA_POZA' })
         }
     }
-    const qtyFailed = await this.pushQuantities([...doIlosci, ...doWznowienia], reference)
+    // dobowy limit automatycznych wznowień konta: ponad limit sama ilość, bez wznowienia (kolejność po numerze oferty)
+    if (opcje.wznowienZostalo !== undefined && doAutoWznowienia.length > Math.max(0, opcje.wznowienZostalo)) {
+      const ponad = [...doAutoWznowienia].sort((a, b) => a.offerExternalId.localeCompare(b.offerExternalId)).slice(Math.max(0, opcje.wznowienZostalo))
+      for (const it of ponad) {
+        doAutoWznowienia.splice(doAutoWznowienia.indexOf(it), 1)
+        if (!nasza(it)) doIlosci.push(it)
+        publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'WZNOWIENIE_LIMIT' })
+      }
+    }
+    const qtyFailed = await this.pushQuantities([...doIlosci, ...doWznowienia, ...doAutoWznowienia], reference)
     failed.push(...qtyFailed)
     const bezIlosci = new Set(qtyFailed.map((f) => f.offerExternalId))
+    for (const [id, f] of poIlosci) if (!bezIlosci.has(id)) failed.push(f)
+    const auto = new Set(doAutoWznowienia.map((it) => it.offerExternalId))
     const publikuj = async (action: 'END' | 'ACTIVATE', lista: StockWriteItem[]) => {
       if (!lista.length) return
       const r = await this.publicationCommand(action, lista.map((it) => it.offerExternalId), reference)
-      const zmiana = action === 'END' ? 'ZAKONCZONA' : 'WZNOWIONA'
-      for (const id of r.ok) publikacja.push({ offerExternalId: id, zmiana })
-      // END w toku: znacznik od razu (oferta, która za chwilę będzie zakończona, jest zakończona przez nas); wynik i tak przy ponowieniu
-      if (action === 'END') for (const f of r.failed) if (f.wToku) publikacja.push({ offerExternalId: f.offerExternalId, zmiana })
+      const zmiana = (id: string) => (action === 'END' ? 'ZAKONCZONA' : auto.has(id) ? 'WZNOWIONA_AUTO' : 'WZNOWIONA')
+      for (const id of r.ok) publikacja.push({ offerExternalId: id, zmiana: zmiana(id) })
+      // komenda w toku: wpis od razu (oferta, która za chwilę będzie zakończona albo wznowiona, ma ślad w dzienniku i znacznik);
+      // wynik i tak przy ponowieniu. Zwykłe wznowienie (WZNOWIONA) bez wpisu w toku: znacznik zostaje do potwierdzenia
+      for (const f of r.failed)
+        if (f.wToku && (action === 'END' || auto.has(f.offerExternalId))) publikacja.push({ offerExternalId: f.offerExternalId, zmiana: zmiana(f.offerExternalId) })
       failed.push(...r.failed.map(({ wToku: _w, ...f }) => f))
     }
     await publikuj('END', doZakonczenia)
+    // ilość przed ACTIVATE (Allegro nie aktywuje oferty bez przedmiotów); nieudana ilość = bez wznowienia w tym przebiegu
     await publikuj(
       'ACTIVATE',
-      doWznowienia.filter((it) => !bezIlosci.has(it.offerExternalId)),
+      [...doWznowienia, ...doAutoWznowienia].filter((it) => !bezIlosci.has(it.offerExternalId)),
     )
     const sentCmds = this.sent.get(reference) ?? []
     const ref = sentCmds.length ? `QTY:${sentCmds.length}` : undefined
@@ -475,10 +621,22 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
         const id = tekst(o['id'])
         const pub = obiekt(o['publication'])
         const status = tekst(pub['status'])
-        if (id && status && part.includes(id)) out.set(id, { status, endedAt: tekst(pub['endedAt']) })
+        // `endedBy` lista dziś nie podaje (swagger, OfferListingDtoV1Publication); czytamy go, gdyby Allegro go dodało
+        if (id && status && part.includes(id)) out.set(id, { status, endedAt: tekst(pub['endedAt']), endedBy: tekst(pub['endedBy']) })
       }
     }
     return out
+  }
+
+  /**
+   * kto zakończył ofertę: `publication.endedBy` ze szczegółu oferty (`GET /sale/product-offers/{id}`, ten sam zakres
+   * odczytu ofert co lista). Oferty nie ma (404) albo pole puste = null (adapter wtedy nie wznawia). Błąd = wyjątek.
+   */
+  private async ktoZakonczyl(offerExternalId: string): Promise<string | null> {
+    const path = `/sale/product-offers/${offerExternalId}`
+    const r = await this.call<Record<string, unknown>>(path, [])
+    if (r.status === 404) return null
+    return tekst(obiekt(this.expectBody(r, '/sale/product-offers/{id}')['publication'])['endedBy'])
   }
 
   /**

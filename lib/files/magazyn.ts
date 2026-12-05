@@ -52,18 +52,26 @@ export const kluczObiektu = (k: KluczPliku) => `${k.organizationId}/${k.sciezka}
 
 const gdzie = (k: KluczPliku) => ({ organizationId_key: { organizationId: k.organizationId, key: k.sciezka } })
 
+/**
+ * Bajty bufora jako `Uint8Array` bez kopiowania (widok na tę samą pamięć). Duży plik (do 40 MB) nie dostaje przy zapisie
+ * kolejnej kopii tylko po to, żeby zgodził się typ pola `Bytes`. Bufor po zapisie nikt nie zmienia.
+ */
+const widok = (b: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(b.buffer as ArrayBuffer, b.byteOffset, b.byteLength)
+/** Bajty z bazy jako `Buffer` bez kopiowania (widok). */
+const buforZ = (b: Uint8Array): Buffer => Buffer.from(b.buffer, b.byteOffset, b.byteLength)
+
 /** Magazyn w bazie: bajty w StoredFile.data. */
 export const magazynWBazie: MagazynPlikow = {
   rodzaj: 'baza',
   async zapisz(db, k, bytes, mime) {
     sprawdzKlucz(k)
-    const dane = { backend: 'baza', size: bytes.length, mime, data: new Uint8Array(bytes) }
+    const dane = { backend: 'baza', size: bytes.length, mime, data: widok(bytes) }
     await db.storedFile.upsert({ where: gdzie(k), create: { organizationId: k.organizationId, key: k.sciezka, ...dane }, update: dane })
   },
   async czytaj(db, k) {
     sprawdzKlucz(k)
     const r = await db.storedFile.findUnique({ where: gdzie(k), select: { data: true, mime: true } })
-    return r?.data ? { bytes: Buffer.from(r.data), mime: r.mime } : null
+    return r?.data ? { bytes: buforZ(r.data), mime: r.mime } : null
   },
   async usun(db, k) {
     sprawdzKlucz(k)
@@ -97,6 +105,35 @@ export function magazynS3(obiekty: ObiektyS3): MagazynPlikow {
       // wiersz pierwszy: nieudane usunięcie obiektu zostawia sierotę w zasobniku (bez wpływu na firmę), nie odwrotnie
       if (byl) await obiekty.delete(kluczObiektu(k)).catch((e: unknown) => console.error(`[magazyn] ${kluczObiektu(k)}: usunięcie z zasobnika nieudane: ${e instanceof Error ? e.message : e}`))
       return byl
+    },
+  }
+}
+
+/**
+ * Zapis dużego pliku w dwóch krokach, żeby wysyłka bajtów nie trwała w środku transakcji bazy. `przygotujZapis` przy
+ * magazynie S3 od razu wysyła obiekt do zasobnika (poza transakcją), a `zapiszWiersz` w transakcji wywołującego zapisuje
+ * tylko wiersz rejestru; przy magazynie „baza” bajty idą w `zapiszWiersz` (wtedy transakcja potrzebuje dłuższego limitu
+ * czasu, patrz lib/cyfrowe/zasoby.ts). `wycofaj` po nieudanej transakcji usuwa obiekt z zasobnika, żeby nie został plik
+ * bez wiersza; błąd usunięcia trafia do logu. Ścieżka musi być nowa (identyfikator w ścieżce), bo wycofanie usuwa
+ * obiekt pod tym kluczem.
+ */
+export interface ZapisPliku {
+  zapiszWiersz(db: Db): Promise<void>
+  wycofaj(): Promise<void>
+}
+
+export async function przygotujZapis(k: KluczPliku, bytes: Buffer, mime: string, env: Record<string, string | undefined> = process.env): Promise<ZapisPliku> {
+  sprawdzKlucz(k)
+  if (rodzajMagazynu(env) !== 's3') return { zapiszWiersz: (db) => magazynWBazie.zapisz(db, k, bytes, mime), wycofaj: async () => {} }
+  const obiekty = obiektyS3(env)
+  await obiekty.put(kluczObiektu(k), bytes, mime)
+  return {
+    async zapiszWiersz(db) {
+      const dane = { backend: 's3', size: bytes.length, mime, data: null }
+      await db.storedFile.upsert({ where: gdzie(k), create: { organizationId: k.organizationId, key: k.sciezka, ...dane }, update: dane })
+    },
+    async wycofaj() {
+      await obiekty.delete(kluczObiektu(k)).catch((e: unknown) => console.error(`[magazyn] ${kluczObiektu(k)}: wycofanie z zasobnika nieudane: ${e instanceof Error ? e.message : e}`))
     },
   }
 }

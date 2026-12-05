@@ -9,12 +9,18 @@ import type { ActionMode, ActionState, ActionTarget, Channel, OrderStatus, Prism
 import { blStatusFamily, type BlFamily } from '../cien/bl-porownanie'
 import { organizationIdOf } from '../db'
 import { accountDisplayName, channelPrefix } from '../panel/format'
+import { fakturyKsefZamowien, programKsef, zamowieniaZFakturaPoOplaceniu } from '../dokumenty/faktury-do-maila'
+import { domknijWyslaneLinki, liniaPoPliku, plikiProduktowOd, POZYCJA_SPRZEDANA_SEL, pozycjaSprzedana, przygotujDostarczenia } from '../cyfrowe/dostarczenia'
+import { wersjaLinku } from '../cyfrowe/token'
+import { parseUstawieniaCyfrowe } from '../cyfrowe/ustawienia'
 import { getPolicy } from '../rdzen/polityka'
+import type { Env } from '../sekrety'
 import { LIMIT_ERROR_PREFIX } from '../rdzen/rozchod'
 import { availableOf } from '../rdzen/stan'
 import { type KluczReguly, OKNO_MS, POWOD_PRACA, POWOD_SUCHO, WYNIKI_FAKTURY_BL } from './reguly'
 import { BEZ_ZAMKNIETYCH_PRZY_PRZEJSCIU } from '../kanaly/zamkniete-przy-przejsciu'
 import { maileZwrotowOd, REGULY_ZWROTOW } from './maile-zwrotow'
+import { mailDosylkiOd } from './mail-dosylki'
 import { brakiDanychPrzelewu, danePrzelewu, informacjaBezDanychPrzelewu, wariantPrzypomnienia } from './wariant-platnosci'
 
 // wyłącznik maili o zwrotach mieszka w module bez zależności (wysyłka i ekrany importują go bez silnika)
@@ -43,6 +49,8 @@ export interface WynikPlanu {
 
 export interface CtxPlanu {
   now?: Date
+  /** środowisko z kluczem sekretów do tokenów linków treści cyfrowej; domyślnie process.env */
+  env?: Env
 }
 
 /** Konta kanałów firmy: tryb statusów (CIEN → SUCHO) i przedrostek numeru zamówienia. */
@@ -179,7 +187,8 @@ const WYSYLKA: readonly OrderStatus[] = ['WYSLANE', 'ODEBRANE']
 const wyslane = (s: BlFamily) => (WYSYLKA as readonly BlFamily[]).includes(s)
 
 /**
- * (10) „Faktura” przy Wysłane / Odebrane — tylko z wystawioną fakturą: nasza (`InvoiceAttempt` ISSUED) albo w cieniu
+ * (10) „Faktura” przy Wysłane / Odebrane (przy momencie „po opłaceniu” programu wbudowanego: od wystawienia faktury,
+ * `zamowieniaZFakturaPoOplaceniu`) — tylko z wystawioną fakturą: nasza (`InvoiceAttempt` ISSUED) albo w cieniu
  * faktura BL (ruch `BL_INVOICE` z numerem dokumentu). Okazja = dokument, więc Odebrane po Wysłane nie dubluje maila.
  * Bez faktury → nic.
  *
@@ -195,14 +204,27 @@ const wyslane = (s: BlFamily) => (WYSYLKA as readonly BlFamily[]).includes(s)
  */
 async function faktura(db: Db, k: Konta, now: Date): Promise<Kandydat[]> {
   const od = new Date(now.getTime() - OKNO_MS)
-  const [poStatusie, kopieFaktur] = await Promise.all([
+  const [poStatusie, kopieFaktur, poOplaceniu] = await Promise.all([
     db.order.findMany({ where: { status: { in: [...WYSYLKA] }, updatedAt: { gte: od }, ...BEZ_ZAMKNIETYCH_PRZY_PRZEJSCIU }, select: ZAMOWIENIE_SEL }),
     db.blInvoiceSnapshot.findMany({
       where: { AND: [{ OR: [{ kind: 'normal' }, { kind: null }] }, { OR: [{ dateAdd: { gte: od } }, { appliedAt: { gte: od } }] }], orderId: { not: null }, outcome: { in: [...WYNIKI_FAKTURY_BL] } },
       select: { orderId: true, number: true, externalNumber: true, dateAdd: true },
     }),
+    zamowieniaZFakturaPoOplaceniu(db, od),
   ])
   const znane = new Set(poStatusie.map((o) => o.id))
+  // moment „po opłaceniu”: zamówienia z fakturą wystawioną w oknie, w dowolnym statusie poza anulowanym (konta w pracy;
+  // w cieniu fakturę i mail ma BaseLinker). Okazja `FV:<dokument>` ta sama co przy „Wysłane”, więc bez drugiego maila
+  const zOplacenia = new Set<string>()
+  const doOplacenia = poOplaceniu.filter((id) => !znane.has(id))
+  if (doOplacenia.length) {
+    for (const o of await db.order.findMany({ where: { id: { in: doOplacenia }, status: { not: 'ANULOWANE' }, ...BEZ_ZAMKNIETYCH_PRZY_PRZEJSCIU }, select: ZAMOWIENIE_SEL })) {
+      if (k.cien(o.channel, o.channelAccountId)) continue
+      zOplacenia.add(o.id)
+      znane.add(o.id)
+      poStatusie.push(o)
+    }
+  }
   const brakujace = [...new Set(kopieFaktur.map((f) => f.orderId!))].filter((id) => !znane.has(id))
   // zamówienia spoza okna `updatedAt` tylko z kont w cieniu: konto w pracy bez zmian; zamknięte punktem cięcia też nie
   // (kopia faktury BL w oknie dawała plan zamówieniu zamkniętemu na koncie w podglądzie)
@@ -210,16 +232,19 @@ async function faktura(db: Db, k: Konta, now: Date): Promise<Kandydat[]> {
   const kandydaci = [...poStatusie, ...zFaktur]
   if (!kandydaci.length) return []
   const bl = await statusyBl(db, k, kandydaci)
-  const orders = kandydaci.filter((o) => wyslane(bl.get(o.id)?.family ?? o.status))
+  const orders = kandydaci.filter((o) => zOplacenia.has(o.id) || wyslane(bl.get(o.id)?.family ?? o.status))
   if (!orders.length) return []
   const ids = orders.map((o) => o.id)
-  const [own, ruchy] = await Promise.all([
+  const [own, ruchy, ksef] = await Promise.all([
     db.invoiceAttempt.findMany({ where: { orderId: { in: ids }, state: 'ISSUED', wfirmaDocId: { not: null } }, select: { orderId: true, wfirmaDocId: true, updatedAt: true } }),
     db.pendingMovement.findMany({ where: { orderId: { in: ids }, type: 'BL_INVOICE', wfirmaDocId: { not: null } }, select: { orderId: true, wfirmaDocId: true, effectiveAt: true, createdAt: true } }),
+    // program „KSeF bezpośrednio”: faktura przyjęta w KSeF albo wystawiona poza KSeF (osoba prywatna), dokument = wiersz faktury KSeF
+    programKsef(db).then((tak) => (tak ? fakturyKsefZamowien(db, ids) : [])),
   ])
   const byId = new Map(orders.map((o) => [o.id, o]))
   const docs = new Map<string, { orderId: string; docId: string; at: Date }>()
   for (const a of own) docs.set(`${a.orderId}|${a.wfirmaDocId}`, { orderId: a.orderId, docId: a.wfirmaDocId!, at: a.updatedAt })
+  for (const f of ksef) docs.set(`${f.orderId}|${f.docId}`, { orderId: f.orderId, docId: f.docId, at: f.at })
   for (const m of ruchy) if (m.orderId) docs.set(`${m.orderId}|${m.wfirmaDocId}`, { orderId: m.orderId, docId: m.wfirmaDocId!, at: m.effectiveAt ?? m.createdAt })
   // kopia faktury BL na końcu: przy ruchu tej samej faktury chwilą jest data faktury w BL, nie chwila rozliczenia
   for (const f of kopieFaktur) {
@@ -236,7 +261,8 @@ async function faktura(db: Db, k: Konta, now: Date): Promise<Kandydat[]> {
     // chwilą statusu (podbija je parowanie z BL): chwila statusu z dziennika BL, a bez niej sama
     // chwila faktury.
     const zmiana = bl.get(o.id)?.zmiana
-    const at = k.cien(o.channel, o.channelAccountId) ? Math.max(d.at.getTime(), zmiana?.getTime() ?? 0) : Math.max(d.at.getTime(), o.updatedAt.getTime())
+    // „po opłaceniu” przed wysyłką: chwila faktury (zmiany zamówienia po wpłacie nie przesuwają maila)
+    const at = zOplacenia.has(o.id) ? d.at.getTime() : k.cien(o.channel, o.channelAccountId) ? Math.max(d.at.getTime(), zmiana?.getTime() ?? 0) : Math.max(d.at.getTime(), o.updatedAt.getTime())
     return {
       rule: 'mail.faktura',
       targetType: 'ZAMOWIENIE',
@@ -346,6 +372,150 @@ async function zwroty(db: Db, k: Konta, now: Date, wlaczoneOd: Date): Promise<Ma
   return out
 }
 
+// ─── Druga paczka (dosyłka) ──────────────────────────────────────────────────
+
+/** Dosyłka = podzamówienie z dopiskiem `#dosle-n` (paczka z ręcznego podziału `#paczka-n` nią nie jest). */
+const DOSYLKA_RE = /#dosle-\d+$/
+
+/**
+ * „Druga paczka w drodze”: dosyłka (`parentOrderId` i `externalId` z `#dosle-n`) w statusie Wysłane. Chwila wysłania
+ * = ostatnie zdarzenie „Wysłane” zamówienia; dosyłka bez takiego zdarzenia nie dostaje planu. Okno: od późniejszej z chwil
+ * „7 dni temu” i „włączenie maila”, więc włączenie (także ponowne) nie planuje maili o paczkach wysłanych wcześniej.
+ * Okazja stała (`DOSYLKA_WYSLANA`) na id dosyłki: jeden mail na dosyłkę. Numer przesyłki sprawdza wysyłka (bez numeru
+ * plan kończy się pominięciem).
+ */
+async function dosylkaWyslana(db: Db, k: Konta, now: Date, wlaczoneOd: Date): Promise<Kandydat[]> {
+  const od = new Date(Math.max(now.getTime() - OKNO_MS, wlaczoneOd.getTime()))
+  const orders = await db.order.findMany({
+    where: { status: 'WYSLANE', parentOrderId: { not: null }, externalId: { contains: '#dosle-' }, AND: [{ events: { some: { kind: 'WYSLANE', createdAt: { gte: od } } } }], ...BEZ_ZAMKNIETYCH_PRZY_PRZEJSCIU },
+    select: { ...ZAMOWIENIE_SEL, events: { where: { kind: 'WYSLANE' }, orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } } },
+  })
+  return orders.flatMap((o): Kandydat[] => {
+    if (!DOSYLKA_RE.test(o.externalId)) return []
+    // tylko realne zdarzenie „Wysłane”: zmiana zamówienia (np. flaga, status firmy) nie jest wysłaniem
+    const wyslano = o.events[0]?.createdAt
+    if (!wyslano) return []
+    if (wyslano < od) return []
+    const mode = k.tryb(o.channel, o.channelAccountId)
+    return [
+      {
+        rule: 'mail.dosylka-wyslana',
+        targetType: 'ZAMOWIENIE',
+        targetId: o.id,
+        occasion: 'DOSYLKA_WYSLANA',
+        mode,
+        state: 'PLANNED',
+        reason: powod(mode),
+        vars: { numerZamowienia: k.numer(o), wyslano: wyslano.toISOString() },
+        dueAt: new Date(Math.min(now.getTime(), wyslano.getTime())),
+      },
+    ]
+  })
+}
+
+// ─── Treść cyfrowa ───────────────────────────────────────────────────────────
+
+/** Pozycja z produktem bez stanu, który ma aktywny plik albo link (`produkty`), jeszcze bez dostarczenia (linku). */
+const liniaCyfrowaBezLinku = (produkty: string[]) => ({ removed: false, digitalDelivery: { is: null }, productId: { in: produkty } }) satisfies Prisma.OrderLineWhereInput
+
+/** Wersja linku do okazji planu (definicja i opis w lib/cyfrowe/token.ts; karta zamówienia dopasowuje nią plan). */
+export { wersjaLinku }
+
+/**
+ * „Pliki do pobrania”: opłacone (`PAID`; pobranie nie, bo klient płaci przy paczce), nieanulowane zamówienie z pozycją
+ * bez stanu, której produkt ma plik albo link. Status paczki bez znaczenia: zamówienie mieszane dostaje plik od razu,
+ * paczka idzie swoim torem.
+ *
+ * Konto w pracy: przebieg tworzy brakujące dostarczenia (`przygotujDostarczenia`, idempotentne), a plan powstaje dla
+ * każdego dostarczenia czekającego na wysyłkę (bez `sentAt`, nieunieważnionego, w terminie, z zapieczętowanym tokenem).
+ * Okazja `link:<id dostarczenia>:<wersja>` (`wersjaLinku`): jeden mail na link i wersję. Po wysyłce `sentAt` jest
+ * ustawione, więc dostarczenie znika z kandydatów; „Wyślij ponownie” zeruje `sentAt` i zmienia token, więc kolejny
+ * przebieg planuje nowy mail. Dostarczenia czekające bierzemy bez okna 7 dni (ponowne wysłanie bywa po tygodniach);
+ * zamówienia bez linku tylko w oknie zmian (pierwszy przebieg nie przegląda całej historii), utworzone od włączenia
+ * modułu (`wlaczoneOd`) i tylko z pozycjami produktów, które miały plik w chwili utworzenia zamówienia.
+ *
+ * Konto w cieniu (podgląd): plan „wysłałbym” na pozycję (`podglad:<id pozycji>`) bez tworzenia linków, bo mail
+ * i tak nie wyjdzie, a token bez maila tylko leżałby w bazie.
+ *
+ * Anulowanie odłożone (`pendingAction`, faktura w drodze): bez planu i bez nowych linków; po rozstrzygnięciu albo
+ * anulowanie gasi linki, albo zamówienie wraca do kandydatów. Błąd jednego zamówienia trafia do `bledy` i nie
+ * zatrzymuje pozostałych.
+ */
+async function trescCyfrowa(db: Db, k: Konta, now: Date, wlaczoneOd: Date, env: Env | undefined): Promise<{ kandydaci: Kandydat[]; bledy: string[] }> {
+  const bledy: string[] = []
+  const kandydaci: Kandydat[] = []
+  // produkty bez stanu z aktywnym plikiem albo linkiem i okresy ich pozycji (także zarchiwizowanych): bez nich
+  // (moduł włączony, pliki jeszcze nie wgrane) nowych linków nie ma
+  const pliki = await plikiProduktowOd(db)
+  const produkty = [...pliki.keys()]
+  const LINIA_CYFROWA_BEZ_LINKU = liniaCyfrowaBezLinku(produkty)
+  // granica „od kiedy”: tylko zamówienia utworzone od włączenia modułu, a w nich tylko pozycje produktów, które miały
+  // plik w chwili utworzenia zamówienia (włączenie albo dopięcie pliku nie wysyła maili do zamówień sprzed nich)
+  const bezLinku = !produkty.length ? [] : await db.order.findMany({
+    where: { paymentState: 'PAID', status: { not: 'ANULOWANE' }, pendingAction: null, createdAt: { gte: wlaczoneOd }, updatedAt: { gte: new Date(now.getTime() - OKNO_MS) }, ...BEZ_ZAMKNIETYCH_PRZY_PRZEJSCIU, lines: { some: LINIA_CYFROWA_BEZ_LINKU } },
+    select: { ...ZAMOWIENIE_SEL, createdAt: true, lines: { where: LINIA_CYFROWA_BEZ_LINKU, select: { id: true, qty: true, qtyRejected: true, productId: true } } },
+  })
+  for (const o of bezLinku) {
+    const linie = o.lines.filter((l) => liniaPoPliku(pliki, l.productId, o.createdAt))
+    if (!linie.length) continue
+    const mode = k.tryb(o.channel, o.channelAccountId)
+    if (mode !== 'PRACA') {
+      for (const l of linie) {
+        if (l.qty - l.qtyRejected <= 0) continue
+        kandydaci.push({ rule: 'mail.tresc-cyfrowa', targetType: 'ZAMOWIENIE', targetId: o.id, occasion: `podglad:${l.id}`, mode, state: 'PLANNED', reason: powod(mode), vars: { numerZamowienia: k.numer(o) }, dueAt: new Date(Math.min(now.getTime(), o.updatedAt.getTime())) })
+      }
+      continue
+    }
+    try {
+      const w = await przygotujDostarczenia(db, o.id, now, { env })
+      for (const b of w.bledy) bledy.push(`zamówienie ${o.id}, pozycja ${b.orderLineId}: ${b.blad}`)
+    } catch (e) {
+      bledy.push(`zamówienie ${o.id}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  // od najnowszych: link dostaje plan w pierwszym przebiegu po utworzeniu albo „Wyślij ponownie” (obie zmieniają
+  // `updatedAt`), a plan jest unikalny na wersję linku. Starsze wiersze bez `sentAt` (mail nie wyszedł z trwałego
+  // powodu i czeka na biuro) mają już swój plan, więc za limitem nic nie tracą; od najstarszych zapchałyby limit
+  // i nowe linki nie dostałyby planu. Sortowanie zamiast wykluczania po planie: plan nie ma relacji do dostarczenia
+  // (okazja to tekst), a filtr w JS po pobraniu i tak stałby za tym samym limitem.
+  const czekajace = await db.digitalDelivery.findMany({
+    where: { sentAt: null, revokedAt: null, expiresAt: { gt: now }, sealedToken: { not: null }, orderLine: { removed: false }, order: { status: { not: 'ANULOWANE' }, paymentState: 'PAID', pendingAction: null } },
+    select: { id: true, orderLineId: true, tokenHash: true, updatedAt: true, maxDownloads: true, expiresAt: true, orderLine: { select: POZYCJA_SPRZEDANA_SEL }, order: { select: ZAMOWIENIE_SEL } },
+    orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+    take: 1000,
+  })
+  // awaria po wysłaniu maila, przed oznaczeniem linku (`domknijWyslaneLinki`): link bieżącej wersji z wysłanym mailem
+  // dostaje `sentAt` i traci szyfrogram, zamiast wisieć jako „czeka”. Błąd uzgodnienia nie zatrzymuje planu (plan tej
+  // wersji już istnieje, więc drugi mail i tak nie powstanie)
+  let domkniete = new Set<string>()
+  try {
+    domkniete = await domknijWyslaneLinki(db, czekajace.map((d) => ({ id: d.id, orderId: d.order.id, orderLineId: d.orderLineId, tokenHash: d.tokenHash })))
+  } catch (e) {
+    bledy.push(`uzgodnienie wysłanych linków: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  for (const d of czekajace) {
+    // pozycja w całości odrzucona (nie jest sprzedana): link nie dostaje maila
+    if (domkniete.has(d.id) || !pozycjaSprzedana(d.orderLine)) continue
+    const mode = k.tryb(d.order.channel, d.order.channelAccountId)
+    // konto przełączone z powrotem do cienia: link czeka (mail z Kompletora nie wychodzi równolegle z innym systemem)
+    if (mode !== 'PRACA') continue
+    kandydaci.push({
+      rule: 'mail.tresc-cyfrowa',
+      targetType: 'ZAMOWIENIE',
+      targetId: d.order.id,
+      occasion: `link:${d.id}:${wersjaLinku(d.tokenHash)}`,
+      mode,
+      state: 'PLANNED',
+      reason: powod(mode),
+      // tylko id dostarczenia i liczby do podglądu: token bierze wysyłka z wiersza dostarczenia
+      vars: { numerZamowienia: k.numer(d.order), deliveryId: d.id, waznyDo: d.expiresAt.toISOString(), limitPobran: d.maxDownloads },
+      // chwila utworzenia albo ponownego wysłania linku (updatedAt), nie później niż teraz
+      dueAt: new Date(Math.min(now.getTime(), d.updatedAt.getTime())),
+    })
+  }
+  return { kandydaci, bledy }
+}
+
 // ─── Reguła produktów ────────────────────────────────────────────────────────
 
 /**
@@ -448,10 +618,10 @@ export async function planujAkcje(db: Db, ctx: CtxPlanu = {}): Promise<WynikPlan
   ]
   // ustawienia firmy jednym odczytem: plan wbudowany i wyłącznik maili o zwrotach; błąd odczytu = błąd
   // przebiegu w `errors`, reguły zamówień i zwrotów pominięte, „Niski stan” idzie dalej
-  let ustawienia: { zPlanem: boolean; zwrotyOd: Date | null } = { zPlanem: false, zwrotyOd: null }
+  let ustawienia: { zPlanem: boolean; zwrotyOd: Date | null; cyfroweOd: Date | null; dosylkiOd: Date | null } = { zPlanem: false, zwrotyOd: null, cyfroweOd: null, dosylkiOd: null }
   try {
     const org = await db.organization.findFirst({ select: { settings: true } })
-    ustawienia = { zPlanem: planWbudowanyWlaczony(org?.settings), zwrotyOd: maileZwrotowOd(org?.settings) }
+    ustawienia = { zPlanem: planWbudowanyWlaczony(org?.settings), zwrotyOd: maileZwrotowOd(org?.settings), cyfroweOd: parseUstawieniaCyfrowe(org?.settings).wlaczoneOd, dosylkiOd: mailDosylkiOd(org?.settings) }
   } catch (e) {
     errors.push(`ustawienia firmy: ${e instanceof Error ? e.message : String(e)}`)
   }
@@ -477,6 +647,29 @@ export async function planujAkcje(db: Db, ctx: CtxPlanu = {}): Promise<WynikPlan
       errors.push(`maile o zwrotach: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
+  // mail o drugiej paczce tylko z jawnie włączonym wyłącznikiem firmy, niezależnie od planu wbudowanego; wyłączony =
+  // przebieg jak bez tej reguły (bez zapytań i bez klucza w wyniku)
+  const dosylkiOd = ustawienia.dosylkiOd
+  if (dosylkiOd) {
+    try {
+      await zapisz('mail.dosylka-wyslana', await dosylkaWyslana(db, k, now, dosylkiOd))
+    } catch (e) {
+      errors.push(`mail.dosylka-wyslana: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  // treść cyfrowa tylko z włączonym modułem firmy (wyłączony = bez zapytań i bez klucza w wyniku). Niezależnie od planu
+  // wbudowanego: krok „Wyślij e-mail” automatów tego maila nie wysyła, więc firma bez planu wbudowanego inaczej nie
+  // dostarczyłaby plików wcale
+  const cyfroweOd = ustawienia.cyfroweOd
+  if (cyfroweOd) {
+    try {
+      const c = await trescCyfrowa(db, k, now, cyfroweOd, ctx.env)
+      await zapisz('mail.tresc-cyfrowa', c.kandydaci)
+      for (const b of c.bledy) errors.push(`mail.tresc-cyfrowa: ${b}`)
+    } catch (e) {
+      errors.push(`mail.tresc-cyfrowa: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
   try {
     const n = await niskiStan(db, now)
     // najpierw zamknięcia: produkt, który wrócił powyżej progu, w następnym przebiegu może dostać nowe przejście
@@ -489,7 +682,7 @@ export async function planujAkcje(db: Db, ctx: CtxPlanu = {}): Promise<WynikPlan
   return wynik
 }
 
-/** Handler zadania workera `akcje-plan` (rejestracja w lib/worker/zadania.ts). */
-export async function zadaniePlanuAkcji(db: Db): Promise<void> {
-  await planujAkcje(db)
+/** Handler zadania workera `akcje-plan` (rejestracja w lib/worker/zadania.ts); `env` = środowisko sekretów workera (tokeny linków). */
+export async function zadaniePlanuAkcji(db: Db, env?: Env): Promise<void> {
+  await planujAkcje(db, env ? { env } : {})
 }

@@ -46,4 +46,9 @@ describe('nieopłacone w „Wymaga działania”', () => {
     // widok „Nieopłacone z rezerwacją” (pulpit) bez zmian: wszystkie nieopłacone „Nowe”
     expect(viewWhere('nieoplacone', now)).toEqual({ status: 'NOWE', paymentState: { in: ['UNPAID', 'PARTIAL'] } })
   })
+
+  it('braki w „Wymaga działania” tylko bez przedsprzedaży (ta czeka na dostawę)', () => {
+    const galaz = (viewWhere('wymaga', now).OR ?? []).find((x) => 'shortages' in x) as { shortages: { some: { presale?: boolean } } }
+    expect(galaz.shortages.some.presale).toBe(false)
+  })
 })

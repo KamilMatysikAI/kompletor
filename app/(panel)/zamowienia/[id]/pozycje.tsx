@@ -22,6 +22,7 @@ import { PO_FAKTURZE_KOMPLET } from '@/lib/rdzen/brakuje'
 import { REZERWACJA_POZA_FAKTURA } from '@/lib/rdzen/komplet-po-fakturze'
 import { czyZamiennik } from '@/lib/rdzen/zamiana'
 import { money, qty, SHORTAGE_LABEL, when } from '@/lib/panel/format'
+import { dzienKursu } from '@/lib/panel/sumy-walut'
 import { VAT_LABEL, VAT_STAWKI } from '@/lib/produkty/karta'
 import { DECYZJE, ETYKIETA_DECYZJI } from '@/lib/stanowisko/decyzje'
 import { decyzjeNaKarcie } from '@/lib/stanowisko/decyzje-karta'
@@ -29,6 +30,7 @@ import { opcjePozycjiZKolumny } from '@/lib/zamowienia/opcje-pozycji'
 import { Miniatura } from '../../_komponenty/miniatura'
 import { odswiezOpisKarta, powiazKarta } from './akcje-opis'
 import { jednakJestKarta, podzielKarta, wyszedlKompletKarta, zapiszDecyzjeKarta, zapiszPozycjeKarta } from './akcje-pozycje'
+import { przedluzLinkKarta, wyslijLinkPonownieKarta } from './akcje-cyfrowe'
 import { DecyzjaBraku } from './decyzja-braku'
 import { SposobNowejPaczki } from './sposob-nowej-paczki'
 import type { StanSposobuNowejPaczki } from '@/lib/wysylka/zmiana-sposobu'
@@ -171,6 +173,9 @@ export function Pozycje({
   const akcja = edycja ? zapiszPozycjeKarta : decyduje ? zapiszDecyzjeKarta : null
   const decyzjeWFormularzu = decyduje && !!akcja
   const bezProduktu = o.lines.filter((l) => !l.productId && !l.removed)
+  // linki do pobrania pozycji bez stanu (zwykle jeden na pozycję), bez tokenu: tylko stan słowami
+  const linkiPozycji = new Map<string, NonNullable<DaneKarty['cyfrowe']>['linki']>()
+  for (const k of d.cyfrowe?.linki ?? []) linkiPozycji.set(k.orderLineId, [...(linkiPozycji.get(k.orderLineId) ?? []), k])
   // brak „nie ma na półce” do cofnięcia przez biuro (konto w PRACY, paczka jeszcze nie spakowana)
   const jednakJest = o.mode === 'PRACA' && uprawnienia.has('braki.decyzje') && ['DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE'].includes(o.status) ? o.brakiNaPolce : []
   // spakowane z brakiem do zwrotu albo pomniejszonym pobraniem; magazyn mógł spakować komplet mimo ramki
@@ -263,6 +268,12 @@ export function Pozycje({
                     </span>
                     {product && nazwaWKanaleInna(product.title, l.channelName) && <span className="sub">w kanale: {l.channelName}</span>}
                     <OpcjePozycji v={l.channelOptions} />
+                    {/* link do pobrania (pozycja bez stanu z plikiem): stan słowami, przyciski w bloku „Pliki dla klienta” */}
+                    {linkiPozycji.get(l.id)?.map((k) => (
+                      <span key={k.id} className="sub" data-stan-linku={k.stan.rodzaj}>
+                        {k.stan.tekst}
+                      </span>
+                    ))}
                     {znaczniki && (
                     <span className="kz-poz-znaczniki">
                       {!product && !l.removed && (
@@ -379,6 +390,17 @@ export function Pozycje({
                       </Odznaka>
                     )
                   })}
+                  {(() => {
+                    // brak z przedsprzedaży: towar dopiero przyjdzie, zamówienie samo pójdzie do pakowania
+                    const pre = sh.find((s) => s.presale && (s.state === 'OPEN' || s.state === 'SHIP_LATER'))
+                    if (!pre) return null
+                    const od = comp.get(pre.productId)?.presaleShipFrom
+                    return (
+                      <Odznaka ton="info" rozmiar="sm">
+                        Przedsprzedaż{od ? ` · wysyłka od ${dzienKursu(new Date(od).toISOString())}` : ''}
+                      </Odznaka>
+                    )
+                  })()}
                   {o.fixes
                     .filter((f) => f.orderLineId === l.id)
                     .map((f) => {
@@ -597,6 +619,58 @@ export function Pozycje({
         <p id="poz-ostrzezenie" className="small kz-ostrzezenie" role="note">
           {d.edycja.ostrzezenie}.
         </p>
+      )}
+      {d.cyfrowe && d.cyfrowe.linki.length > 0 && (
+        <div className="kz-bez-produktu" id="pliki-klienta" aria-labelledby="h-pliki-klienta">
+          <h3 id="h-pliki-klienta">Pliki dla klienta</h3>
+          <p className="muted small kz-bez-marginesu">
+            Klient dostaje mailem link do pobrania po opłaceniu zamówienia. „Wyślij ponownie” wysyła nowy link (poprzedni przestaje działać, pobrania liczą się od zera), „Przedłuż” wydłuża termin tego samego linku o {d.cyfrowe.ustawienia.waznoscDni} dni.
+          </p>
+          {d.cyfrowe.linki.map((k) => {
+            const p = comp.get(k.productId)
+            const nazwa = p?.title ?? 'produkt'
+            return (
+              <div key={k.id} className="kz-bez-produktu-poz">
+                <span className="small">
+                  <b>{nazwa}</b>: {k.stan.tekst}.
+                </span>
+                {maUprawnienie && (k.stan.wyslijPonownie || k.stan.przedluz) && (
+                  <div className="kz-poz-akcje">
+                    {k.stan.wyslijPonownie && (
+                      <form action={wyslijLinkPonownieKarta}>
+                        <Ukryte orderId={o.id} />
+                        <input type="hidden" name="link" value={k.id} />
+                        <PrzyciskPotwierdz
+                          rozmiar="sm"
+                          tytul="Wysłać nowy link?"
+                          pytanie={
+                            !d.cyfrowe!.mailZamkniety
+                              ? `${nazwa}: klient dostanie mailem nowy link w ciągu kilku minut. Poprzedni link przestanie działać od razu.`
+                              : k.stan.rodzaj === 'wyslany'
+                                ? `${nazwa}: mail teraz nie wyjdzie (${d.cyfrowe!.mailZamkniety}), więc nowego linku nie utworzymy, a obecny działa dalej.`
+                                : `${nazwa}: nowy link będzie gotowy od razu, a mail wyjdzie dopiero po włączeniu: ${d.cyfrowe!.mailZamkniety}.`
+                          }
+                          tak="Tak, wyślij"
+                        >
+                          Wyślij ponownie
+                        </PrzyciskPotwierdz>
+                      </form>
+                    )}
+                    {k.stan.przedluz && (
+                      <form action={przedluzLinkKarta}>
+                        <Ukryte orderId={o.id} />
+                        <input type="hidden" name="link" value={k.id} />
+                        <Przycisk type="submit" rozmiar="sm">
+                          Przedłuż o {d.cyfrowe!.ustawienia.waznoscDni} dni
+                        </Przycisk>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
       )}
       {jednakJest.length > 0 && (
         <div className="kz-bez-produktu" aria-labelledby="h-jednak-jest">
