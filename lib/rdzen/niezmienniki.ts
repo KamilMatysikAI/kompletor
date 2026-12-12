@@ -1,5 +1,6 @@
 // Niezmienniki 5.4 — sprawdzane po każdym przypadku testowym i w nocnym audycie. Naruszenie → alert,
 // bez automatycznej naprawy.
+import { stanFakturowni } from '../fakturownia/zrodlo-stanu'
 import { alert, type Db, DEFAULT_WAREHOUSE } from './stan'
 
 export interface Violation {
@@ -10,10 +11,11 @@ export interface Violation {
 
 export async function checkInvariants(db: Db): Promise<Violation[]> {
   const out: Violation[] = []
-  // 1. reserved = Σ ACTIVE
+  const zewnetrzny = await stanFakturowni(db)
   for (const r of await db.$queryRaw<{ productId: string; reserved: number; sum: number }[]>`
     SELECT s."productId", s.reserved, COALESCE(SUM(r."qtyBase") FILTER (WHERE r.state = 'ACTIVE'), 0)::int AS sum
     FROM "Stock" s LEFT JOIN "Reservation" r ON r."productId" = s."productId" AND r."warehouseId" = s."warehouseId"
+      AND NOT (${zewnetrzny} AND s."warehouseId" = ${DEFAULT_WAREHOUSE})
     GROUP BY s."productId", s."warehouseId", s.reserved
     HAVING s.reserved <> COALESCE(SUM(r."qtyBase") FILTER (WHERE r.state = 'ACTIVE'), 0)`)
     out.push({ rule: '1 reserved=ΣACTIVE', ref: r.productId, detail: `reserved ${r.reserved}, Σ ${r.sum}` })

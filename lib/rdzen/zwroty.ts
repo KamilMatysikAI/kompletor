@@ -251,6 +251,10 @@ async function przyjmijNaStanInTx(tx: Tx, r: Return & { lines: Prisma.ReturnLine
   const book = await StockBook.lock(tx, wh, naStan.map((l) => l.productId))
   let sztuk = 0
   for (const l of r.lines) {
+    if (l.disposition === 'NA_STAN' && book.stanFakturowni) {
+      sztuk += l.qty
+      continue
+    }
     if (l.disposition === 'NA_STAN') {
       const przed = book.get(l.productId)
       if (!przed) throw new ReturnError(`Brak wiersza stanu produktu ${l.productId} w magazynie ${wh}`)
@@ -284,6 +288,7 @@ async function przyjmijNaStanInTx(tx: Tx, r: Return & { lines: Prisma.ReturnLine
     await alert(tx, 'FAKTURA_DO_KOREKTY', r.orderId, `Zwrot przyjęty na stan. Dokument sprzedaży${nr ? ` ${nr}` : ''} skoryguj w programie do faktur`, `zwrot-dokument:${r.id}`)
   }
   await book.flush(tx, now)
+  if (book.stanFakturowni) return
   for (const p of [...new Set(naStan.map((l) => l.productId))].sort()) await outbox(tx, 'ALLOCATE', p, now)
 }
 

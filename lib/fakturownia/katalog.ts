@@ -5,8 +5,7 @@
 //     w Fakturowni ma kilka towarów, jest pomijany i logowany (nie wiadomo, który stan jest właściwy);
 //   - stan z listy `products.json?warehouse_id=` (`warehouse_quantity`); towar nieobecny w liście = 0 (lista pomija
 //     zerowe stany); towar na wagę: Fakturownia liczy w kg, Kompletor w gramach;
-//   - produkt z rezerwacją albo fakturą w toku w Kompletorze jest pomijany przy zapisie stanu (produkcja: towar
-//     z rezerwacją w Base pomijany), bo rezerwacja w Fakturowni już zmniejsza stan i liczylibyśmy ją dwa razy;
+//   - przy lokalnym rozliczaniu stanu rezerwacja blokuje zapis. W trybie ZK pobieramy stan po rezerwacjach.
 //   - cena brutto z cennika PLN (`price_lists/<id>.json`, pozycje `priceable_type = Product`); brak ceny albo kilka
 //     różnych cen = bez zmiany;
 //   - ta sama wartość = bez zapisu (idempotentne); suchy przebieg = sam plan.
@@ -14,7 +13,8 @@
 import type { PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { korektaStanu } from '../kanaly/korekta-stanu'
-import { DEFAULT_WAREHOUSE } from '../rdzen/stan'
+import { availableOf, DEFAULT_WAREHOUSE } from '../rdzen/stan'
+import { stanFakturowni } from './zrodlo-stanu'
 import type { KlientFakturowni } from './klient'
 import { FAKTUROWNIA_KEY, identyfikatorFakturowni, normalizujSku, type UstawieniaFakturowni } from './ustawienia'
 
@@ -97,9 +97,9 @@ export interface ProduktKatalogu {
   sku: string
   kind: string
   unit: 'SZT' | 'KG'
-  /** Stan fizyczny w Kompletorze (jednostka bazowa). */
+  /** Stan przed synchronizacją w Kompletorze (jednostka bazowa). */
   stan: number
-  /** Produkt ma rezerwację ACTIVE/CONSUMING albo ruch w toku: stanu nie zapisujemy. */
+  wyzerujRezerwacje?: boolean
   zajety: boolean
   /** Cena w docelowym cenniku Kompletora (zł) albo null. */
   cena: number | null
@@ -154,7 +154,7 @@ export function planKatalogu(w: {
       else {
         const na = naJednostkeBazowa(w.stany.get(towar) ?? 0, p.unit)
         if (na === null) plan.pominiete.push({ sku, powod: 'ZLA_ILOSC' })
-        else if (na !== p.stan) plan.stany.push({ productId: p.id, sku: p.sku, z: p.stan, na })
+        else if (na !== p.stan || p.wyzerujRezerwacje) plan.stany.push({ productId: p.id, sku: p.sku, z: p.stan, na })
       }
     }
     if (w.ceny) {
@@ -193,6 +193,8 @@ export async function przebiegKatalogu(db: PrismaClient, api: KlientFakturowni, 
   const wPodzbiorze = rows.filter((p) => podzbior.has(normalizujSku(p.sku)))
   const poId = u.pelnyKatalog ? {} : { productId: { in: wPodzbiorze.map((p) => p.id) } }
   const poProdukcie = u.pelnyKatalog ? { product: { kind: 'STOCKED' as const } } : poId
+  const zewnetrzny = u.stany && wh === DEFAULT_WAREHOUSE && await stanFakturowni(db)
+  const sprawdzRezerwacje = u.stany && !zewnetrzny
   const zajeteId = async () => (await db.reservation.findMany({
     where: { ...poId, warehouseId: wh, OR: [
       { state: { in: ['ACTIVE', 'CONSUMING'] } },
@@ -205,19 +207,24 @@ export async function przebiegKatalogu(db: PrismaClient, api: KlientFakturowni, 
     select: { productId: true }, distinct: ['productId'],
   })).map((r) => r.productId)
   const [stock, zajetePrzed, wpisy] = await Promise.all([
-    u.stany ? db.stock.findMany({ where: { ...poProdukcie, warehouseId: wh }, select: { productId: true, physical: true, pendingDelta: true, version: true } }) : [],
-    u.stany ? zajeteId() : [],
+    u.stany ? db.stock.findMany({ where: { ...poProdukcie, warehouseId: wh }, select: { productId: true, physical: true, reserved: true, pendingDelta: true, version: true } }) : [],
+    sprawdzRezerwacje ? zajeteId() : [],
     cennik ? db.priceListEntry.findMany({ where: { ...poProdukcie, priceListId: cennik.id }, select: { productId: true, priceGross: true } }) : [],
   ])
   const indeks = indeksTowarow(await api.wszystkie('/products.json'))
   const stany = u.stany ? stanyZMagazynu(await api.wszystkie('/products.json', { warehouse_id: u.magazynId })) : null
   const ceny = cennik ? cenyZCennika(await api.odczyt(`/price_lists/${u.cennikId}.json`), u.cennikId!) : null
   const stanOf = new Map(stock.map((s) => [s.productId, s]))
-  const zajety = new Set([...zajetePrzed, ...(u.stany ? await zajeteId() : [])])
+  const zajety = new Set([...zajetePrzed, ...(sprawdzRezerwacje ? await zajeteId() : [])])
   const cenaOf = new Map(wpisy.map((e) => [e.productId, Number(e.priceGross)]))
   const produkty: ProduktKatalogu[] = wPodzbiorze.map((p) => {
     const s = stanOf.get(p.id)
-    return { id: p.id, sku: p.sku, kind: p.kind, unit: p.unit, stan: s?.physical ?? 0, zajety: zajety.has(p.id) || (s?.pendingDelta ?? 0) !== 0, cena: cenaOf.get(p.id) ?? null }
+    return {
+      id: p.id, sku: p.sku, kind: p.kind, unit: p.unit,
+      stan: zewnetrzny && s ? availableOf(s) : s?.physical ?? 0,
+      wyzerujRezerwacje: zewnetrzny && (s?.reserved ?? 0) > 0,
+      zajety: zajety.has(p.id) || (!zewnetrzny && (s?.pendingDelta ?? 0) !== 0), cena: cenaOf.get(p.id) ?? null,
+    }
   })
   const plan = planKatalogu({ produkty, podzbior: [...podzbior], indeks, stany, ceny })
   const wynik: WynikKatalogu = { ...plan, zapisane: { stany: 0, ceny: 0 }, suchy: u.suchyPrzebieg }
@@ -226,7 +233,7 @@ export async function przebiegKatalogu(db: PrismaClient, api: KlientFakturowni, 
   for (const s of plan.stany) {
     opts.signal?.throwIfAborted()
     const r = await korektaStanu(db, { productId: s.productId, physicalAfter: s.na, reason: 'stan z magazynu Fakturowni' }, { actorId: 'system:fakturownia', now, warehouseId: wh, wolnyStanPrzed: s.z, wersjaStanuPrzed: stanOf.get(s.productId)?.version ?? 0 })
-    if (r.delta) wynik.zapisane.stany++
+    if (r.delta || r.wyzerowanoRezerwacje) wynik.zapisane.stany++
   }
   if (cennik && plan.ceny.length) {
     const organizationId = organizationIdOf(db)

@@ -900,9 +900,16 @@ const ALERTY_BEZ_DOKUMENTU = ['WYDANE_BEZ_DOKUMENTU', 'WZ_BLAD', 'WZ_NIEWIADOMA'
  * w wFirmie, pod którym znalazło się WZ (faktura BL rozliczona po późniejszym odczycie numeru), zapisany w ruchu. */
 async function officeConfirmManualInTx(tx: Tx, movementId: string, now: Date, actorId: string, wfirmaDocId?: string): Promise<boolean> {
   const m0 = await tx.pendingMovement.findUniqueOrThrow({ where: { id: movementId } })
-  await StockBook.lock(tx, m0.warehouseId, [m0.productId]) // ten sam wiersz co odczyt wFirmy
+  const book = await StockBook.lock(tx, m0.warehouseId, [m0.productId]) // ten sam wiersz co odczyt wFirmy
   const m = await tx.pendingMovement.findUniqueOrThrow({ where: { id: movementId } })
   if (m.state !== 'MANUAL') return false
+  if (book.stanFakturowni && m.type === 'STOCK_MISSING') {
+    book.change(m.productId, { pending: -m.delta })
+    await book.flush(tx, now)
+    await tx.pendingMovement.update({ where: { id: m.id }, data: { state: 'CONFIRMED', confirmedAt: now } })
+    await tx.auditLog.create({ data: { entity: 'PendingMovement', entityId: m.id, actorId, before: { state: 'MANUAL' }, after: { state: 'CONFIRMED', confirmedAt: now.toISOString() } } })
+    return true
+  }
   await tx.pendingMovement.update({ where: { id: m.id }, data: { state: 'APPLIED', effectiveAt: now, wzQty: -m.delta, nextWzReadAt: null, ...(wfirmaDocId ? { wfirmaDocId } : {}) } })
   await outbox(tx, 'WFIRMA_READ', m.productId, now)
   await tx.auditLog.create({ data: { entity: 'PendingMovement', entityId: m.id, actorId, before: { state: 'MANUAL' }, after: { state: 'APPLIED', effectiveAt: now.toISOString(), ...(wfirmaDocId ? { wfirmaDocId } : {}) } } })
@@ -1096,10 +1103,11 @@ export async function wydajZMagazynuWlasnegoInTx(tx: Tx, o: Pick<Order, 'id' | '
     for (const [productId, qty] of [...per].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const before = book.get(productId)
       if (!before) throw new Error(`brak wiersza stanu dla ${productId} w magazynie ${wh}`)
+      units += qty
+      if (book.stanFakturowni) continue
       book.change(productId, { reserved: -qty, physical: -qty })
       book.set(productId, { wfirmaCount: before.wfirmaCount - qty })
       await tx.stockMovement.create({ data: { productId, warehouseId: wh, deltaPhysical: -qty, source: 'OWN_DISPATCH', reason: `wydanie zamówienia (paczka ${o.packageNo})`, actorId, orderId: o.id } })
-      units += qty
       // nadmiar rezerwacji dał ujemny stan po wydaniu — w magazynie Kompletora poprawia go tylko korekta z panelu
       const after = book.get(productId)!
       if (after.physical < 0) await alert(tx, 'STAN_UJEMNY_PO_WYDANIU', productId, `Stan po wydaniu zamówienia ujemny (${after.physical}): przelicz półkę i popraw stan korektą na karcie produktu`, `stan-ujemny:${wh}:${productId}:${o.id}:${o.packageNo}`) // jeden alert na wydanie, nie raz na zawsze

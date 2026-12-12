@@ -147,7 +147,7 @@ export async function markMissingInTx(
     data: { productId, warehouseId: wh, delta: -qty, type: 'STOCK_MISSING', state: 'MANUAL', sentAt: now, effectiveAt: now, wzQty: 0, orderId: line.orderId, idempotencyKey: `${kluczBrakuNaPolce(orderLineId, productId)}${now.getTime()}` },
   })
   await tx.order.update({ where: { id: line.orderId }, data: { flags: mergeFlags(line.order, { brakuje: true }) } })
-  await alert(tx, 'BRAK_NA_POLCE', productId, `„Nie ma na półce”: ${qty} szt. — sprawdź i popraw stan w wFirmie, potem kliknij „Poprawione w wFirmie” (Braki towaru → Do poprawy w wFirmie)`, `${kluczBrakuNaPolce(orderLineId, productId)}${now.getTime()}`)
+  await alert(tx, 'BRAK_NA_POLCE', productId, book.stanFakturowni ? `Brak na półce (${qty} szt.). Sprawdź stan w Fakturowni.` : `„Nie ma na półce”: ${qty} szt. — sprawdź i popraw stan w wFirmie, potem kliknij „Poprawione w wFirmie” (Braki towaru → Do poprawy w wFirmie)`, `${kluczBrakuNaPolce(orderLineId, productId)}${now.getTime()}`)
   await tx.orderEvent.create({ data: { orderId: line.orderId, kind: 'NIE_MA_NA_POLCE', actorId: ctx.actorId ?? 'pakowanie', data: { productId, qty, ...(parts.length > 1 ? { zestawow: units } : {}) } } })
   await book.flush(tx, now)
   return { units, zestaw: parts.length > 1 }
@@ -197,7 +197,7 @@ export async function cofnijBrakNaPolceInTx(tx: Tx, orderLineId: string, product
   let units = qty
   for (const p of parts) {
     units = Math.min(units, Math.floor(open.filter((s) => s.productId === p.productId).reduce((a, s) => a + s.qtyBase, 0) / p.perUnit))
-    units = Math.min(units, Math.floor(book.available(p.productId) / p.perUnit))
+    if (!book.stanFakturowni) units = Math.min(units, Math.floor(book.available(p.productId) / p.perUnit))
   }
   units = Math.max(0, units)
   // (runda 2): sztuki, które nie wracają do tej pozycji (brak już przeniesiony: „dośle później”, zamiana,

@@ -1,3 +1,4 @@
+import { obiegZkWlaczony } from './zrodlo-stanu'
 import { czekaWZk } from '../rdzen/statusy'
 import { createHash } from 'node:crypto'
 import type { Order, Prisma } from '@prisma/client'
@@ -11,9 +12,7 @@ type ZamowienieZk = Pick<Order, 'id' | 'channel' | 'channelAccountId' | 'flags' 
 export const KANALY_OBIEGU_ZK = ['WOO', 'ALLEGRO'] as const
 export const kanalObieguZk = (kanal: string) => KANALY_OBIEGU_ZK.some((k) => k === kanal)
 
-export function obiegZkWlaczony(u: UstawieniaFakturowni): boolean {
-  return u.obiegZk === true && u.rezerwacje && !u.suchyPrzebieg && !!u.rezerwacjeOd
-}
+export { obiegZkWlaczony }
 
 export async function czyZamowienieWObieguZk(db: Db | Tx, o: ZamowienieZk, u: UstawieniaFakturowni): Promise<boolean> {
   if (!obiegZkWlaczony(u) || !kanalObieguZk(o.channel)) return false
@@ -61,7 +60,7 @@ export async function pelnePozycjeZk(db: Db | Tx, orderId: string): Promise<Peln
     magazyny.add(r.warehouseId)
   }
   if (brak || poLinii.size !== oczekiwane.size || [...oczekiwane].some(([klucz, ilosc]) => poLinii.get(klucz) !== ilosc))
-    return { powod: 'Czeka na lokalną rezerwację całego towaru z zamówienia.' }
+    return { powod: 'Czeka na przydział całego towaru do kompletacji.' }
   if (magazyny.size > 1) return { powod: 'Pozycje zamówienia są zarezerwowane w kilku magazynach.' }
   const lokalnyMagazynId = [...magazyny][0] ?? (zKanalu.size ? DEFAULT_WAREHOUSE : null)
   const produkty = await db.product.findMany({

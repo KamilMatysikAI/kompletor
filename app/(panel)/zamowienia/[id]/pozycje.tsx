@@ -117,17 +117,20 @@ export function Pozycje({
   d,
   uprawnienia,
   obiegZk,
+  stanZewnetrzny,
   edytuj = false,
   sposobNowejPaczki = null,
 }: {
   d: DaneKarty
   uprawnienia: ReadonlySet<string>
   obiegZk?: boolean
+  stanZewnetrzny?: boolean
   edytuj?: boolean
   /** Wybór sposobu wysyłki dosyłki i nowej paczki z podziału; null = bez wyboru (paczka jak zamówienie). */
   sposobNowejPaczki?: StanSposobuNowejPaczki | null
 }) {
   const { o } = d
+  const etykiety = stanZewnetrzny ? { ...RES_LABEL, ACTIVE: 'przydzielone do kompletacji' } : RES_LABEL
   const comp = o.products
   // `mozna` = osoba i konto mogą zmieniać pozycje; pola pojawiają się dopiero w trybie edycji sekcji
   const mozna = d.edycja.mozna
@@ -324,11 +327,13 @@ export function Pozycje({
                     z zamiany: ilości, ceny i usunięcia nie zmienisz
                   </span>
                 )}
-                {stan && (
+                {stan && (stanZewnetrzny ? (
+                  <span className="sub">dost. {stan.dostepne}</span>
+                ) : (
                   <span className="sub" title={`Stan produktu we wszystkich magazynach: na półce ${stan.fizycznie}, dostępne ${stan.dostepne}`}>
                     półka {stan.fizycznie} / dost. {stan.dostepne}
                   </span>
-                )}
+                ))}
               </td>
               <td data-label="Cena brutto" className="right num kz-waska">
                 {zmienCene ? (
@@ -379,7 +384,7 @@ export function Pozycje({
                     const p = comp.get(r.productId)
                     return (
                       <Odznaka key={r.id} ton={r.state === 'ACTIVE' ? 'sukces' : 'neutralny'} rozmiar="sm">
-                        {r.state === 'CONSUMED' && r.releasedReason === REZERWACJA_POZA_FAKTURA ? 'wydane (do dofakturowania w wFirmie)' : RES_LABEL[r.state]}: {p ? qty(r.qtyBase, p.unit) : r.qtyBase}
+                        {r.state === 'CONSUMED' && r.releasedReason === REZERWACJA_POZA_FAKTURA ? 'wydane (do dofakturowania w wFirmie)' : etykiety[r.state]}: {p ? qty(r.qtyBase, p.unit) : r.qtyBase}
                         {product?.kind === 'BUNDLE' && p ? ` · ${p.title}` : ''}
                       </Odznaka>
                     )

@@ -1,3 +1,5 @@
+import { allocate } from '@/lib/rdzen/przydzial'
+import { markMissingOnShelf, cofnijBrakNaPolceInTx } from '@/lib/rdzen/brakuje'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import { dokumentyZFormularza, programyDoWyboru, zapiszDokumentySprzedazy } from '@/lib/dokumenty/zapis'
@@ -6,7 +8,7 @@ import { stanObieguZk } from '@/lib/fakturownia/obieg-zk'
 import { przebiegFakturowni } from '@/lib/fakturownia/zadanie'
 import { fakturowniaZFormularza } from '@/lib/fakturownia/zapis'
 import { finishPicking, startPicking } from '@/lib/rdzen/przejscia'
-import { packOrder } from '@/lib/rdzen/rozchod'
+import { officeConfirmManual, packOrder } from '@/lib/rdzen/rozchod'
 import { runTx } from '@/lib/rdzen/stan'
 import { cancelOrder, ingestOrder } from '@/lib/rdzen/zamowienia'
 import { bramkaNadania, pobierzEtykiete } from '@/lib/wysylka/nadanie'
@@ -22,7 +24,7 @@ const przedZk = new Date(T0.getTime() - 1000)
 const stan = (id: string) => stanObieguZk(db, id)
 afterAll(() => db.$disconnect())
 
-beforeEach(async () => {
+async function przygotuj(pelny = false) {
   await truncateAll(db)
   await seedBase(db)
   await db.warehouse.updateMany({ data: { stockSource: 'KOMPLETOR', wfirmaWarehouseId: null } })
@@ -33,14 +35,16 @@ beforeEach(async () => {
     'fakturownia.magazynId': '30115', 'fakturownia.dzialId': '7', 'fakturownia.subdomena': 'test', 'fakturownia.token': 'test',
     'fakturownia.rezerwacje': 'tak', 'fakturownia.obiegZk': 'tak', 'fakturownia.tryb': 'zapis',
     'fakturownia.produkty': 'SKU-A',
+    ...(pelny ? { 'fakturownia.zakres': 'pelny', 'fakturownia.stany': 'tak' } : {}),
   })) form.set(k, v)
   await zapiszDokumentySprzedazy(db, { zrodlo: null, dokumenty: dokumentyZFormularza(form) }, 'test', programyDoWyboru(defaultRegistry().list()),
     { env, now: T0, fakturownia: fakturowniaZFormularza(form)! })
-})
+}
 
 const przebieg = (api: AtrapaFakturowni) => przebiegFakturowni(db, { organizationId: ORG_A, now: T0, secrets: { env, envFallback: false }, fetch: api.fetch.bind(api), minIntervalMs: 0 })
 
 describe('ZK i kompletność RES', () => {
+  beforeEach(() => przygotuj())
   it('rezerwuje po SKU kanału bez katalogu, sumuje powtórki i sprawdza migawkę', async () => {
     await db.orderStatusDef.create({ data: { key: 'ZK', name: 'ZK', baseStatus: 'DO_REALIZACJI' } })
     const api = new AtrapaFakturowni()
@@ -162,4 +166,66 @@ describe('ZK i kompletność RES', () => {
     expect(await zapiszEtap()).toBe(true)
     expect(await db.fakturowniaDokument.findFirst({ where: { orderId: id }, select: { state: true } })).toEqual({ state: 'OCZEKUJE_NA_WZ' })
   })
+})
+
+it('pełny katalog ZK pobiera dostępność po RES i anulowaniu bez lokalnego odejmowania', async () => {
+  await przygotuj(true)
+  const api = new AtrapaFakturowni()
+  const a = await product(db, 'SKU-A', 10)
+  const stock = () => db.stock.findFirstOrThrow({ where: { productId: a } })
+  const id = (await ingestOrder(db, order([{ productId: a, qty: 2 }]), { now: T0 })).orderId!
+  expect(await stock()).toMatchObject({ physical: 10, reserved: 0 })
+  api.towary = [{ id: 101, code: 'SKU-A', warehouse_quantity: '8' }]
+  expect(await przebieg(api)).toMatchObject({ rezerwacje: { UTWORZONA: 1 }, bledy: [] })
+  expect(await stock()).toMatchObject({ physical: 8, reserved: 0 })
+  expect(await stan(id)).toMatchObject({ stan: 'POTWIERDZONA' })
+  await cancelOrder(db, id)
+  expect(await stock()).toMatchObject({ physical: 8, reserved: 0 })
+  api.towary[0]!.warehouse_quantity = '10'
+  expect(await przebieg(api)).toMatchObject({ zwolnienia: { ZWOLNIONA: 1 }, bledy: [] })
+  expect(await stock()).toMatchObject({ physical: 10, reserved: 0 })
+})
+
+it('nie przydziela drugi raz tej samej sztuki do częściowo pokrytego zamówienia', async () => {
+  await przygotuj(true)
+  const a = await product(db, 'SKU-A', 1)
+  const id = (await ingestOrder(db, order([{ productId: a, qty: 2 }]), { now: T0 })).orderId!
+  expect((await allocate(db, a)).allocatedUnits).toBe(0)
+  expect(await db.shortage.findFirst({ where: { orderId: id, state: 'OPEN' } })).toMatchObject({ qtyBase: 1 })
+})
+
+it('brak na półce i cofnięcie nie zmieniają dostępności ani nie blokują odczytu stanu', async () => {
+  await przygotuj(true)
+  const api = new AtrapaFakturowni()
+  const a = await product(db, 'SKU-A', 1)
+  const id = (await ingestOrder(db, order([{ productId: a, qty: 1 }]), { now: T0 })).orderId!
+  const line = await db.orderLine.findFirstOrThrow({ where: { orderId: id } })
+  const stock = () => db.stock.findFirstOrThrow({ where: { productId: a } })
+  await markMissingOnShelf(db, line.id, a, 1)
+  expect(await stock()).toMatchObject({ physical: 1, reserved: 0 })
+  expect((await allocate(db, a)).allocatedUnits).toBe(0)
+  api.towary = [{ id: 101, code: 'SKU-A', warehouse_quantity: '0' }]
+  await przebiegFakturowni(db, { organizationId: ORG_A, now: new Date(+T0 + 3600000), secrets: { env, envFallback: false }, fetch: api.fetch.bind(api), minIntervalMs: 0 })
+  expect(await stock()).toMatchObject({ physical: 0, reserved: 0 })
+  expect(await runTx(db, tx => cofnijBrakNaPolceInTx(tx, line.id, a))).toMatchObject({ units: 1 })
+  expect(await stock()).toMatchObject({ physical: 0, reserved: 0, pendingDelta: 0 })
+})
+
+it('przejmuje wcześniejszy przydział bez zmiany dostępności i rozlicza zgłoszenie braku bez ruchu w wFirmie', async () => {
+  await przygotuj(true)
+  const a = await product(db, 'SKU-A', 10)
+  const id = (await ingestOrder(db, order([{ productId: a, qty: 2 }]), { now: T0 })).orderId!
+  await db.stock.updateMany({ where: { productId: a }, data: { reserved: 2 } })
+  const api = new AtrapaFakturowni()
+  api.towary = [{ id: 101, code: 'SKU-A', warehouse_quantity: '8' }]
+  expect(await przebieg(api)).toMatchObject({ katalog: { zapisane: { stany: 1 } }, bledy: [] })
+  const stock = () => db.stock.findFirstOrThrow({ where: { productId: a } })
+  expect(await stock()).toMatchObject({ physical: 8, reserved: 0 })
+  expect(await startPicking(db, id)).toBe('ZBIERANIE')
+  const line = await db.orderLine.findFirstOrThrow({ where: { orderId: id } })
+  await markMissingOnShelf(db, line.id, a, 1)
+  const ruch = await db.pendingMovement.findFirstOrThrow({ where: { orderId: id, type: 'STOCK_MISSING' } })
+  await officeConfirmManual(db, ruch.id)
+  expect(await stock()).toMatchObject({ physical: 8, reserved: 0, pendingDelta: 0 })
+  expect(await db.pendingMovement.findUnique({ where: { id: ruch.id } })).toMatchObject({ state: 'CONFIRMED' })
 })

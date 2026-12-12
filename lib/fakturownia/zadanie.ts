@@ -1,8 +1,8 @@
 // Przebieg Fakturowni firmy (zadanie workera `fakturownia`, co 2 min). Działa tylko, gdy program do faktur firmy to
 // `fakturownia.v1`, jest magazyn i są sekrety. Każdy krok za własnym przełącznikiem (domyślnie wyłączone):
-//   1. katalog: stany co 10 min, ceny co 90 min;
-//   2. rezerwacje `res` dla zamówień przyjętych po włączeniu rezerwacji (konta w trybie Aktywny);
-//   3. zwolnienie rezerwacji anulowanych zamówień (dokument sprzedaży już jest = błąd dla obsługi, nie usuwanie);
+//   1. rezerwacje `res` dla zamówień przyjętych po włączeniu rezerwacji (konta w trybie Aktywny);
+//   2. zwolnienie rezerwacji anulowanych zamówień (dokument sprzedaży już jest = błąd dla obsługi, nie usuwanie);
+//   3. katalog: stany co 10 min oraz po zmianach RES w pełnym obiegu ZK, ceny co 90 min;
 //   4. sprzedaż w obiegu ZK po etykiecie oraz odczyt wcześniejszych prób.
 // Suchy przebieg nie zmienia bazy ani Fakturowni.
 // Błąd jednego zamówienia zostaje przy nim (alert, stan BLAD), reszta przebiegu idzie dalej.
@@ -11,6 +11,7 @@ import { parseUstawieniaDokumentow } from '../dokumenty/ustawienia'
 import { resolveUnknownInvoices } from '../rdzen/rozchod'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import type { FetchLike } from '../zrodla/http'
+import { zewnetrznyStan } from './zrodlo-stanu'
 import { zakonczDokument } from './finalizacja'
 import { BladPrzekazania } from './allegro'
 import { BladTresci } from './dokument'
@@ -77,19 +78,6 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
   const konfiguracja = JSON.stringify([api.origin, u.magazynId, u.cennikId, u.cennikKlucz, u.pelnyKatalog ? null : u.produkty, u.stany, u.ceny, u.suchyPrzebieg])
   const poprzedni = ostatniKatalog.get(deps.organizationId)
   const ostatni = poprzedni?.konfiguracja === konfiguracja ? poprzedni : { konfiguracja }
-  const nalezny = katalogNalezny(u, ostatni, now)
-  deps.signal?.throwIfAborted()
-  if (nalezny.stany || nalezny.ceny) {
-    try {
-      const k = await przebiegKatalogu(db, api, { ...u, ...nalezny }, { now, ...(deps.signal ? { signal: deps.signal } : {}) })
-      ostatniKatalog.set(deps.organizationId, { ...ostatni, ...(nalezny.stany ? { stany: now.getTime() } : {}), ...(nalezny.ceny ? { ceny: now.getTime() } : {}) })
-      wynik.katalog = { zapisane: k.zapisane, suchy: k.suchy, zmian: { stany: k.stany.length, ceny: k.ceny.length }, pominiete: k.pominiete.length }
-      if (k.pominiete.length) console.log(`[${FAKTUROWNIA_JOB}] firma ${deps.organizationId}: katalog pominięte ${JSON.stringify(k.pominiete.slice(0, 50))}`)
-    } catch (e) {
-      wynik.bledy.push(`katalog: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300))
-    }
-  }
-
   const konta = u.rezerwacje && u.rezerwacjeOd
     ? await db.channelConfig.findMany({ where: { statusMode: 'PRACA' }, select: { channel: true, channelAccountId: true } })
     : []
@@ -150,6 +138,20 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
         if (e instanceof BladRezerwacji && e.trwaly && !u.suchyPrzebieg) await oznaczBladRezerwacji(db, id, e)
         else wynik.bledy.push(`zwolnienie ${id}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300))
       }
+    }
+  }
+
+  const nalezny = katalogNalezny(u, ostatni, now)
+  if (zewnetrznyStan(u) && (wynik.rezerwacje?.UTWORZONA || wynik.rezerwacje?.ZNALEZIONA || wynik.zwolnienia?.ZWOLNIONA)) nalezny.stany = true
+  deps.signal?.throwIfAborted()
+  if (nalezny.stany || nalezny.ceny) {
+    try {
+      const k = await przebiegKatalogu(db, api, { ...u, ...nalezny }, { now, ...(deps.signal ? { signal: deps.signal } : {}) })
+      ostatniKatalog.set(deps.organizationId, { ...ostatni, ...(nalezny.stany ? { stany: now.getTime() } : {}), ...(nalezny.ceny ? { ceny: now.getTime() } : {}) })
+      wynik.katalog = { zapisane: k.zapisane, suchy: k.suchy, zmian: { stany: k.stany.length, ceny: k.ceny.length }, pominiete: k.pominiete.length }
+      if (k.pominiete.length) console.log(`[${FAKTUROWNIA_JOB}] firma ${deps.organizationId}: katalog pominięte ${JSON.stringify(k.pominiete.slice(0, 50))}`)
+    } catch (e) {
+      wynik.bledy.push(`katalog: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300))
     }
   }
 
