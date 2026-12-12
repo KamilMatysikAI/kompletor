@@ -32,9 +32,10 @@ import { AllegroWriter, type AllegroWriteResult, bledyPolAllegro, KOD_BLEDU_PRZE
 import { LIMITY_POL_MAX, LIMITY_POL_RE, opisOdmowyPolAllegro } from '../wysylka/allegro-pola'
 import { KOD_ZALEGLOSCI_RE } from '../wysylka/kurier-regula'
 import { buildCreateCommandPayload } from '../wysylka/zlecenie-allegro'
-import { darmoweUbezpieczenie } from '../wysylka/ubezpieczenie'
-import { sprawdzPropozycjeProfilu } from '../wysylka/allegro-profil'
-import { type AllegroDeliveryOption, type AllegroKwota, type WymiaryPaczkiCm, dopasujWymiaryDoLimitu, parseDeliveryOptions } from '../wysylka/allegro'
+import { decyzjaOchrony, opcjePaczkiAllegro, regulaDlaMetody } from '../wysylka/allegro-ochrona'
+import { rodzajPackety, sprawdzLimityPackety, sprawdzPropozycjeProfilu } from '../wysylka/allegro-profil'
+import { MAX_DLUGOSC_REGUL_ALLEGRO } from '../wysylka/reguly-allegro'
+import { type AllegroDeliveryOption, type WymiaryPaczkiCm, dopasujWymiaryDoLimitu, parseDeliveryOptions } from '../wysylka/allegro'
 import { telefonBezPrefiksu, telefonZPrefiksem } from '../wysylka/telefon'
 import { asOutcome, sleep, writeWithToken } from './allegro-zapis'
 import { ALLEGRO_WYSYLAM_MANIFEST, AllegroWysylamAdapter } from './allegro-wysylam'
@@ -187,7 +188,9 @@ export const ALLEGRO_WYSYLAM_ZAPIS_MANIFEST: AdapterManifest = {
       description:
         'Limity długości pól odbiorcy (podgląd przesyłki ostrzeże przed nadaniem, gdy pole jest dłuższe): wpisy po średniku, „fragment nazwy metody dostawy: pole=liczba”, pola: firma, odbiorca, ulica, miasto; bez nazwy metody = każda metoda. Przykład: „Allegro One: firma=30; InPost: firma=40”. Allegro nie publikuje tych limitów, dopisuj je po odmowach „pole … jest za długie”',
     },
-    { key: 'kontoPobran', type: 'string', required: false, description: 'Polski rachunek do zwrotu pobrań: 26 cyfr, opcjonalnie z prefiksem PL. Wymagany tylko dla przesyłek za pobraniem.' },
+    { key: 'kontoPobran', type: 'string', required: false, description: 'Rachunek do wypłaty pobrań zgodny z ustawieniami Allegro. Wpisz 26 cyfr, opcjonalnie z prefiksem PL. Używany dla krajowych usług wymagających IBAN.' },
+    { key: 'wlascicielPobran', type: 'string', required: false, description: 'Nazwa właściciela rachunku do wypłaty pobrań. Przy pustym polu Kompletor korzysta z nazwy podanej przez Allegro.' },
+    { key: 'regulyAllegro', type: 'string', required: false, maxLength: MAX_DLUGOSC_REGUL_ALLEGRO, description: 'Reguły limitów bezpłatnego ubezpieczenia i wagi dla usług Allegro, zapisane w formacie JSON.' },
     { key: 'bezplatneUbezpieczenie', type: 'string', required: false, description: 'Bezpłatna deklaracja wartości dla kartonów. Wpisz pełną nazwę metody, walutę i limit w formacie NAZWA:PLN:KWOTA. Oddziel wpisy przecinkami. Ochrona w cenie przesyłki nie oznacza bezpłatnej deklaracji. W razie wątpliwości pozostaw puste.' },
     { key: 'nadawca', type: 'json', required: false, description: 'obiekt JSON z danymi nadawcy firmy (adres odbioru paczek; wstawia host przy zamawianiu kuriera)' },
   ],
@@ -746,17 +749,45 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       if (!p) return { kind: 'TRWALY', reference, message: `${what}: ${MAX_PROB_KOMENDY} prób odrzuconych przez Allegro — sprawdź przesyłkę w Allegro i popraw dane` }
       if (p.k.status === 'OK') return AllegroWysylamZapisAdapter.wynik(p.k, reference, what)
       const commandId = commandIdUtworzenia(reference, p.n)
-      if (p.k.status === 'W_TOKU') return AllegroWysylamZapisAdapter.wynik(await this.czekaj('create', commandId), reference, what, null, Object.values(req.recipient).filter((v): v is string => typeof v === 'string'))
+      const kontoPobran = tylkoTekst(this.ctx.config['kontoPobran'])
+      const wlascicielPobran = tylkoTekst(this.ctx.config['wlascicielPobran'])
+      const ukryj = [...Object.values(req.recipient), kontoPobran, wlascicielPobran].filter((v): v is string => typeof v === 'string')
+      if (p.k.status === 'W_TOKU') {
+        const k = await this.czekaj('create', commandId)
+        const wynik = k.status === 'BLAD' && req.parcel.codAmount !== null ? { ...k, body: null } : k
+        return AllegroWysylamZapisAdapter.wynik(wynik, reference, what, null, ukryj)
+      }
 
       // propozycja dostawy z Allegro (metoda, punkt, nadawca): tylko w pamięci tego wywołania
       const pr = await this.call<unknown>(`/shipment-management/delivery-proposals/${order}`, ZAKRES)
       if (pr.status === 404) return { kind: 'TRWALY', reference, message: `${what}: Allegro nie ma propozycji dostawy dla tego zamówienia (inna metoda dostawy niż Wysyłam z Allegro?)` }
       if (pr.status < 200 || pr.status >= 300) return { kind: 'TRWALY', reference, message: `${what}: propozycja dostawy HTTP ${pr.status}` }
       const suggested = obj(obj(pr.body)['suggestedInput'])
+      const proposedReceiver = obj(suggested['receiver'])
+      const krajNadania = tylkoTekst(obj(suggested['sender'])['countryCode'])
+      const krajOdbiorcy = tylkoTekst(proposedReceiver['countryCode'])
+      const punkt = tylkoTekst(proposedReceiver['point'])
+      const metoda = tylkoTekst(req.metodaDostawy)
+      const pobranie = req.parcel.codAmount !== null
+      const dopasowaneOpcje = opcjePaczkiAllegro(pr.body, { krajNadania, krajOdbiorcy, punkt, pobranie, metoda })
+      if (pobranie && (obj(pr.body)['orderId'] !== order || krajOdbiorcy !== req.recipient.kraj || (req.punktOdbioru !== undefined && punkt !== req.punktOdbioru))) {
+        return { kind: 'TRWALY', reference, message: `${what}: Propozycja pobrania nie zgadza się z zamówieniem, krajem lub punktem odbioru.` }
+      }
+      const packeta = rodzajPackety(metoda, krajNadania, krajOdbiorcy)
+      const regula = regulaDlaMetody(this.ctx.config, tylkoTekst(suggested['deliveryMethodId']), metoda, req.waluta ?? 'PLN')
+      const wymagaWagi = /packeta|zásilkovna/i.test(metoda ?? '') || regula?.waga === 'rzeczywista'
+      let g = req.parcel
+      if (wymagaWagi) {
+        const wagaKg = req.wagaRzeczywistaKg
+        if (wagaKg !== undefined && Number.isFinite(wagaKg) && wagaKg > 0) {
+          g = { ...g, weightKg: wagaKg, problems: g.problems.filter((problem) => problem.kod !== 'waga_domyslna') }
+        } else if (g.profilPaczkiId || g.problems.some((problem) => problem.kod === 'waga_domyslna')) {
+          return { kind: 'TRWALY', reference, message: `${what}: Ta usługa wymaga rzeczywistej wagi. Zważ paczkę i wpisz wagę przy nadaniu ręcznym.` }
+        }
+      }
       const dodatkowe = req.additionalParcels ?? []
       const dodatkoweWymiary: WymiaryPaczkiCm[] = []
       if (dodatkowe.length) {
-        const krajNadania = obj(suggested['sender'])['countryCode']
         if (krajNadania === 'PL') return { kind: 'TRWALY', reference, message: `${what}: Dla przesyłek nadawanych z Polski Allegro nie obsługuje wielu kartonów w jednym nadaniu. Wybierz przewoźnika obsługującego wielopaczki.` }
         if (krajNadania !== 'CZ') return { kind: 'TRWALY', reference, message: `${what}: Brak potwierdzonej usługi obsługującej wiele kartonów w jednym nadaniu dla kraju nadania.` }
         const metodyWielopaczkowe = new Set([
@@ -767,53 +798,47 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
         ])
         if (!metodyWielopaczkowe.has(String(suggested['deliveryMethodId']))) return { kind: 'TRWALY', reference, message: `${what}: Brak potwierdzonej usługi DPD z Czech obsługującej wiele kartonów w jednym nadaniu.` }
         let opcje: AllegroDeliveryOption[]
-        try { opcje = parseDeliveryOptions(pr.body).filter((o) => o.packageType === 'PACKAGE') } catch { return { kind: 'TRWALY', reference, message: `${what}: Nieczytelne limity usługi dla wielu paczek.` } }
+        try { opcje = parseDeliveryOptions({ deliveryOptions: dopasowaneOpcje }) } catch { return { kind: 'TRWALY', reference, message: `${what}: Nieczytelne limity usługi dla wielu paczek.` } }
         const limit = opcje.length === 1 ? opcje[0]!.limits : null
         if (!limit?.dimensions?.lengthCm || !limit.dimensions.widthCm || !limit.dimensions.heightCm || !limit.weightKg) return { kind: 'TRWALY', reference, message: `${what}: Brak jednoznacznych limitów usługi dla wielu paczek.` }
-        for (const [i, paczka] of [req.parcel, ...dodatkowe].entries()) {
+        for (const [i, paczka] of [g, ...dodatkowe].entries()) {
           if (!paczka.sideXCm || !paczka.sideYCm || !paczka.sideZCm || !paczka.weightKg || paczka.weightKg > limit.weightKg) return { kind: 'TRWALY', reference, message: `${what}: Paczka ${i + 1} bez wymiarów, wagi lub przekracza limit wagi usługi.` }
           const dop = dopasujWymiaryDoLimitu({ length: paczka.sideZCm, width: paczka.sideYCm, height: paczka.sideXCm }, opcje)
           if (dop.przyciete) return { kind: 'TRWALY', reference, message: `${what}: Paczka ${i + 1} przekracza limit wymiarów usługi.` }
           if (i > 0) dodatkoweWymiary.push(dop.wymiary)
         }
       }
-      let wymiaryProfilu: WymiaryPaczkiCm | null = null
-      let ubezpieczenieProfilu: AllegroKwota | null = null
-      if (req.parcel.profilPaczkiId) {
-        const profil = sprawdzPropozycjeProfilu(pr.body, req.parcel, { orderId: order, metoda: req.metodaDostawy ?? null, kraj: req.recipient.kraj, punkt: req.punktOdbioru ?? null, waluta: req.waluta ?? null })
+      let wymiary: WymiaryPaczkiCm | null = null
+      if (g.profilPaczkiId) {
+        const profil = sprawdzPropozycjeProfilu(pr.body, g, { orderId: order, metoda, kraj: req.recipient.kraj, punkt: req.punktOdbioru ?? null })
         if (!profil.ok) return { kind: 'TRWALY', reference, message: `${what}: ${profil.blad}` }
-        wymiaryProfilu = profil.wymiary
-        const limit = profil.limitUbezpieczenia
-        const propozycja = obj(suggested['insurance'])
-        const wartosc = req.wartoscZamowienia
-        const cod = req.parcel.codAmount
-        if (limit && limit.currency === req.waluta && wartosc && (suggested['insurance'] == null || propozycja['currency'] === req.waluta)) {
-          const towary = Number(propozycja['amount'])
-          const kwota = cod === null && towary > 0 && towary <= wartosc ? towary : wartosc
-          const darmowa = darmoweUbezpieczenie({ wartoscZamowienia: kwota, waluta: req.waluta }, this.ctx.config['bezplatneUbezpieczenie'], req.metodaDostawy)
-          if (darmowa !== null && darmowa >= (cod ?? 0) && darmowa <= limit.amount) ubezpieczenieProfilu = { amount: darmowa, currency: limit.currency }
-        }
+        wymiary = profil.wymiary
+      } else if (packeta) {
+        const wynik = sprawdzLimityPackety(g, packeta, dopasowaneOpcje)
+        if (!wynik.ok) return { kind: 'TRWALY', reference, message: `${what}: ${wynik.blad}` }
+        wymiary = wynik.wymiary
       }
-      const proposedReceiver = obj(suggested['receiver'])
-      const emailZamowienia = typeof proposedReceiver['email'] === 'string' ? proposedReceiver['email'].trim() : ''
-      if (req.parcel.profilPaczkiId && !emailZamowienia) return { kind: 'TRWALY', reference, message: `${what}: Brak adresu e-mail kupującego potrzebnego do wyboru usługi z zamówienia.` }
-      const recipient = req.parcel.profilPaczkiId ? { ...req.recipient, email: emailZamowienia } : req.recipient
+      const ochrona = decyzjaOchrony({ ...req, parcel: g }, pr.body, this.ctx.config)
+      if ('blad' in ochrona) return { kind: 'TRWALY', reference, message: `${what}: ${ochrona.blad}` }
+      const emailZamowienia = tylkoTekst(proposedReceiver['email'])
+      if (g.profilPaczkiId && !emailZamowienia) return { kind: 'TRWALY', reference, message: `${what}: Brak adresu e-mail kupującego potrzebnego do wyboru usługi z zamówienia.` }
+      const recipient = emailZamowienia ? { ...req.recipient, email: emailZamowienia } : req.recipient
       const tel = telefonyAllegro({ ...suggested, receiver: odbiorcaAllegro(proposedReceiver, recipient) })
       if ('blad' in tel) return { kind: 'TRWALY', reference, message: `${what}: ${tel.blad}` }
       const input = tel.input
       // wartości odbiorcy i nadawcy z tego żądania: maskowane w treści błędu Allegro, zanim trafi do komunikatu
-      const ukryj = [...Object.values(req.recipient), ...Object.values(obj(input['receiver'])), ...Object.values(obj(input['sender']))].filter((v): v is string => typeof v === 'string')
+      const cod = obj(suggested['cashOnDelivery'])
+      ukryj.push(...[...Object.values(obj(input['receiver'])), ...Object.values(obj(input['sender'])), cod['iban'], cod['ownerName']].filter((v): v is string => typeof v === 'string'))
       // limit wymiarów metody dostawy z tej samej propozycji (metody zagraniczne mają mniejsze skrytki niż gabaryt
       // roboczy); nieczytelne limity nie blokują nadania: idą wymiary gabarytu, a odmowę Allegro pokaże komunikat.
       // Przycinane są tylko wymiary robocze gabarytu (ostrzeżenie `wymiary_domyslne`), nigdy wpisane przez człowieka.
       let dop: ReturnType<typeof dopasujWymiaryDoLimitu> | null = null
-      let wyslane: WymiaryPaczkiCm | null = wymiaryProfilu
+      let wyslane: WymiaryPaczkiCm | null = wymiary
       let limitNieczytelny = false
-      const g = req.parcel
-      if (!wymiaryProfilu && g.sideXCm !== null && g.sideYCm !== null && g.sideZCm !== null) {
+      if (!wymiary && g.sideXCm !== null && g.sideYCm !== null && g.sideZCm !== null) {
         let opcjeDostawy: AllegroDeliveryOption[] = []
         try {
-          opcjeDostawy = parseDeliveryOptions(pr.body)
+          opcjeDostawy = parseDeliveryOptions({ deliveryOptions: dopasowaneOpcje })
         } catch {
           opcjeDostawy = []
           limitNieczytelny = true
@@ -826,7 +851,15 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       }
       let payload: Record<string, unknown>
       try {
-        payload = buildCreateCommandPayload(req.parcel, input, { commandId, labelFormat: this.ctx.config['formatEtykiety'] === 'ZPL' ? 'ZPL' : 'PDF', kompletorNo: req.kompletorNo, orderNumber: req.orderNumber, kontoPobran: typeof this.ctx.config['kontoPobran'] === 'string' ? this.ctx.config['kontoPobran'] : null, additionalParcels: dodatkowe, dodatkoweWymiary, ...(wyslane ? { wymiary: wyslane } : {}), ...(req.waluta ? { walutaPobrania: req.waluta } : {}), ...(req.parcel.profilPaczkiId ? { ubezpieczenieProfilu } : {}) }, req.potwierdzoneOstrzezenia ?? [])
+        payload = buildCreateCommandPayload(g, input, {
+          commandId, labelFormat: this.ctx.config['formatEtykiety'] === 'ZPL' ? 'ZPL' : 'PDF',
+          kompletorNo: req.kompletorNo, orderNumber: req.orderNumber,
+          kontoPobran, wlascicielPobran, opcjeDostawy: dopasowaneOpcje, walutaPobrania: req.waluta,
+          additionalParcels: dodatkowe, dodatkoweWymiary, insurance: ochrona.insurance,
+          ...(wyslane ? { wymiary: wyslane } : {}),
+        }, req.potwierdzoneOstrzezenia ?? [])
+        const wyslanePobranie = obj(obj(payload['input'])['cashOnDelivery'])
+        ukryj.push(...[wyslanePobranie['iban'], wyslanePobranie['ownerName']].filter((v): v is string => typeof v === 'string'))
       } catch (e) {
         // komunikaty zlecenia mają tylko kody problemów, bez wartości pól
         return { kind: 'TRWALY', reference, message: `${what}: ${e instanceof Error ? e.message : String(e)}` }
@@ -855,7 +888,8 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
         if (r.status < 500) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: Allegro przyjęło komendę, ale jeszcze jej nie pokazuje: kliknij ponownie za chwilę` }
         return { kind: 'PRZEJSCIOWY', reference, message: `${what}: Allegro odpowiedziało błędem (HTTP ${r.status}) i nie pokazuje komendy przesyłki: kliknij ponownie za chwilę` }
       }
-      const wynik = AllegroWysylamZapisAdapter.wynik(k, reference, what, !!tylkoTekst(obj(input['receiver'])['point']), ukryj)
+      const odczyt = AllegroWysylamZapisAdapter.wynik(k, reference, what, !!tylkoTekst(obj(input['receiver'])['point']), ukryj)
+      const wynik = odczyt.kind === 'OK' && g.weightKg !== null ? { ...odczyt, wagaNadaniaKg: g.weightKg } : odczyt
       const liczba = (n: number) => String(Math.round(n * 10) / 10).replace('.', ',')
       const cmTxt = (w: { length: number; width: number; height: number }) => `${liczba(w.length)}×${liczba(w.width)}×${liczba(w.height)}`
       // ślad dla obsługi: do Allegro poszły inne wymiary niż robocze z ostrzeżenia, które człowiek potwierdził

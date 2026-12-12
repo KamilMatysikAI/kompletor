@@ -26,9 +26,15 @@
 > nadanych). 403 przy historii to błąd tej paczki (przejściowy), nie konta: nie liczy się do wyłączenia konta Allegro.
 > Przesyłka nieznana (404), anulowana w Allegro albo bez `carrier` = błąd w wyniku zadania śledzenia, bez zgadywania.
 
-Faza F2, tryb „przygotuj, nie wysyłaj”. System liczy przesyłkę zamówienia z Allegro (gabaryt, wymiary, waga, pobranie,
-problemy) i pokazuje ją na karcie zamówienia w bloku „Przesyłka (podgląd, nic nie zostało nadane)”. **Żadna przesyłka
-nie powstaje.**
+Moduł podglądu liczy przesyłkę zamówienia z Allegro i pokazuje ją w bloku „Przesyłka” na karcie zamówienia. Moduł z nadawaniem tworzy przesyłkę na koncie Allegro zamówienia.
+
+## Reguły usług Allegro
+
+W **Ustawienia → Wysyłka i druk → Przewoźnicy → Konta przewoźników** otwórz kartę **Wysyłam z Allegro**. Dodaj regułę dla dokładnego ID metody lub pełnej nazwy usługi z Allegro, razem z przecinkami. ID ma pierwszeństwo przed nazwą. Każda para metody i waluty ma jeden wpis.
+
+- **Ochrona.** Podaj potwierdzony limit bezpłatnej ochrony dla usługi i waluty zamówienia. Przełączniki „Przedpłata” i „Pobranie (COD)” włączają ochronę opcjonalną. Packeta i WEDO wymagają deklaracji `insurance` niezależnie od przełączników. Brak potwierdzonego limitu lub przekroczenie limitu blokuje nadanie wymagające ochrony. Limit 0 przy wyłączonych przełącznikach służy wyłącznie do ustawienia reguły wagi. [Wyjaśnienie zespołu Allegro API](https://github.com/allegro/allegro-api/issues/13010)
+- **Waga.** Packeta i usługi z regułą „Rzeczywista” wymagają wagi paczki zamiast domyślnej wagi profilu. Waga produktów może pomijać karton i wypełnienie. Gdy brakuje wagi gotowej paczki albo suma wag produktów się z nią nie zgadza, wybierz „Nadaj ręcznie”, zważ gotową paczkę i wpisz jej wagę oraz wymiary.
+- **Pobranie.** Kompletor sprawdza kwotę i walutę pobrania z zamówienia względem propozycji i limitu Allegro. Rachunek i właściciel są wymagani dla krajowych usług, które wymagają IBAN. Uzupełnij rachunek zgodny z ustawieniami Allegro oraz nazwę właściciela, jeśli nie ma jej w propozycji Allegro. [Poradnik Allegro REST API](https://developer.allegro.pl/tutorials/jak-zarzadzac-przesylkami-przez-wysylam-z-allegro-LRVjK7K21sY)
 
 ## Co robi
 
@@ -37,11 +43,8 @@ nie powstaje.**
   bez nowego zakresu OAuth. Wynik trafia do `PreparedShipment` z `adapterKey = allegro.wysylam.v1`.
   - gabaryt Allegro A/B/C → 8×38×64, 19×38×64, 41×38×64 cm (wartości robocze przyjęte za paczkomatami, zawsze
     z ostrzeżeniem `wymiary_domyslne`, panel dopisuje „(robocze, do potwierdzenia)”); inny gabaryt = błąd `gabaryt`;
-  - waga ze składu albo domyślna (`defaultWeightKg` w konfiguracji **reguły przewoźnika**), maksymalnie 30 kg na karton lub mniej, jeśli wymaga tego usługa. Pole `defaultWeightKg` w konfiguracji **konta Allegro** działa tylko w `prepareShipment` instancji
-    adaptera (test i przyszłe nadanie); karta zamówienia go nie czyta, więc wagę domyślną dla podglądu wpisuje się
-    w regule przewoźnika;
-  - pobranie jak w Base Courier (`kwotaPobrania`), przy kwocie ostrzeżenie `pobranie_konto` (Allegro może wymagać
-    właściciela i numeru konta do wypłaty);
+  - waga ze składu albo domyślna (`defaultWeightKg` w konfiguracji **reguły przewoźnika**), z uwzględnieniem wymagań konkretnej usługi;
+  - kwota pobrania z zamówienia. Przy nadaniu adapter sprawdza propozycję pobrania i wymogi usługi Allegro;
   - kod kuriera i punkt odbioru puste bez problemu: metodę dostawy i punkt Allegro bierze z zamówienia. Dlatego
     poprawka adresu na karcie nie zmienia punktu przy tym module: pole jest tylko do odczytu, a `poprawDostawe`
     odmawia zmiany punktu (`punktWybieraKanal`, reguła jak przy nadaniu); wyjściem jest zmiana sposobu wysyłki.
@@ -53,8 +56,7 @@ nie powstaje.**
   (nadawca i odbiorca, czyli dane osobowe) odrzuca w całości. Nic z tego nie idzie do bazy, logów ani alertów.
   Metoda **nie jest podpięta do panelu**: specyfikacja wymaga do niej zakresu `allegro:api:shipments:write`.
 - **Treść komendy `create-commands`** (`lib/wysylka/zlecenie-allegro.ts`, `buildCreateCommandPayload`): nadpisuje
-  w `suggestedInput` tylko `packages` i `cashOnDelivery`, pomija przestarzałe `deliveryMethodId` i `credentialsId`.
-  Używają jej wyłącznie testy z danymi fikcyjnymi i przyszły tryb PRACA; nic jej wyniku nie zapisuje ani nie wysyła.
+  w `suggestedInput` paczki, pobranie i ochronę według danych zamówienia oraz ustawień nadania. Pomija przestarzałe `deliveryMethodId` i `credentialsId`.
 - **Wymiary do limitu metody dostawy** (`dopasujWymiaryDoLimitu`): przy nadaniu robocze wymiary gabarytu (tylko
   z ostrzeżeniem `wymiary_domyslne`) są przycinane do `limits.dimensions` opcji PACKAGE z `delivery-proposals`
   (metody zagraniczne mają mniejsze skrytki). Kilka opcji z różnymi skrytkami = bez przycięcia (opcja nie ma
@@ -143,7 +145,7 @@ nie powstaje.**
   przewoźnika nie dostaje (to sprawa dla człowieka, zostaje zwykła odmowa). Każde kolejne zamówienie to kolejny odbiór
   w Allegro: czy przewoźnik liczy za nie opłaty, zależy od umowy firmy.
 
-## Czego nie robi
+## Ograniczenia modułu podglądu
 
 - nie tworzy, nie anuluje i nie odbiera przesyłek, nie pobiera etykiet ani protokołów: strażnik
   `assertAllegroWysylamReadOnly` (`lib/zrodla/allegro-wysylam.ts`) przepuszcza wyłącznie GET
@@ -182,8 +184,7 @@ id `ALLEGRO/<konto>` (`lib/wysylka/allegro-konto.ts`, `createWysylamAdapter`).
    zatwierdzić „odczyt zamówień i odczyt przesyłek”. Komenda zapisuje nową parę (zastępuje dotychczasową, ta sama
    para dla obu adapterów) i od razu robi oba testy połączenia.
 3. Sprawdzenie: `npm run cien -- allegro-wysylam-test [--konto <id>]` → `OK: zakres przesyłek działa`.
-4. Zakres zapisu przesyłek (`shipments:write`) to osobna decyzja: bez niego `delivery-proposals` odpowiada 403, a tryb
-   PRACA (tworzenie przesyłek) nie istnieje.
+4. Do nadawania włącz funkcję „Nadawanie Wysyłam z Allegro” w autoryzacji konta Allegro. Zakres `shipments:write` obejmuje odczyt propozycji dostawy i tworzenie przesyłek.
 
 ## Niepewne pola (do potwierdzenia na żywo po autoryzacji)
 
@@ -199,5 +200,4 @@ W kodzie oznaczone komentarzem „NIEPEWNE” albo „DO POTWIERDZENIA”.
   potwierdzić z `limits.dimensions` i `limits.weight` z `delivery-proposals`.
 - Czy `allegro:api:orders:read` nadal otwiera któryś z tych zasobów (wpis Allegro z 23.08.2023 nazywa zakresy
   przesyłek alternatywą, obecna specyfikacja wymienia tylko zakresy przesyłek).
-- `cashOnDelivery.ownerName` i `iban`: przewodnik je wymienia, specyfikacja nie; właściciel pochodzi z propozycji, a IBAN z ustawień konta Wysyłam z Allegro w Kompletorze.
 - Jednostki inne niż `CENTIMETER` i `KILOGRAMS` (parser zna też `MILLIMETER`, `METER`, `GRAMS`; inna = błąd odczytu).

@@ -111,7 +111,7 @@ describe('nadanie przez Wysyłam z Allegro', () => {
     const method = delivery.method as Record<string, unknown>
     method.name = deliveryMethod
     fake.base.forms.set(FORM, checkout)
-    const proposal = deliveryProposal(FORM, [defaultOption({ deliveryType: deliveryMethod })])
+    const proposal = deliveryProposal(FORM, [defaultOption({ deliveryType: 'DOOR' })])
     const input = proposal.suggestedInput as Record<string, unknown>
     input.cashOnDelivery = null
     input.receiver = { ...input.receiver as object, point: null }
@@ -216,19 +216,79 @@ describe('nadanie przez Wysyłam z Allegro', () => {
     expect(fake.created).toHaveLength(1)
   })
 
-  it('pobranie w walucie zamówienia: zamówienie w CZK = kwota z walutą CZK w komendzie; PLN jak dotąd', async () => {
+  it.each(['karton', 'ręcznie', 'bez limitu'] as const)('Packeta z ORLEN i pobraniem, %s: ochrona zawiera dostawę, do Allegro trafia waga rzeczywista', async (tryb) => {
     await regula()
-    const iban = 'PL' + '1'.repeat(26)
+    const deliveryMethod = 'Allegro Wysyłka z Polski do Czech – Odbiór w Punkcie Packeta pobranie, ORLEN Paczka'
+    const metoda = 'eb55ad4c-9bbc-4a98-81a6-000000000022'
+    const regulyAllegro = JSON.stringify(tryb === 'bez limitu' ? [] : [
+      { metoda, waluta: 'CZK', limit: 30100, przedplata: false, pobranie: true, waga: 'profil' },
+    ])
+    await sys.organization.update({ where: { id: ORG_A }, data: { settings: { przewoznicy: { ustawienia: { allegro: { regulyAllegro } } } } } })
+    const checkout = checkoutForm({ id: FORM, updatedAt: T0.toISOString(), paymentType: 'CASH_ON_DELIVERY', total: 595 })
+    Object.assign(checkout.delivery as object, { method: { name: deliveryMethod, id: metoda } })
+    checkout.summary = { totalToPay: { amount: '595.00', currency: 'CZK' } }
+    fake.base.forms.set(FORM, checkout)
+    const cod = { amount: '595.00', currency: 'CZK' }
+    const proposal = deliveryProposal(FORM, [defaultOption({
+      deliveryType: 'PUDO', destinationCountry: 'CZ', paymentType: 'POSTPAID',
+      limits: {
+        dimensions: { length: 120, width: 60, height: 50 }, weight: 15,
+        cashOnDelivery: { amount: '20000.00', currency: 'CZK' }, insurance: { amount: '30100.00', currency: 'CZK' },
+      },
+    })])
+    const input = proposal.suggestedInput as Record<string, unknown>
+    input.deliveryMethodId = metoda
+    input.cashOnDelivery = cod
+    input.insurance = { amount: '500.00', currency: 'CZK' }
+    input.receiver = { ...input.receiver as object, countryCode: 'CZ', point: 'CZ123' }
+    fake.wys.proposals.set(FORM, proposal)
+    const pid = await product(db, 'PACKETA-CZ', 5)
+    await db.product.update({ where: { id: pid }, data: { weightG: 1300 } })
+    const { orderId } = await ingestOrder(db, order([{ productId: pid, qty: 1, unitPriceGross: 500 }], {
+      ...SCOPE, externalId: FORM, paymentState: 'COD', paymentMethod: 'CASH_ON_DELIVERY (P24)',
+      totalGross: 595, shippingCostGross: 95, currency: 'CZK', deliveryMethod,
+    }), { now: T0 })
+    const odbiorca = { ...ODBIORCA, dostawa: { ...ODBIORCA.dostawa!, kraj: 'CZ', kodPocztowy: '11000', telefon: '+420777123456' }, punktOdbioru: { kod: 'CZ123', nazwa: 'Praha' } }
+    await zapiszRekordKlienta(db, orderId!, rekordZOdbiorcy(odbiorca), { source: 'RECZNE', fetchedAt: T0, env: ENV })
+    const karton = { lengthCm: 64, widthCm: 38, heightCm: 31, weightG: 19000 }
+    await zapiszProfilePaczek(db, [{ ...karton, id: 'cz', nazwa: 'Karton CZ', wagaGabarytowa: true }], 'u-test')
+    const wybor = tryb === 'ręcznie' ? { recznaPaczka: { ...karton, weightG: 1450 } } : { gabaryt: 'profil_cz' }
+    const wynik = await utworzPrzesylke(db, { orderId: orderId!, userId: 'u-test', ...wybor }, deps())
+    if (tryb === 'bez limitu') {
+      expect(fake.createCommands.size).toBe(0)
+      expect(wynik).toMatchObject({ powod: expect.stringMatching(/ochron|ubezpiecze/i) })
+      return
+    }
+    expect(wynik, JSON.stringify(wynik)).toMatchObject({ wynik: 'UTWORZONA' })
+    expect(fake.createCommands.size).toBe(1)
+    const wyslane = [...fake.createCommands.values()][0]!.input
+    expect(wyslane.cashOnDelivery).toEqual(cod)
+    expect(wyslane.insurance).toEqual(cod)
+    const waga = tryb === 'ręcznie' ? 1.45 : 1.3
+    expect(wyslane.packages).toMatchObject([{ weight: { value: waga } }])
+    const przesylka = await db.shipment.findFirstOrThrow({ where: { orderId: orderId! } })
+    expect(Number(przesylka.weightKg)).toBe(waga)
+  })
+
+  it('pobranie w walucie zamówienia z rachunkiem tylko dla wymagającej go usługi krajowej', async () => {
+    await regula()
+    const iban = 'PL48109024022441789739167589'
     await testSystemDb().organization.update({ where: { id: ORG_A }, data: { settings: { przewoznicy: { ustawienia: { allegro: { kontoPobran: iban } } } } } })
     const wyslaneCod: unknown[] = []
     for (const waluta of ['CZK', null] as const) {
       const form = waluta ? FORM : '29a8e3c0-7f1b-11ef-9d6f-0d1c5b7a1e02'
-      const pr = deliveryProposal(form)
-      ;(pr['suggestedInput'] as Record<string, unknown>)['cashOnDelivery'] = { amount: '30.00', currency: waluta ?? 'PLN' }
+      const kraj = waluta ? 'CZ' : 'PL'
+      const pr = deliveryProposal(form, [defaultOption({ deliveryType: 'DOOR', destinationCountry: kraj, paymentType: 'POSTPAID', limits: {
+        cashOnDelivery: { amount: '5000.00', currency: waluta ?? 'PLN' },
+        dimensions: { length: 64, width: 38, height: 41 }, weight: 25,
+      } })])
+      const proposal = pr.suggestedInput as Record<string, unknown>
+      proposal.receiver = { ...proposal.receiver as object, countryCode: kraj, point: null }
+      proposal.cashOnDelivery = { amount: '30.00', currency: waluta ?? 'PLN', ...(!waluta && { iban, ownerName: 'Firma testowa' }) }
       fake.wys.proposals.set(form, pr)
       const pid = await product(db, `HERB-${Math.random().toString(36).slice(2, 8)}`, 50)
       const r = await ingestOrder(db, order([{ productId: pid, qty: 1, unitPriceGross: 30 }], { channel: 'ALLEGRO', externalId: form, paymentState: 'COD', paymentMethod: 'CASH_ON_DELIVERY', totalGross: 30, ...(waluta ? { currency: waluta } : {}) }), { now: T0 })
-      await zapiszRekordKlienta(db, r.orderId!, rekordZOdbiorcy(ODBIORCA), { source: 'RECZNE', fetchedAt: T0, env: ENV })
+      await zapiszRekordKlienta(db, r.orderId!, rekordZOdbiorcy({ ...ODBIORCA, dostawa: { ...ODBIORCA.dostawa!, kraj, telefon: waluta ? '+420777123456' : '+48511222333' } }), { source: 'RECZNE', fetchedAt: T0, env: ENV })
       const o = await db.order.findUniqueOrThrow({ where: { id: r.orderId! } })
       expect(o.currency).toBe(waluta ?? 'PLN')
       const w = await utworz(o.id)
@@ -239,7 +299,7 @@ describe('nadanie przez Wysyłam z Allegro', () => {
       expect(input.packages).toMatchObject([{ textOnLabel: input.referenceNumber }])
       wyslaneCod.push(input.cashOnDelivery)
     }
-    expect(wyslaneCod).toEqual([{ amount: '30.00', currency: 'CZK', iban }, { amount: '30.00', currency: 'PLN', iban }])
+    expect(wyslaneCod).toEqual([{ amount: '30.00', currency: 'CZK' }, { amount: '30.00', currency: 'PLN', iban, ownerName: 'Firma testowa' }])
   })
 
     it('odrzucenie przez Allegro = BLAD; ponowienie tą samą referencją tworzy dokładnie jedną przesyłkę', async () => {

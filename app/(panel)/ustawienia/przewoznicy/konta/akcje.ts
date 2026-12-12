@@ -20,13 +20,35 @@ export interface StanKont {
   pole?: string
 }
 
+function regulyAllegroZFormularza(form: FormData, id: string): string {
+  const zapis = String(form.get(id) ?? '')
+  const wiersze = form.getAll(`${id}-wiersz`)
+  if (!wiersze.length) return zapis ? '[]' : ''
+  return JSON.stringify(wiersze.map((wiersz) => {
+    const pole = (key: string) => String(form.get(`${id}-${wiersz}-${key}`) ?? '')
+    const limit = pole('limit').trim().replace(',', '.')
+    return {
+      metoda: pole('metoda'),
+      waluta: pole('waluta'),
+      limit: /^\d+(\.\d{1,2})?$/.test(limit) ? Number(limit) : null,
+      przedplata: pole('przedplata') === 'tak',
+      pobranie: pole('pobranie') === 'tak',
+      waga: pole('waga'),
+    }
+  }))
+}
+
 export async function zapiszKonta(_prev: StanKont, form: FormData): Promise<StanKont> {
   const ctx = await requirePermission('ustawienia')
   const konta = await kontaPrzewoznikow(ctx.db, registry, undefined, { zWysylamZAllegro: true })
   const zmiany: ZapisKonta[] = konta.map((k) => ({
     id: k.id,
     sekrety: Object.fromEntries(k.sekrety.map((s) => [s.name, String(form.get(`k-${k.id}-s-${s.name}`) ?? '')])),
-    pola: Object.fromEntries(k.pola.filter((p) => form.has(`k-${k.id}-p-${p.key}`)).map((p) => [p.key, String(form.get(`k-${k.id}-p-${p.key}`) ?? '')])),
+    pola: Object.fromEntries(k.pola.flatMap((p) => {
+      const id = `k-${k.id}-p-${p.key}`
+      if (!form.has(id)) return []
+      return [[p.key, p.key === 'regulyAllegro' ? regulyAllegroZFormularza(form, id) : String(form.get(id) ?? '')]]
+    })),
     nadawanie: Object.fromEntries(k.reguly.filter((r) => r.nadawanie !== null && form.has(`n-${r.id}-jest`)).map((r) => [r.id, form.get(`n-${r.id}`) === 'tak'])),
   }))
   try {

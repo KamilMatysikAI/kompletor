@@ -19,10 +19,9 @@ export const SEKRETY_KONTA_RE = /^[A-Z][A-Z0-9]{0,15}$/
 export const POLA_UKRYTE = new Set(['envPrefix', 'baseUrl', 'nadawca', 'sekretyKonta', 'zapisWlaczony'])
 
 /**
- * Pola karty „Wysyłam z Allegro” (konto `allegro`): zamawianie kuriera (ręczne i automat) i limity długości pól odbiorcy;
- * reszta konfiguracji zostaje w regułach.
+ * Pola karty „Wysyłam z Allegro” (konto `allegro`).
  */
-export const POLA_WYSYLAM_Z_ALLEGRO = ['zamawianieKuriera', 'zamawianieKurieraAutomat', 'zamawianieKurieraAutomatLimit', 'przewoznikOdbioru', 'limityPolOdbiorcy', 'bezplatneUbezpieczenie', 'kontoPobran'] as const
+export const POLA_WYSYLAM_Z_ALLEGRO = ['zamawianieKuriera', 'zamawianieKurieraAutomat', 'zamawianieKurieraAutomatLimit', 'przewoznikOdbioru', 'limityPolOdbiorcy', 'bezplatneUbezpieczenie', 'kontoPobran', 'wlascicielPobran', 'regulyAllegro'] as const
 
 /**
  * Ustawienia ukryte związane z serwerem konkretnego przewoźnika: przy zmianie modułu reguły na moduł innego
@@ -85,12 +84,11 @@ export const sufiksKonta = (config: Record<string, unknown>): string | null => {
 
 /**
  * Konfiguracja, z którą działa reguła przewoźnika (nadanie, podgląd przesyłki, test połączenia): `config` reguły
- * z nałożonymi ustawieniami jej konta. Adapter bez konta (Wysyłam z Allegro, brak modułu) = `config` reguły.
+ * z nałożonymi ustawieniami jej konta. Wysyłam z Allegro korzysta z osobnej karty o identyfikatorze `allegro`.
  */
 export function konfiguracjaZKontem(settings: unknown, adapterKey: string | null, config: Record<string, unknown>): Record<string, unknown> {
   if (!adapterKey) return { ...config }
   if (adapterKey.startsWith('allegro.')) {
-    // Wysyłam z Allegro: karta „Wysyłam z Allegro” (konto `allegro`) niesie tylko pola zamawiania kuriera
     const u = ustawieniaKont(settings)['allegro'] ?? {}
     return nalozUstawieniaKonta(config, Object.fromEntries(Object.entries(u).filter(([k]) => (POLA_WYSYLAM_Z_ALLEGRO as readonly string[]).includes(k))))
   }

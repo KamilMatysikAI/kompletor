@@ -10,6 +10,7 @@ import { carrierFromRules, DEFAULT_CARRIER_RULES, loadCarrierRules } from '@/lib
 import { listSecrets } from '@/lib/sekrety'
 import { dodajKontoPrzewoznika, kontaPrzewoznikow, PRZEWOZNIK_TEST_JOB, wykonajTestKonta, zapiszKontaPrzewoznikow, zlecTestKonta } from '@/lib/wysylka/konta'
 import { regulyPrzewoznikow, RegulyError, testRegul, zapiszRegulyPrzewoznikow } from '@/lib/wysylka/reguly'
+import { konfiguracjaZKontem } from '@/lib/wysylka/ustawienia-konta'
 import { ACME_CARRIER_RULES, ACME_EXAMPLE_ZONE_RULES, ACME_PRESET } from '@/tests/preset-testowy'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
 import { order, product, seedBase } from './rdzen-fixtures'
@@ -228,8 +229,7 @@ describe('konta przewoźników z panelu', () => {
     const konta = await kontaPrzewoznikow(a, registry, undefined, { zWysylamZAllegro: true })
     const k = konta.find((x) => x.id === 'allegro')!
     expect(k).toMatchObject({ nazwa: 'Wysyłam z Allegro', bezKluczy: true, sekrety: [], sufiks: null, test: null })
-    // pola konta: zamawianie kuriera (włącznik domyślnie pusty = wyłączony), przewoźnik odbioru i limity długości pól odbiorcy
-    expect(k!.pola.map((p) => [p.key, p.wartosc])).toEqual([['zamawianieKuriera', ''], ['zamawianieKurieraAutomat', ''], ['zamawianieKurieraAutomatLimit', ''], ['przewoznikOdbioru', ''], ['limityPolOdbiorcy', ''], ['bezplatneUbezpieczenie', ''], ['kontoPobran', '']])
+    expect(k!.pola.map((p) => [p.key, p.wartosc])).toEqual([['zamawianieKuriera', ''], ['zamawianieKurieraAutomat', ''], ['zamawianieKurieraAutomatLimit', ''], ['przewoznikOdbioru', ''], ['limityPolOdbiorcy', ''], ['bezplatneUbezpieczenie', ''], ['kontoPobran', ''], ['wlascicielPobran', ''], ['regulyAllegro', '']])
     expect(k.reguly).toEqual([
       { id: allegro.id, priority: allegro.priority, carrier: 'ALLEGRO', adapterKey: 'allegro.wysylam.zapis.v1', nadawanie: false },
       { id: podglad.id, priority: 95, carrier: 'ALLEGRO', adapterKey: 'allegro.wysylam.v1', nadawanie: null },
@@ -254,6 +254,23 @@ describe('konta przewoźników z panelu', () => {
     // bez testu połączenia i bez drugiego konta
     await expect(zlecTestKonta(a, registry, 'allegro')).rejects.toThrow(/Nie ma takiego konta/)
     await expect(dodajKontoPrzewoznika(a, registry, { konto: 'allegro', nazwa: 'Drugie' }, 'u')).rejects.toThrow(/Wybierz przewoźnika/)
+  })
+
+  it('zapisuje reguły usług Allegro przy koncie, zachowuje pozostałe pola i odrzuca duplikaty', async () => {
+    const regula = { metoda: 'Allegro Packeta, Czechy', waluta: 'CZK', limit: 500, przedplata: false, pobranie: false, waga: 'rzeczywista' }
+    const zapis = (pola: Record<string, string>) => zapiszKontaPrzewoznikow(a, registry, [{ id: 'allegro', sekrety: {}, pola, nadawanie: {} }], { actorId: 'u', env: ENV })
+    const json = JSON.stringify([regula])
+    await zapis({ kontoPobran: 'PL48109024022441789739167589' })
+    await expect(zapis({ regulyAllegro: json, wlascicielPobran: 'Firma testowa' })).resolves.toMatchObject({ konta: 1 })
+    await expect(zapis({ regulyAllegro: JSON.stringify([regula, regula]), wlascicielPobran: 'Inna firma' })).rejects.toMatchObject({ pole: 'k-allegro-p-regulyAllegro' })
+
+    const pola = async () => Object.fromEntries((await kontaPrzewoznikow(a, registry, undefined, { zWysylamZAllegro: true })).find((k) => k.id === 'allegro')!.pola.map((p) => [p.key, p.wartosc]))
+    expect(await pola()).toMatchObject({ regulyAllegro: json, wlascicielPobran: 'Firma testowa', kontoPobran: 'PL48109024022441789739167589' })
+    const org = await a.organization.findUniqueOrThrow({ where: { id: ORG_A } })
+    expect(konfiguracjaZKontem(org.settings, 'allegro.wysylam.zapis.v1', {})).toMatchObject({ regulyAllegro: json, wlascicielPobran: 'Firma testowa' })
+
+    await zapis({ regulyAllegro: '[]' })
+    expect(await pola()).toMatchObject({ regulyAllegro: '[]', wlascicielPobran: 'Firma testowa' })
   })
 
   it('test połączenia: zadanie w kolejce, drugie kliknięcie od razu = za często, wynik w ustawieniach firmy', async () => {

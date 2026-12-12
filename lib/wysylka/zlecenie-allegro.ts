@@ -3,11 +3,11 @@
 // (lib/zrodla/allegro-wysylam.ts) odmawia `create-commands`. Wartość robocza (wymiary, waga, pobranie) nie jest
 // potwierdzona: każde ostrzeżenie musi być świadomie przyjęte w argumencie.
 // `suggestedInput` z `delivery-proposals` przychodzi w argumencie i żyje tylko w pamięci (nadawca i odbiorca to dane
-// osobowe; system nie przechowuje adresów klientów). Nadpisujemy `packages` i `cashOnDelivery`, a profil kartonu wybiera wyłącznie potwierdzone darmowe `insurance`.
+// osobowe; system nie przechowuje adresów klientów). Nadpisujemy `packages`, `cashOnDelivery` i `insurance`.
 // Bez `deliveryMethodId` i `credentialsId` (przestarzałe: Allegro bierze metodę z zamówienia). Błędy bez wartości pól.
 import type { PreparedParcel } from '../adaptery/kontrakt'
 import type { AllegroKwota, WymiaryPaczkiCm } from './allegro'
-import { isObj } from '../pomocniki/json'
+import { isObj, obiekt, tylkoTekst } from '../pomocniki/json'
 import { kontoPobranPoprawne } from './zlecenie'
 
 export interface OpcjeKomendyAllegro {
@@ -17,6 +17,8 @@ export interface OpcjeKomendyAllegro {
   kompletorNo?: number
   orderNumber?: string
   kontoPobran?: string | null
+  wlascicielPobran?: string | null
+  opcjeDostawy?: readonly Record<string, unknown>[]
   additionalParcels?: readonly PreparedParcel[]
   dodatkoweWymiary?: readonly WymiaryPaczkiCm[]
   labelFormat: 'PDF' | 'ZPL'
@@ -27,8 +29,7 @@ export interface OpcjeKomendyAllegro {
    * w koronach opisana jako PLN to inna kwota (albo odmowa metody dostawy).
    */
   walutaPobrania?: string
-  /** Profil kartonu: wyłącznie potwierdzone darmowe ubezpieczenie; null usuwa propozycję Allegro. */
-  ubezpieczenieProfilu?: AllegroKwota | null
+  insurance?: AllegroKwota | null
 }
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
@@ -36,13 +37,57 @@ const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 // NIEPEWNE: czy `value` ma być liczbą czy tekstem (przykłady w specyfikacji są niespójne). Wysyłamy liczbę.
 const cm = (value: number) => ({ value, unit: 'CENTIMETER' as const })
 
+function kwota(v: unknown): number | null {
+  const n = typeof v === 'string' && /^\d+(?:[.,]\d{1,2})?$/.test(v.trim()) ? Number(v.trim().replace(',', '.')) : v
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 && Number(n.toFixed(2)) === n ? n : null
+}
+
+function pobranieAllegro(amount: number | null, proposal: Record<string, unknown>, opcje: OpcjeKomendyAllegro) {
+  const cod = proposal['cashOnDelivery']
+  if (amount === null) {
+    if (cod != null) throw new Error('Propozycja zawiera pobranie, którego nie ma w zamówieniu.')
+    return null
+  }
+  if (kwota(amount) === null) throw new Error('Nieczytelna kwota pobrania.')
+  if (!isObj(cod)) throw new Error('Brak propozycji pobrania dla zamówienia w Allegro.')
+  const currency = opcje.walutaPobrania ?? 'PLN'
+  if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Nieczytelna waluta zamówienia.')
+  if (cod['currency'] !== currency || kwota(cod['amount']) !== amount) throw new Error('Kwota lub waluta pobrania w propozycji Allegro różni się od zamówienia.')
+  const limity = (opcje.opcjeDostawy ?? []).map((opcja) => {
+    const limit = obiekt(obiekt(opcja['limits'])['cashOnDelivery'])
+    return {
+      kwota: kwota(limit['amount']),
+      waluta: limit['currency'],
+      forceRequireIban: limit['forceRequireIban'] ?? obiekt(opcja['cashOnDelivery'])['forceRequireIban'],
+    }
+  })
+  if (!limity.length || limity.some((l) => l.waluta !== currency || l.kwota === null)) throw new Error('Brak zgodnego limitu pobrania dla usługi Allegro.')
+  if (limity.some((l) => l.kwota !== null && amount > l.kwota)) throw new Error('Kwota pobrania przekracza limit usługi Allegro.')
+  const dane = { amount: amount.toFixed(2), currency }
+  if (obiekt(proposal['sender'])['countryCode'] !== 'PL' || obiekt(proposal['receiver'])['countryCode'] !== 'PL') return dane
+
+  const wymagania = new Set([cod['forceRequireIban'], ...limity.map((l) => l.forceRequireIban)].filter((v) => typeof v === 'boolean'))
+  if (wymagania.size > 1) throw new Error('Niejednoznaczne wymaganie rachunku do wypłaty pobrania.')
+  const proponowanyIban = tylkoTekst(cod['iban'])
+  const proponowanyWlasciciel = tylkoTekst(cod['ownerName'])
+  const wymaganyIban = wymagania.has(true) || (wymagania.size === 0 && !!(proponowanyIban || proponowanyWlasciciel))
+  if (!wymaganyIban) return dane
+  const konto = kontoPobranPoprawne(opcje.kontoPobran)
+  // W sumie kontrolnej IBAN litery kraju PL odpowiadają cyfrom 25 i 21.
+  if (!konto || BigInt(`${konto.slice(2)}2521${konto.slice(0, 2)}`) % 97n !== 1n) throw new Error('Pobranie wymaga poprawnego polskiego rachunku do wypłaty w ustawieniu „kontoPobran”.')
+  if (proponowanyIban && kontoPobranPoprawne(proponowanyIban) !== konto) throw new Error('Rachunek do wypłaty pobrania różni się od rachunku w ustawieniach Allegro.')
+  const ownerName = opcje.wlascicielPobran?.trim() || proponowanyWlasciciel
+  if (!ownerName) throw new Error('Pobranie wymaga nazwy właściciela rachunku w ustawieniu „wlascicielPobran”.')
+  return { ...dane, ownerName, iban: `PL${konto}` }
+}
+
 export function buildCreateCommandPayload(draft: PreparedParcel, suggestedInput: unknown, opcje: OpcjeKomendyAllegro, potwierdzoneOstrzezenia: readonly string[] = []): Record<string, unknown> {
   const bledy = draft.problems.filter((p) => p.poziom === 'BLAD' || !potwierdzoneOstrzezenia.includes(p.kod))
   if (bledy.length) throw new Error(`Przesyłka nie jest gotowa: ${bledy.map((p) => p.kod).join(', ')}`)
   if (!UUID_RE.test(opcje.commandId)) throw new Error('commandId musi być UUID')
   if (opcje.labelFormat !== 'PDF' && opcje.labelFormat !== 'ZPL') throw new Error('labelFormat: PDF albo ZPL')
   if (!isObj(suggestedInput) || !isObj(suggestedInput['sender']) || !isObj(suggestedInput['receiver'])) throw new Error('suggestedInput bez nadawcy albo odbiorcy (sender, receiver)')
-  const { deliveryMethodId: _metoda, credentialsId: _konto, packages: _paczki, cashOnDelivery: staryCod, insurance: stareUbezpieczenie, referenceNumber: _staraReferencja, ...reszta } = suggestedInput
+  const { deliveryMethodId: _metoda, credentialsId: _konto, packages: _paczki, cashOnDelivery: _staryCod, insurance: _stareUbezpieczenie, referenceNumber: _staraReferencja, ...reszta } = suggestedInput
   const paczki = [draft, ...(opcje.additionalParcels ?? [])]
   if (paczki.length > 10) throw new Error('Przesyłka może mieć najwyżej 10 paczek')
   // Wspólny limit GUI z tabeli Allegro: textOnLabel 20, referenceNumber 25 (20 dla DPD_CZ).
@@ -61,29 +106,14 @@ export function buildCreateCommandPayload(draft: PreparedParcel, suggestedInput:
       ...(tekst ? { textOnLabel: tekst } : {}),
     }
   })
-  const input: Record<string, unknown> = {
+  const cashOnDelivery = pobranieAllegro(draft.codAmount, suggestedInput, opcje)
+  const input = {
     ...reszta,
-    ...(opcje.ubezpieczenieProfilu === undefined && 'insurance' in suggestedInput ? { insurance: stareUbezpieczenie } : {}),
-    ...(opcje.ubezpieczenieProfilu ? { insurance: { amount: opcje.ubezpieczenieProfilu.amount.toFixed(2), currency: opcje.ubezpieczenieProfilu.currency } } : {}),
+    ...(opcje.insurance ? { insurance: { amount: opcje.insurance.amount.toFixed(2), currency: opcje.insurance.currency } } : {}),
+    ...(cashOnDelivery ? { cashOnDelivery } : {}),
     packages,
     labelFormat: opcje.labelFormat,
     ...(tekst ? { referenceNumber: tekst } : {}),
-  }
-  if (draft.codAmount !== null) {
-    const konto = kontoPobranPoprawne(opcje.kontoPobran)
-    if (!konto) throw new Error('Pobranie wymaga numeru rachunku do zwrotu pobrań (ustawienie „kontoPobran” przewoźnika)')
-    if (!Number.isFinite(draft.codAmount) || draft.codAmount <= 0) throw new Error('Nieczytelna kwota pobrania')
-    const cod = isObj(staryCod) ? staryCod : {}
-    const waluta = opcje.walutaPobrania ?? 'PLN'
-    if (!/^[A-Z]{3}$/.test(waluta)) throw new Error('Nieczytelna waluta zamówienia: pobranie wymaga kodu waluty (np. PLN, CZK)')
-    // propozycja Allegro liczy pobranie z tego samego zamówienia: inna waluta = rozjazd danych, nie wysyłamy zgadując
-    if (typeof cod['currency'] === 'string' && cod['currency'] !== waluta) throw new Error(`Waluta pobrania zamówienia (${waluta}) różni się od waluty pobrania w propozycji Allegro (${String(cod['currency']).slice(0, 3)}): sprawdź zamówienie w Allegro`)
-    input['cashOnDelivery'] = {
-      amount: draft.codAmount.toFixed(2),
-      currency: waluta,
-      ...(typeof cod['ownerName'] === 'string' ? { ownerName: cod['ownerName'] } : {}),
-      iban: `PL${konto}`,
-    }
   }
   return { commandId: opcje.commandId, input }
 }

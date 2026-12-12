@@ -24,7 +24,7 @@ export function deliveryProposal(orderId: string, options: unknown[] = [defaultO
       sender: osoba,
       receiver: { ...osoba, point: 'WAW01A' },
       packages: [{ type: 'PACKAGE', length: { value: 1, unit: 'CENTIMETER' }, width: { value: 1, unit: 'CENTIMETER' }, height: { value: 1, unit: 'CENTIMETER' }, weight: { value: 1, unit: 'KILOGRAMS' }, textOnLabel: name }],
-      cashOnDelivery: { amount: '1.00', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: 'PL00000000000000000000000000' },
+      cashOnDelivery: null,
       additionalServices: ['ADDITIONAL_HANDLING'],
       additionalProperties: { sendingAtPoint: 'true', komentarz: email },
     },
@@ -34,13 +34,13 @@ export function deliveryProposal(orderId: string, options: unknown[] = [defaultO
 
 export function defaultOption(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    deliveryType: 'Allegro Paczkomaty InPost',
+    deliveryType: 'APM',
     paymentType: 'PREPAID',
     packageType: 'PACKAGE',
     originCountry: 'PL',
     destinationCountry: 'PL',
     limits: {
-      cashOnDelivery: { amount: '5000.00', currency: 'PLN' },
+      cashOnDelivery: null,
       insurance: { amount: 5000, currency: 'PLN' },
       dimensions: { length: { value: 64, unit: 'CENTIMETER' }, width: { value: '38', unit: 'CENTIMETER' }, height: { value: 41.0, unit: 'CENTIMETER' } },
       weight: { value: '25.00', unit: 'KILOGRAMS' },

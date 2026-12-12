@@ -39,7 +39,7 @@ export const PUNKT_DANE_NIEODCZYTANE = 'Punkt odbioru zostanie sprawdzony przy t
 const TEKST_PUNKTU = { BRAK: PUNKT_PRZY_NADANIU, USUNIETE: PUNKT_DANE_USUNIETE, NIEODCZYTANE: PUNKT_DANE_NIEODCZYTANE } as const
 const jestBrakPunktu = (p: ShipmentProblem) => p.kod === 'punkt' && p.poziom === 'BLAD'
 
-export type WynikPrzygotowania = { wynik: 'przygotowane'; orderId: string; packageNo: number; parcel: PreparedParcel; wartoscZamowienia?: number } | { wynik: 'nie_dotyczy'; powod: string }
+export type WynikPrzygotowania = { wynik: 'przygotowane'; orderId: string; packageNo: number; parcel: PreparedParcel; wartoscZamowienia?: number; wagaRzeczywistaKg?: number } | { wynik: 'nie_dotyczy'; powod: string }
 
 // Przy pakowaniu braki zmniejszają pobranie (lib/rdzen/rozchod.ts), więc przy nich totalGross nie jest kwotą do pobrania.
 const BRAKI_ZMIENIAJACE_KWOTE = ['OPEN', 'SHIP_LATER', 'REFUND_PENDING', 'COD_REDUCED'] as const
@@ -182,6 +182,9 @@ export async function prepareForOrder(
   if (profil && !gabarytZProfilu) throw new BladPrzesylki('Paczka nie mieści się w dostępnych gabarytach lub moduł nie obsługuje tego przewoźnika.')
   const wybrany = gabarytZProfilu ? { gabaryt: gabarytZProfilu, zPodpowiedzi: false } : recznaDpd ? { gabaryt: gabarytyDla(z.carrier)[0]!, zPodpowiedzi: false } : await wybierzGabaryt(db, z, gabaryt)
   const waga = reczna ? { gramy: reczna.weightG, pelna: true } : profil ? { gramy: profil.weightG, pelna: true } : wagaZeSkladu(z.pozycje)
+  const wysylamZAllegro = regula.adapterKey.startsWith('allegro.wysylam')
+  const wagaRzeczywista = wysylamZAllegro ? (profil?.wagaGabarytowa ? wagaZeSkladu(z.pozycje) : waga) : undefined
+  const wagaRzeczywistaKg = wagaRzeczywista?.pelna && Number.isFinite(wagaRzeczywista.gramy) && wagaRzeczywista.gramy > 0 ? wagaRzeczywista.gramy / 1000 : undefined
   const podzielone = o.parentOrderId !== null || (await db.order.count({ where: { parentOrderId: orderId } })) > 0
   // runda 2 (wariant 2): pieniądze rodziny są na zamówieniu głównym (kwota paczki dodatkowej 0,
   // stan płatności skopiowany przy utworzeniu). Gdy stan głównego się zmieni (np. przywrócenie po anulowaniu z „opłacone”),
@@ -218,7 +221,7 @@ export async function prepareForOrder(
     if (punkt.stan === 'JEST') parcel = licz(punkt.kod)
     else if (punkt.stan === 'NIEZNANY') parcel.problems = parcel.problems.map((p): ShipmentProblem => (jestBrakPunktu(p) ? { kod: 'punkt_przy_nadaniu', poziom: 'INFO', tekst: TEKST_PUNKTU[punkt.powod] } : p))
   }
-  const wartoscZamowienia = profil && !podzielone && !o.lines.length && !o.shortages.length ? Number(o.totalGross) : undefined
+  const wartoscZamowienia = (profil || wysylamZAllegro) && !podzielone && !o.lines.length && !o.shortages.length ? Number(o.totalGross) : undefined
   const bezplatne = o.currency === 'PLN' ? darmoweUbezpieczenie({ wartoscZamowienia, waluta: o.currency }, regula.config['bezplatneUbezpieczenie'], parcel.courierCode) : null
   if (profil) {
     parcel.profilPaczkiId = profil.id
@@ -236,7 +239,7 @@ export async function prepareForOrder(
   if (paczki?.powod) for (const p of parcel.problems) if (p.kod === 'pobranie' && p.tekst.includes(POWOD_KWOTY.PODZIAL)) p.tekst = `${p.tekst.replace(/\.$/, '')} (${paczki.powod}).`
   // limity długości pól odbiorcy z karty „Wysyłam z Allegro” (ustawienie firmy, bez limitów w kodzie);
   // długości z odbiorcy nadania albo z zapisanych danych klienta, w problemach tylko liczby, bez wartości pól
-  if (regula.adapterKey.startsWith('allegro.wysylam')) {
+  if (wysylamZAllegro) {
     const limity = limityDlaMetody(parsujLimityPol(regula.config['limityPolOdbiorcy']), z.metodaDostawy)
     if (Object.keys(limity).length) {
       const dlugosci = opcje.odbiorca !== undefined ? (opcje.odbiorca ? dlugosciOdbiorcy(opcje.odbiorca) : null) : await dlugosciOdbiorcyZBazy(db, z.id)
@@ -275,7 +278,7 @@ export async function prepareForOrder(
   }
   // Bez `include` relacji: tylko wtedy Prisma robi natywne INSERT … ON CONFLICT i równoległe wywołania nie dają P2002.
   await db.preparedShipment.upsert({ where: klucz, create: { organizationId, orderId, packageNo: o.packageNo, ...dane }, update: dane })
-  return { wynik: 'przygotowane', orderId, packageNo: o.packageNo, parcel, ...(wartoscZamowienia !== undefined ? { wartoscZamowienia } : {}) }
+  return { wynik: 'przygotowane', orderId, packageNo: o.packageNo, parcel, ...(wartoscZamowienia !== undefined ? { wartoscZamowienia } : {}), ...(wagaRzeczywistaKg !== undefined ? { wagaRzeczywistaKg } : {}) }
 }
 
 export interface PodgladPrzesylki {

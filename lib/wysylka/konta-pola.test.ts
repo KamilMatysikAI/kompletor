@@ -21,6 +21,13 @@ describe('pole karty konta przewoźnika', () => {
   it('rejestr reguł też sprawdza długość przed wzorcem', () => {
     expect(validateAccountConfig(ALLEGRO_WYSYLAM_ZAPIS_MANIFEST, { limityPolOdbiorcy: `firma=30${' '.repeat(600)}` }).problems).toContain('ustawienie limityPolOdbiorcy jest dłuższe niż 500 znaków')
   })
+  it('zapis konta odrzuca zduplikowane reguły usługi dla jednej waluty', () => {
+    const f = ALLEGRO_WYSYLAM_ZAPIS_MANIFEST.config.find((p) => p.key === 'regulyAllegro')!
+    const regula = { metoda: 'Dostawa, kurier', waluta: 'CZK', limit: 500, przedplata: false, pobranie: true, waga: 'rzeczywista' }
+    const raw = JSON.stringify([regula])
+    expect(wartoscPola('Wysyłam z Allegro', f, raw)).toBe(raw)
+    expect(() => wartoscPola('Wysyłam z Allegro', f, JSON.stringify([regula, { ...regula, limit: 600 }]))).toThrow('metoda w tej walucie już występuje')
+  })
   it('zły format (np. firma=0) z krótką nazwą pola i przykładem, nie z całym opisem', () => {
     let tekst = ''
     try {

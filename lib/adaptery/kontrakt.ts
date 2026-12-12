@@ -616,6 +616,8 @@ export type WriteOutcome =
        * odbioru. Bez danych osobowych. Host dopisuje ją do przesyłki (`lastError`), do zdarzenia i pokazuje na karcie.
        */
       info?: string
+      /** Waga głównej paczki przekazana w zaakceptowanej komendzie nadania. */
+      wagaNadaniaKg?: number
       /** zmiany publikacji ofert przy zapisie stanów (zakończenie przy 0, wznowienie). */
       publikacja?: readonly ZmianaPublikacji[]
     }
@@ -1016,6 +1018,8 @@ export interface ShipmentCreateRequest {
    */
   orderNumber?: string
   wartoscZamowienia?: number
+  /** Rzeczywista waga paczki dla usług Allegro, gdy wynika z ręcznego pomiaru, profilu lub pełnego składu. */
+  wagaRzeczywistaKg?: number
   /**
    * Waluta zamówienia (ISO 4217, `Order.currency`): w niej jest `parcel.codAmount`. Brak = PLN. Używa jej
    * moduł, który przekazuje walutę pobrania przewoźnikowi (Wysyłam z Allegro); pozostałe pobierają tylko w złotych.

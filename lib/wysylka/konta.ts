@@ -6,7 +6,7 @@
 // Konto = jeden zestaw kluczy: adaptery o tych samych nazwach sekretów (np. DPD odczyt i DPD z tworzeniem przesyłek)
 // dzielą konto, a reguła z `config.sekretyKonta` (np. EMPIK) wskazuje drugie konto tego samego przewoźnika.
 // Wysyłam z Allegro nie ma tu kluczy: korzysta z konta Allegro w Kanałach sprzedaży. Ekran kont dostaje dla niego kartę
-// bez kluczy i bez testu połączenia (opcja `zWysylamZAllegro`), tylko z wyłącznikiem nadawania reguł.
+// bez kluczy i bez testu połączenia (opcja `zWysylamZAllegro`), z ustawieniami konta i wyłącznikami nadawania reguł.
 // Wartości kluczy nigdy nie wracają do panelu ani do logów: panel widzi tylko „ustawiony / brak”.
 // drugie konto tego samego przewoźnika dodaje się z panelu („Dodaj konto”: nazwa → sufiks kluczy, zapis
 // w `settings.przewoznicy.konta`), a reguła wskazuje je kolumną „Konto” na ekranie Przewoźnicy (`config.sekretyKonta`).
@@ -26,6 +26,7 @@ import { adapterPrzewoznika, kluczReguly, SEKRETY_KONTA_RE } from './adapter-prz
 import { POLA_UKRYTE, POLA_WYSYLAM_Z_ALLEGRO, ustawieniaKont, zmienUstawieniaKont, type UstawieniaKonta } from './ustawienia-konta'
 import { kluczPrzewoznika, wynikWlaczenia, zlecWlaczenie } from '../integracje/zdrowie'
 import { obiekt, tekstPola } from '../pomocniki/json'
+import { walidujRegulyAllegro } from './reguly-allegro'
 
 export const PRZEWOZNIK_TEST_JOB = 'przewoznik-test'
 const LIMIT_TESTU_MS = 30_000
@@ -235,8 +236,7 @@ export async function kontaPrzewoznikow(db: PrismaClient, registry: AdapterRegis
       return rozne.length > 1 ? { ...baza, wartosc: '', rozne } : { ...baza, wartosc: rozne[0] ?? '' }
     })
   }
-  // Wysyłam z Allegro: reguły i wyłącznik nadawania (moduł bez nadawania = reguła bez wyłącznika), bez kluczy; z pól
-  // konta tylko zamawianie kuriera (POLA_WYSYLAM_Z_ALLEGRO, zapis w ustawieniach konta, nakłada konfiguracjaZKontem)
+  // Wysyłam z Allegro: ustawienia konta z POLA_WYSYLAM_Z_ALLEGRO i wyłączniki reguł z modułem nadawania.
   const allegro = registry.list().filter(jestWysylamZAllegro)
   if (opcje.zWysylamZAllegro && allegro.length) {
     const k: KontoPrzewoznika = {
@@ -392,6 +392,14 @@ export function wartoscPola(nazwa: string, f: ConfigField, raw: string): string 
   const pole = krotkaNazwaPola(f)
   const max = f.maxLength ?? MAX_DLUGOSC_POLA_KARTY
   if (raw.length > max) throw new KontoPrzewoznikaError(`${nazwa}: „${pole}” jest za długie (najwyżej ${max} znaków)`)
+  if (f.key === 'regulyAllegro') {
+    try {
+      return JSON.stringify(walidujRegulyAllegro(raw))
+    } catch (e) {
+      if (e instanceof Error) throw new KontoPrzewoznikaError(e.message)
+      throw e
+    }
+  }
   if (f.type === 'number') {
     const n = Number(raw.replace(',', '.'))
     if (!Number.isFinite(n)) throw new KontoPrzewoznikaError(`${nazwa}: „${pole}” musi być liczbą`)

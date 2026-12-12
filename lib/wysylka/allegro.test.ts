@@ -65,7 +65,7 @@ describe('parseDeliveryOptions', () => {
       ]),
     )
     expect(r).toEqual([
-      { deliveryType: 'Allegro Paczkomaty InPost', packageType: 'PACKAGE', limits: { cashOnDelivery: null, insurance: null, dimensions: { lengthCm: 64, widthCm: 38, heightCm: null }, weightKg: 0.5 } },
+      { deliveryType: 'APM', packageType: 'PACKAGE', limits: { cashOnDelivery: null, insurance: null, dimensions: { lengthCm: 64, widthCm: 38, heightCm: null }, weightKg: 0.5 } },
       { deliveryType: null, packageType: 'DOX', limits: { cashOnDelivery: null, insurance: null, dimensions: null, weightKg: null } },
     ])
   })
@@ -105,18 +105,19 @@ describe('parseDeliveryOptions', () => {
 describe('buildCreateCommandPayload (dane fikcyjne)', () => {
   const draft = wyliczPrzesylkeAllegro({ ...baza, gabaryt: 'ALLEGRO_B', paymentState: 'COD', paymentMethod: 'CASH_ON_DELIVERY' }, u)
   const sugg = deliveryProposal('o')['suggestedInput']
-  const opcje = { commandId: '3f2b6a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b', labelFormat: 'PDF' as const, referenceNumber: 'KMP-1', kontoPobran: '00000000000000000000000000' }
+  const opcje = { commandId: '3f2b6a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b', labelFormat: 'PDF' as const, referenceNumber: 'KMP-1' }
 
   it('bez potwierdzenia ostrzeżeń = błąd z samymi kodami', () => {
     expect(() => buildCreateCommandPayload(draft, sugg, opcje)).toThrow(/wymiary_domyslne, pobranie_konto/)
   })
 
   it('nadpisuje tylko packages i cashOnDelivery; bez deliveryMethodId i credentialsId; reszta z propozycji', () => {
-    const p = buildCreateCommandPayload(draft, sugg, opcje, ['wymiary_domyslne', 'pobranie_konto'])
+    const cod = { ...(sugg as Record<string, unknown>), cashOnDelivery: { amount: '59.90', currency: 'PLN' } }
+    const p = buildCreateCommandPayload(draft, cod, { ...opcje, opcjeDostawy: [defaultOption({ limits: { cashOnDelivery: { amount: '5000.00', currency: 'PLN' } } })] }, ['wymiary_domyslne', 'pobranie_konto'])
     const input = p['input'] as Record<string, unknown>
     expect(p['commandId']).toBe(opcje.commandId)
     expect(input['packages']).toEqual([{ type: 'PACKAGE', length: { value: 64, unit: 'CENTIMETER' }, width: { value: 38, unit: 'CENTIMETER' }, height: { value: 19, unit: 'CENTIMETER' }, weight: { value: 0.6, unit: 'KILOGRAMS' }, textOnLabel: 'KMP-1' }])
-    expect(input['cashOnDelivery']).toEqual({ amount: '59.90', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: 'PL00000000000000000000000000' })
+    expect(input['cashOnDelivery']).toEqual({ amount: '59.90', currency: 'PLN' })
     expect(input).not.toHaveProperty('deliveryMethodId')
     expect(input).not.toHaveProperty('credentialsId')
     expect(input['sender']).toEqual((sugg as Record<string, unknown>)['sender'])
@@ -125,7 +126,7 @@ describe('buildCreateCommandPayload (dane fikcyjne)', () => {
     expect(String((input['cashOnDelivery'] as { amount: string }).amount)).toMatch(/^\d+[.,]\d{1,2}$/)
   })
 
-  it('bez pobrania: cashOnDelivery z propozycji usunięte', () => {
+  it('bez pobrania: nie przekazuje pola cashOnDelivery', () => {
     const oplacona = wyliczPrzesylkeAllegro(baza, u)
     const input = buildCreateCommandPayload(oplacona, sugg, opcje, ['wymiary_domyslne'])['input'] as Record<string, unknown>
     expect(input).not.toHaveProperty('cashOnDelivery')

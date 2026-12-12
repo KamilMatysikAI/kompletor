@@ -55,6 +55,21 @@ function fakeNow(): FakeAllegroZapis {
   return f
 }
 
+const TEST_IBAN = 'PL48109024022441789739167589'
+
+function propozycjaPobrania({ kwota = '59.90', waluta = 'PLN', nadanie = 'PL', odbior = 'PL', iban = false, limit = '5000.00' } = {}) {
+  const opcja = defaultOption()
+  const body = deliveryProposal(ORDER, [{
+    ...opcja, originCountry: nadanie, destinationCountry: odbior, paymentType: 'POSTPAID',
+    limits: { ...opcja.limits as object, cashOnDelivery: { amount: limit, currency: waluta }, insurance: { amount: 5000, currency: waluta } },
+  }])
+  const input = body.suggestedInput as Record<string, unknown>
+  input.sender = { ...input.sender as object, countryCode: nadanie, ...(nadanie === 'CZ' ? { phone: '+420777123456' } : {}) }
+  input.receiver = { ...input.receiver as object, countryCode: odbior, ...(odbior === 'CZ' ? { phone: '+420777123456' } : {}) }
+  input.cashOnDelivery = { amount: kwota, currency: waluta, ...(iban ? { ownerName: 'Sprzedawca Fikcyjny', iban: TEST_IBAN } : {}) }
+  return body
+}
+
 describe('manifest', () => {
   it('zdolności nadawania obok podglądu; podgląd allegro.wysylam.v1 bez zmian (tylko odczyt)', () => {
     const r = defaultRegistry()
@@ -258,59 +273,76 @@ describe('utworzenie przesyłki', () => {
     })
   })
 
-  describe('pobranie w walucie zamówienia (Allegro CZ w koronach)', () => {
+  describe('pobranie w walucie zamówienia', () => {
     const zPobraniem: PreparedParcel = { ...parcel, codAmount: 1234.5, problems: [...parcel.problems, { kod: 'pobranie_konto', poziom: 'OSTRZEZENIE', tekst: 'konto' }] }
     const potw = ['wymiary_domyslne', 'pobranie_konto']
-    const propozycja = (waluta: string | null) => {
-      const pr = deliveryProposal(ORDER)
-      const si = pr['suggestedInput'] as Record<string, unknown>
-      if (waluta) si['cashOnDelivery'] = { amount: '1234.50', currency: waluta }
-      else delete si['cashOnDelivery']
-      si['insurance'] = { amount: '1100.00', currency: waluta ?? 'CZK' }
-      return pr
-    }
     const wyslane = (fake: FakeAllegroZapis) => fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input
 
-    it('CZK za pobraniem: kwota w koronach z walutą CZK; ubezpieczenie z propozycji bez zmian', async () => {
+    it('CZK za pobraniem: kwota w koronach bez polskiego rachunku i zaniżonej ochrony', async () => {
       const fake = fakeNow()
-      fake.wys.proposals.set(ORDER, propozycja('CZK'))
-      const out = await make(fake).createShipment(req({ parcel: zPobraniem, potwierdzoneOstrzezenia: potw, waluta: 'CZK' }), REF)
+      const pr = propozycjaPobrania({ kwota: '1234.50', waluta: 'CZK', odbior: 'CZ', iban: true })
+      const si = pr.suggestedInput as Record<string, unknown>
+      si.insurance = { amount: '1100.00', currency: 'CZK' }
+      fake.wys.proposals.set(ORDER, pr)
+      const out = await make(fake).createShipment(req({ parcel: zPobraniem, potwierdzoneOstrzezenia: potw, waluta: 'CZK', recipient: { ...recipient, kraj: 'CZ', telefon: '+420777123456' } }), REF)
       expect(out.kind).toBe('OK')
-      expect(wyslane(fake)['cashOnDelivery']).toEqual({ amount: '1234.50', currency: 'CZK', iban: 'PL00000000000000000000000000' })
-      expect(wyslane(fake)['insurance']).toEqual({ amount: '1100.00', currency: 'CZK' })
+      expect(wyslane(fake).cashOnDelivery).toEqual({ amount: '1234.50', currency: 'CZK' })
+      expect(wyslane(fake)).not.toHaveProperty('insurance')
     })
 
-    it('CZK opłacone: bez cashOnDelivery, ubezpieczenie z propozycji (jak dotąd)', async () => {
+    it('opłacone: bez pobrania i bez niepotwierdzonej ochrony z propozycji', async () => {
       const fake = fakeNow()
-      fake.wys.proposals.set(ORDER, propozycja(null))
-      const out = await make(fake).createShipment(req({ waluta: 'CZK' }), REF)
-      expect(out.kind).toBe('OK')
+      const pr = deliveryProposal(ORDER)
+      const si = pr.suggestedInput as Record<string, unknown>
+      si.insurance = { amount: '1100.00', currency: 'CZK' }
+      fake.wys.proposals.set(ORDER, pr)
+      expect((await make(fake).createShipment(req({ waluta: 'CZK' }), REF)).kind).toBe('OK')
       expect(wyslane(fake)).not.toHaveProperty('cashOnDelivery')
-      expect(wyslane(fake)['insurance']).toEqual({ amount: '1100.00', currency: 'CZK' })
+      expect(wyslane(fake)).not.toHaveProperty('insurance')
     })
 
-    it('PLN za pobraniem: żądanie bajt w bajt jak bez waluty w zleceniu (waluta PLN i brak waluty to to samo)', async () => {
+    it('PLN za pobraniem: bez waluty w zleceniu obowiązuje PLN', async () => {
       const zadania: string[] = []
       for (const waluta of [undefined, 'PLN']) {
         const fake = fakeNow()
-        const pr = deliveryProposal(ORDER)
-        ;(pr['suggestedInput'] as Record<string, unknown>)['cashOnDelivery'] = { amount: '1234.50', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: 'PL00000000000000000000000000' }
-        fake.wys.proposals.set(ORDER, pr)
-        const out = await make(fake).createShipment(req({ parcel: zPobraniem, potwierdzoneOstrzezenia: potw, ...(waluta ? { waluta } : {}) }), REF)
+        fake.wys.proposals.set(ORDER, propozycjaPobrania({ kwota: '1234.50' }))
+        const out = await make(fake).createShipment(req({ parcel: zPobraniem, potwierdzoneOstrzezenia: potw, waluta }), REF)
         expect(out.kind).toBe('OK')
         zadania.push(JSON.stringify(wyslane(fake)))
       }
       expect(zadania[1]).toBe(zadania[0])
-      expect(JSON.parse(zadania[0]!)['cashOnDelivery']).toEqual({ amount: '1234.50', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: 'PL00000000000000000000000000' })
+      expect(JSON.parse(zadania[0]!).cashOnDelivery).toEqual({ amount: '1234.50', currency: 'PLN' })
     })
 
-    it('waluta zamówienia inna niż waluta pobrania w propozycji Allegro: TRWALY przed komendą, z obiema walutami', async () => {
+    it.each([
+      ['kwota lub waluta', propozycjaPobrania({ kwota: '1234.50', waluta: 'CZK' }), /Kwota lub waluta/],
+      ['wysokość pobrania', propozycjaPobrania({ kwota: '1234.49' }), /Kwota lub waluta/],
+      ['przekroczenie limitu', propozycjaPobrania({ kwota: '1234.50', limit: '1000.00' }), /przekracza limit/],
+      ['brak propozycji', deliveryProposal(ORDER), /Brak propozycji pobrania/],
+    ] as const)('odmawia bez zapisu, gdy %s nie pozwala nadać', async (_nazwa, pr, blad) => {
       const fake = fakeNow()
-      fake.wys.proposals.set(ORDER, propozycja('CZK'))
+      fake.wys.proposals.set(ORDER, pr)
       const out = await make(fake).createShipment(req({ parcel: zPobraniem, potwierdzoneOstrzezenia: potw }), REF)
-      expect(out.kind).toBe('TRWALY')
-      expect(out.kind === 'OK' ? '' : out.message).toContain('Waluta pobrania zamówienia (PLN) różni się od waluty pobrania w propozycji Allegro (CZK)')
+      expect(out).toMatchObject({ kind: 'TRWALY', message: expect.stringMatching(blad) })
       expect(fake.createCommands.size).toBe(0)
+    })
+
+    it('odrzuca propozycję pobrania dla przedpłaconego zamówienia', async () => {
+      const fake = fakeNow()
+      fake.wys.proposals.set(ORDER, propozycjaPobrania())
+      expect(await make(fake).createShipment(req(), REF)).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('którego nie ma w zamówieniu') })
+      expect(fake.createCommands.size).toBe(0)
+    })
+
+    it('odmowa zapisu nie ujawnia właściciela ani rachunku do wypłaty pobrania', async () => {
+      const fake = fakeNow()
+      const pr = propozycjaPobrania({ kwota: '1234.50', iban: true })
+      fake.wys.proposals.set(ORDER, pr)
+      fake.writeFailures.push({ status: 422, code: 'VALIDATION_ERROR', userMessage: `Wypłata: Sprzedawca Fikcyjny, ${TEST_IBAN}` })
+      const out = await make(fake, { zapisWlaczony: true, kontoPobran: TEST_IBAN }).createShipment(req({ parcel: zPobraniem, potwierdzoneOstrzezenia: potw }), REF)
+      expect(out).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('Wypłata: …, …') })
+      expect(JSON.stringify(out)).not.toContain(TEST_IBAN)
+      expect(JSON.stringify(out)).not.toContain('Sprzedawca Fikcyjny')
     })
   })
 
@@ -757,16 +789,19 @@ describe('kartony Allegro: konfiguracja i numery', () => {
 
   it('rachunek do COD pochodzi wyłącznie z konfiguracji', async () => {
     const fake = fakeNow()
-    const a = make(fake, { zapisWlaczony: true, kontoPobran: 'PL11 1111 1111 1111 1111 1111 1111' })
+    fake.wys.proposals.set(ORDER, propozycjaPobrania({ iban: true }))
+    const a = make(fake, { zapisWlaczony: true, kontoPobran: TEST_IBAN })
     expect((await a.createShipment(req({ parcel: { ...parcel, codAmount: 59.9 } }), REF)).kind).toBe('OK')
-    expect(fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input.cashOnDelivery).toEqual({ amount: '59.90', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: 'PL11111111111111111111111111' })
+    expect(fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input.cashOnDelivery).toEqual({ amount: '59.90', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: TEST_IBAN })
   })
 
   it('COD bez konta w konfiguracji: odmowa przed POST; przedpłata nie wymaga konta', async () => {
     const fake = fakeNow()
     const a = make(fake, { zapisWlaczony: true })
+    fake.wys.proposals.set(ORDER, propozycjaPobrania({ iban: true }))
     expect(await a.createShipment(req({ parcel: { ...parcel, codAmount: 59.9 } }), REF)).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('kontoPobran') })
     expect(fake.createCommands.size).toBe(0)
+    fake.wys.proposals.set(ORDER, deliveryProposal(ORDER))
     expect((await a.createShipment(req(), REF)).kind).toBe('OK')
     expect(fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input).not.toHaveProperty('cashOnDelivery')
   })
@@ -779,7 +814,7 @@ describe('kartony Allegro: konfiguracja i numery', () => {
 
   it('wspierana wielopaczka DPD z Czech: jeden POST, osobne wymiary, pobranie raz', async () => {
     const fake = fakeNow()
-    const body = deliveryProposal(ORDER)
+    const body = propozycjaPobrania({ nadanie: 'CZ' })
     const input = body.suggestedInput as Record<string, unknown>
     input.sender = { ...input.sender as object, countryCode: 'CZ', phone: '+420777123456' }
     input.deliveryMethodId = '1c0e7023-76d8-4fd0-b5bf-de8eb3fec6ac'
@@ -805,7 +840,7 @@ describe('kartony Allegro: konfiguracja i numery', () => {
     [{ ...parcel, sideXCm: 100 }, 'wymiarów'],
   ])('wspierana wielopaczka: waliduje drugi karton przed POST (%s)', async (dodatkowa, pole) => {
     const fake = fakeNow()
-    const body = deliveryProposal(ORDER)
+    const body = deliveryProposal(ORDER, [defaultOption({ originCountry: 'CZ' })])
     const input = body.suggestedInput as Record<string, unknown>
     input.sender = { ...input.sender as object, countryCode: 'CZ', phone: '+420777123456' }
     input.deliveryMethodId = '1c0e7023-76d8-4fd0-b5bf-de8eb3fec6ac'

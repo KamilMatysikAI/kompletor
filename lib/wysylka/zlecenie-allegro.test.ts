@@ -3,25 +3,43 @@ import type { PreparedParcel } from '../adaptery/kontrakt'
 import { buildCreateCommandPayload } from './zlecenie-allegro'
 
 const paczka: PreparedParcel = { courierCode: null, gabaryt: 'ALLEGRO_A', sideXCm: 8, sideYCm: 25, sideZCm: 25, weightKg: 1, codAmount: null, pickupPoint: null, problems: [] }
-const propozycja = { sender: {}, receiver: {}, referenceNumber: 'stara', cashOnDelivery: { amount: '100.00', currency: 'PLN', iban: 'stare-konto' } }
+const iban = 'PL48109024022441789739167589'
+const propozycja = { sender: { countryCode: 'PL' }, receiver: { countryCode: 'PL' }, referenceNumber: 'stara', cashOnDelivery: null }
+const zPobraniem = { ...propozycja, cashOnDelivery: { amount: '100,00', currency: 'PLN', iban } }
 const opcje = { commandId: '00000000-0000-4000-8000-000000000001', labelFormat: 'PDF' as const }
-const input = (p: PreparedParcel = paczka, o: Parameters<typeof buildCreateCommandPayload>[2] = opcje) => buildCreateCommandPayload(p, propozycja, o).input as Record<string, unknown>
+const opcjeCod = { ...opcje, opcjeDostawy: [{ limits: { cashOnDelivery: { amount: '1000,00', currency: 'PLN' } } }] }
+const input = (
+  p: PreparedParcel = paczka,
+  o: Parameters<typeof buildCreateCommandPayload>[2] = opcje,
+  proposal: unknown = propozycja,
+) => buildCreateCommandPayload(p, proposal, o).input as Record<string, unknown>
 
 describe('kartony w komendzie Allegro', () => {
-  it('osobne paczki i jedna kwota pobrania z głównej paczki, rachunek z konfiguracji', () => {
-    const wynik = input({ ...paczka, codAmount: 100 }, { ...opcje, kontoPobran: 'PL11 1111 1111 1111 1111 1111 1111', additionalParcels: [{ ...paczka, weightKg: 2, codAmount: 50 }] })
+  it('osobne paczki i jedna kwota pobrania z głównej paczki, rachunek i właściciel z konfiguracji', () => {
+    const wynik = input({ ...paczka, codAmount: 100 }, { ...opcjeCod, kontoPobran: 'PL48 1090 2402 2441 7897 3916 7589', wlascicielPobran: 'Właściciel testowy', additionalParcels: [{ ...paczka, weightKg: 2, codAmount: 50 }] }, zPobraniem)
     expect(wynik.packages).toEqual([expect.objectContaining({ weight: { value: 1, unit: 'KILOGRAMS' } }), expect.objectContaining({ weight: { value: 2, unit: 'KILOGRAMS' } })])
-    expect(wynik.cashOnDelivery).toEqual({ amount: '100.00', currency: 'PLN', iban: 'PL11111111111111111111111111' })
+    expect(wynik.cashOnDelivery).toEqual({ amount: '100.00', currency: 'PLN', ownerName: 'Właściciel testowy', iban })
     expect(JSON.stringify(wynik.packages)).not.toContain('cashOnDelivery')
   })
 
-  it('opłacona: bez pobrania i bez wymagania konta, usuwa dane z propozycji', () => {
+  it('opłacona: bez pobrania i bez wymagania konta, sprzeczna propozycja odrzucana', () => {
     expect(input(paczka, { ...opcje, kontoPobran: 'błędne' })).not.toHaveProperty('cashOnDelivery')
     expect(input()).not.toHaveProperty('referenceNumber')
+    expect(() => input(paczka, opcje, zPobraniem)).toThrow(/którego nie ma w zamówieniu/)
   })
 
-  it.each([undefined, '', '123'])('COD nie użyje rachunku propozycji przy config=%s', (kontoPobran) => {
-    expect(() => input({ ...paczka, codAmount: 100 }, { ...opcje, kontoPobran })).toThrow(/kontoPobran/)
+  it.each([undefined, '', '123', 'PL48109024022441789739167588'])('COD odrzuca brak lub niepoprawne konto z ustawień %s', (kontoPobran) => {
+    expect(() => input({ ...paczka, codAmount: 100 }, { ...opcjeCod, kontoPobran }, zPobraniem)).toThrow(/kontoPobran/)
+  })
+
+  it('pobranie krajowe z rozliczeniem Allegro pomija rachunek i właściciela mimo ich konfiguracji', () => {
+    const bezKonta = { ...zPobraniem, cashOnDelivery: { ...zPobraniem.cashOnDelivery, forceRequireIban: false } }
+    expect(input({ ...paczka, codAmount: 100 }, { ...opcjeCod, kontoPobran: iban, wlascicielPobran: 'Właściciel testowy' }, bezKonta).cashOnDelivery).toEqual({ amount: '100.00', currency: 'PLN' })
+  })
+
+  it('pobranie krajowe odrzuca różnicę w numerze rachunku oraz brak nazwy właściciela', () => {
+    expect(() => input({ ...paczka, codAmount: 100 }, { ...opcjeCod, kontoPobran: iban }, { ...zPobraniem, cashOnDelivery: { ...zPobraniem.cashOnDelivery, iban: 'PL11111111111111111111111111' } })).toThrow(/różni się od rachunku/)
+    expect(() => input({ ...paczka, codAmount: 100 }, { ...opcjeCod, kontoPobran: iban }, zPobraniem)).toThrow(/wlascicielPobran/)
   })
 
   it('numer Kompletora i źródłowy w obu polach, najwyżej 20 znaków na każdej etykiecie', () => {

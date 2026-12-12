@@ -13,6 +13,7 @@ import { Karta, Odznaka, PasekZapisu, PoleHasla, PoleTekstowe, Przelacznik, Przy
 import type { KontoPrzewoznika } from '@/lib/wysylka/konta'
 import { podpowiedzRoznychWartosci } from '@/lib/wysylka/ustawienia-konta'
 import { dodajKonto, zapiszKonta, type StanKont } from './akcje'
+import { RegulyAllegro } from './reguly-allegro'
 
 const kiedy = (iso: string) => new Date(iso).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
 const etykietaPola = (opis: string) => opis.charAt(0).toUpperCase() + opis.slice(1)
@@ -63,7 +64,8 @@ export function FormularzKont({ konta, przewoznicy, priorytety }: { konta: Konto
         // klucze z konfiguracji serwera (self-host) to osobny stan, „Sprawdź połączenie” działa też z nimi
         const zSerwera = komplet && k.sekrety.some((s) => s.zrodlo === 'serwer')
         const wymagane = k.pola.filter((p) => p.wymagane)
-        const reszta = k.pola.filter((p) => !p.wymagane)
+        const regulyAllegro = k.pola.find((p) => p.key === 'regulyAllegro')
+        const reszta = k.pola.filter((p) => !p.wymagane && p !== regulyAllegro)
         const pole = (p: KontoPrzewoznika['pola'][number]) => {
           const id = `k-${k.id}-p-${p.key}`
           // błąd zapisu tego pola (zły format, spoza listy) przy polu, nie tylko w komunikacie u góry
@@ -157,6 +159,13 @@ export function FormularzKont({ konta, przewoznicy, priorytety }: { konta: Konto
                     </div>
                   ))}
               </div>
+            )}
+            {regulyAllegro && (
+              <RegulyAllegro
+                id={`k-${k.id}-p-${regulyAllegro.key}`}
+                wartosc={regulyAllegro.wartosc}
+                blad={stan.ok === false && stan.pole === `k-${k.id}-p-${regulyAllegro.key}` ? stan.komunikat : undefined}
+              />
             )}
             {reszta.length > 0 && (
               <Zaawansowane otwarte={stan.ok === false && reszta.some((p) => stan.pole === `k-${k.id}-p-${p.key}`) ? true : undefined}>

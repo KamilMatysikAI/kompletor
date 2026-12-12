@@ -248,9 +248,9 @@ describe('readDeliveryOptions', () => {
     const r = await make(fake).readDeliveryOptions(ORDER)
     expect(r).toEqual([
       {
-        deliveryType: 'Allegro Paczkomaty InPost',
+        deliveryType: 'APM',
         packageType: 'PACKAGE',
-        limits: { cashOnDelivery: { amount: 5000, currency: 'PLN' }, insurance: { amount: 5000, currency: 'PLN' }, dimensions: { lengthCm: 64, widthCm: 38, heightCm: 41 }, weightKg: 25 },
+        limits: { cashOnDelivery: null, insurance: { amount: 5000, currency: 'PLN' }, dimensions: { lengthCm: 64, widthCm: 38, heightCm: 41 }, weightKg: 25 },
       },
     ])
     const json = JSON.stringify(r)

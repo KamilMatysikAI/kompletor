@@ -200,7 +200,11 @@ export async function adapterNadania(db: Db, regula: RegulaNadania, orderId: str
     const org = await db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } })
     const ustawienia = konfiguracjaZKontem(org?.settings, key, regula.config)
     if (typeof ustawienia['bezplatneUbezpieczenie'] === 'string') config['bezplatneUbezpieczenie'] = ustawienia['bezplatneUbezpieczenie']
-    if (key === 'allegro.wysylam.zapis.v1' && typeof ustawienia['kontoPobran'] === 'string') config['kontoPobran'] = ustawienia['kontoPobran']
+    if (key === 'allegro.wysylam.zapis.v1') {
+      for (const pole of ['kontoPobran', 'wlascicielPobran', 'regulyAllegro']) {
+        if (typeof ustawienia[pole] === 'string') config[pole] = ustawienia[pole]
+      }
+    }
     const przewoznik = ustawienia['przewoznikOdbioru']
     if (typeof przewoznik === 'string' && przewoznik.trim()) config['przewoznikOdbioru'] = przewoznik.trim()
     return createWysylamAdapter(db, registry, o.channelAccountId, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, adapterKey: key, config, ...(deps.http ? { http: deps.http } : {}), ...oslonaNadania(deps) })
@@ -563,10 +567,11 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
 
   // termin podjazdu z harmonogramu odbiorów firmy (używa go tylko moduł z włączonym zamawianiem podjazdu)
   const podjazd = await propozycjaPodjazduFirmy(db, b.carrier!, teraz(deps))
-  const waluta = p.parcel.profilPaczkiId ? o.currency : p.parcel.codAmount !== null ? await walutaZamowieniaPoId(db, o.id) : null
+  const wysylamZAllegro = WYSYLAM_KEY_RE.test(b.regula.adapterKey)
+  const waluta = p.parcel.profilPaczkiId || wysylamZAllegro ? o.currency : p.parcel.codAmount !== null ? await walutaZamowieniaPoId(db, o.id) : null
   const numerEtykiety = await numerNaEtykiete(db, o)
   const out = await executeWrite(adapter, s.reference, () =>
-    adapter.createShipment({ parcel: p.parcel, ...(dodatkowePaczki.length ? { additionalParcels: dodatkowePaczki } : {}), kompletorNo: o.kompletorNo, carrier: b.carrier!, recipient: odb.recipient!, metodaDostawy: o.deliveryMethod, punktOdbioru: odb.punktOdbioru?.kod ?? null, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie, podjazd, ...(waluta ? { waluta } : {}), ...(p.parcel.profilPaczkiId ? { wartoscZamowienia: p.wartoscZamowienia } : {}) }, s.reference),
+    adapter.createShipment({ parcel: p.parcel, ...(dodatkowePaczki.length ? { additionalParcels: dodatkowePaczki } : {}), kompletorNo: o.kompletorNo, carrier: b.carrier!, recipient: odb.recipient!, metodaDostawy: o.deliveryMethod, punktOdbioru: odb.punktOdbioru?.kod ?? null, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie, podjazd, ...(waluta ? { waluta } : {}), ...(p.wartoscZamowienia !== undefined ? { wartoscZamowienia: p.wartoscZamowienia } : {}), ...(p.wagaRzeczywistaKg !== undefined ? { wagaRzeczywistaKg: p.wagaRzeczywistaKg } : {}) }, s.reference),
   )
   return zapiszWynik(db, s, adapter, out, { userId: z.userId, deps })
 }
@@ -674,7 +679,7 @@ const KOMUNIKAT_ALERTU = (s: Shipment) =>
 const zamknijAlert = (db: Db | Tx, shipmentId: string, now: Date) => db.alert.updateMany({ where: { dedupeKey: `przesylka:${shipmentId}`, closedAt: null }, data: { closedAt: now } })
 
 async function zapiszWynik(db: Db, s: Shipment, adapter: ChannelAdapter & ShipmentCreator, out: WriteOutcome, o: { userId: string; deps: DepsNadania }): Promise<WynikNadania> {
-  if (out.kind === 'OK') return zakonczUtworzona(db, s, adapter, out.externalRef ?? null, { ...o, ...(out.info ? { uwaga: krotko(out.info) } : {}) })
+  if (out.kind === 'OK') return zakonczUtworzona(db, s, adapter, out.externalRef ?? null, { ...o, ...(out.info ? { uwaga: krotko(out.info) } : {}), wagaNadaniaKg: out.wagaNadaniaKg })
   if (out.kind === 'NIEJEDNOZNACZNY') {
     // stan i alert w jednej transakcji: przesyłka NIEJEDNOZNACZNA nigdy bez alertu
     const zmieniono = await runTx(db, async (tx) => {
@@ -712,7 +717,7 @@ async function zakonczUtworzona(
   s: Shipment,
   adapter: ChannelAdapter & ShipmentCreator,
   externalRef: string | null,
-  o: { userId: string; deps: DepsNadania; slad?: Record<string, string>; uwaga?: string },
+  o: { userId: string; deps: DepsNadania; slad?: Record<string, string>; uwaga?: string; wagaNadaniaKg?: number },
 ): Promise<WynikNadania> {
   const now = teraz(o.deps)
   if (!externalRef) {
@@ -730,7 +735,7 @@ async function zakonczUtworzona(
   const actorId = `user:${o.userId}`
   const w = await runTx(db, async (tx) => {
     await advisoryLock(tx, kluczBlokadyPrzesylki(s.orderId))
-    const u = await tx.shipment.updateMany({ where: { id: s.id, state: { in: NIEROZSTRZYGNIETE } }, data: { state: 'UTWORZONA', externalRef, trackingNumber: numer.numer, parcelTrackingNumbers: numer.numery, failureKind: null, lastError: [o.uwaga, numer.blad].filter(Boolean).join(' ') || null, ...numer.odbior } })
+    const u = await tx.shipment.updateMany({ where: { id: s.id, state: { in: NIEROZSTRZYGNIETE } }, data: { state: 'UTWORZONA', externalRef, trackingNumber: numer.numer, parcelTrackingNumbers: numer.numery, failureKind: null, lastError: [o.uwaga, numer.blad].filter(Boolean).join(' ') || null, ...numer.odbior, ...(o.wagaNadaniaKg !== undefined ? { weightKg: o.wagaNadaniaKg } : {}) } })
     if (!u.count) return null
     // `uwaga` = informacja przewoźnika przy udanym nadaniu (np. zmieniony punkt odbioru); karta czyta ją ze zdarzenia.
     // Przesyłka dodatkowa ma własne zdarzenie bez pola `nadanie` (numer zamówienia w API, automaty „utworzono
