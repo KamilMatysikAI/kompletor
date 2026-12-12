@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { NumerZamowienia } from './numer'
 
-it('kliknięcie numeru kopiuje tylko jego pełną wartość, nawet gdy nagłówek skraca UUID', async () => {
+it('karta wyświetla i kopiuje oba pełne numery bez prefiksów', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
@@ -13,10 +13,12 @@ it('kliknięcie numeru kopiuje tylko jego pełną wartość, nawet gdy nagłówe
   const uuid = '8a253250-f60c-11f1-b548-fb1bbe8355ec'
   try {
     act(() => root.render(h('div', null,
-      h(NumerZamowienia, { etykieta: 'Kompletor', numer: '201001' }),
-      h(NumerZamowienia, { etykieta: 'ALG', numer: uuid, tekst: '8a253250-…' }),
+      h(NumerZamowienia, { numer: '201001' }),
+      h(NumerZamowienia, { numer: uuid }),
     )))
-    for (const przycisk of kontener.querySelectorAll('button')) {
+    const przyciski = [...kontener.querySelectorAll('button')]
+    expect(przyciski.map((p) => p.textContent)).toEqual(['201001', uuid])
+    for (const przycisk of przyciski) {
       await act(async () => przycisk.click())
       expect(przycisk.textContent).toContain('Skopiowano')
     }

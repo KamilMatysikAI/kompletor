@@ -1072,6 +1072,7 @@ details.agent summary { cursor: pointer; font-weight: 600; min-height: 32px; dis
 .numer-zamowienia:focus-visible { outline: 3px solid var(--kolor-focus); outline-offset: 2px; }
 @media (max-width: 900px) { .numer-zamowienia { min-height: var(--wys-celu); } }
 .kz-tytul { min-width: 0; flex: 1 1 320px; }
+.kz-tytul h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); }
 .kz-tytul .sub { overflow-wrap: anywhere; }
 .kz-cien { margin: 6px 0 0; }
 .kz-akcje { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-start; justify-content: flex-end; max-width: 100%; }
@@ -1126,7 +1127,7 @@ details.agent summary { cursor: pointer; font-weight: 600; min-height: 32px; dis
 /* karta bliżej BL — pozycje, informacje o zamówieniu i trzy kafle klienta na całą szerokość nad resztą,
    klient obok numeru, strzałki do sąsiednich zamówień. Na 390 px jedna kolumna, strzałki obok siebie. */
 .kz-gora { margin-bottom: var(--s4); }
-.kz-klient { margin: 2px 0 0; font-size: 18px; color: var(--ink-2); overflow-wrap: anywhere; }
+.kz-klient { font-weight: 400; overflow-wrap: anywhere; }
 .kz-nr-bl { margin: 2px 0 0; }
 .kz-strzalki { display: flex; gap: var(--s2); }
 .kz-strzalki .btn { min-width: 44px; justify-content: center; }

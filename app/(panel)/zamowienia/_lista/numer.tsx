@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 
-export function NumerZamowienia({ etykieta, numer, tekst = numer }: { etykieta: string; numer: string; tekst?: string }) {
+export function NumerZamowienia({ numer }: { numer: string }) {
   const [wynik, setWynik] = useState('')
   const kopiuj = async () => {
     try {
@@ -14,8 +14,8 @@ export function NumerZamowienia({ etykieta, numer, tekst = numer }: { etykieta: 
     setTimeout(() => setWynik(''), 1500)
   }
   return (
-    <button type="button" className="numer-zamowienia" onClick={kopiuj} aria-label={`Kopiuj numer ${etykieta} ${numer}`} title={`Kopiuj ${numer}`}>
-      {etykieta} {tekst}
+    <button type="button" className="numer-zamowienia" onClick={kopiuj} aria-label={`Kopiuj numer ${numer}`} title={`Kopiuj ${numer}`}>
+      {numer}
       <span className="small" role="status">{wynik && ` · ${wynik}`}</span>
     </button>
   )

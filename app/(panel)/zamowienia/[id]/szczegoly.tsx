@@ -2,14 +2,11 @@ import Link from 'next/link'
 import { Sekcja } from '@/app/ui'
 import { NumerZamowienia } from '../_lista/numer'
 import type { DaneKarty } from '@/lib/karta/dane'
-import { numeryKarty } from '@/lib/karta/opis'
 import { CHANNEL_LABEL, when } from '@/lib/panel/format'
 
 export function Szczegoly({ d }: { d: DaneKarty }) {
   const { o } = d
   const now = new Date()
-  const numer = numeryKarty(o, d.linkKanalu)
-  const wKanale = numer.wSklepie
   const liczbaPaczek = d.paczki.length
   return (
     <Sekcja id="szczegoly" tytul="Informacje o zamówieniu">
@@ -19,17 +16,13 @@ export function Szczegoly({ d }: { d: DaneKarty }) {
           {d.nazwaKonta}
           {d.nazwaKonta !== CHANNEL_LABEL[o.channel] ? <span className="muted"> ({CHANNEL_LABEL[o.channel]})</span> : null}
         </dd>
-        {wKanale && (
-          <>
-            <dt>Numer w sklepie</dt>
-            <dd>
-              <NumerZamowienia etykieta={CHANNEL_LABEL[o.channel]} numer={wKanale} />{' '}
-              {d.linkKanalu && (
-                <a href={d.linkKanalu} target="_blank" rel="noopener noreferrer">Otwórz w kanale</a>
-              )}
-            </dd>
-          </>
-        )}
+        <dt>{o.channel === 'WOO' ? 'Numer w sklepie' : 'Numer w źródle'}</dt>
+        <dd>
+          <NumerZamowienia numer={o.channelNumber ?? o.externalId} />{' '}
+          {d.linkKanalu && (
+            <a href={d.linkKanalu} target="_blank" rel="noopener noreferrer">Otwórz w kanale</a>
+          )}
+        </dd>
         {/* numer BL jest raz, małą linią pod tytułem karty (naglowek.tsx) */}
         {liczbaPaczek > 1 && (
           <>

@@ -39,7 +39,6 @@ import { AkcjeMasowe } from './_lista/akcje-masowe'
 import { AlertyListy } from './_lista/alerty'
 import { MenuEksportu } from './_lista/eksport'
 import { IkonaPrzewoznika, IkonyStanu } from './_lista/ikony'
-import { NumerZamowienia } from './_lista/numer'
 import { NumerNadania } from '../_komponenty/numer-nadania'
 import { SkanListy } from './_lista/skan-listy'
 import { PostepAkcji } from './_lista/postep-akcji'
@@ -153,7 +152,6 @@ export default async function Zamowienia({ searchParams }: Props) {
 
   const wiersze: WierszTabeli[] = dane.wiersze.map((o) => {
     const konto = accountName(dane.konta, o.channel, o.channelAccountId)
-    // ten sam numer co w tytule karty (numer z kanału, w całości), z jednej funkcji
     const numer = numerListy(o).numer
     const href = `/zamowienia/${o.id}`
     const carrier = o.carrier ? CARRIER_LABEL[o.carrier] : null
@@ -168,10 +166,9 @@ export default async function Zamowienia({ searchParams }: Props) {
         numer: (
           <>
             <span className="zl-numer">
-              <NumerZamowienia etykieta="Kompletor" numer={String(o.kompletorNo)} />
-              <Link className="small" href={href} aria-label={`Otwórz zamówienie ${o.kompletorNo}`}>Otwórz</Link>
+              <Link className="ord" href={href} aria-label={`Otwórz zamówienie ${o.kompletorNo}`}>{o.kompletorNo}</Link>
             </span>
-            <NumerZamowienia etykieta={channelPrefix(o.channel, konto)} numer={numer} />
+            <span className="zl-meta">{channelPrefix(o.channel, konto)} {numer}</span>
             <span className="z-meta">
               <span className="z-ch">{konto}</span>
               {o.sourceLabel && <span className="zl-zrodlo">{o.sourceLabel}</span>}

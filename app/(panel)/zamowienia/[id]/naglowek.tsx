@@ -4,15 +4,14 @@
 // przycisków jedna linia. Konto poza trybem PRACA widzi te same przyciski „Co dalej” i „Zmień status…”
 // nieaktywne, z jednym powodem pod grupą (zasada fal: funkcja widoczna, nie ukryta); bramki serwera bez zmian.
 // (wzór układu TwojOMS, MIT): nagłówek = numer, status, klient, kwota, akcja główna, „Wydruki” i „Więcej”.
-// Kanał, numery w sklepie i w BaseLinkerze, paczki, daty i źródło przeszły do karty „Szczegóły zamówienia”
+// Kanał, numer w sklepie, paczki, daty i źródło przeszły do karty „Szczegóły zamówienia”
 // (szczegoly.tsx), każda informacja raz. „Drukuj kartę” i „Pobierz PDF karty” są w osobnym menu „Wydruki”.
 // „Napisz do klienta” obok przycisków głównych otwiera formularz w sekcji „Wiadomości do klienta” (napisz-przycisk.tsx);
 // powód nieaktywności ten sam co przy wysyłce w formularzu (page.tsx liczy go raz).
 import Link from 'next/link'
 import { NumerZamowienia } from '../_lista/numer'
 import type { DaneKarty } from '@/lib/karta/dane'
-import { numeryKarty } from '@/lib/karta/opis'
-import { channelPrefix, money } from '@/lib/panel/format'
+import { money } from '@/lib/panel/format'
 import { DrukujKarte } from './drukuj-karte'
 import { KopiujDane } from './kopiuj'
 import { NapiszPrzycisk } from './napisz-przycisk'
@@ -21,14 +20,12 @@ import { ZmianaStatusu } from './status-dowolny'
 import { GrupaMenu, klasyPrzycisku, MenuAkcji, Odznaka, POZYCJA_MENU, Przycisk, PrzyciskLink, StatusZamowienia } from '@/app/ui'
 import type { EtykietaStatusuFirmy } from '@/lib/panel/statusy'
 
-// numer z kanału (numer BL małą linią pod tytułem) zamiast uciętego UUID, klient obok numeru (pełne imię i nazwisko z
+// Klient obok numeru (pełne imię i nazwisko z
 // `klienci.dane`, skrót z `klienci.skrot`; tekst liczy page.tsx z jednego odczytu danych klienta) i strzałki do
 // sąsiednich zamówień w kolejności listy.
 export function Naglowek({ d, uprawnienia, klient, statusFirmy, napisz }: { d: DaneKarty; uprawnienia: ReadonlySet<string>; klient: string | null; statusFirmy?: EtykietaStatusuFirmy | null; napisz?: { cel: string; powod: string | null } }) {
   const { o } = d
-  const numer = numeryKarty(o, d.linkKanalu)
-  const prefiks = channelPrefix(o.channel, d.nazwaKonta)
-  const nr = `${prefiks} ${numer.numer}`
+  const nr = String(o.kompletorNo)
   // ten sam warunek co formularz podziału pod pozycjami (pozycje.tsx), żeby link nie prowadził donikąd
   const podzial = d.praca && d.edycja.powodStatusu === null && !d.edycja.podzialPoEtykiecie && uprawnienia.has('zamowienia.podzial') && o.status === 'DO_REALIZACJI' && (o.paymentState === 'PAID' || o.paymentState === 'COD') && o.lines.some((l) => !l.removed)
   // w menu powód raz; gdy nad „Zmień status…” są nieaktywne przyciski „Co dalej” z powodem, tu go nie powtarzamy
@@ -38,17 +35,11 @@ export function Naglowek({ d, uprawnienia, klient, statusFirmy, napisz }: { d: D
     <header className="page-head kz-head">
       <div className="kz-tytul">
         <h1>
-          <NumerZamowienia etykieta="Kompletor" numer={String(o.kompletorNo)} />{' '}
-          <NumerZamowienia etykieta={prefiks} numer={numer.wSklepie ?? numer.numer} tekst={numer.numer} />{' '}
-          {numer.linkWTytule && d.linkKanalu && (
-            <a className="small" href={d.linkKanalu} target="_blank" rel="noopener noreferrer">Otwórz w kanale</a>
-          )}{' '}
-          {/* przewoźnik raz, w karcie „Wysyłka”; w tytule sam status */}
+          <span>Zamówienie <NumerZamowienia numer={nr} /></span>
+          {klient && <span className="kz-klient">{klient}</span>}
           <StatusZamowienia status={o.status} firmy={statusFirmy} />
         </h1>
-        {klient && <p className="kz-klient">{klient}</p>}
-        {/* numer BL tylko pomocniczo, pod tytułem (tytuł = numer z kanału) */}
-        {numer.bl !== null && <p className="kz-nr-bl muted small mono">nr BL {numer.bl}</p>}
+        {o.blOrderId !== null && <p className="kz-nr-bl muted small mono">nr BL {o.blOrderId}</p>}
       </div>
       <div className="kz-akcje">
         <nav className="kz-strzalki" aria-label="Sąsiednie zamówienia">
@@ -109,7 +100,7 @@ export function Naglowek({ d, uprawnienia, klient, statusFirmy, napisz }: { d: D
                 </div>
               </GrupaMenu>
             )}
-            <KopiujDane orderId={o.id} numer={nr.endsWith(` ${o.externalId}`) ? nr : `${nr} (${o.externalId})`} daneKlienta={uprawnienia.has('klienci.dane')} />
+            <KopiujDane orderId={o.id} numer={nr} daneKlienta={uprawnienia.has('klienci.dane')} />
             {d.linkKanalu && (
               <GrupaMenu>
                 <a className={klasyPrzycisku('cichy', 'md', POZYCJA_MENU)} href={d.linkKanalu} target="_blank" rel="noopener noreferrer">
