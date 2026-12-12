@@ -63,7 +63,7 @@ import { odciskGls } from './gls'
 import { konfiguracjaZKontem } from './ustawienia-konta'
 import { problemTelefonu } from './telefon'
 import { profilePaczki } from './profile-paczki-baza'
-import { gabarytProfilu, odczytajProfile, profilDlaModulu, type ProfilPaczki } from './profil-paczki'
+import { gabarytProfilu, odczytajProfile, poprawnaRecznaPaczka, profilDlaModulu, recznaDlaModulu, type ProfilPaczki, type RecznaPaczka } from './profil-paczki'
 import { obiekt } from '../pomocniki/json'
 import { CARRIER_LABEL, numerDoPokazaniaPelny } from '../panel/format'
 import { nazwyOsobFirmy } from '../panel/ustawienia-rezerwacji'
@@ -156,6 +156,7 @@ export interface BramkaNadania {
   /** Przesyłka w ogóle nie dotyczy zamówienia (blok przycisków znika). */
   nieDotyczy: boolean
   gabaryty: { kod: string; nazwa: string }[]
+  recznaDostepna?: boolean
   carrier: Carrier | null
   regula: (RegulaNadania & { adapterKey: string }) | null
   /** Nazwa przewoźnika z manifestu adaptera (do przycisku). */
@@ -259,7 +260,7 @@ export async function bramkaNadania(db: Db, orderId: string, deps: DepsNadania =
   }
   const def = (deps.registry ?? defaultRegistry()).get(key)
   const modul = def?.manifest.displayName ?? key
-  const zRegula = (p: string | null) => wynik(p, { regula: { ...regula, adapterKey: key }, modul })
+  const zRegula = (p: string | null) => wynik(p, { regula: { ...regula, adapterKey: key }, modul, recznaDostepna: recznaDlaModulu(key, z.carrier) })
   if (!def || !def.manifest.capabilities.includes('shipment.create') || def.manifest.readOnly)
     return zRegula(`Moduł „${modul}” tylko liczy przesyłkę, nie nadaje jej. Do nadawania z Kompletora potrzebna jest wersja modułu z tworzeniem przesyłek (Ustawienia → Wysyłka i druk → Przewoźnicy).`)
   if (WYSYLAM_KEY_RE.test(key) && z.channel !== 'ALLEGRO') return zRegula('Wysyłam z Allegro nadaje tylko zamówienia z Allegro: dla tego zamówienia ustaw innego przewoźnika w Ustawienia → Wysyłka i druk → Przewoźnicy.')
@@ -287,6 +288,7 @@ export interface ZlecenieNadania {
   poPakowaniu?: { drillId: string; stationId: string }
   gabaryt?: string | null
   dodatkoweGabaryty?: string[]
+  recznaPaczka?: RecznaPaczka
   /** Kody ostrzeżeń przesyłki, które człowiek świadomie przyjął (wartości robocze wymiarów, wagi). */
   potwierdzoneOstrzezenia?: readonly string[]
   /**
@@ -379,6 +381,8 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
   const b = await bramkaNadania(db, o.id, { ...deps, registry })
   if (!b) return { wynik: 'ODMOWA', powod: 'Nie ma takiego zamówienia.' }
   if (b.powod || !b.regula) return { wynik: 'ODMOWA', powod: b.powod ?? 'Nadawanie niedostępne.' }
+  if (z.recznaPaczka !== undefined && (!poprawnaRecznaPaczka(z.recznaPaczka) || !b.recznaDostepna || z.gabaryt || z.poPakowaniu || (z.dodatkoweGabaryty !== undefined && (!Array.isArray(z.dodatkoweGabaryty) || z.dodatkoweGabaryty.length > 0))))
+    return { wynik: 'ODMOWA', powod: 'Podaj poprawne wymiary i wagę jednej paczki, bez wybierania gabarytu, profilu ani dodatkowych kartonów.' }
   const auto = z.poPakowaniu ? { ...z.poPakowaniu, orderId: o.id, organizationId, userId: z.userId, ruleId: b.regula.id, adapterKey: b.regula.adapterKey } : null
   let gabaryt = z.gabaryt
   if (auto) {
@@ -420,7 +424,7 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
       if (dodatkowa.wynik !== 'przygotowane') return { wynik: 'ODMOWA', powod: dodatkowa.powod }
       dodatkowePaczki.push({ ...dodatkowa.parcel, codAmount: null })
     }
-    p = await przesylkaDoNadania(db, o.id, gabaryt, odb.punktOdbioru?.kod ?? null, odb.recipient)
+    p = await przesylkaDoNadania(db, o.id, gabaryt, odb.punktOdbioru?.kod ?? null, odb.recipient, z.recznaPaczka)
   } catch (e) {
     if (e instanceof BladPrzesylki) return { wynik: 'ODMOWA', powod: e.message }
     throw e
@@ -469,12 +473,14 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
     // zmiana sposobu wysyłki (lib/wysylka/zmiana-sposobu.ts, ta sama blokada przesyłki) po bramce, także
     // bez zmiany danych odbiorcy (odbiór osobisty, Wysyłam z Allegro, inny moduł): bramka liczyła starego przewoźnika
     const swiezy = await tx.order.findUnique({ where: { id: o.id }, select: { status: true, carrier: true, shippingModule: true, flags: true, deliveryMethod: true, paymentMethod: true, currency: true } })
-    if (!swiezy || swiezy.carrier !== b.carrier || sposobWysylki(swiezy) !== sposobWysylki(o) || (p.parcel.profilPaczkiId && swiezy.deliveryMethod !== o.deliveryMethod)) return { zmianaSposobu: true as const }
+    if (!swiezy || swiezy.carrier !== b.carrier || sposobWysylki(swiezy) !== sposobWysylki(o) || ((p.parcel.profilPaczkiId || z.recznaPaczka) && swiezy.deliveryMethod !== o.deliveryMethod)) return { zmianaSposobu: true as const }
     const zk = await powodNadaniaZk(tx, o.id, swiezy.status)
     if (zk) return { blokadaZk: zk }
-    if (p.parcel.profilPaczkiId && (swiezy.paymentMethod !== o.paymentMethod || swiezy.currency !== o.currency)) return { zmianaPlatnosci: true as const }
-    let profil: ProfilPaczki | null = null
-    if (p.parcel.profilPaczkiId) {
+    if ((p.parcel.profilPaczkiId || z.recznaPaczka) && (swiezy.paymentMethod !== o.paymentMethod || swiezy.currency !== o.currency)) return { zmianaPlatnosci: true as const }
+    let profil: ProfilPaczki | null = z.recznaPaczka ? {
+      id: 'reczna', nazwa: 'Paczka ręczna', lengthCm: z.recznaPaczka.lengthCm, widthCm: z.recznaPaczka.widthCm, heightCm: z.recznaPaczka.heightCm, weightG: z.recznaPaczka.weightG,
+    } : null
+    if (p.parcel.profilPaczkiId && !z.recznaPaczka) {
       const rows = await tx.$queryRaw<{ settings: Prisma.JsonValue }[]>`SELECT settings FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`
       const profile = odczytajProfile(obiekt(rows[0]?.settings)['profilePaczek'])
       for (const paczka of [p.parcel, ...dodatkowePaczki]) {
@@ -520,7 +526,7 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
     // Jedna próba: ponowienie zadania po awarii w połowie zapisu mogłoby wysłać przesyłkę drugi raz (pierwsza próba
     // nie przegląda nadanych); taka przesyłka po progu zawieszenia dostaje „Sprawdź u przewoźnika”, jak dotąd.
     if (doWorkera) {
-      const zadanie: ZadanieNadania = { shipmentId: r.nowa.id, orderId: o.id, gabaryt: gabaryt ?? null, dodatkoweGabaryty, potwierdzone: potwierdzoneDoWorkera, teksty: tekstyDoWorkera, userId: z.userId, ponowienie: r.ponowienie === true }
+      const zadanie: ZadanieNadania = { shipmentId: r.nowa.id, orderId: o.id, gabaryt: gabaryt ?? null, dodatkoweGabaryty, ...(z.recznaPaczka ? { recznaPaczka: z.recznaPaczka } : {}), potwierdzone: potwierdzoneDoWorkera, teksty: tekstyDoWorkera, userId: z.userId, ponowienie: r.ponowienie === true }
       await enqueue(tx as unknown as PrismaClient, ZADANIE_NADANIA, zadanie as unknown as Prisma.InputJsonValue, { dedupeKey: `${ZADANIE_NADANIA}:${r.nowa.id}:${r.nowa.attempt}`, maxAttempts: 1 })
     }
     return r
@@ -594,6 +600,7 @@ export interface ZadanieNadania {
   orderId: string
   gabaryt: string | null
   dodatkoweGabaryty?: string[]
+  recznaPaczka?: RecznaPaczka
   /** Kody ostrzeżeń przyjęte przy kliknięciu, z tekstem, który człowiek widział. */
   potwierdzone: string[]
   teksty: Record<string, string>
@@ -612,11 +619,13 @@ function zadanieNadania(v: unknown): ZadanieNadania | null {
   const userId = typeof x['userId'] === 'string' && x['userId'].length > 0 && x['userId'].length <= 200 ? x['userId'] : null
   if (!shipmentId || !orderId || !userId) return null
   if (x['dodatkoweGabaryty'] !== undefined && (!Array.isArray(x['dodatkoweGabaryty']) || x['dodatkoweGabaryty'].some((kod) => typeof kod !== 'string' || !/^profil_[a-z0-9_]{1,32}$/.test(kod)))) return null
+  if (x['recznaPaczka'] !== undefined && !poprawnaRecznaPaczka(x['recznaPaczka'])) return null
+  const recznaPaczka = x['recznaPaczka'] as RecznaPaczka | undefined
   const dodatkoweGabaryty = (x['dodatkoweGabaryty'] ?? []) as string[]
   const potwierdzone = Array.isArray(x['potwierdzone']) ? x['potwierdzone'].filter((k): k is string => typeof k === 'string').slice(0, 20) : []
   const t = x['teksty'] && typeof x['teksty'] === 'object' && !Array.isArray(x['teksty']) ? (x['teksty'] as Record<string, unknown>) : {}
   const teksty = Object.fromEntries(Object.entries(t).filter((e): e is [string, string] => typeof e[1] === 'string'))
-  return { shipmentId, orderId, gabaryt: typeof x['gabaryt'] === 'string' ? x['gabaryt'] : null, dodatkoweGabaryty, potwierdzone, teksty, userId, ponowienie: x['ponowienie'] === true }
+  return { shipmentId, orderId, gabaryt: typeof x['gabaryt'] === 'string' ? x['gabaryt'] : null, dodatkoweGabaryty, recznaPaczka, potwierdzone, teksty, userId, ponowienie: x['ponowienie'] === true }
 }
 
 /**
@@ -628,7 +637,7 @@ export async function wykonajNadanieWTle(db: Db, payload: unknown, deps: DepsNad
   const z = zadanieNadania(payload)
   if (!z) throw new Error('zadanie nadania: zły payload')
   const { wTle: _bezCzekania, ...reszta } = deps
-  const w = await utworzPrzesylke(db, { orderId: z.orderId, gabaryt: z.gabaryt, dodatkoweGabaryty: z.dodatkoweGabaryty, potwierdzoneOstrzezenia: z.potwierdzone, potwierdzoneTeksty: z.teksty, userId: z.userId }, { ...reszta, przejmij: { shipmentId: z.shipmentId, ponowienie: z.ponowienie } })
+  const w = await utworzPrzesylke(db, { orderId: z.orderId, gabaryt: z.gabaryt, dodatkoweGabaryty: z.dodatkoweGabaryty, recznaPaczka: z.recznaPaczka, potwierdzoneOstrzezenia: z.potwierdzone, potwierdzoneTeksty: z.teksty, userId: z.userId }, { ...reszta, przejmij: { shipmentId: z.shipmentId, ponowienie: z.ponowienie } })
   if (w.wynik === 'ODMOWA') await db.shipment.updateMany({ where: { id: z.shipmentId, state: 'TWORZENIE' }, data: { state: 'BLAD', failureKind: 'TRWALY', lastError: krotko(w.powod) } })
   return w
 }

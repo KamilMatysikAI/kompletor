@@ -21,6 +21,23 @@ export interface ProfilPaczki {
   ukryty?: boolean
 }
 
+export type RecznaPaczka = Pick<ProfilPaczki, 'lengthCm' | 'widthCm' | 'heightCm' | 'weightG'>
+
+export function poprawnaRecznaPaczka(value: unknown): value is RecznaPaczka {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const p = value as Record<string, unknown>
+  return ['lengthCm', 'widthCm', 'heightCm', 'weightG'].every((key) => {
+    const n = p[key]
+    return typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= (key === 'weightG' ? 100_000 : 300)
+  })
+}
+
+export function recznaDlaModulu(klucz: string, carrier: Carrier | null): boolean {
+  if (/^dpd\.services\.zapis\.v\d+$/.test(klucz)) return carrier === 'DPD' || carrier === 'DPD_EMPIK'
+  if (/^allegro\.wysylam\.zapis\.v\d+$/.test(klucz)) return carrier !== null
+  return /^(?:inpost\.shipx|basecourier)\.zapis\.v\d+$/.test(klucz) && (carrier === 'PACZKOMATY' || carrier === 'INPOST_KURIER')
+}
+
 const ID = /^[a-z0-9_]{1,32}$/
 export const LIMIT_PROFILI_PACZEK = 20
 

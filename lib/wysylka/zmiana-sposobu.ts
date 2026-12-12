@@ -24,6 +24,7 @@
 import type { Carrier, Channel, OrderStatus, PaymentState, Prisma, PrismaClient, ShippingModule } from '@prisma/client'
 import { bramkaKarty } from '../karta/bramka'
 import { BladPoprawki, daneUsuniete, PRZESYLKA_JEST, poprawDostawe, type PoprawkaDostawy } from '../klienci/poprawka'
+import { punktOdbioruZBazy } from '../klienci/wejscia'
 import { daneKlientaPaczki } from '../klienci/odczyt'
 import { CARRIER_LABEL } from '../panel/format'
 import { lockOrder } from '../rdzen/przejscia'
@@ -33,6 +34,8 @@ import { runTx } from '../rdzen/stan'
 import type { Env } from '../sekrety'
 import { moznaPoprawicAdres, przesylkaPodBlokada, STATUSY_NADANIA } from './nadanie'
 import { KOD_PACZKOMATU_RE, KOD_PUNKTU_ORLEN_RE, paczkopunktZMetodyPaczkomatowej, punktTejSamejSieci, siecPrzewoznika } from './siec-punktow'
+import { kluczReguly } from './adapter-przewoznika'
+import { recznaDlaModulu } from './profil-paczki'
 import { jestPobranie } from './przesylka'
 
 export type RodzajDostawy = 'PUNKT' | 'ADRES' | 'ADRES_LUB_PUNKT' | 'ODBIOR' | 'Z_KANALU'
@@ -199,6 +202,31 @@ async function punktPrzedZmiana(db: PrismaClient, orderId: string, actorId: stri
   return { punkt: d.stan === 'PELNY' ? (d.rekord.punktOdbioru?.kod ?? null) : null }
 }
 
+function zgodnaUsluga(opcja: OpcjaWysylki, zam: Pick<ZamowienieZmiany, 'carrier' | 'deliveryMethod' | 'channel'>, punkt: Awaited<ReturnType<typeof punktOdbioruZBazy>>): boolean {
+  if (opcja.rodzaj === 'ODBIOR' || opcja.shippingModule === 'BRAK') return false
+  if (opcja.rodzaj === 'Z_KANALU') return zam.channel === 'ALLEGRO'
+  if (punkt.stan === 'NIEZNANY') return false
+  if (punkt.stan === 'BRAK_PUNKTU') return opcja.rodzaj !== 'PUNKT' && rodzajDostawy(zam.carrier ?? 'BRAK') !== 'PUNKT'
+  return opcja.rodzaj !== 'ADRES' && punktTejSamejSieci(opcja.carrier, punkt.kod, { carrier: zam.carrier, metodaDostawy: zam.deliveryMethod, punkt: punkt.kod })
+}
+
+export async function uslugiDoNadania(db: PrismaClient, orderId: string, env: Env = process.env) {
+  const zam = await db.order.findUnique({ where: { id: orderId }, select: POLA })
+  if (!zam) return null
+  const reguly = await db.carrierRule.findMany({ orderBy: { priority: 'asc' }, select: { priority: true, channel: true, pattern: true, carrier: true, shippingModule: true, adapterKey: true, config: true } })
+  const punkt = await punktOdbioruZBazy(db, orderId, env)
+  const obecna = zam.carrier && zam.shippingModule ? kluczOpcji(zam.carrier, zam.shippingModule) : null
+  const opcje = opcjeDlaZamowienia(reguly, zam).filter(opcja => {
+    if (opcja.klucz === obecna) return true
+    if (!zgodnaUsluga(opcja, zam, punkt) || (jestPobranie(zam) && !opcja.pobranie)) return false
+    const { regula } = regulaDlaZamowienia(reguly, { ...opcja, channel: zam.channel, metodaDostawy: zam.deliveryMethod, przewoznikRecznie: true })
+    if (!regula || !recznaDlaModulu(kluczReguly(regula) ?? '', opcja.carrier)) return false
+    const config = regula.config
+    return !!config && typeof config === 'object' && !Array.isArray(config) && config.zapisWlaczony === true
+  })
+  return { obecna, opcje, metoda: zam.deliveryMethod, pobranie: jestPobranie(zam) }
+}
+
 async function regulyFirmy(db: PrismaClient) {
   return db.carrierRule.findMany({ orderBy: { priority: 'asc' }, select: { priority: true, channel: true, pattern: true, carrier: true, shippingModule: true } })
 }
@@ -260,7 +288,7 @@ export type WynikZmianySposobu = { wynik: 'ZAPISANO'; info: string | null } | { 
 export async function zmienSposobWysylki(
   db: PrismaClient,
   orderId: string,
-  z: { klucz: string; dostawa: PoprawkaDostawy | null; zrodloPunktu?: 'FORMULARZ' | 'WYSZUKIWARKA' },
+  z: SposobNowejPaczki | { klucz: string; zachowajDostawe: true },
   o: { actorId: string; env?: Env; now?: Date },
 ): Promise<WynikZmianySposobu> {
   const env = o.env ?? process.env
@@ -293,13 +321,16 @@ export async function zmienSposobWysylki(
   // punkt sprzed zmiany (do odmowy „punkt poprzedniego przewoźnika”); odczyt z celem POPRAWKA jak przy poprawce adresu
   let staryPunkt: string | null = null
   const potrzebneDane = opcja.rodzaj !== 'ODBIOR' && opcja.rodzaj !== 'Z_KANALU'
-  if (potrzebneDane) {
+  if ('zachowajDostawe' in z) {
+    const uslugi = await uslugiDoNadania(db, orderId, env)
+    if (!uslugi?.opcje.some(x => x.klucz === opcja.klucz)) return { wynik: 'ODMOWA', powod: 'Usługa niedostępna dla obecnego miejsca dostawy. Sprawdź sposób wysyłki na karcie zamówienia.' }
+  } else if (potrzebneDane) {
     const d = await punktPrzedZmiana(db, orderId, o.actorId, env)
     if ('powod' in d) return { wynik: 'ODMOWA', powod: d.powod }
     staryPunkt = d.punkt
   }
   // usługa Wysyłam z Allegro (każdy przewoźnik): dane odbiorcy zostają, punkt z formularza nie wchodzi do rekordu
-  const spr = opcja.rodzaj === 'Z_KANALU' ? { dane: null } : sprawdzDaneDlaSposobu(opcja.carrier, z.dostawa, { carrier: zam.carrier, metodaDostawy: zam.deliveryMethod, punkt: staryPunkt })
+  const spr = 'zachowajDostawe' in z || opcja.rodzaj === 'Z_KANALU' ? { dane: null } : sprawdzDaneDlaSposobu(opcja.carrier, z.dostawa, { carrier: zam.carrier, metodaDostawy: zam.deliveryMethod, punkt: staryPunkt })
   if ('blad' in spr) return { wynik: 'ODMOWA', powod: spr.blad }
 
   const actorId = o.actorId.startsWith('user:') ? o.actorId : `user:${o.actorId}`
@@ -331,7 +362,7 @@ export async function zmienSposobWysylki(
 
   try {
     let zapisane = false
-    if (spr.dane) {
+    if (spr.dane && !('zachowajDostawe' in z)) {
       const w = await poprawDostawe(db, orderId, spr.dane, { actorId: o.actorId, env, now: o.now, zrodloPunktu: z.zrodloPunktu, wTransakcji: zapiszZamowienie, punktNowegoSposobu: true })
       if (w.wynik === 'ODMOWA') return w
       zapisane = w.wynik === 'ZAPISANO'

@@ -171,6 +171,8 @@ describe('akcje serwera karty: właściwe uprawnienie w pierwszej linii', () => 
       zmienStatusKarta: 'zamowienia.status_dowolny',
       // przesyłka na karcie (i stanowisku)
       stanNadania: 'pakowanie.stanowisko',
+      uslugiNadaniaAkcja: 'pakowanie.stanowisko',
+      wybierzUslugeAkcja: 'pakowanie.stanowisko',
       szukajPunktowAkcja: 'klienci.dane', // wyszukiwarka punktów przy poprawce punktu odbioru
       szukajPunktowNowejPaczkiAkcja: 'klienci.dane', // ta sama wyszukiwarka w oknie sposobu wysyłki dosyłki i podziału
       utworzPrzesylkeAkcja: 'pakowanie.stanowisko',

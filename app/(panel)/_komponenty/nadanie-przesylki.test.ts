@@ -183,3 +183,21 @@ it('nie pokazuje oznaczenia, jeśli podpowiedziany gabaryt nie jest dostępny', 
   expect(html).not.toContain('Z historii')
   expect(html).not.toContain('np-z-historii')
 })
+
+describe('Nadanie ręczne', () => {
+  it('udostępnia formularz tylko przed nadaniem', () => {
+    expect(render(stan())).toContain('Nadaj ręcznie')
+    expect(render(stan({ nieDotyczy: true }))).not.toContain('Nadaj ręcznie')
+  })
+
+  it('przelicza wagę z przecinkiem na gramy i odrzuca zbyt dużą dokładność', async () => {
+    const { paczkaZFormularza } = await import('./reczne-nadanie')
+    const form = new FormData()
+    for (const [k, v] of Object.entries({ waga: '1,205', dlugosc: '60', szerokosc: '40', wysokosc: '8' })) form.set(k, v)
+    expect(paczkaZFormularza(form)).toEqual({ weightG: 1205, lengthCm: 60, widthCm: 40, heightCm: 8 })
+    for (const waga of ['0', '1.0001', 'abc', '-2', '100.1']) {
+      form.set('waga', waga)
+      expect(paczkaZFormularza(form)).toBeNull()
+    }
+  })
+})

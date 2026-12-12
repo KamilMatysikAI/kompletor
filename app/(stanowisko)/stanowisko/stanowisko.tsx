@@ -996,7 +996,7 @@ export function Stanowisko({
     setOkno({ z: wczytane, drillId: '', zebrane: {}, braki: {}, historia: [], uwagiOk: false, krok: 'pozycje', dialog: null, pasek: { ...pk, tekst: `${pk.tekst.trim()} Podgląd: przyciski są zablokowane.` }, zapisano: null, zajety: true, gabaryt: null, spakowane: false, podglad: true, zablokowane: true })
   }
 
-  async function zakoncz(wynik: 'SPAKOWANE' | 'NIE_SPAKOWANO', gabaryt: Gabaryt | null) {
+  async function zakoncz(wynik: 'SPAKOWANE' | 'NIE_SPAKOWANO', gabaryt: Gabaryt | null, bezAutomatu = false) {
     const o = okno
     if (!o || o.zajety) return
     const wersja = o.potwierdzone?.wersja ?? null
@@ -1044,7 +1044,7 @@ export function Stanowisko({
       }
       if (stanPrzesylki && !stanPrzesylki.nieDotyczy && !stanPrzesylki.reczna?.zeZdarzenia && (stanPrzesylki.przesylka || !stanPrzesylki.powod)) {
         const stationId = zapamietaneStanowisko(stanowiskaDruku)
-        const automatycznie = !!stationId && !!stanPrzesylki.autoStanowiska?.includes(stationId)
+        const automatycznie = !bezAutomatu && !!stationId && !!stanPrzesylki.autoStanowiska?.includes(stationId)
           && stanPrzesylki.gabaryty.filter((p) => p.kod.startsWith('profil_')).length === 1 && !stanPrzesylki.przesylka
         setOkno({ ...zapisane, stanNadania: stanPrzesylki, drukBlokada: automatycznie || !!stanPrzesylki.przesylka })
         setOdliczanie(null)
@@ -1304,7 +1304,7 @@ export function Stanowisko({
                   {okno.spakowane && !brakPolaczenia && <PrzyciskiRegulStanowiska orderId={okno.z.id} onStart={() => setOdliczanie(null)} />}
                 </>
               ) : okno.krok === 'gabaryt' ? (
-                <WyborGabarytu z={okno.z} zebrane={okno.zebrane} zajety={okno.zajety || brakPolaczenia} onWybierz={(g) => zakoncz('SPAKOWANE', g)} onWroc={() => setOkno({ ...okno, krok: 'pozycje' })} />
+                <WyborGabarytu z={okno.z} zebrane={okno.zebrane} zajety={okno.zajety || brakPolaczenia} onWybierz={(g, recznie) => zakoncz('SPAKOWANE', g, recznie)} onWroc={() => setOkno({ ...okno, krok: 'pozycje' })} />
               ) : (
                 <>
                   <Pozycje okno={{ ...okno, zajety: okno.zajety || brakPolaczenia }} setOkno={setOkno} zmien={zmien} wszystko={wszystkoWKoszyku} jednakJest={jednakJest} jednakWPaczce={jednakWPaczce} towarUzupelniony={towarUzupelniony} />
@@ -1627,7 +1627,8 @@ function Stopka({ okno, koszykWymagany, onWyczysc, onCofnij, onNie, onTak }: { o
   )
 }
 
-function WyborGabarytu({ z, zebrane, zajety, onWybierz, onWroc }: { z: ZamowienieEkranu; zebrane: Record<string, number>; zajety: boolean; onWybierz: (g: Gabaryt) => void; onWroc: () => void }) {
+function WyborGabarytu({ z, zebrane, zajety, onWybierz, onWroc }: { z: ZamowienieEkranu; zebrane: Record<string, number>; zajety: boolean; onWybierz: (g: Gabaryt, recznie: boolean) => void; onWroc: () => void }) {
+  const [recznie, setRecznie] = useState(false)
   const lista = gabarytyDla(z.carrier)
   const { gabaryt: zOceny, ostrzezenie } = ocenaGabarytu(
     z.carrier,
@@ -1645,9 +1646,10 @@ function WyborGabarytu({ z, zebrane, zajety, onWybierz, onWroc }: { z: Zamowieni
           {ostrzezenie}
         </p>
       )}
+      {z.tryb !== 'CIEN' && <label className="checkrow"><input type="checkbox" checked={recznie} disabled={zajety} onChange={e => setRecznie(e.target.checked)} />Pomiń automatyczne nadanie tej paczki. Po spakowaniu wybiorę usługę i wymiary.</label>}
       <div className="st-gabaryty">
         {lista.map((g) => (
-          <button key={g} type="button" className={`st-gab ${g === hint ? 'hint' : ''}`} onClick={() => onWybierz(g)} disabled={zajety}>
+          <button key={g} type="button" className={`st-gab ${g === hint ? 'hint' : ''}`} onClick={() => onWybierz(g, recznie)} disabled={zajety}>
             <b>{GABARYTY[g]}</b>
             {g === hint && <small>{zHistorii ? 'Z historii' : 'podpowiedź'}</small>}
           </button>

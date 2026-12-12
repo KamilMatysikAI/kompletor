@@ -21,7 +21,7 @@ import { lockOrder } from '@/lib/rdzen/przejscia'
 import { advisoryLock, runTx } from '@/lib/rdzen/stan'
 import { bramkaNadania, punktWybieraKanal, utworzPrzesylke, ZMIANA_PLATNOSCI, type DepsNadania } from '@/lib/wysylka/nadanie'
 import { PUNKT_Z_ALLEGRO } from '@/lib/wysylka/siec-punktow'
-import { stanZmianySposobu, zmienSposobWysylki } from '@/lib/wysylka/zmiana-sposobu'
+import { uslugiDoNadania, stanZmianySposobu, zmienSposobWysylki } from '@/lib/wysylka/zmiana-sposobu'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
 import { DPD_DEMO, DPD_FID, DPD_LOGIN, DPD_PASSWORD, dpdAtrapa, NADAWCA_TESTOWY } from './dpd-atrapa'
 import { order, product, seedBase, T0 } from './rdzen-fixtures'
@@ -94,6 +94,37 @@ beforeEach(async () => {
 })
 afterEach(() => {
   vi.unstubAllEnvs()
+})
+
+describe('Nadanie ręczne na stanowisku bez podglądu danych klienta', () => {
+  it('magazynier zmienia kuriera bez zmiany adresu i nadaje paczkę z własnymi wymiarami', async () => {
+    await firma()
+    const uid = await osoba('magazyn@example.test', 'MAGAZYN')
+    const id = await zamowienie({ deliveryMethod: 'Kurier InPost', odbiorca: {
+      ...ODBIORCA_PACZKOMAT, punktOdbioru: null,
+      dostawa: { ...ODBIORCA_PACZKOMAT.dostawa!, ulica: ULICA, numerDomu: '7', kodPocztowy: '60-003', miasto: 'Poznań' },
+    } })
+    await db.order.update({ where: { id }, data: { carrier: 'INPOST_KURIER', shippingModule: 'INPOST_SHIPX' } })
+    const klucz = 'DPD:DPD_BEZPOSREDNIO'
+    const uslugi = await uslugiDoNadania(db, id)
+    expect(uslugi?.opcje.some(o => o.klucz === klucz)).toBe(true)
+    expect(JSON.stringify(uslugi)).not.toContain(ULICA)
+    expect(await zmienSposobWysylki(db, id, { klucz, zachowajDostawe: true }, { actorId: uid, env: ENV })).toMatchObject({ wynik: 'ZAPISANO' })
+    const recznaPaczka = { lengthCm: 60, widthCm: 40, heightCm: 8, weightG: 1250 }
+    const wynik = await utworzPrzesylke(db, { orderId: id, userId: uid, recznaPaczka }, deps())
+    expect(wynik).toMatchObject({ wynik: 'UTWORZONA' })
+    expect(atrapa.calls[0]!.body).toMatchObject({ packages: [{ parcels: [{ sizeX: 60, sizeY: 40, sizeZ: 8, weight: 1.25 }] }] })
+  })
+
+  it('nie pozwala przepisać paczkomatu na kuriera pod adres', async () => {
+    await firma()
+    const uid = await osoba('magazyn@example.test', 'MAGAZYN')
+    const id = await zamowienie()
+    const klucz = 'DPD:DPD_BEZPOSREDNIO'
+    expect((await uslugiDoNadania(db, id))?.opcje.some(o => o.klucz === klucz)).toBe(false)
+    expect(await zmienSposobWysylki(db, id, { klucz, zachowajDostawe: true }, { actorId: uid, env: ENV })).toMatchObject({ wynik: 'ODMOWA' })
+    expect(atrapa.calls).toHaveLength(0)
+  })
 })
 
 describe('Paczkomat InPost → kurier DPD przed nadaniem', () => {

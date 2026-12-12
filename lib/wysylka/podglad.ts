@@ -24,7 +24,7 @@ import { problemUbezpieczeniaPobrania } from './zlecenie'
 import { obiekt } from '../pomocniki/json'
 import { profilePaczki } from './profile-paczki-baza'
 import { darmoweUbezpieczenie } from './ubezpieczenie'
-import { gabarytProfilu, profilDlaModulu } from './profil-paczki'
+import { gabarytProfilu, poprawnaRecznaPaczka, profilDlaModulu, recznaDlaModulu, type ProfilPaczki, type RecznaPaczka } from './profil-paczki'
 
 type Db = PrismaClient
 
@@ -135,7 +135,7 @@ export async function prepareForOrder(
   orderId: string,
   gabaryt?: string | null,
   /** `odbiorca`: odbiorca nadania, tylko w pamięci, do ostrzeżeń o długości pól; brak = podgląd czyta bazę. */
-  opcje: { punktOdbioru?: string | null; odbiorca?: RecipientAddress | null } = {},
+  opcje: { punktOdbioru?: string | null; odbiorca?: RecipientAddress | null; recznaPaczka?: RecznaPaczka } = {},
 ): Promise<WynikPrzygotowania> {
   const organizationId = organizationIdOf(db)
   const [z] = await wczytajZamowienia(db, [orderId])
@@ -163,8 +163,13 @@ export async function prepareForOrder(
   const regula = await regulaPrzesylki(db, z)
   if (regula.powod !== null) return nieDotyczy(regula.powod)
 
+  const reczna = opcje.recznaPaczka
+  if (reczna !== undefined && (!poprawnaRecznaPaczka(reczna) || gabaryt || !recznaDlaModulu(regula.adapterKey, z.carrier))) throw new BladPrzesylki('Podaj poprawne wymiary i wagę jednej paczki dla obsługiwanego modułu, bez wybierania gabarytu.')
+  const recznaDpd = reczna && regula.adapterKey.startsWith('dpd.')
   const profilId = gabaryt?.startsWith('profil_') ? gabaryt.slice('profil_'.length) : null
-  const profil = profilId ? (await profilePaczki(db)).find((p) => p.id === profilId) : null
+  const profil: ProfilPaczki | null | undefined = reczna && !recznaDpd
+    ? { id: 'reczna', nazwa: 'Paczka ręczna', lengthCm: reczna.lengthCm, widthCm: reczna.widthCm, heightCm: reczna.heightCm, weightG: reczna.weightG }
+    : profilId ? (await profilePaczki(db)).find((p) => p.id === profilId) : null
   if (profilId && !profil) throw new BladPrzesylki('Profil paczki nie istnieje albo jest niepoprawny.')
   if (profil && !profilDlaModulu(profil, regula.adapterKey)) throw new BladPrzesylki('Przycisk paczki jest ukryty lub niedostępny dla modułu wysyłki tego zamówienia.')
   if (profil && regula.adapterKey.startsWith('inpost.shipx')) {
@@ -175,8 +180,8 @@ export async function prepareForOrder(
   }
   const gabarytZProfilu = profil ? gabarytProfilu(profil, regula.adapterKey, z.carrier) : null
   if (profil && !gabarytZProfilu) throw new BladPrzesylki('Paczka nie mieści się w dostępnych gabarytach lub moduł nie obsługuje tego przewoźnika.')
-  const wybrany = gabarytZProfilu ? { gabaryt: gabarytZProfilu, zPodpowiedzi: false } : await wybierzGabaryt(db, z, gabaryt)
-  const waga = profil ? { gramy: profil.weightG, pelna: true } : wagaZeSkladu(z.pozycje)
+  const wybrany = gabarytZProfilu ? { gabaryt: gabarytZProfilu, zPodpowiedzi: false } : recznaDpd ? { gabaryt: gabarytyDla(z.carrier)[0]!, zPodpowiedzi: false } : await wybierzGabaryt(db, z, gabaryt)
+  const waga = reczna ? { gramy: reczna.weightG, pelna: true } : profil ? { gramy: profil.weightG, pelna: true } : wagaZeSkladu(z.pozycje)
   const podzielone = o.parentOrderId !== null || (await db.order.count({ where: { parentOrderId: orderId } })) > 0
   // runda 2 (wariant 2): pieniądze rodziny są na zamówieniu głównym (kwota paczki dodatkowej 0,
   // stan płatności skopiowany przy utworzeniu). Gdy stan głównego się zmieni (np. przywrócenie po anulowaniu z „opłacone”),
@@ -201,7 +206,7 @@ export async function prepareForOrder(
       // waluta zamówienia (paczka dodatkowa ma walutę zamówienia głównego): pobranie w walucie obcej = BLAD u każdego przewoźnika
       currency: o.currency,
     },
-    regula.config,
+    recznaDpd ? { ...regula.config, defaultSideXCm: reczna.lengthCm, defaultSideYCm: reczna.widthCm, defaultSideZCm: reczna.heightCm } : regula.config,
   )
   // Nadanie podaje punkt z danych klienta (`null` = punktu naprawdę nie ma). Podgląd bez punktu
   // dawał fałszywy BLAD „brak punktu”, choć rekord klienta miał kod (salon, paczkomat). Teraz, gdy moduł chce punktu,
@@ -377,9 +382,9 @@ async function zmienioneOd(db: Db, orderId: string, od: Date): Promise<boolean> 
  * zapisanego wiersza PreparedShipment — ten jest tylko podglądem i mógł się zestarzeć. Host nadania (
  * lib/wysylka/nadanie.ts) bierze parametry stąd, z punktem odbioru z danych klienta. „Nie dotyczy” = przesyłki nie będzie.
  */
-export async function przesylkaDoNadania(db: Db, orderId: string, gabaryt?: string | null, punktOdbioru?: string | null, odbiorca?: RecipientAddress | null): Promise<WynikPrzygotowania> {
+export async function przesylkaDoNadania(db: Db, orderId: string, gabaryt?: string | null, punktOdbioru?: string | null, odbiorca?: RecipientAddress | null, recznaPaczka?: RecznaPaczka): Promise<WynikPrzygotowania> {
   // odświeża też podgląd (wiersz znów odpowiada zamówieniu); punkt odbioru nie ma kolumny, znika tylko problem „punkt”.
   // `null` (nie `undefined`): punkt podał odczyt odbiorcy nadania, więc podgląd nie czyta go drugi raz;
   // tak samo odbiorca do limitów długości pól
-  return prepareForOrder(db, orderId, gabaryt, { punktOdbioru: punktOdbioru ?? null, odbiorca: odbiorca ?? null })
+  return prepareForOrder(db, orderId, gabaryt, { punktOdbioru: punktOdbioru ?? null, odbiorca: odbiorca ?? null, recznaPaczka })
 }

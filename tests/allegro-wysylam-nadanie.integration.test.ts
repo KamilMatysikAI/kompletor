@@ -102,7 +102,7 @@ describe('bramki', () => {
 })
 
 describe('nadanie przez Wysyłam z Allegro', () => {
-  it.each(['ręczne', 'automatyczne'] as const)('nadanie %s z profilu Allegro także gdy reguła wskazuje DPD', async (tryb) => {
+  it.each(['z profilu', 'z własnymi wymiarami', 'automatyczne'] as const)('nadanie %s przez Allegro także gdy reguła wskazuje DPD', async (tryb) => {
     await regula()
     await db.carrierRule.updateMany({ where: { carrier: 'ALLEGRO' }, data: { carrier: 'DPD' } })
     const deliveryMethod = 'Allegro Kurier DPD'
@@ -127,6 +127,10 @@ describe('nadanie przez Wysyłam z Allegro', () => {
     expect(b?.carrier).toBe('DPD')
     expect(b?.gabaryty.filter((g) => g.kod.startsWith('profil_'))).toEqual([{ kod: 'profil_flakon', nazwa: 'Karton na flakon' }])
     let dane: ZlecenieNadania = { orderId: orderId!, gabaryt: 'profil_flakon', userId: 'u-test' }
+    if (tryb === 'z własnymi wymiarami') {
+      expect(b?.recznaDostepna).toBe(true)
+      dane = { orderId: orderId!, userId: 'u-test', recznaPaczka: { lengthCm: 47, widthCm: 30, heightCm: 15, weightG: 2250 } }
+    }
     if (tryb === 'automatyczne') {
       const st = await db.printStation.create({ data: { code: 'allegro-1', name: 'Stanowisko Allegro', tokenHash: 'test-allegro-1', lastReportAt: new Date(), printers: [{ rola: 'TERMICZNA_1', nazwa: 'Zebra', stan: 'DOSTEPNA', zleceniaWKolejce: 0 }] } })
       await packOrder(db, orderId!)
@@ -143,7 +147,9 @@ describe('nadanie przez Wysyłam z Allegro', () => {
     const w = await utworzPrzesylke(db, dane, deps())
     expect(w).toMatchObject({ wynik: 'UTWORZONA' })
     expect([...fake.createCommands.values()][0]?.input.packages).toMatchObject([
-      { type: 'PACKAGE', length: { value: 32 }, width: { value: 24 }, height: { value: 12 }, weight: { value: 1.3 } },
+      tryb === 'z własnymi wymiarami'
+        ? { type: 'PACKAGE', length: { value: 47 }, width: { value: 30 }, height: { value: 15 }, weight: { value: 2.25 } }
+        : { type: 'PACKAGE', length: { value: 32 }, width: { value: 24 }, height: { value: 12 }, weight: { value: 1.3 } },
     ])
     if (tryb === 'automatyczne') {
       expect(await utworzPrzesylke(db, dane, deps())).toMatchObject({ wynik: 'UTWORZONA', istniala: true })

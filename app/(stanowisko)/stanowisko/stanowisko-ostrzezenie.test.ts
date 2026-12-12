@@ -83,6 +83,7 @@ vi.mock('@/app/(panel)/_komponenty/stan-drukarek', () => ({ StanDrukarek: () => 
 vi.mock('@/app/(panel)/_komponenty/podzial-adresu-ai', () => ({ PodzialAdresuAi: () => null }))
 vi.mock('@/app/(panel)/_komponenty/druk', () => ({ useStanowiskaDruku: () => [{ id: 'stan1' }, { id: 'stan2' }], DrukujNaStanowisku: () => null }))
 vi.mock('@/app/(panel)/zamowienia/[id]/akcje-przesylka', () => ({
+  uslugiNadaniaAkcja: async () => ({ obecna: 'PACZKOMATY:INPOST_SHIPX', opcje: [], pobranie: false, metoda: 'Paczkomaty InPost' }),
   etykietaOdbioruPoSpakowaniu: vi.fn(),
   stanNadania: () => stanNadania(),
   utworzPrzesylkeAkcja: (...args: unknown[]) => utworzPrzesylkeAkcja(...args),
@@ -188,8 +189,31 @@ it('po spakowaniu stanowisko czeka na wybór profilu i nadaje na zapamiętanej d
   expect(nadajPoSpakowaniuAkcja).not.toHaveBeenCalled()
   expect(przycisk('Kartonik')?.textContent).toContain('Z historii')
   await act(async () => przycisk('Pudełko na flakon')!.click())
-  expect(utworzPrzesylkeAkcja).toHaveBeenCalledExactlyOnceWith('Z', 'profil_flakon', [], 'stan2', [], undefined)
+  expect(utworzPrzesylkeAkcja).toHaveBeenCalledExactlyOnceWith('Z', 'profil_flakon', [], 'stan2', [], undefined, undefined)
   expect(kontener.textContent).toContain('Etykieta wysłana do druku: Zebra 2.')
+})
+
+it('pomija automat dla jednej paczki i nadaje ręcznie na zapamiętanej drukarce', async () => {
+  tryb = 'PRACA'
+  window.localStorage.setItem('kompletor-druk-stanowisko', 'stan2')
+  zapiszWynik.mockResolvedValue({ ok: true })
+  stanNadania.mockResolvedValue({
+    powod: null, nieDotyczy: false, modul: 'InPost ShipX', przesylka: null, moznaPoprawic: false,
+    mozeRozstrzygnac: false, poprzednia: null, podzialAdresu: null, recznaDostepna: true,
+    gabaryty: [{ kod: 'profil_mala', nazwa: 'Kartonik' }], autoStanowiska: ['stan2'],
+  })
+  utworzPrzesylkeAkcja.mockResolvedValue({ blad: null, info: 'Przesyłka utworzona.' })
+  await renderuj()
+  await act(async () => przycisk('Spakowano')!.click())
+  await act(async () => document.querySelector<HTMLInputElement>('.st-gabaryt input[type=checkbox]')!.click())
+  await act(async () => document.querySelector<HTMLButtonElement>('.st-gabaryty button')!.click())
+  expect(nadajPoSpakowaniuAkcja).not.toHaveBeenCalled()
+  await act(async () => przycisk('Nadaj ręcznie')!.click())
+  for (const [name, value] of Object.entries({ waga: '1,25', dlugosc: '40', szerokosc: '25', wysokosc: '8' })) {
+    document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!.value = value
+  }
+  await act(async () => przycisk('Nadaj paczkę')!.click())
+  expect(utworzPrzesylkeAkcja).toHaveBeenCalledExactlyOnceWith('Z', null, [], 'stan2', [], undefined, { weightG: 1250, lengthCm: 40, widthCm: 25, heightCm: 8 })
 })
 
 it('po utracie odpowiedzi odczytuje licznik bez wysyłania potwierdzenia drugi raz', async () => {

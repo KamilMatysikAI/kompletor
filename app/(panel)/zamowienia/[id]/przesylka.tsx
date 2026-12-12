@@ -156,7 +156,7 @@ export async function BlokPrzesylki({
       {/* nadanie u przewoźnika z gabarytem, numer nadania, etykieta, ponowny druk */}
       {moze && b && !b.nieDotyczy && (
         // klucz z modułu: po zmianie sposobu wysyłki blok nadania zaczyna od nowego stanu serwera (gabaryty nowego przewoźnika)
-        <NadaniePrzesylki key={`${b.modul ?? ''}:${zmiana?.obecna ?? ''}`} orderId={orderId} poczatkowy={{ powod: b.powod, nieDotyczy: b.nieDotyczy, gabaryty: b.gabaryty, wielopaczka: b.carrier === 'INPOST_KURIER', gabarytZHistorii, modul: b.modul, przesylka: nadana, moznaPoprawic: !!poprawka, mozeRozstrzygnac: ctx.permissions.has('przesylki.rozstrzyganie'), poprzednia, podzialAdresu: null, doPotwierdzenia, ...(reczna ? { reczna } : {}) }} />
+        <NadaniePrzesylki key={orderId} sposob={b.regula ? `${b.regula.carrier}:${b.regula.shippingModule}` : zmiana?.obecna ?? ''} orderId={orderId} poczatkowy={{ powod: b.powod, nieDotyczy: b.nieDotyczy, gabaryty: b.gabaryty, recznaDostepna: b.recznaDostepna, wielopaczka: b.carrier === 'INPOST_KURIER', gabarytZHistorii, modul: b.modul, przesylka: nadana, moznaPoprawic: !!poprawka, mozeRozstrzygnac: ctx.permissions.has('przesylki.rozstrzyganie'), poprzednia, podzialAdresu: null, doPotwierdzenia, ...(reczna ? { reczna } : {}) }} />
       )}
       {/* po zmianie sposobu wysyłki formularz poprawki zaczyna od świeżych danych (punkt, adres) */}
       {/* zapis poprawki adresu ma bramkę trybu pracy, więc w „Tylko podgląd” przycisk nieaktywny z powodem;

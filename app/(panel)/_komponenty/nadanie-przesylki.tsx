@@ -7,7 +7,9 @@
 // ostrzeżenia do potwierdzenia to krok „Sprawdź przed nadaniem” z polami wyboru przed pierwszym kliknięciem.
 import { useCallback, useEffect, useState, useTransition } from 'react'
 import { Baner, ListaOpisowa, Odznaka, PoleTekstowe, Przelacznik, Przycisk, PrzyciskPotwierdz, Wybor, WyborJednej, Zaawansowane } from '@/app/ui'
-import { anulujPrzesylkeAkcja, pobierzEtykieteAkcja, poprawNumerRecznieAkcja, rozstrzygnijPrzesylkeAkcja, sprawdzPrzesylkeAkcja, stanNadania, utworzPrzesylkeAkcja, wpiszNumerRecznieAkcja, wycofajReczneAkcja, type StanNadania, type WynikPrzyciskuPrzesylki } from '../zamowienia/[id]/akcje-przesylka'
+import { ReczneNadanie, type UslugiNadania } from './reczne-nadanie'
+import type { RecznaPaczka } from '@/lib/wysylka/profil-paczki'
+import { uslugiNadaniaAkcja, wybierzUslugeAkcja, anulujPrzesylkeAkcja, pobierzEtykieteAkcja, poprawNumerRecznieAkcja, rozstrzygnijPrzesylkeAkcja, sprawdzPrzesylkeAkcja, stanNadania, utworzPrzesylkeAkcja, wpiszNumerRecznieAkcja, wycofajReczneAkcja, type StanNadania, type WynikPrzyciskuPrzesylki } from '../zamowienia/[id]/akcje-przesylka'
 import type { PoprzedniaPrzesylka } from '@/lib/wysylka/poprzednia'
 import { DrukujNaStanowisku, useStanowiskaDruku } from './druk'
 import { NumerNadania } from './numer-nadania'
@@ -123,6 +125,7 @@ export function zapamietaneStanowisko(lista: { id: string }[] | null): string | 
 export function NadaniePrzesylki({
   orderId,
   poczatkowy,
+  sposob,
   gabarytZPakowania,
   onStart,
   onOperacja,
@@ -131,6 +134,7 @@ export function NadaniePrzesylki({
 }: {
   orderId: string
   poczatkowy?: StanNadania | null
+  sposob?: string
   gabarytZPakowania?: string | null
   /** stanowisko zatrzymuje odliczanie powrotu do skanu, gdy zaczyna się akcja przesyłki. */
   onStart?: () => void
@@ -140,9 +144,21 @@ export function NadaniePrzesylki({
   podzialAdresu?: boolean
 }) {
   const [stan, setStan] = useState<StanNadania | null | undefined>(poczatkowy)
+  const [poprzedniSposob, setPoprzedniSposob] = useState(sposob)
   const [wynik, setWynik] = useState<WynikPrzyciskuPrzesylki | null>(null)
   const [potwierdzone, setPotwierdzone] = useState<string[]>([])
+  const [uslugi, setUslugi] = useState<UslugiNadania | null>(null)
   const [paczki, setPaczki] = useState<string[] | null>(null)
+  if (sposob !== poprzedniSposob) {
+    setPoprzedniSposob(sposob)
+    setStan(poczatkowy)
+    setPotwierdzone([])
+    setPaczki(null)
+    if (uslugi?.obecna !== sposob) {
+      setUslugi(null)
+      setWynik(null)
+    }
+  }
   const [pending, startTransition] = useTransition()
   const start = useCallback((f: () => Promise<void>) => {
     if (onOperacja?.('start') === false) return
@@ -240,22 +256,38 @@ export function NadaniePrzesylki({
   const standardowe = lista.filter((g) => !g.kod.startsWith('profil_'))
   // ostrzeżenia do potwierdzenia jako zwykły krok przed nadaniem (z podglądu od razu, z odpowiedzi nadania,
   // gdy podgląd się zestarzał), a nie odmowa po pierwszym kliknięciu
-  const doPotwierdzenia = aktywna || stan.powod ? [] : polaczPotwierdzenia(stan.doPotwierdzenia ?? [], wynik?.doPotwierdzenia ?? [])
+  const doPotwierdzenia = aktywna || stan.powod ? [] : polaczPotwierdzenia(uslugi ? [] : stan.doPotwierdzenia ?? [], wynik?.doPotwierdzenia ?? [])
   const brakZaznaczen = doPotwierdzenia.some((d) => !potwierdzone.includes(d.kod))
   const noweDoPotwierdzenia = !!wynik?.doPotwierdzenia?.length
 
-  const utworz = (gabaryt: string, dodatkoweGabaryty?: string[]) =>
+  const utworz = (gabaryt: string, dodatkoweGabaryty?: string[], recznaPaczka?: RecznaPaczka) =>
     start(async () => {
       const wysylane = potwierdzeniaDoWyslania(doPotwierdzenia, potwierdzone)
-      const w = await utworzPrzesylkeAkcja(orderId, gabaryt || null, wysylane.map((d) => d.kod), zapamietaneStanowisko(stanowiska), wysylane, dodatkoweGabaryty)
+      const w = await utworzPrzesylkeAkcja(orderId, gabaryt || null, wysylane.map((d) => d.kod), zapamietaneStanowisko(stanowiska), wysylane, dodatkoweGabaryty, recznaPaczka)
       setWynik(w)
       const s = await stanNadania(orderId)
       setStan(s)
-      if (s?.przesylka && s.przesylka.stan !== 'BLAD') setPaczki(null)
+      if (s?.przesylka && s.przesylka.stan !== 'BLAD') {
+        setPaczki(null)
+        setUslugi(null)
+      }
       // po utworzeniu przesyłki zaznaczenia nie przechodzą na następną (np. po anulowaniu)
       if (s?.przesylka && s.przesylka.stan !== 'BLAD' && s.przesylka.stan !== 'ANULOWANA') setPotwierdzone([])
       else setPotwierdzone((x) => zaznaczeniaPoOdmowie(x, w.doPotwierdzenia))
     })
+  const reczne = (klucz?: string) => {
+    onStart?.()
+    startTransition(async () => {
+      const w = klucz ? await wybierzUslugeAkcja(orderId, klucz) : null
+      setWynik(w)
+      if (w?.blad) return
+      if (klucz) setStan(await stanNadania(orderId))
+      const listaUslug = await uslugiNadaniaAkcja(orderId)
+      if (!listaUslug) setWynik({ blad: 'Nie udało się wczytać usług dla zamówienia.', info: null })
+      setUslugi(listaUslug)
+      setPotwierdzone([])
+    })
+  }
   const przyciskiStandardowe = (
     <div className="ui-akcje-lista np-utworz">
       {standardowe.map((g) => (
@@ -413,39 +445,49 @@ export function NadaniePrzesylki({
 
       {!aktywna && (
         <>
-          {wybrane && (
-            <fieldset className="stack">
-              <legend>Jedno nadanie, kilka kartonów</legend>
-              <p className="small">Kliknij karton, aby dodać go do przesyłki. Pobranie dotyczy całego nadania.</p>
-              <div className="ui-akcje-lista">
-                {kartony.map(g => <Przycisk key={g.kod} disabled={pending} onClick={() => setPaczki([...wybrane, g.kod])}>Dodaj {g.nazwa}</Przycisk>)}
-              </div>
-              <ol>
-                {wybrane.map((kod, i) => (
-                  <li key={i}>
-                    {kartony.find(g => g.kod === kod)?.nazwa ?? 'Karton niedostępny'}
-                    <Przycisk wariant="cichy" rozmiar="sm" disabled={pending} aria-label={`Usuń karton ${i + 1}`} onClick={() => setPaczki(wybrane.filter((_, n) => n !== i))}>Usuń</Przycisk>
-                  </li>
-                ))}
-              </ol>
-              <div className="ui-akcje-lista">
-                <Przycisk wariant="glowny" ladowanie={pending} powodWylaczenia={stan.powod ?? (wybrane.length < 2 ? 'Dodaj co najmniej dwa kartony.' : brakZaznaczen && noweDoPotwierdzenia ? 'Potwierdź ostrzeżenia przed nadaniem.' : null)} onClick={() => utworz(wybrane[0]!, wybrane.slice(1))}>Nadaj razem ({wybrane.length})</Przycisk>
-                <Przycisk disabled={pending} onClick={() => setPaczki(null)}>Wróć do jednej paczki</Przycisk>
-              </div>
-            </fieldset>
+          {uslugi ? (
+            <ReczneNadanie key={uslugi.obecna} orderId={orderId} uslugi={uslugi} modul={stan.modul} dostepna={!!stan.recznaDostepna}
+              pending={pending} blokada={stan.powod ?? (brakZaznaczen ? 'Potwierdź ostrzeżenia przed nadaniem.' : null)}
+              zmien={reczne} nadaj={paczka => utworz('', undefined, paczka)}
+              wroc={() => { setUslugi(null); setWynik(null); setPotwierdzone([]) }} />
+          ) : (
+            <>
+              {wybrane && (
+                <fieldset className="stack">
+                  <legend>Jedno nadanie, kilka kartonów</legend>
+                  <p className="small">Kliknij karton, aby dodać go do przesyłki. Pobranie dotyczy całego nadania.</p>
+                  <div className="ui-akcje-lista">
+                    {kartony.map(g => <Przycisk key={g.kod} disabled={pending} onClick={() => setPaczki([...wybrane, g.kod])}>Dodaj {g.nazwa}</Przycisk>)}
+                  </div>
+                  <ol>
+                    {wybrane.map((kod, i) => (
+                      <li key={i}>
+                        {kartony.find(g => g.kod === kod)?.nazwa ?? 'Karton niedostępny'}
+                        <Przycisk wariant="cichy" rozmiar="sm" disabled={pending} aria-label={`Usuń karton ${i + 1}`} onClick={() => setPaczki(wybrane.filter((_, n) => n !== i))}>Usuń</Przycisk>
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="ui-akcje-lista">
+                    <Przycisk wariant="glowny" ladowanie={pending} powodWylaczenia={stan.powod ?? (wybrane.length < 2 ? 'Dodaj co najmniej dwa kartony.' : brakZaznaczen && noweDoPotwierdzenia ? 'Potwierdź ostrzeżenia przed nadaniem.' : null)} onClick={() => utworz(wybrane[0]!, wybrane.slice(1))}>Nadaj razem ({wybrane.length})</Przycisk>
+                    <Przycisk disabled={pending} onClick={() => setPaczki(null)}>Wróć do jednej paczki</Przycisk>
+                  </div>
+                </fieldset>
+              )}
+              {!wybrane && kartony.length > 0 && (
+                <div className="ui-akcje-lista np-utworz">
+                  {kartony.map((g) => (
+                    <Przycisk key={g.kod} className={g.kod === stan.gabarytZHistorii ? 'np-z-historii' : undefined} wariant="glowny" ladowanie={pending} powodWylaczenia={stan.powod ?? (brakZaznaczen && noweDoPotwierdzenia ? 'Najpierw zaznacz pola w „Sprawdź przed nadaniem”.' : null)} onClick={() => utworz(g.kod)}>
+                      {g.nazwa}
+                      {g.kod === stan.gabarytZHistorii && <Odznaka ton="info" rozmiar="sm">Z historii</Odznaka>}
+                    </Przycisk>
+                  ))}
+                </div>
+              )}
+              {!wybrane && stan.wielopaczka && kartony.length > 0 && <Przycisk disabled={pending} onClick={() => setPaczki([])}>Nadaj kilka kartonów</Przycisk>}
+              {!wybrane && standardowe.length > 0 && (kartony.length ? <details className="ui-zaawansowane" open={standardowe.some((g) => g.kod === stan.gabarytZHistorii) || undefined}><summary>Inne gabaryty</summary>{przyciskiStandardowe}</details> : przyciskiStandardowe)}
+              {!wybrane && <Przycisk disabled={pending} onClick={() => reczne()}>Nadaj ręcznie</Przycisk>}
+            </>
           )}
-          {!wybrane && kartony.length > 0 && (
-            <div className="ui-akcje-lista np-utworz">
-              {kartony.map((g) => (
-                <Przycisk key={g.kod} className={g.kod === stan.gabarytZHistorii ? 'np-z-historii' : undefined} wariant="glowny" ladowanie={pending} powodWylaczenia={stan.powod ?? (brakZaznaczen && noweDoPotwierdzenia ? 'Najpierw zaznacz pola w „Sprawdź przed nadaniem”.' : null)} onClick={() => utworz(g.kod)}>
-                  {g.nazwa}
-                  {g.kod === stan.gabarytZHistorii && <Odznaka ton="info" rozmiar="sm">Z historii</Odznaka>}
-                </Przycisk>
-              ))}
-            </div>
-          )}
-          {!wybrane && stan.wielopaczka && kartony.length > 0 && <Przycisk disabled={pending} onClick={() => setPaczki([])}>Nadaj kilka kartonów</Przycisk>}
-          {!wybrane && standardowe.length > 0 && (kartony.length ? <details className="ui-zaawansowane" open={standardowe.some((g) => g.kod === stan.gabarytZHistorii) || undefined}><summary>Inne gabaryty</summary>{przyciskiStandardowe}</details> : przyciskiStandardowe)}
           {stan.powod && <p className="ui-akcja-powod">{stan.powod}</p>}
           {!p && stan.poprzednia && (
             <p className="small" role="note">
