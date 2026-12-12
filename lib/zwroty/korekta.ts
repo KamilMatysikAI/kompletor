@@ -42,6 +42,7 @@ export interface StanDoKorekty {
    * KSeF”). Korektę wystawia Kompletor z serii korekt, bez wysyłki do KSeF („Wystaw korektę”).
    */
   fakturaPozaKsef?: boolean
+  fakturownia?: { rodzaj: unknown; zapis: boolean; doKsef: boolean }
 }
 
 export interface MozliwoscKorekty {
@@ -61,6 +62,8 @@ export interface MozliwoscKorekty {
   ostrzezenie?: string
   /** „Ponów korektę” tylko z potwierdzeniem, że w programie korekty nie ma (poprzednia próba bez odpowiedzi). */
   potwierdzenie?: boolean
+  fakturownia?: boolean
+  doKsef?: boolean
 }
 
 const NAZWA = (p: ProgramDokumentow) => (ETYKIETA_PROGRAMU as Record<string, string>)[p] ?? p
@@ -74,6 +77,22 @@ const PO_NIEWIADOMEJ = 'Poprzednia próba korekty nie dała odpowiedzi z wFirmy,
 
 export function mozliwoscKorekty(s: StanDoKorekty): MozliwoscKorekty {
   const nic = { zlecenie: false, recznie: false, szkicKsef: false }
+  if (s.invoiceDocId === null && s.fakturownia) {
+    const f = { ...nic, fakturownia: true, doKsef: s.fakturownia.doKsef }
+    if (s.fakturownia.rodzaj === 'receipt') return { ...f, powod: 'Rozlicz zwrot paragonu w ewidencji zwrotów Fakturowni.' }
+    if (s.fakturownia.rodzaj !== 'vat') return { ...f, powod: 'Brak potwierdzonej faktury VAT Fakturowni dla tego zwrotu.' }
+    const blokada = s.innaKorekta
+      ? 'Inny zwrot tej faktury ma już korektę lub czeka na jej rozliczenie. Kolejną korektę wystaw w Fakturowni.'
+      : !s.fakturownia.zapis ? 'Korekty Fakturowni wymagają włączonej funkcji korekt i trybu zapisu w ustawieniach.'
+      : s.trybKonta !== 'PRACA' ? 'Konto sklepu musi być w trybie Aktywny.' : null
+    if (s.status === 'KOREKTA' && s.correctionState === 'FAILED') {
+      const ostrzezenie = s.poNiewiadomej ? 'Sprawdź w Fakturowni, czy korekta już istnieje. Jeśli jej nie ma, potwierdź to przed ponowieniem.' : null
+      return { ...f, powod: blokada ?? ostrzezenie, ponowienie: !blokada, recznie: true, potwierdzenie: s.poNiewiadomej }
+    }
+    if (s.status === 'KOREKTA') return { ...f, powod: blokada, recznie: s.correctionState == null }
+    if (s.status === 'ZAKONCZONY' && s.correctionState !== 'ISSUED') return { ...f, powod: blokada, zlecenie: !blokada, recznie: true }
+    return { ...f, powod: null }
+  }
   if (s.invoiceDocId === null) {
     // stan Kompletora: rozliczenie towaru przy odbiorze; korekta dokumentu sprzedaży zależy od programu
     if (!s.maDokument || s.program === 'brak') return { ...nic, powod: 'Korekta nie jest potrzebna: firma nie wystawia faktur w Kompletorze albo zamówienie nie ma dokumentu sprzedaży.' }

@@ -9,7 +9,6 @@ import { brakiProfilu, parseProfilFirmy } from '../firma/profil'
 import { kodKonta } from '../kanaly/konta'
 import { prowadziZamowienia, trybKonta } from '../kanaly/tryb'
 import { DEFAULT_WAREHOUSE } from '../rdzen/stan'
-import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { przejscieZakonczone } from '../kanaly/firma'
 import { PRZEPROWADZKA_ZAPISANA } from '../przeprowadzka/zapis'
 import { isObj } from '../pomocniki/json'
@@ -112,9 +111,9 @@ export function zbudujListe(f: FaktyStartu, u: UstawieniaStartu): ListaStartu {
     {
       id: 'magazyn',
       tytul: 'Magazyn i stan towaru',
-      opis: f.zrodloPotwierdzone ? 'Wiadomo, kto prowadzi stan magazynu.' : 'Wybierz, czy stan prowadzi Kompletor, czy program księgowy. Jeśli nie masz programu magazynowego, wybierz Kompletor.',
-      href: '/ustawienia/dokumenty#h-stan',
-      akcja: 'Wybierz',
+      opis: f.zrodloPotwierdzone ? 'Źródło stanu jest już ustawione.' : 'Sprawdź, czy firma ma główny magazyn.',
+      href: '/ustawienia/dokumenty#zrodlo-stanu',
+      akcja: 'Sprawdź',
       stan: st('magazyn', f.zrodloPotwierdzone),
     },
     {
@@ -234,15 +233,15 @@ export interface OpcjeStartu {
 export async function faktyStartu(db: PrismaClient, o: OpcjeStartu): Promise<{ fakty: FaktyStartu; ustawienia: UstawieniaStartu }> {
   organizationIdOf(db)
   const tydzien = new Date((o.now ?? new Date()).getTime() - 7 * 86_400_000)
-  const [org, konta, produkty, odbiory, audyt, poczta, zamowienia, zrodlo, przeprowadzka, stareZKanalow] = await Promise.all([
+  const [org, konta, produkty, odbiory, audyt, poczta, zamowienia, magazyn, przeprowadzka, stareZKanalow] = await Promise.all([
     db.organization.findFirst({ select: { settings: true } }),
     db.channelConfig.findMany({ where: { active: true, channel: { notIn: ['RECZNE', 'AI'] } }, select: { channel: true, channelAccountId: true, name: true, stockMode: true, statusMode: true, trackingMode: true }, orderBy: { name: 'asc' } }),
     db.product.count(),
     db.carrierPickup.count({ where: { example: false, active: true } }),
-    db.auditLog.groupBy({ by: ['entity'], where: { entity: { in: ['Warehouse.stockSource', 'Organization.faktury', 'CarrierPickup'] } }, _count: { _all: true } }),
+    db.auditLog.groupBy({ by: ['entity'], where: { entity: { in: ['Organization.faktury', 'CarrierPickup'] } }, _count: { _all: true } }),
     db.mailSettings.findFirst({ select: { enabled: true } }),
     db.order.count(),
-    zrodloStanu(db, DEFAULT_WAREHOUSE),
+    db.warehouse.findFirst({ where: { id: DEFAULT_WAREHOUSE }, select: { id: true } }),
     db.importRun.count({ where: PRZEPROWADZKA_ZAPISANA }),
     db.order.count({ where: { channel: { notIn: ['RECZNE', 'AI'] }, createdAt: { lt: tydzien } }, take: 1 }),
   ])
@@ -259,8 +258,7 @@ export async function faktyStartu(db: PrismaClient, o: OpcjeStartu): Promise<{ f
       przeprowadzkaZapisana: przeprowadzka > 0,
       przejscieZakonczone: !!przejscieZakonczone(org?.settings),
       brakiDanychFirmy: brakiProfilu(parseProfilFirmy(org?.settings)).filter((b) => !['e-mail biura', 'telefon'].includes(b)),
-      // wFirma jako źródło da się ustawić tylko świadomie (magazyn wFirmy), więc też liczy się jako wybór
-      zrodloPotwierdzone: byl.has('Warehouse.stockSource') || zrodlo === 'WFIRMA',
+      zrodloPotwierdzone: !!magazyn,
       kontaSklepow: konta.map((k) => ({ nazwa: k.name, kod: kodKonta(k), aktywne: prowadziZamowienia(trybKonta(k)) })), // praca bez stanów to też tryb pracy
       produkty,
       przewoznikUstawiony: odbiory > 0 || byl.has('CarrierPickup'),

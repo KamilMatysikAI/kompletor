@@ -1,11 +1,12 @@
 // Przejścia z odbiorcy kanału (`OrderRecipient`) na wejścia przesyłki i faktury: `OdbiorcaPrzesylki`
-// (Base Courier) i `WejscieFaktury.kontrahent` (wFirma). Czyste funkcje bez zapisu: wynik żyje
+// (Base Courier) i `KontrahentFaktury`. Czyste funkcje bez zapisu: wynik żyje
 // tylko w pamięci wywołującego. Brak pola = lista braków (kody, bez wartości), nigdy pusty string w zastępstwie.
 // wejście bierze się z bazy (`OrderCustomer` przez `daneKlienta`, cel PRZESYLKA / FAKTURA), a z kanału tylko,
 // gdy wiersza nie ma — lib/klienci/wejscia.ts (`odbiorcaPrzesylki`, `kontrahentFaktury`). Te funkcje zostają czyste.
 import type { OrderRecipient } from '../adaptery/kontrakt'
-import type { WejscieFaktury } from '../wfirma/faktura'
 import type { OdbiorcaPrzesylki } from '../wysylka/zlecenie'
+
+export type KontrahentFaktury = Record<string, unknown>
 
 export type Przejscie<T> = { ok: true; wartosc: T } | { ok: false; braki: string[] }
 
@@ -59,7 +60,7 @@ export function naOdbiorcePrzesylki(r: OrderRecipient): Przejscie<OdbiorcaPrzesy
  * o fakturę na firmę — imię, nazwisko i adres z dostawy, bez NIP (tak robi BL przy fakturze dla konsumenta). Klient z
  * prośbą o fakturę (`chceFakture`) bez kompletnych danych do faktury = braki: faktura bez NIP-u byłaby błędem.
  */
-export function kontrahentDoWystawienia(r: OrderRecipient, chceFakture: boolean): Przejscie<NonNullable<WejscieFaktury['kontrahent']>> {
+export function kontrahentDoWystawienia(r: OrderRecipient, chceFakture: boolean): Przejscie<KontrahentFaktury> {
   const z = naKontrahenta(r)
   if (z.ok || chceFakture || r.faktura) return z
   const d = r.dostawa
@@ -77,7 +78,7 @@ export function kontrahentDoWystawienia(r: OrderRecipient, chceFakture: boolean)
   return { ok: true, wartosc: { name: nazwa, tax_id_type: 'none', street: ulica, zip: d.kodPocztowy, city: d.miasto, ...(d.kraj ? { country: d.kraj } : {}) } }
 }
 
-export function naKontrahenta(r: OrderRecipient): Przejscie<NonNullable<WejscieFaktury['kontrahent']>> {
+export function naKontrahenta(r: OrderRecipient): Przejscie<KontrahentFaktury> {
   const f = r.faktura
   if (!f) return { ok: false, braki: ['faktura'] }
   const braki: string[] = []

@@ -60,8 +60,8 @@ Spakowane zamówienie przesuwasz przyciskiem **Do wysyłki**, a po nadaniu **Wys
 | Ustawienie | Co się dzieje |
 |---|---|
 | Bez programu do faktur | Kompletor nie wystawia dokumentu. Zamówienie zamyka się bez faktury i bez ostrzeżeń. Gdy klient prosi o fakturę, wystawiasz ją w swoim programie albo ręcznie. |
-| wFirma | Po włączeniu **Wystawiaj faktury z Kompletora** faktura powstaje sama, a jej numer i PDF widać na karcie zamówienia. |
-| KSeF bezpośrednio | Kompletor składa szkic faktury i sprawdza go. Wysyłki do KSeF jeszcze nie ma ([KSeF bez wFirmy](integracje/ksef.md)). |
+| [Fakturownia](integracje/fakturownia.md) | W obiegu ZK po pełnej kompletacji i nadaniu z etykietą oraz numerem powstaje faktura lub paragon, WZ i PDF przy zamówieniu. |
+| [Faktury Kompletora + KSeF](integracje/ksef.md) | Po włączeniu wystawiania Kompletor wystawia fakturę i wysyła ją do KSeF zgodnie z ustawieniami firmy. Domyślnie działa środowisko testowe. |
 
 Wszystkie ustawienia dokumentów: [Stan magazynu i dokumenty sprzedaży](dokumenty-sprzedazy.md).
 

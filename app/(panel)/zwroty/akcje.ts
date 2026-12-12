@@ -93,7 +93,7 @@ export async function zlecKorekte(returnId: string): Promise<WynikAkcjiZwrotu> {
   // ten sam warunek co nieaktywny przycisk: wyłączone wystawianie albo konto w trybie podglądu = bez kolejki
   if (!k.korekta.zlecenie) return { blad: k.korekta.powod ?? 'Korekty nie da się teraz zlecić.' }
   try {
-    await requestCorrection(ctx.db, id, { actorId: `user:${ctx.user.id}` })
+    await requestCorrection(ctx.db, id, { actorId: `user:${ctx.user.id}`, fakturownia: k.korekta.fakturownia === true })
   } catch (e) {
     return { blad: bladZwrotu(e) }
   }

@@ -10,6 +10,7 @@ import { listApiKeys } from '@/lib/api/zarzadzanie'
 import { MCP_SCOPES } from '@/lib/api/zakresy'
 import { organizationIdOf } from '@/lib/db'
 import { programFaktur, parseUstawieniaDokumentow } from '@/lib/dokumenty/ustawienia'
+import { FAKTUROWNIA_KEY, parseUstawieniaFakturowni, SEKRETY_FAKTUROWNI } from '@/lib/fakturownia/ustawienia'
 import { firmaMaBlWPanelu, firmaMaWfirme } from '@/lib/kanaly/firma'
 import { listaKont, type KontoWiersz } from '@/lib/kanaly/dane'
 import { platformy } from '@/lib/kanaly/platformy'
@@ -59,6 +60,7 @@ export interface DaneIntegracji {
     fakturyWlaczone: boolean
     ksefToken: boolean
     srodowiskoKsef: string
+    fakturownia: { klucze: boolean; obiegZk: boolean }
   }
   poczta: { wlaczona: boolean; host: string; nadawca: string; ostatniBlad: Date | null }
   ai: { model: string; zrodloKlucza: 'firma' | 'platforma' | 'env' | null; packshot: boolean }
@@ -159,11 +161,20 @@ export function pozycjeIntegracji(d: DaneIntegracji, now = new Date()): GrupaInt
     sprzedaz.push({ klucz: 'bl', nazwa: 'BaseLinker', logo: 'sklep', szczegol: SLOWNIK.przejscieZBl, stany: [{ ton: 'info', tekst: 'Podłączony' }], akcja: { etykieta: 'Zarządzaj', href: '/ustawienia/przeprowadzka' } })
   }
 
-  // Dokumenty sprzedaży: program firmy; wFirma tylko u firmy z wFirmą, KSeF zawsze (droga bez programu księgowego)
   const dk = d.dokumenty
-  const dokumenty: PozycjaIntegracji[] = []
+  const fakturownia = dk.program === FAKTUROWNIA_KEY
+  const dokumenty: PozycjaIntegracji[] = [{
+    klucz: `program:${FAKTUROWNIA_KEY}`,
+    nazwa: 'Fakturownia',
+    logo: 'dokument',
+    szczegol: 'Synchronizacja produktów, rezerwacje i dokumenty sprzedaży w obiegu ZK',
+    stany: !fakturownia ? [{ ton: 'neutralny', tekst: SLOWNIK.niepodlaczony }]
+      : !dk.fakturownia.klucze ? [{ ton: 'ostrzezenie', tekst: 'Brak subdomeny lub tokenu' }]
+        : [{ ton: 'sukces', tekst: 'Klucze zapisane' }, { ton: dk.fakturownia.obiegZk ? 'sukces' : 'neutralny', tekst: dk.fakturownia.obiegZk ? 'Obieg ZK włączony' : 'Obieg ZK wyłączony' }],
+    akcja: { etykieta: fakturownia ? 'Zarządzaj' : 'Podłącz', href: '/ustawienia/dokumenty#program-do-faktur' },
+  }]
   const wystawianie: StanIntegracji = dk.fakturyWlaczone ? { ton: 'sukces', tekst: 'Wystawianie włączone' } : { ton: 'neutralny', tekst: SLOWNIK.zapisWylaczony }
-  const wbudowany = dk.program === 'brak' || dk.program === 'wfirma' || dk.program === 'ksef'
+  const wbudowany = dk.program === 'brak' || dk.program === 'wfirma' || dk.program === 'ksef' || fakturownia
   if (!wbudowany) {
     dokumenty.push({ klucz: `program:${dk.program}`, nazwa: dk.nazwaProgramu ?? dk.program, logo: 'dokument', szczegol: 'Program do faktur', stany: [{ ton: 'sukces', tekst: 'Podłączony' }, wystawianie], akcja: { etykieta: 'Zarządzaj', href: '/ustawienia/dokumenty' } })
   }
@@ -176,8 +187,8 @@ export function pozycjeIntegracji(d: DaneIntegracji, now = new Date()): GrupaInt
       klucz: 'program:wfirma',
       nazwa: 'wFirma',
       logo: 'dokument',
-      szczegol: wybrany ? 'Program do faktur' : 'Magazyn firmy (faktury innym programem)',
-      stany: wybrany ? [{ ton: 'sukces', tekst: 'Podłączony' }, wystawianie] : [{ ton: 'sukces', tekst: 'Podłączony' }],
+      szczegol: wybrany ? 'Dotychczasowy program do faktur' : 'Dotychczasowe źródło stanu magazynu',
+      stany: wybrany ? [{ ton: 'ostrzezenie', tekst: 'Integracja wycofana' }, wystawianie] : [{ ton: 'ostrzezenie', tekst: 'Integracja wycofana' }],
       akcja: { etykieta: 'Zarządzaj', href: '/ustawienia/dokumenty' },
     })
   }
@@ -249,13 +260,14 @@ export function pozycjeIntegracji(d: DaneIntegracji, now = new Date()): GrupaInt
 export async function daneIntegracji(db: PrismaClient, registry: AdapterRegistry, env: Record<string, string | undefined> = process.env): Promise<DaneIntegracji> {
   organizationIdOf(db)
   const src = { env, envFallback: appModeOf(env) === 'self-host' }
-  const [kanaly, maBl, przewoznicy, maWfirme, org, ksefToken, mail, aiFirmy, klucze] = await Promise.all([
+  const [kanaly, maBl, przewoznicy, maWfirme, org, ksefToken, kluczeFakturowni, mail, aiFirmy, klucze] = await Promise.all([
     listaKont(db, registry),
     firmaMaBlWPanelu(db, env),
     kontaPrzewoznikow(db, registry, zrodloKluczyPanelu(env)),
     firmaMaWfirme(db),
     db.organization.findFirst({ select: { settings: true } }),
     db.integrationSecret.count({ where: { name: KSEF_TOKEN, channel: null, channelAccountId: null } }),
+    db.integrationSecret.count({ where: { name: { in: [...SEKRETY_FAKTUROWNI] }, channel: null, channelAccountId: null } }),
     db.mailSettings.findFirst({ select: { enabled: true, host: true, fromEmail: true, lastErrorAt: true } }),
     dostawcaAiFirmy(db),
     listApiKeys(db),
@@ -277,6 +289,7 @@ export async function daneIntegracji(db: PrismaClient, registry: AdapterRegistry
       fakturyWlaczone: parseUstawieniaDokumentow(settings, { maWfirme }).fakturyWlaczone,
       ksefToken: ksefToken > 0,
       srodowiskoKsef: ETYKIETA_SRODOWISKA[parseKonfiguracjaKsef(settings).srodowisko],
+      fakturownia: { klucze: kluczeFakturowni === SEKRETY_FAKTUROWNI.length, obiegZk: parseUstawieniaFakturowni(settings).obiegZk === true },
     },
     poczta: { wlaczona: mail?.enabled ?? false, host: mail?.host ?? '', nadawca: mail?.fromEmail ?? '', ostatniBlad: mail?.lastErrorAt ?? null },
     ai: { model: aiFirmy.model, zrodloKlucza: await zrodloKluczaAi(db, aiFirmy.accountId, src), packshot: aiFirmy.packshot },

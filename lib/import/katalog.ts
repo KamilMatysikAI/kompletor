@@ -2,7 +2,7 @@
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
 import type { MiraklReadOnly } from '../zrodla/mirakl'
 import { SourceError } from '../zrodla/http'
-import type { WfirmaReadOnly } from '../zrodla/wfirma'
+import { pobierzTowaryFakturowni, type TowarImportuFakturowni, type ZrodloKataloguFakturowni } from './fakturownia'
 import {
   aggregateSales,
   classifyEmpik,
@@ -24,7 +24,7 @@ import {
   fetchBlSales,
   fetchEmpikOffers,
   fetchShopOffers,
-  fetchWfirmaGoods,
+  pobierzStanBl,
   type BlCatalog,
   type FetchIssue,
 } from './pobieranie'
@@ -39,23 +39,23 @@ export interface RawSources {
   shopOffers: ShopOffer[]
   sales: { lines: SaleLine[]; orders: number; oldestUnix: number | null; sinceUnix: number; complete?: boolean }
   wfirma: { goods: WfGood[]; total: number | null } | null
+  fakturownia?: TowarImportuFakturowni[] | null
   empik: EmpikOffer[] | null
   issues: FetchIssue[]
   /**
    * źródło stanu startowego. Brak / 'wfirma' = towary wFirmy (jak dotąd). 'bl' = firma bez wFirmy
    * (przeprowadzka z BL): produkty z rekordów BL o jednoznacznym SKU, stan z `blStock` (id produktu BL → ilość).
    */
-  stockSource?: 'wfirma' | 'bl'
+  stockSource?: 'wfirma' | 'bl' | 'fakturownia'
   blStock?: Record<string, number>
 }
 
 export interface Sources {
   bl: BaseLinkerReadOnly
-  wfirma: WfirmaReadOnly | null
+  zrodloStanu?: { fakturownia: ZrodloKataloguFakturowni } | { magazynBl?: string | null }
   empik: MiraklReadOnly | null
   inventoryId: string
   salesDays?: number
-  wfirmaWarehouseId: string | null
   /** Magazyny zewnętrzne BL sklepów Woo firmy (np. „shop_1234567”). */
   shopStorages: string[]
   channels: ChannelMap
@@ -84,35 +84,39 @@ export async function collectSources(s: Sources): Promise<RawSources> {
           issues.push({ kind: 'bl-zamowienia', ref: 'getOrders', message: e instanceof Error ? e.message : String(e) })
           return { lines: [] as SaleLine[], orders: 0, oldestUnix: null, complete: false }
         })
-  const wfirma =
-    s.wfirma && s.wfirmaWarehouseId
-      ? await fetchWfirmaGoods(s.wfirma, issues, s.wfirmaWarehouseId).catch((e: unknown) => {
-          // SourceError(retryable = false): limit wFirmy, HTTP 429, inne 4xx — persistImport odmówi bez ponawiania
-          // zadania (każde żądanie w blokadzie może ją przedłużyć; kolejny przebieg z harmonogramu). 5xx po
-          // wyczerpaniu withRetry i błąd sieci zostają ponawialne.
-          issues.push({
-            kind: 'wfirma',
-            ref: 'goods/find',
-            message: e instanceof Error ? e.message : String(e),
-            retryable: e instanceof SourceError ? e.retryable : true,
-          })
-          return null
-        })
-      : null
   const empik = s.empik ? await fetchEmpikOffers(s.empik, issues) : null
-  // Źródło pominięte z braku kluczy to też niepełne pobranie: bez tego wpisu import uznałby kanał za kompletny
-  // i wyłączył jego oferty (przegląd r2, uwaga 3).
-  if (!s.wfirma || !s.wfirmaWarehouseId) issues.push({ kind: MISSING_KEYS, ref: 'wfirma', message: 'brak kluczy wFirmy — towary i stany nie pobrane' })
   // Brak kluczy Empiku to problem tylko firmy ze skonfigurowanym kontem Empik — inaczej każdy przebieg byłby
   // PARTIAL z fałszywym alarmem.
   if (!s.empik && s.channels.empikAccountId) issues.push({ kind: MISSING_KEYS, ref: 'empik', message: 'brak klucza Empiku — lista ofert OF21 nie pobrana' })
-  return { fetchedAt: now.toISOString(), salesDays, channels: s.channels, bl, shopOffers, sales: { ...sales, sinceUnix }, wfirma, empik, issues }
+  const raw: RawSources = { fetchedAt: now.toISOString(), salesDays, channels: s.channels, bl, shopOffers, sales: { ...sales, sinceUnix }, wfirma: null, empik, issues }
+  if (s.zrodloStanu && 'fakturownia' in s.zrodloStanu) {
+    raw.stockSource = 'fakturownia'
+    raw.fakturownia = await pobierzTowaryFakturowni(s.zrodloStanu.fakturownia, issues).catch((e: unknown) => {
+      issues.push({ kind: 'fakturownia', ref: 'products.json', message: e instanceof Error ? e.message : String(e), retryable: e instanceof SourceError ? e.retryable : true })
+      return null
+    })
+  } else {
+    raw.stockSource = 'bl'
+    raw.blStock = await pobierzStanBl(s.bl, s.inventoryId, s.zrodloStanu?.magazynBl ?? bl.warehouseId ?? null, issues)
+  }
+  return raw
 }
 
 export const MISSING_KEYS = 'brak-kluczy'
 
+export function bladStanuKatalogu(raw: RawSources | null): { message: string; retryable: boolean } | null {
+  if (!raw) return null
+  const bl = raw.stockSource === 'bl'
+  const issue = raw.issues.find((i) => i.kind === (bl ? 'bl-stany' : 'fakturownia'))
+  if (!(bl && issue) && !(raw.stockSource === 'fakturownia' && !raw.fakturownia)) return null
+  return {
+    message: `Nie pobrano stanów z ${bl ? 'magazynu BaseLinkera' : 'Fakturowni'}${issue ? ` (${issue.message})` : ''}.`,
+    retryable: issue?.retryable !== false,
+  }
+}
+
 /** Problemy pobierania, które oznaczają niepełny katalog (wtedy żadna oferta nie jest wyłączana). */
-const CATALOG_ISSUES = /^(bl-paczka-produktow|bl-produkt|wfirma|wfirma-towar|wfirma-liczba)$/
+const CATALOG_ISSUES = /^(bl-paczka-produktow|bl-produkt|wfirma|wfirma-towar|wfirma-liczba|fakturownia|fakturownia-towar)$/
 const SALES_ISSUES = /^(bl-zamowienia|bl-zamowienie)$/
 
 /**
@@ -130,7 +134,7 @@ export function shopFetchFailed(raw: RawSources, accountId: string): boolean {
 export const SALES_ONLY_CHANNELS: ChannelT[] =['ALLEGRO', 'BL_INNE', 'RECZNE', 'EASYTOOLS']
 export function channelComplete(raw: RawSources, channel: ChannelT, accountId: string, purpose: 'deactivate' | 'stale' = 'deactivate'): boolean {
   if (purpose === 'stale' && SALES_ONLY_CHANNELS.includes(channel)) return false
-  if (!raw.wfirma) return false
+  if (!raw.wfirma && !raw.fakturownia?.length) return false
   if (raw.issues.some((i) => CATALOG_ISSUES.test(i.kind))) return false
   if (raw.sales.complete === false || raw.issues.some((i) => SALES_ISSUES.test(i.kind))) return false
   if (channel === 'WOO') {
@@ -163,7 +167,9 @@ export interface Analysis {
 export function analyze(raw: RawSources, overrides: OfferOverride[] = [], rules: CatalogRules = EMPTY_RULES): Analysis {
   const blAll = raw.bl.products
   const wfGoods = raw.wfirma?.goods ?? []
-  const plan = planCatalog(blAll, wfGoods, raw.stockSource === 'bl' ? new Map(Object.entries(raw.blStock ?? {})) : undefined)
+  const blStock = raw.stockSource === 'bl' ? new Map(Object.entries(raw.blStock ?? {})) : undefined
+  const stockFakturowni = raw.stockSource === 'fakturownia' ? new Map(raw.fakturownia?.map((t) => [t.sku, t])) : undefined
+  const plan = planCatalog(blAll, wfGoods, blStock, stockFakturowni)
   const compliance = raw.wfirma ? compareWithWfirma(plan, blAll) : null
   const sales = aggregateSales(raw.sales.lines, blAll)
   const known = new Set(plan.blToKey.keys())

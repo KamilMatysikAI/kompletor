@@ -11,11 +11,9 @@ import { NonRetryableError } from '../bledy'
 import { organizationIdOf } from '../db'
 import { przejscieZakonczone } from '../kanaly/firma'
 import { parseOrgSettings } from '../organizacje'
-import { WFIRMA_KEYS } from '../konfiguracja'
-import { DEFAULT_WAREHOUSE } from '../rdzen/stan'
+import { fakturowniaDoImportu } from '../konfiguracja'
 import { deleteSecret, resolveSecrets, type SecretSource, setSecret } from '../sekrety'
 import { enqueue } from '../worker/kolejka'
-import { WfirmaReadOnly } from '../zrodla/wfirma'
 import { BlPrzeprowadzka } from './metody'
 import { powodDlaEkranu } from './powody-ekran'
 import { KATALOG_WYBRANY_BRAK, zbierz } from './przebieg'
@@ -423,21 +421,16 @@ export async function wykonajPrzeprowadzkeZPanelu(db: PrismaClient, payload: Pri
     if (markdown !== null) await przytnijRaporty(db)
   }
   try {
-    const sekrety = await resolveSecrets(db, [TOKEN_BL, ...WFIRMA_KEYS], deps.secrets)
+    const sekrety = await resolveSecrets(db, [TOKEN_BL], deps.secrets)
     const token = sekrety[TOKEN_BL]
     if (!token) return void (await koniec('FAILED', {}, 'Brak klucza API BaseLinkera. Zapisz go na tym ekranie.'))
     const bl = deps.bl ? deps.bl(token) : new BlPrzeprowadzka(token)
-    const wh = await db.warehouse.findFirst({ where: { id: DEFAULT_WAREHOUSE }, select: { wfirmaWarehouseId: true } })
-    const wfirma =
-      WFIRMA_KEYS.every((k) => sekrety[k]) && wh?.wfirmaWarehouseId
-        ? new WfirmaReadOnly({ accessKey: sekrety['WFIRMA_ACCESS_KEY']!, secretKey: sekrety['WFIRMA_SECRET_KEY']!, appKey: sekrety['WFIRMA_APP_KEY']!, companyId: sekrety['WFIRMA_COMPANY_ID']! })
-        : null
     const org = await db.organization.findFirst({ select: { slug: true, settings: true } })
     if (zapisz && przejscieZakonczone(org?.settings)) return void (await koniec('FAILED', {}, ODMOWA_PO_ZAKONCZENIU))
-    const [mapa, katalog] = await Promise.all([mapaFirmy(db), katalogFirmy(db)])
+    const [mapa, katalog, fakturownia] = await Promise.all([mapaFirmy(db), katalogFirmy(db), fakturowniaDoImportu(db, deps.secrets)])
     // zapisany wybór spoza katalogów BL wraca do katalogu firmy albo domyślnego (z uwagą w raporcie)
     const dane = await zbierz(
-      { bl, wfirma, wfirmaWarehouseId: wfirma ? (wh?.wfirmaWarehouseId ?? null) : null },
+      { bl, fakturownia },
       { katalog: parseOrgSettings(org?.settings).baselinker?.inventoryId ?? undefined, katalogWybrany: katalog ?? undefined, mapa, registry: deps.registry, now: deps.now },
     )
     deps.signal?.throwIfAborted()

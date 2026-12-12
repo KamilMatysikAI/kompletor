@@ -21,8 +21,10 @@ export async function zapiszDokumenty(form: FormData): Promise<void> {
     // token KSeF zapisany zaszyfrowany (IntegrationSecret), wartość nie trafia do historii zmian ani logów
     const token = String(form.get('ksefToken') ?? '').trim()
     if (token && (token.length > 2000 || /\s/.test(token))) throw new UstawieniaDokumentowError('Token KSeF: wklej sam token, bez spacji i znaków nowej linii')
+    const dokumenty = dokumentyZFormularza(form, { przejscieNaFakturownie: true })
+    if (dokumenty.program === 'wfirma') throw new UstawieniaDokumentowError('Wybierz inny program. Ustawienia wFirmy są dostępne do odczytu.')
     const fakturownia = fakturowniaZFormularza(form)
-    const r = await zapiszDokumentySprzedazy(ctx.db, { zrodlo: typeof zrodlo === 'string' && zrodlo ? zrodlo : null, dokumenty: dokumentyZFormularza(form) }, ctx.user.id, programyDoWyboru(defaultRegistry().list()), fakturownia ? { fakturownia } : {})
+    const r = await zapiszDokumentySprzedazy(ctx.db, { zrodlo: typeof zrodlo === 'string' && zrodlo ? zrodlo : null, dokumenty }, ctx.user.id, programyDoWyboru(defaultRegistry().list()), fakturownia ? { fakturownia } : {})
     if (token) {
       await setSecret(ctx.db, KSEF_TOKEN, token, process.env)
       await ctx.db.auditLog.create({ data: { entity: 'IntegrationSecret', entityId: KSEF_TOKEN, actorId: ctx.user.id, after: { zmiana: 'token KSeF zapisany' } } })

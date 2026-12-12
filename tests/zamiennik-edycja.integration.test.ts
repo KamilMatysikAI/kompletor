@@ -7,30 +7,23 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import type { OrderRecipient } from '@/lib/adaptery/kontrakt'
 import { markMissingOnShelf, ShortageActionError, shipLater, swapProduct } from '@/lib/rdzen/brakuje'
 import { changeLinePrice, changeLineQty, EdycjaError, removeOrderLine, splitOrder } from '@/lib/rdzen/edycja'
-import { runWfirmaQueue } from '@/lib/rdzen/kolejka-wfirmy'
 import { finishPicking, startPicking } from '@/lib/rdzen/przejscia'
 import { packOrder } from '@/lib/rdzen/rozchod'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
-import { FakturyWfirmaZapis } from '@/lib/wfirma/adapter-zapis'
-import { WfirmaReadOnly } from '@/lib/zrodla/wfirma'
-import { WfirmaZapis } from '@/lib/zrodla/wfirma-zapis'
+import { wystawDokumentTestowy } from './dokument-testowy'
 import { testDb, testSystemDb, truncateAll } from './db'
 import { ACC, expectInvariants, offer, order, product, seedBase, T0 } from './rdzen-fixtures'
-import { KLUCZE_TESTOWE, WfirmaHttpAtrapa } from './wfirma-http-atrapa'
 
 const db = testDb()
 afterAll(() => db.$disconnect())
 
-const KODY_VAT = { '23': 222, '8': 223, '5': 224, '0': 234 }
 const ODBIORCA: OrderRecipient = {
   dostawa: { imieNazwisko: 'Jan Testowy', firma: null, ulica: 'Testowa', numerDomu: '1', numerLokalu: null, kodPocztowy: '00-001', miasto: 'Testowo', kraj: 'PL', telefon: null, email: null },
   punktOdbioru: null,
   faktura: null,
   problemy: [],
 }
-const adapter = (w: WfirmaHttpAtrapa) => new FakturyWfirmaZapis(new WfirmaReadOnly(KLUCZE_TESTOWE, w.fetch, 0), db, { zapis: new WfirmaZapis(KLUCZE_TESTOWE, w.fetch, 0), odbiorca: async () => ODBIORCA })
 const min = (m: number) => new Date(T0.getTime() + m * 60_000)
-const groszeFaktury = (pozycje: { count: number; price: string }[]) => pozycje.reduce((s, p) => s + Math.round(p.count * Number(p.price) * 100), 0)
 const ZAMIANA = /pozycja z zamiany/
 
 type Linia = { offerExternalId: string; qty: number; unitPriceGross: number }
@@ -48,23 +41,22 @@ async function scenariusz(lines: Linia[], totalGross: number, zamiennik: string,
   await startPicking(db, id, { now: T0 })
   await finishPicking(db, id, { now: T0 })
   await packOrder(db, id, { now: T0 })
-  const w = new WfirmaHttpAtrapa()
-  await runWfirmaQueue(db, { faktury: adapter(w) }, { now: min(2), tylkoPraca: true })
+  const w = await wystawDokumentTestowy(db, id, async () => ODBIORCA, min(2))
   const kwota = Math.round(Number((await db.order.findUniqueOrThrow({ where: { id } })).totalGross) * 100)
-  return { id, wynik, kwota, faktury: w.faktury.map((f) => groszeFaktury(f.pozycje)) }
+  return { id, wynik, kwota, faktury: w.faktury.map((f) => f.bruttoGr) }
 }
 
 beforeEach(async () => {
   await truncateAll(db)
   await seedBase(db)
   await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'PRACA' } })
-  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { kodyVat: KODY_VAT, program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
+  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
 })
 
 describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zapłacona', () => {
   it('1a. cena zamiennika 12,50 → 15,00 zł: odmowa; faktura 25,49 zł (przed rundą 2: 30,49 zł przy kwocie 27,99 zł)', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     const s = await scenariusz([{ offerExternalId: 'OA', qty: 1, unitPriceGross: 12.5 }], 25.49, b, (id, z) => changeLinePrice(db, id, z, { priceGrossGr: 1500 }))
     expect({ kwota: s.kwota, faktury: s.faktury }).toEqual({ kwota: 2549, faktury: [2549] })
@@ -74,8 +66,8 @@ describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zap
   })
 
   it('1b. cena w dół 12,50 → 10,00 zł: odmowa; faktura 25,49 zł (przed: 20,49 zł przy kwocie 22,99 zł)', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     const s = await scenariusz([{ offerExternalId: 'OA', qty: 1, unitPriceGross: 12.5 }], 25.49, b, (id, z) => changeLinePrice(db, id, z, { priceGrossGr: 1000 }))
     expect({ kwota: s.kwota, faktury: s.faktury }).toEqual({ kwota: 2549, faktury: [2549] })
@@ -83,8 +75,8 @@ describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zap
   })
 
   it('2. na wagę (oferta 50 g za 12,50 zł), cena zamiennika 15,00 zł: odmowa; faktura 25,49 zł (przed: 152,99 zł przy 150,49 zł)', async () => {
-    const a = await product(db, 'HERB-WA', 0, { unit: 'KG', wfirmaGoodId: '9103', vatRate: '5' })
-    const b = await product(db, 'HERB-WB', 1000, { unit: 'KG', wfirmaGoodId: '9104', vatRate: '5' })
+    const a = await product(db, 'HERB-WA', 0, { unit: 'KG', vatRate: '5' })
+    const b = await product(db, 'HERB-WB', 1000, { unit: 'KG', vatRate: '5' })
     await offer(db, 'WOO_SD', 'W50', a, { qtyBasePerOffer: 50 })
     const s = await scenariusz([{ offerExternalId: 'W50', qty: 1, unitPriceGross: 12.5 }], 25.49, b, (id, z) => changeLinePrice(db, id, z, { priceGrossGr: 1500 }))
     expect({ kwota: s.kwota, faktury: s.faktury }).toEqual({ kwota: 2549, faktury: [2549] })
@@ -92,8 +84,8 @@ describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zap
   })
 
   it('3. ilość zamiennika 2 → 1: odmowa; faktura 32,99 zł (przed: 12,99 zł przy kwocie 22,99 zł)', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     const s = await scenariusz([{ offerExternalId: 'OA', qty: 2, unitPriceGross: 10 }], 32.99, b, (id, z) => changeLineQty(db, id, z, 1))
     expect({ kwota: s.kwota, faktury: s.faktury }).toEqual({ kwota: 3299, faktury: [3299] })
@@ -102,9 +94,9 @@ describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zap
   })
 
   it('4. usunięcie zamiennika: odmowa; faktura 37,99 zł (przed: 27,99 zł przy kwocie 32,99 zł)', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
-    const c = await product(db, 'HERB-C', 5, { wfirmaGoodId: '9105' })
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
+    const c = await product(db, 'HERB-C', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     await offer(db, 'WOO_SD', 'OC', c)
     const s = await scenariusz(
@@ -121,9 +113,9 @@ describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zap
   })
 
   it('usunięcie pozycji pierwotnej, która ma zamiennik: odmowa (bez niej kwoty zamiennika nie da się ustalić)', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
-    const c = await product(db, 'HERB-C', 5, { wfirmaGoodId: '9105' })
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
+    const c = await product(db, 'HERB-C', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     await offer(db, 'WOO_SD', 'OC', c)
     const s = await scenariusz(
@@ -141,9 +133,9 @@ describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zap
   })
 
   it('podział zamówienia z zamiennikiem w nowej paczce: odmowa', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
-    const c = await product(db, 'HERB-C', 5, { wfirmaGoodId: '9105' })
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
+    const c = await product(db, 'HERB-C', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     await offer(db, 'WOO_SD', 'OC', c)
     const s = await scenariusz(
@@ -161,9 +153,9 @@ describe('edycja pozycji zamiennika z karty jest odmówiona, faktura = kwota zap
 })
 
 describe('dane sprzed poprawki albo inna droga zapisu — dokument staje z komunikatem, nie wychodzi', () => {
-  it('zamiennik z ceną 15,00 zł zapisaną poza kartą (kwota 27,99 zł): próba FAILED, alert, wFirma nic nie dostaje', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
+  it('zamiennik z ceną 15,00 zł zapisaną poza kartą (kwota 27,99 zł): próba FAILED, alert, dokument nie powstaje', async () => {
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     const s = await scenariusz([{ offerExternalId: 'OA', qty: 1, unitPriceGross: 12.5 }], 25.49, b, async (id, z) => {
       await db.orderLine.update({ where: { id: z }, data: { unitPriceGross: '15.00' } })
@@ -179,8 +171,8 @@ describe('dane sprzed poprawki albo inna droga zapisu — dokument staje z komun
 
 describe('zamiana części pozycji na torze wFirmy', () => {
   it('oferta 2 szt. za 10,01 zł, 1 szt. na stanie, zamiana 1 szt. + wysyłka 12,99 zł → faktura 23,00 zł (przed: 23,01)', async () => {
-    const a = await product(db, 'KUBEK-2A', 1, { wfirmaGoodId: '9107' })
-    const b = await product(db, 'KUBEK-2B', 5, { wfirmaGoodId: '9108' })
+    const a = await product(db, 'KUBEK-2A', 1)
+    const b = await product(db, 'KUBEK-2B', 5)
     await offer(db, 'WOO_SD', 'K2', a, { qtyBasePerOffer: 2 })
     const s = await scenariusz([{ offerExternalId: 'K2', qty: 1, unitPriceGross: 10.01 }], 23, b, async () => undefined)
     expect(s.faktury).toEqual([2300])
@@ -190,8 +182,8 @@ describe('zamiana części pozycji na torze wFirmy', () => {
 
 describe('dosłanie zamiennika osobną paczką jest odmówione', () => {
   it('brak na zamienniku przy zbieraniu → „Dośle później” odmawia z komunikatem', async () => {
-    const a = await product(db, 'HERB-A', 0, { wfirmaGoodId: '9101' })
-    const b = await product(db, 'HERB-B', 5, { wfirmaGoodId: '9102' })
+    const a = await product(db, 'HERB-A', 0)
+    const b = await product(db, 'HERB-B', 5)
     await offer(db, 'WOO_SD', 'OA', a)
     const r = await ingestOrder(db, order([{ offerExternalId: 'OA', qty: 1, unitPriceGross: 12.5 }], { totalGross: 25.49 }), { now: T0 })
     const l1 = await db.orderLine.findFirstOrThrow({ where: { orderId: r.orderId!, externalLineId: 'L1' } })

@@ -1,21 +1,36 @@
 # Fakturownia
 
-Kompletor prowadzi magazyn i może aktualizować stany i ceny wybranych produktów z Fakturowni. [Obieg ZK](../plan-obiegu-zamowien.md) pozwala wystawiać faktury i paragony po zapisaniu etykiety oraz numeru przesyłki dla całego zamówienia WooCommerce lub Allegro. Jest domyślnie wyłączony. W tym obiegu status „Wysłane” oznacza zakończenie obsługi dokumentów. Fizyczne przekazanie paczki sprawdź u przewoźnika.
+Kompletor prowadzi magazyn i może aktualizować stany i ceny wybranych SKU lub wszystkich produktów magazynowych z Fakturowni. [Obieg ZK](../plan-obiegu-zamowien.md) pozwala wystawiać faktury i paragony po zapisaniu etykiety oraz numeru przesyłki dla całego zamówienia WooCommerce lub Allegro. Jest domyślnie wyłączony. W tym obiegu status „Wysłane” oznacza zakończenie obsługi dokumentów. Fizyczne przekazanie paczki sprawdź u przewoźnika.
 
 ## Ustawienia firmy
 
 1. Otwórz **Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży**. Przy stanie prowadzonym w wFirmie rozlicz dokumenty w toku, zwroty i ruchy do potwierdzenia. Wybierz **Kompletor prowadzi stan sam** i program **Fakturownia**. Jeśli dotychczasowe ustawienia wymagają wystawiania lub dokumentu przed wysyłką, odznacz je podczas zmiany programu.
-2. Rozwiń **Ustawienia Fakturowni**. Wpisz subdomenę konta, token API, numer magazynu i kody SKU (po jednym w wierszu). Do cen wybierz cennik Fakturowni w PLN z cenami brutto oraz istniejący cennik Kompletora ze źródłem **Kompletor** w PLN. Numer klienta na rezerwacji jest opcjonalny. Token i subdomena są szyfrowane po stronie serwera. Puste pola tych dwóch wartości nie usuwają zapisanych sekretów.
+2. Rozwiń **Ustawienia Fakturowni**. Wpisz subdomenę konta, token API i numer magazynu. Wybierz **Wszystkie produkty magazynowe** albo **Wybrane SKU** i wprowadź kody, po jednym w wierszu. Do cen wybierz cennik Fakturowni w PLN z cenami brutto oraz istniejący cennik Kompletora ze źródłem **Kompletor** w PLN. Numer klienta na rezerwacji jest opcjonalny. Token i subdomena są szyfrowane po stronie serwera. Puste pola tych dwóch wartości nie usuwają zapisanych sekretów.
 3. Wybierz stany, ceny lub rezerwacje i zapisz w trybie **Suchy przebieg (bez zapisów)**. Żadna funkcja nie jest domyślnie włączona. W trybie suchym worker zapisuje w logu podsumowanie, ale nie zmienia bazy ani Fakturowni. Rozlicz otwarte rezerwacje przed zmianą magazynu, usunięciem SKU lub wyłączeniem rezerwacji. W razie wątpliwości wróć do suchego przebiegu, by wstrzymać zapisy.
 
 ## Co robi worker
 
 - Worker budzi się co 2 minuty. Odczytuje stany co 10 minut i ceny co 90 minut od ostatnich udanych odczytów w danym procesie. Zmiana konfiguracji lub restart może uruchomić odczyt wcześniej. Dopasowanie wymaga jednoznacznego SKU i kodu z kartoteki. Nieobecny na liście magazynu towar ma stan zero dopiero po odczytaniu kompletnej listy. Niepełny odczyt nie zmienia stanu. Cennik procentowy albo kilka pozycji tego samego towaru nie daje ceny brutto do importu.
 - Stan zmienia się korektą rdzenia, więc przy niezależnie włączonym zapisie do kanału może trafić do sklepu. Towar związany z niepotwierdzoną próbą sprzedaży, lokalną lub nierozliczoną zewnętrzną rezerwacją jest pomijany. W szczególności po lokalnym wydaniu odczyt sprzed rozliczenia nie przywróci wydanych sztuk.
-- Rezerwacje `REZ/<id>` dotyczą nowych zamówień z aktywnych kont. W obiegu ZK dla WooCommerce i Allegro obejmują cały towar wraz ze składnikami zestawów. Poza tym obiegiem dotyczą tylko wybranych SKU. Worker zapisuje próbę przed żądaniem i po utracie odpowiedzi tylko szuka rezerwacji po numerze. Pusta lista nie jest powodem do kolejnego zapisu. Nie przenosi zaległości sprzed włączenia zapisu.
+- Rezerwacje `REZ/<id>` dotyczą zamówień z aktywnych kont przyjętych od włączenia rezerwacji. W obiegu ZK dla WooCommerce i Allegro obejmują cały towar wraz ze składnikami zestawów. Poza ZK obowiązuje zakres ustawiony dla katalogu. Zmiana zakresu może objąć już przyjęte zamówienia, które nadal się kwalifikują. Worker zapisuje próbę przed żądaniem i po utracie odpowiedzi tylko szuka rezerwacji po numerze.
 - Przy anulowaniu worker sprawdza zamówienie, rodzaj i numer dokumentu, magazyn, ilości z czasu rezerwacji i brak wydania lub powiązań ze sprzedażą. Potwierdza zwolnienie odczytem po identyfikatorze, nie pustym wynikiem wyszukiwania. Duplikat, zmieniona ilość, nieznany skutek lub anulowanie po wydaniu wymagają sprawdzenia przez obsługę. Nie usuwaj dokumentu tylko dlatego, że wcześniej nie był widoczny na liście.
 - Niejasną próbę sprzedaży worker sprawdza tylko przez odczyt. Zgodność potwierdza na podstawie referencji zapisanej próby, migawki treści i odpowiedniego powiązanego WZ. Stara próba bez wystarczającej migawki wymaga ręcznego uzgodnienia. Pusty wynik, kilka dokumentów lub rozbieżność nie tworzą nowej próby. Numer i PDF już potwierdzonego dokumentu są dostępne z karty zamówienia i listy faktur dla osób z uprawnieniami. Ponowienie pobrania PDF nie ponawia sprzedaży.
-- Korekty i zwroty pozostają w programie, który wystawił dokument. W obiegu ZK sprzedaż w walucie obcej wymaga FS. Można wskazać dział i miejsce wystawienia. Fiskalizacja, serie i automatyczna zmiana kart kontrahentów pozostają poza pilotem.
+- W obiegu ZK sprzedaż w walucie obcej wymaga FS. Można wskazać dział i miejsce wystawienia. Fiskalizacja, serie i automatyczna zmiana kart kontrahentów pozostają poza pilotem.
+
+## Zwroty i korekty faktur
+
+1. W ustawieniach Fakturowni włącz **Zezwalaj na korekty faktur przy zwrotach** i wybierz **Zapis w Kompletorze i Fakturowni**. Konto sklepu zamówienia musi być **Aktywne**.
+2. Odbierz paczkę na karcie zwrotu i oznacz pozycje. Jeżeli synchronizujesz stany, rozlicz przyjęte pozycje „na stan” osobnym dokumentem magazynowym w Fakturowni, np. WZk z ujemną ilością. Do chwili rozliczenia kolejny odczyt stanu z Fakturowni może cofnąć przyjęcie widoczne w Kompletorze. [Instrukcja WZk](https://pomoc.fakturownia.pl/jak-wystawic-dokument-wzk-z-poziomu-wz)
+3. Na karcie zwrotu wybierz **Zleć korektę w Fakturowni** po sprawdzeniu, czy dokument już istnieje. Kompletor zmniejszy ilości i wartości pozycji potwierdzonej faktury VAT z obiegu ZK. Gdy oryginał był wysłany do KSeF w tym obiegu, Fakturownia otrzyma też polecenie wysłania korekty. Po utracie odpowiedzi Kompletor szuka dokumentu po referencji zwrotu. Jeśli go nie znajdzie, ponowienie wymaga potwierdzenia operatora.
+4. Zwrot paragonu rozlicz w ewidencji zwrotów Fakturowni. Kolejną korektę do tej samej faktury lub korektę niejednoznacznych pozycji wystaw w Fakturowni i wpisz jej numer na karcie zwrotu. Gdy dokument powstał, a wysyłka do KSeF wymaga interwencji, sprawdź status istniejącej korekty w Fakturowni.
+
+## Import katalogu i przeprowadzka z BaseLinkera
+
+Import pobiera katalog i powiązania ofert z BaseLinkera. Gdy Fakturownia jest wybrana jako program sprzedaży i ma ustawiony magazyn, stany startowe pochodzą z tego magazynu. Towar musi mieć jednoznaczne SKU po obu stronach. Sztuki i kilogramy są przeliczane na jednostki Kompletora. Import odrzuca błąd pobrania stanów. Przy samym BaseLinkerze źródłem stanów startowych jest jego magazyn.
+
+Import zapisuje stan startowy tylko wtedy, gdy produkt nie ma jeszcze zapisu stanu. Tryb suchy Fakturowni wstrzymuje zaplanowany import. Import uruchamiany świadomie ma osobny tryb próbny w przeprowadzce lub opcję `--na-sucho` w CLI.
+
+Pojedynczy towar pobierzesz w **Produkty i stany → Dodaj produkt → Pobierz z Fakturowni po SKU**. Sprawdź podgląd formularza i kliknij **Utwórz produkt**. Istniejący produkt otworzysz z linku w komunikacie.
 
 ## Sprawdzenie przed uruchomieniem
 

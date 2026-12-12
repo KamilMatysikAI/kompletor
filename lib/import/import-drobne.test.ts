@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { smallRaw, TEST_CHANNEL_MAP } from '@/tests/fixtures'
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
 import { SourceError } from '../zrodla/http'
-import type { WfirmaReadOnly } from '../zrodla/wfirma'
+import type { KlientFakturowni } from '../fakturownia/klient'
 import { channelComplete, collectSources, MISSING_KEYS } from './katalog'
 
 const blStub = {
@@ -16,22 +16,24 @@ const blStub = {
   },
 } as unknown as BaseLinkerReadOnly
 
-const wfThrowing = (e: unknown) => ({ async call() { throw e } }) as unknown as WfirmaReadOnly
+const fakturownia = (e: unknown) => ({
+  fakturownia: { api: { async wszystkie() { throw e } } as unknown as KlientFakturowni, magazynId: 1, suchyPrzebieg: false },
+})
 const collect = (over: Partial<Parameters<typeof collectSources>[0]> = {}) =>
-  collectSources({ bl: blStub, wfirma: null, empik: null, inventoryId: '77701', wfirmaWarehouseId: '1', shopStorages: [], channels: TEST_CHANNEL_MAP, salesDays: 0, ...over })
+  collectSources({ bl: blStub, empik: null, inventoryId: '77701', shopStorages: [], channels: TEST_CHANNEL_MAP, salesDays: 0, ...over })
 
-describe('FetchIssue wFirmy niesie retryable z SourceError', () => {
-  it('limit wFirmy (SourceError retryable = false) → retryable false', async () => {
-    const raw = await collect({ wfirma: wfThrowing(new SourceError('wFirma vat_codes/find: AUTH FAILED LIMIT WAIT 5 MINUTES', false)) })
-    expect(raw.wfirma).toBeNull()
-    expect(raw.issues).toContainEqual(expect.objectContaining({ kind: 'wfirma', ref: 'goods/find', retryable: false }))
+describe('FetchIssue Fakturowni niesie retryable z SourceError', () => {
+  it('błąd klucza Fakturowni (SourceError retryable = false) → retryable false', async () => {
+    const raw = await collect({ zrodloStanu: fakturownia(new SourceError('HTTP 401', false)) })
+    expect(raw.fakturownia).toBeNull()
+    expect(raw.issues).toContainEqual(expect.objectContaining({ kind: 'fakturownia', ref: 'products.json', retryable: false }))
   })
 
   it('5xx po wyczerpaniu ponowień (SourceError retryable = true) i błąd sieci → retryable true', async () => {
-    const r5 = await collect({ wfirma: wfThrowing(new SourceError('wFirma: HTTP 503', true)) })
-    expect(r5.issues).toContainEqual(expect.objectContaining({ kind: 'wfirma', retryable: true }))
-    const net = await collect({ wfirma: wfThrowing(new TypeError('fetch failed')) })
-    expect(net.issues).toContainEqual(expect.objectContaining({ kind: 'wfirma', retryable: true }))
+    const r5 = await collect({ zrodloStanu: fakturownia(new SourceError('HTTP 503', true)) })
+    expect(r5.issues).toContainEqual(expect.objectContaining({ kind: 'fakturownia', retryable: true }))
+    const net = await collect({ zrodloStanu: fakturownia(new TypeError('fetch failed')) })
+    expect(net.issues).toContainEqual(expect.objectContaining({ kind: 'fakturownia', retryable: true }))
   })
 })
 

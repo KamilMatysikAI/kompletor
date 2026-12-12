@@ -1,13 +1,9 @@
-// Sekcja „Dokument sprzedaży” karty zamówienia (jedna sekcja): stan faktury słowem
-// („W kolejce”, „Wystawiona”, „Błąd: …”), numer z programu do faktur (tylko tu), PDF do pobrania i „Ponów fakturę” po
-// błędzie, faktura na firmę i w środku podgląd KSeF dla firm bez wFirmy. Wystawia kolejka wFirmy (worker),
-// nie ten ekran — i tylko przy włączonym „Wystawiaj faktury z Kompletora” (Ustawienia → Dokumenty sprzedaży).
 import { FAKTUROWNIA_KEY } from '@/lib/fakturownia/ustawienia'
 import Link from 'next/link'
 import { BEZ_KOMPLETU_PO_FAKTURZE } from '@/lib/rdzen/komplet-po-fakturze'
 import { Baner, ListaOpisowa, Odznaka, PrzyciskLink, Sekcja } from '@/app/ui'
 import { ustawieniaDokumentowFirmy } from '@/lib/dokumenty/firma'
-import { chwilaAutomatuWz, ETYKIETA_MOMENTU, momentDlaZrodla, type UstawieniaDokumentow, walutaZamowieniaWlaczona } from '@/lib/dokumenty/ustawienia'
+import { ETYKIETA_MOMENTU, momentDlaZrodla, walutaZamowieniaWlaczona } from '@/lib/dokumenty/ustawienia'
 import type { DaneKarty } from '@/lib/karta/dane'
 import { stanFaktury } from '@/lib/karta/stan-faktury'
 import type { PanelContext } from '@/lib/panel/kontekst'
@@ -15,22 +11,15 @@ import { fakturaZBl } from '@/lib/rdzen/faktura-bl'
 import { money } from '@/lib/panel/format'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { walutaCzekaNaPonowienie } from '@/lib/rdzen/waluta'
-import { FAKTURA_WALUTA } from '@/lib/wfirma/adapter-zapis'
 import { zrodloStanu } from '@/lib/rdzen/zrodlo-stanu'
 import { DokumentWystawiony } from './dokument-wystawiony'
 import { BlokFakturyKsef } from './faktura-ksef'
 import { OdswiezajFakture } from './odswiezaj-fakture'
-import { PonowFakture } from './ponow-fakture'
 
 /** Ostatni błąd faktury bieżącej paczki dla obsługi (komunikat programu do faktur, bez danych klienta). */
 function ostatniBlad(d: Pick<DaneKarty, 'o'>): string | null {
   const ost = d.o.invoices.filter((i) => i.packageNo === d.o.packageNo && i.state === 'FAILED').at(-1)
   return ost?.lastError ?? flagsOf(d.o).lastError ?? null
-}
-
-function opisWylacznika(u: UstawieniaDokumentow): string | null {
-  if (u.program !== 'wfirma' || u.fakturyWlaczone) return null
-  return 'Wystawianie faktur z Kompletora jest wyłączone: fakturę wystawia BaseLinker albo biuro ręcznie w wFirmie.'
 }
 
 export async function Faktura({ d, ctx, zk }: { d: DaneKarty; ctx: PanelContext; zk?: { numer?: string | null; pdf: boolean } }) {
@@ -47,8 +36,11 @@ export async function Faktura({ d, ctx, zk }: { d: DaneKarty; ctx: PanelContext;
     )
   }
   const u = await ustawieniaDokumentowFirmy(ctx.db)
+  const ost = d.o.invoices.filter((i) => i.packageNo === d.o.packageNo).at(-1)
+  const historyczna = ost?.program === 'wfirma'
+  const wycofana = u.program === 'wfirma'
   // firma bez programu do faktur — zamówienie zamyka się bez dokumentu, bez bloku wFirmy i KSeF
-  if (u.program === 'brak')
+  if (u.program === 'brak' && !ost)
     return (
       <Sekcja tytul="Dokument sprzedaży" id="dokument">
         <p className="small">
@@ -81,18 +73,13 @@ export async function Faktura({ d, ctx, zk }: { d: DaneKarty; ctx: PanelContext;
     tylkoSpakowane: zrodlo === 'WFIRMA',
     ...(d.waluta !== 'PLN' ? (walutaWfirmy ? { dokumentPoza, ...(walutaZatrzymana ? { walutaZatrzymana: d.waluta } : {}) } : { obcaWaluta: d.waluta, dokumentPoza }) : {}),
   })
-  const ost = d.o.invoices.filter((i) => i.packageNo === d.o.packageNo).at(-1)
   const blad = s.blad ? ostatniBlad(d) : null
-  const wylacznik = opisWylacznika(u)
   const mozeFaktury = ctx.permissions.has('zamowienia.faktury')
-  const pdf = s.wystawiona && ost?.wfirmaDocId
+  const pdf = s.wystawiona && ost?.wfirmaDocId && !historyczna
   // wysłane bez dokumentu (lustro wFirmy) — biuro potwierdza ręcznie wystawiony dokument; „Wyszedł komplet” po fakturze
   // ma własną drogę (dofakturowanie i „Poprawione w wFirmie”), więc tu go nie ma
   const ruchyBez = await ctx.db.pendingMovement.findMany({ where: { orderId: d.o.id, type: 'ISSUED_WITHOUT_DOCUMENT', state: 'MANUAL', ...BEZ_KOMPLETU_PO_FAKTURZE }, select: { sentAt: true, idempotencyKey: true } })
   const bezDokumentu = ruchyBez.length
-  // WZ wystawi Kompletor sam (przełączniki włączone, wysyłka po chwili włączenia): biuro nie wystawia równolegle
-  const wzOd = bezDokumentu ? chwilaAutomatuWz(settings) : null
-  const automatWz = !!wzOd && ruchyBez.every((m) => (m.idempotencyKey ?? '').startsWith('bez-dokumentu:') && m.sentAt >= wzOd)
   const alertyWz = bezDokumentu
     ? await ctx.db.alert.findMany({ where: { ref: d.o.id, closedAt: null, kind: { in: ['WZ_BLAD', 'WZ_NIEWIADOMA'] } }, orderBy: { createdAt: 'desc' }, take: 3, select: { id: true, kind: true, message: true } })
     : []
@@ -107,16 +94,15 @@ export async function Faktura({ d, ctx, zk }: { d: DaneKarty; ctx: PanelContext;
           <span className="muted small">PDF: brak uprawnienia do faktur i danych klienta</span>
         )
       ) : null}
-      {s.blad ? <PonowFakture orderId={d.o.id} powodWylaczenia={!mozeFaktury ? 'Brak uprawnienia „Faktura na karcie zamówienia”' : wylacznik ? 'Wystawianie faktur z Kompletora jest wyłączone w ustawieniach' : null} /> : null}
       {bezDokumentu ? <DokumentWystawiony orderId={d.o.id} powodWylaczenia={!mozeFaktury ? 'Brak uprawnienia „Faktura na karcie zamówienia”' : null} /> : null}
     </>
   )
   // kwota, waluta i kurs faktury z odczytu wFirmy po wystawieniu (ślad FAKTURA_WALUTA z adaptera zapisu)
   const sladWaluty =
-    walutaWfirmy && s.wystawiona && ost?.wfirmaDocId
-      ? ((await ctx.db.orderEvent.findFirst({ where: { orderId: d.o.id, kind: FAKTURA_WALUTA, data: { path: ['docId'], equals: ost.wfirmaDocId } }, orderBy: { createdAt: 'desc' }, select: { data: true } }))?.data as { waluta?: string; bruttoGr?: number | null; kurs?: number | null; dataKursu?: string | null; tabela?: string | null } | null | undefined)
+    historyczna && d.waluta !== 'PLN' && s.wystawiona && ost?.wfirmaDocId
+      ? ((await ctx.db.orderEvent.findFirst({ where: { orderId: d.o.id, kind: 'FAKTURA_WALUTA', data: { path: ['docId'], equals: ost.wfirmaDocId } }, orderBy: { createdAt: 'desc' }, select: { data: true } }))?.data as { waluta?: string; bruttoGr?: number | null; kurs?: number | null; dataKursu?: string | null; tabela?: string | null } | null | undefined)
       : null
-  const walutaFaktury = walutaWfirmy
+  const walutaFaktury = historyczna && d.waluta !== 'PLN'
     ? sladWaluty && typeof sladWaluty.bruttoGr === 'number'
       ? `${money(sladWaluty.bruttoGr / 100, sladWaluty.waluta ?? d.waluta)}${sladWaluty.kurs ? `, kurs NBP ${String(sladWaluty.kurs).replace('.', ',')} zł${sladWaluty.dataKursu ? ` z ${sladWaluty.dataKursu}` : ''}${sladWaluty.tabela ? ` (tabela ${sladWaluty.tabela})` : ''}` : ''}`
       : `${d.waluta}, kurs średni NBP dobiera wFirma${s.wystawiona ? ' (sprawdź na fakturze w wFirmie)' : ''}`
@@ -127,7 +113,7 @@ export async function Faktura({ d, ctx, zk }: { d: DaneKarty; ctx: PanelContext;
       wartosc: (
         <>
           <Odznaka ton={s.ton} className="kz-zawijaj">
-            {s.tekst}
+            {wycofana && !s.wystawiona ? 'wFirma wycofana' : s.tekst}
           </Odznaka>
           {ost && ost.attemptNo > 1 ? <span className="muted small"> · próba {ost.attemptNo}</span> : null}
         </>
@@ -135,32 +121,26 @@ export async function Faktura({ d, ctx, zk }: { d: DaneKarty; ctx: PanelContext;
     },
     ...(blad ? [{ etykieta: 'Powód', wartosc: <span className="small">{blad}</span> }] : []),
     ...(s.numer ? [{ etykieta: 'Numer', wartosc: <span className="mono">{s.numer}</span> }] : []),
+    ...(historyczna && s.wystawiona ? [{ etykieta: 'PDF', wartosc: 'Oryginał w archiwum wFirmy' }] : []),
     ...(walutaFaktury ? [{ etykieta: s.wystawiona && sladWaluty ? 'Kwota faktury' : 'Waluta faktury', wartosc: <span className="small">{walutaFaktury}</span> }] : []),
     { etykieta: 'Faktura na firmę', wartosc: d.o.wantInvoiceNip ? 'tak' : 'nie' },
     { etykieta: 'Kiedy powstaje', wartosc: `${ETYKIETA_MOMENTU[m.wystawiajPrzy]}${m.tylkoNaZadanie ? ', tylko gdy klient prosi o fakturę' : ''}` },
   ]
   return (
-    <Sekcja tytul="Dokument sprzedaży" id="dokument" akcje={pdf || s.blad || bezDokumentu ? akcje : undefined}>
-      {wylacznik && (
+    <Sekcja tytul="Dokument sprzedaży" id="dokument" akcje={pdf || bezDokumentu ? akcje : undefined}>
+      {wycofana && (
         <Baner ton="info">
-          {wylacznik} Włączasz je w <Link href="/ustawienia/dokumenty">Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży</Link>.
-        </Baner>
-      )}
-      {s.blad && !wylacznik && (
-        <Baner ton="blad" tytul="Faktura się nie wystawiła">
-          Sprawdź w wFirmie, czy faktury nie ma (wtedy nie ponawiaj), popraw przyczynę i kliknij „Ponów fakturę”. Kompletor nie wystawi drugiej faktury tej samej paczki: przed nową próbą sprawdza w wFirmie poprzednią.
+          Wybierz nowy program w <Link href="/ustawienia/dokumenty">ustawieniach dokumentów sprzedaży</Link>.
         </Baner>
       )}
       {bezDokumentu ? (
         <Baner ton={alertyWz.length ? 'blad' : 'info'} tytul="Wysłane bez dokumentu w wFirmie">
           {alertyWz.length
             ? alertyWz.map((a) => <p key={a.id}>{a.message}</p>)
-            : automatWz
-              ? 'Zamówienie wyszło bez faktury. Kompletor wystawi dokument WZ w wFirmie sam w ciągu kilku minut: nie wystawiaj go ręcznie.'
-              : 'Zamówienie wyszło bez faktury i bez dokumentu WZ w wFirmie. Wystaw dokument w wFirmie i kliknij „Dokument wystawiony”.'}
+            : 'Zamówienie wyszło bez faktury i WZ. Gdy uzupełnisz dokument w swoim programie, kliknij „Dokument wystawiony”.'}
         </Baner>
       ) : null}
-      {s.wToku || s.tekst === 'W kolejce' ? <OdswiezajFakture /> : null}
+      {!wycofana && !historyczna && (s.wToku || s.tekst === 'W kolejce') ? <OdswiezajFakture /> : null}
       <ListaOpisowa pozycje={pozycje} />
       <BlokFakturyKsef ctx={ctx} orderId={d.o.id} />
     </Sekcja>

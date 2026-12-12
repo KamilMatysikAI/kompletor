@@ -57,7 +57,7 @@ export interface WierszFaktury {
   /** PDF: z programu (wFirma, `docId`) albo z naszego generatora (`draftId`); null = brak pliku. */
   pdf: { wfirmaDocId: string } | { draftId: string } | null
   /** „Ponów”: tor ponowienia; null = nic do ponowienia. */
-  ponow: 'wfirma' | 'ksef' | 'korekta-wfirma' | null
+  ponow: 'ksef' | null
   /** Faktura: można zgłosić korektę (zwrot zamówienia); korekta: zwrot, z którego powstała. */
   returnId: string | null
   /** Korekta: numer faktury korygowanej. */
@@ -283,8 +283,8 @@ function wierszZProgramu(p: InvoiceAttempt): WierszFaktury {
     ton: TON[s.stan],
     ksefNumer: null,
     blad: p.state === 'FAILED' ? p.lastError : null,
-    pdf: p.state === 'ISSUED' && p.wfirmaDocId ? { wfirmaDocId: p.wfirmaDocId } : null,
-    ponow: p.state === 'FAILED' ? 'wfirma' : null,
+    pdf: p.program === FAKTUROWNIA_KEY && p.state === 'ISSUED' && p.wfirmaDocId ? { wfirmaDocId: p.wfirmaDocId } : null,
+    ponow: null,
     returnId: null,
     korygowana: null,
   }
@@ -311,7 +311,7 @@ function wierszKorektyWfirmy(r: Return): WierszFaktury {
     ksefNumer: null,
     blad: r.correctionState === 'FAILED' ? r.lastError : null,
     pdf: null,
-    ponow: r.correctionState === 'FAILED' ? 'korekta-wfirma' : null,
+    ponow: null,
     returnId: r.id,
     korygowana: r.invoiceDocId,
   }

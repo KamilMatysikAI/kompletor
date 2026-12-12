@@ -5,9 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { wooOrderFromApi } from '../adaptery/woo'
 import { cenaPoRabacieGr } from '../rdzen/ceny'
-import { zlozFakture } from '../wfirma/faktura'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
-import { porownajFakture, type PozycjaBl } from '../wfirma/porownanie'
+import { parseKonfiguracjaFaktur } from '../dokumenty/konfiguracja'
 import { type PozycjaZamowienia, towaryPoRabacieGr, zlozPozycjeDokumentu } from './pozycje'
 
 /** Kwota brutto (grosze) jako para netto + VAT 23% w tekstach Woo (`total`, `total_tax`). */
@@ -171,10 +169,9 @@ describe('rabat na zamówienie Woo na dokumencie', () => {
     const ceny = [1599, 2477, 1149, 1897, 2638, 470]
     const { o, pozycje } = dokument(woo(ceny.map((c) => ({ qty: 1, poKuponieGr: c })), { oplatyGr: [-1023] }))
     const cfg = parseKonfiguracjaFaktur({ faktury: { kodyVat: { '23': 222 } } })
-    const f = zlozFakture({ idExternal: 'z/1/0', totalGross: o.totalGross, paymentMethod: 'Blik', paymentState: 'PAID', pozycje, konfiguracja: cfg, kosztWysylki: o.shippingCostGross ?? null })
+    const f = zlozPozycjeDokumentu({ totalGross: o.totalGross, pozycje, wysylka: cfg.wysylka, kosztWysylki: o.shippingCostGross ?? null })
     expect(f.problemy).toEqual([])
-    const bl: PozycjaBl[] = [1440, 2229, 1034, 1707, 2374, 423].map((g, i) => ({ sku: `T${i}`, qty: 1, bruttoGr: g, stawkaVat: '23', wysylka: false }))
-    expect(porownajFakture(f, { pozycje: bl, bruttoGr: 9207, nettoGr: f.nettoGr, forma: 'transfer' }).wynik).toBe('ZGODNA')
+    expect(f.linie.map((l) => l.bruttoGr)).toEqual([1440, 2229, 1034, 1707, 2374, 423])
   })
 })
 

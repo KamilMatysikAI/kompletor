@@ -418,12 +418,11 @@ export default async function Produkt({ params, searchParams }: Props) {
 
       <SekcjaPowiazan
         db={ctx.db}
-        p={{ id: p.id, sku: p.sku, unit: p.unit, kind: p.kind, wfirmaGoodId: p.wfirmaGoodId }}
+        p={{ id: p.id, sku: p.sku, unit: p.unit, wfirmaGoodId: p.wfirmaGoodId }}
         accs={accs}
         sp={sp}
         canEdit={canEdit}
         canSettings={ctx.permissions.has('ustawienia')}
-        hasWfirma={hasWfirma}
         now={now}
       />
 

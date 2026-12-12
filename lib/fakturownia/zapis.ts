@@ -18,11 +18,13 @@ export interface FormularzFakturowni {
   cennikKlucz: string
   klientRezerwacjiId: string
   produkty: string
+  pelnyKatalog?: boolean
   subdomena: string
   token: string
   stany: boolean
   ceny: boolean
   rezerwacje: boolean
+  korekty?: boolean
   suchyPrzebieg: boolean
 }
 
@@ -36,6 +38,8 @@ export function fakturowniaZFormularza(form: FormData): FormularzFakturowni | un
     obiegZk: b('obiegZk'), dzialId: s('dzialId'), magazynId: s('magazynId'), cennikId: s('cennikId'), cennikKlucz: s('cennikKlucz'), klientRezerwacjiId: s('klientRezerwacjiId'),
     ...(form.has('fakturownia.wysylkaProduktId') ? { wysylkaProduktId: s('wysylkaProduktId') } : {}),
     produkty: s('produkty'), subdomena: s('subdomena'), token: s('token'), stany: b('stany'), ceny: b('ceny'), rezerwacje: b('rezerwacje'),
+    korekty: b('korekty'),
+    ...(form.has('fakturownia.zakres') ? { pelnyKatalog: s('zakres') === 'pelny' } : {}),
     suchyPrzebieg: s('tryb') !== 'zapis',
   }
 }
@@ -52,6 +56,8 @@ export async function sprawdzZmianeProgramuFakturowni(tx: Prisma.TransactionClie
     throw new UstawieniaFakturowniError('Rozlicz dokumenty w toku, zanim zmienisz program na Fakturownię albo z Fakturowni.')
   }
   if (odchodzimy && await aktywneRezerwacje(tx)) throw new UstawieniaFakturowniError('Rozlicz otwarte rezerwacje Fakturowni, zanim zmienisz program.')
+  if (odchodzimy && await tx.return.count({ where: { status: 'KOREKTA', invoiceDocId: null } }))
+    throw new UstawieniaFakturowniError('Rozlicz zlecone korekty Fakturowni, zanim zmienisz program.')
 }
 
 export async function zapiszFakturownieTx(
@@ -65,10 +71,12 @@ export async function zapiszFakturownieTx(
     return n
   }
   const przed = parseUstawieniaFakturowni(ctx.dotychczasowe)
+  const pelnyKatalog = input.pelnyKatalog ?? !!przed.pelnyKatalog
   const dzialId = id(input.dzialId ?? '', 'Dział Fakturowni')
   const wysylkaProduktId = input.wysylkaProduktId === undefined ? przed.wysylkaProduktId
     : id(input.wysylkaProduktId, 'Karta usługi dostawy w Fakturowni')
   const obiegZk = input.obiegZk === true
+  const korekty = input.korekty ?? przed.korekty ?? false
   if (obiegZk && !input.rezerwacje) throw new UstawieniaFakturowniError('Włącz rezerwacje dla obiegu ZK.')
   const magazynId = id(input.magazynId, 'Magazyn Fakturowni')
   const cennikId = id(input.cennikId, 'Cennik Fakturowni')
@@ -81,15 +89,16 @@ export async function zapiszFakturownieTx(
   const produkty = lista(input.produkty)
   const vatZKartySku = lista(input.vatZKartySku)
   const paragonVat8Sku = lista(input.paragonVat8Sku)
-  if ((input.stany || input.ceny || (input.rezerwacje && !obiegZk)) && !produkty.length) throw new UstawieniaFakturowniError('Podaj kody SKU produktów do synchronizacji lub rezerwacji.')
-  if ((input.stany || input.ceny || input.rezerwacje) && !magazynId) throw new UstawieniaFakturowniError('Podaj numer magazynu Fakturowni, zanim włączysz synchronizację lub rezerwacje.')
+  if ((input.stany || input.ceny || (input.rezerwacje && !obiegZk)) && !pelnyKatalog && !produkty.length) throw new UstawieniaFakturowniError('Podaj kody SKU produktów do synchronizacji lub rezerwacji.')
+  if ((input.stany || input.ceny || input.rezerwacje || korekty) && !magazynId) throw new UstawieniaFakturowniError('Podaj numer magazynu Fakturowni przed włączeniem synchronizacji, rezerwacji lub korekt.')
   const cennikKlucz = input.cennikKlucz || null
   if (input.ceny && (!cennikId || !cennikKlucz || !(await tx.priceList.count({ where: { key: cennikKlucz, source: 'KOMPLETOR', currency: 'PLN' } })))) {
     throw new UstawieniaFakturowniError('Synchronizacja cen wymaga numeru cennika Fakturowni i cennika Kompletora w PLN.')
   }
   const zmianaObiegu = obiegZk !== !!przed.obiegZk || (obiegZk && przed.suchyPrzebieg !== input.suchyPrzebieg)
-  const zmianaRezerwacji = zmianaObiegu || magazynId !== przed.magazynId || (przed.rezerwacje && !input.rezerwacje) || przed.produkty.some((sku) => !produkty.includes(sku))
-  if (zmianaRezerwacji && await aktywneRezerwacje(tx)) throw new UstawieniaFakturowniError('Rozlicz otwarte rezerwacje, zanim zmienisz magazyn, usuniesz ich kody SKU lub wyłączysz rezerwacje Fakturowni.')
+  const zmianaRezerwacji = zmianaObiegu || magazynId !== przed.magazynId || pelnyKatalog !== !!przed.pelnyKatalog ||
+    (przed.rezerwacje && !input.rezerwacje) || (!pelnyKatalog && przed.produkty.some((sku) => !produkty.includes(sku)))
+  if (zmianaRezerwacji && await aktywneRezerwacje(tx)) throw new UstawieniaFakturowniError('Rozlicz otwarte rezerwacje, zanim zmienisz magazyn lub zakres produktów, usuniesz ich kody SKU lub wyłączysz rezerwacje Fakturowni.')
 
   const subdomena = input.subdomena ? normalizujSubdomene(input.subdomena) : null
   if (input.subdomena && !subdomena) throw new UstawieniaFakturowniError('Podaj subdomenę konta Fakturowni, np. „moj-sklep”.')
@@ -99,7 +108,7 @@ export async function zapiszFakturownieTx(
   if (subdomena && ma(SEKRET_DOMENA) && (await tx.invoiceAttempt.count({ where: { program: FAKTUROWNIA_KEY } }) || await aktywneRezerwacje(tx))) {
     throw new UstawieniaFakturowniError('Nie można podmienić konta Fakturowni z historią dokumentów lub otwartymi rezerwacjami. Token tego samego konta można wymienić.')
   }
-  if ((input.stany || input.ceny || input.rezerwacje) && (!(subdomena || ma(SEKRET_DOMENA)) || !(input.token || ma(SEKRET_TOKEN)))) {
+  if ((input.stany || input.ceny || input.rezerwacje || korekty) && (!(subdomena || ma(SEKRET_DOMENA)) || !(input.token || ma(SEKRET_TOKEN)))) {
     throw new UstawieniaFakturowniError('Zapisz subdomenę i token Fakturowni, zanim włączysz jej funkcje.')
   }
   for (const [name, value] of [[SEKRET_DOMENA, subdomena], [SEKRET_TOKEN, input.token]] as const) {
@@ -112,9 +121,11 @@ export async function zapiszFakturownieTx(
     : null
   const ustawienia: UstawieniaFakturowni = {
     magazynId, cennikId, cennikKlucz, klientRezerwacjiId, produkty,
+    ...(pelnyKatalog ? { pelnyKatalog: true } : {}),
     ...(vatZKartySku.length ? { vatZKartySku } : {}),
     ...(paragonVat8Sku.length ? { paragonVat8Sku } : {}),
     stany: input.stany, ceny: input.ceny, rezerwacje: input.rezerwacje, dokumenty: obiegZk, ...(obiegZk ? { obiegZk } : {}), ...(dzialId ? { dzialId } : {}),
+    ...(korekty ? { korekty: true } : {}),
     ...(input.miejsceWystawienia ? { miejsceWystawienia: input.miejsceWystawienia } : {}),
     ...(wysylkaProduktId ? { wysylkaProduktId } : {}),
     suchyPrzebieg: input.suchyPrzebieg, rezerwacjeOd,

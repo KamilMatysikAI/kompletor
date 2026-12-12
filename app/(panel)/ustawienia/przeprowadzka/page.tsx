@@ -82,7 +82,7 @@ function Raport({ s }: { s: Streszczenie }) {
   const d = s.liczbyDoDecyzji
   return (
     <>
-      {s.katalog && <p className="small muted pz-bez-marginesu">Katalog BaseLinkera: {s.katalog.nazwa}; stan startowy z: {s.katalog.zrodloStanu === 'wFirma' ? 'wFirmy' : 'magazynu BaseLinkera'}.</p>}
+      {s.katalog && <p className="small muted pz-bez-marginesu">Katalog BaseLinkera: {s.katalog.nazwa}. Stan startowy z {s.katalog.zrodloStanu === 'Fakturownia' ? 'Fakturowni' : s.katalog.zrodloStanu === 'wFirma' ? 'wFirmy' : 'magazynu BaseLinkera'}.</p>}
       {s.uwagaKatalogu && <p className="small pz-bez-marginesu" role="status">{s.uwagaKatalogu}</p>}
       <div className="pz-siatka">
         <div>

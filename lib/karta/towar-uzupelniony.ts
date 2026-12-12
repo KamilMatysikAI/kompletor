@@ -8,8 +8,6 @@
 // Jedno zlecenie na zamówienie (albo produkt) naraz: dedupeKey zadania.
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { NonRetryableError } from '@/lib/bledy'
-import { WfirmaStockReader } from '@/lib/cien/odczyt-stanow-wfirmy'
-import { WFIRMA_KEYS } from '@/lib/konfiguracja'
 import { odczytStanowNaZadanie, odczytZPamieci, type OdczytStanowWfirma } from '@/lib/rdzen/kolejka-wfirmy'
 import {
   brakiZamowienia,
@@ -34,11 +32,10 @@ import {
 } from '@/lib/rdzen/towar-uzupelniony'
 import { runTx, type Tx } from '@/lib/rdzen/stan'
 import { zrodloStanu, type ZrodloStanu } from '@/lib/rdzen/zrodlo-stanu'
-import { resolveSecrets, type SecretSource } from '@/lib/sekrety'
+import { type SecretSource } from '@/lib/sekrety'
 import { BladStanowiska, otwarteCwiczenie } from '@/lib/stanowisko/cwiczenie'
 import { sprawdzNaStanowisku } from '@/lib/stanowisko/towar-uzupelniony'
 import { enqueue } from '@/lib/worker/kolejka'
-import { WfirmaReadOnly } from '@/lib/zrodla/wfirma'
 import { ID_RE } from './bramka'
 
 export type WynikZlecenia =
@@ -229,10 +226,10 @@ export async function zadanieTowarUzupelniony(
   const zrodlo = await zrodloStanu(db)
   let odczyt: Odczyt = null
   if (zrodlo === 'WFIRMA') {
-    const reader = await (ctx.czytnik ?? ((d) => czytnikWfirmy(d, ctx.secrets)))(db)
+    const reader = await ctx.czytnik?.(db)
     odczyt = reader
       ? (ids) => odczytStanowNaZadanie(db, reader, ids, { actorId, ...(ctx.now ? { now: ctx.now } : {}) })
-      : async () => ({ ok: false, powod: 'KONFIGURACJA', komunikat: 'Firma nie ma kluczy wFirmy: stanu nie da się odczytać.' })
+      : async () => ({ ok: false, powod: 'KONFIGURACJA', komunikat: 'Odczyt stanów z wFirmy został wycofany. Przejdź na magazyn Kompletora w ustawieniach dokumentów sprzedaży.' })
   }
   const opts = { actorId, zrodlo, odczyt, ...(ctx.now ? { now: ctx.now } : {}) }
   const bladWyniku = async (komunikat: string) => {
@@ -264,14 +261,6 @@ export async function zadanieTowarUzupelniony(
     await bladWyniku('Sprawdzenie przerwał błąd systemu. Spróbuj jeszcze raz; jeśli się powtórzy, zgłoś to.')
     throw new NonRetryableError(`${TOWAR_UZUPELNIONY_JOB}: ${e instanceof Error ? e.message : String(e)}`)
   }
-}
-
-async function czytnikWfirmy(db: PrismaClient, secrets: SecretSource): Promise<WfirmaStockReader | null> {
-  const wf = await resolveSecrets(db, WFIRMA_KEYS, secrets)
-  if (!WFIRMA_KEYS.every((k) => wf[k])) return null
-  return new WfirmaStockReader(
-    new WfirmaReadOnly({ accessKey: wf['WFIRMA_ACCESS_KEY']!, secretKey: wf['WFIRMA_SECRET_KEY']!, appKey: wf['WFIRMA_APP_KEY']!, companyId: wf['WFIRMA_COMPANY_ID']! }),
-  )
 }
 
 /** Wynik sprawdzenia widoczny w ramce braków (i przy produkcie na liście Braki) tyle czasu; potem tylko w historii. */

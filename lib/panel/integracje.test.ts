@@ -13,7 +13,7 @@ const pusta: DaneIntegracji = {
   platformy: PLATFORMY,
   maBl: false,
   przewoznicy: [{ id: 'dpd', nazwa: 'DPD Polska', adapterKey: 'dpd.v1', sekrety: [{ name: 'DPD_LOGIN', nazwa: 'Login', opis: '', wymagany: true, ustawiony: false, zrodlo: null }], reguly: [], test: null }],
-  dokumenty: { program: 'brak', nazwaProgramu: null, maWfirme: false, fakturyWlaczone: false, ksefToken: false, srodowiskoKsef: 'testowe (KSeF TEST)' },
+  dokumenty: { program: 'brak', nazwaProgramu: null, maWfirme: false, fakturyWlaczone: false, ksefToken: false, srodowiskoKsef: 'testowe (KSeF TEST)', fakturownia: { klucze: false, obiegZk: false } },
   poczta: { wlaczona: false, host: '', nadawca: '', ostatniBlad: null },
   ai: { model: 'claude-x', zrodloKlucza: null, packshot: false },
   klucze: { agentow: 0, innych: 0, ostatnieUzycieAgenta: null },
@@ -76,7 +76,8 @@ describe('ekran Integracje', () => {
     expect(g[1]!.pozycje[0]).toMatchObject({ logo: 'dpd', szczegol: '2 reguły wysyłki', akcja: { etykieta: 'Zarządzaj' } })
     expect(g[1]!.pozycje[0]!.stany.map((s) => s.tekst)).toEqual(['Połączenie działa (test dziś 10:00)', 'Zapis wyłączony'])
     expect(g[2]!.pozycje.map((p) => [p.nazwa, p.stany.map((s) => s.tekst)])).toEqual([
-      ['wFirma', ['Podłączony', 'Zapis wyłączony']],
+      ['Fakturownia', ['Niepodłączony']],
+      ['wFirma', ['Integracja wycofana', 'Zapis wyłączony']],
       ['KSeF', ['Niepodłączony']],
     ])
   })

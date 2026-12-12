@@ -21,6 +21,7 @@ import { FIND_SCHEDULE_MS, FindValidationError, type QueueCtx, validateFound, Wf
 import { advisoryLock, alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, orderLockKey, outbox, partsOf, runTx, StockBook, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
 import { ALERT_ZWROT_PRZESYLKI } from '../wysylka/reguly-drogi'
+import { innaKorektaFakturowni, sprzedazDoKorektyFakturowni, TOR_KOREKT_FAKTUROWNI, zapisKorektFakturowni } from '../zwroty/dane-korekty-fakturowni'
 import type { Ctx } from './zamowienia'
 
 /**
@@ -43,9 +44,12 @@ export interface FoundCorrection {
   docId: string
   idExternal: string
   pz: Record<string, number | null>
+  ostrzezenie?: OstrzezenieKorekty
 }
 
-export interface KorektyWfirma {
+export interface KorektyDokumentow {
+  /** Korekta dokumentu po wcześniejszym rozliczeniu magazynu przy przyjęciu zwrotu. */
+  readonly finansowa?: boolean
   /** Korekta faktury `invoiceDocId` o zwracane ilości. Kontrakt błędów jak `FakturyWfirma.issue` (wyjątek = timeout). */
   issueCorrection(req: { idExternal: string; invoiceDocId: string; lines: { productId: string; qty: number }[] }): Promise<CorrectionResult>
   /** Korekty po prefiksie id_external `zwrot/<returnId>/` (rozstrzyganie timeoutu, 3.4). */
@@ -56,6 +60,8 @@ export interface KorektyWfirma {
    */
   sprawdzZnaleziona?(req: { idExternal: string; invoiceDocId: string; docId: string; lines: { productId: string; qty: number }[] }): Promise<OstrzezenieKorekty | null>
 }
+
+export type KorektyWfirma = KorektyDokumentow
 
 export class ReturnError extends Error {}
 
@@ -314,9 +320,17 @@ export async function pozostaloDoZwrotu(db: Db | Tx, orderId: string): Promise<{
 }
 
 /** Zlecenie korekty (PRZYJETY → KOREKTA): od tej chwili korektę wystawia kolejka wFirmy (priorytet przed odczytami). */
-export async function requestCorrection(db: Db, returnId: string, ctx: Ctx = {}): Promise<void> {
+export async function requestCorrection(db: Db, returnId: string, ctx: Ctx & { fakturownia?: boolean } = {}): Promise<void> {
   await runTx(db, async (tx) => {
     const r = await lockReturn(tx, returnId)
+    if (ctx.fakturownia) {
+      if (r.invoiceDocId !== null || r.status !== 'ZAKONCZONY' || r.correctionState || r.correctionDocId)
+        throw new ReturnError('Korektę Fakturowni można zlecić raz, po przyjęciu zwrotu.')
+      await sprawdzZlecenieFakturowni(tx, r)
+      await tx.return.update({ where: { id: returnId }, data: { status: 'KOREKTA', lastError: null } })
+      await tx.orderEvent.create({ data: { orderId: r.orderId, kind: 'KOREKTA_ZLECONA', actorId: ctx.actorId ?? 'panel', data: { returnId, program: 'fakturownia.v1' } } })
+      return
+    }
     if (r.status !== 'PRZYJETY') throw new ReturnError(`Korekta tylko dla przyjętego zwrotu (jest ${r.status})`)
     if (r.lines.some((l) => !l.disposition)) throw new ReturnError('Pozycje bez oznaczenia')
     // stan Kompletora — bez korekty w programie do faktur, zwrot kończy się od razu ruchem OWN_RETURN
@@ -324,6 +338,20 @@ export async function requestCorrection(db: Db, returnId: string, ctx: Ctx = {})
     await tx.return.update({ where: { id: returnId }, data: { status: 'KOREKTA', correctionState: null, lastError: null } })
     await tx.orderEvent.create({ data: { orderId: r.orderId, kind: 'KOREKTA_ZLECONA', actorId: ctx.actorId ?? 'panel', data: { returnId } } })
   })
+}
+
+async function sprawdzZlecenieFakturowni(tx: Tx, r: Pick<Return, 'id' | 'orderId'>) {
+  const o = await tx.order.findUniqueOrThrow({ where: { id: r.orderId }, select: { channel: true, channelAccountId: true } })
+  const [org, konto, sprzedaz, inna] = await Promise.all([
+    tx.organization.findFirst({ select: { settings: true } }),
+    tx.channelConfig.findFirst({ where: { ...o, statusMode: 'PRACA' }, select: { channel: true } }),
+    sprzedazDoKorektyFakturowni(tx, r.orderId),
+    innaKorektaFakturowni(tx, r.orderId, r.id),
+  ])
+  if (!zapisKorektFakturowni(org?.settings) || !konto) throw new ReturnError('Włącz korekty Fakturowni i tryb Aktywny dla konta sklepu.')
+  if (!sprzedaz || sprzedaz.faktura.kind !== 'vat') throw new ReturnError('Brak potwierdzonej faktury VAT Fakturowni dla tego zwrotu.')
+  if (inna) throw new ReturnError('Inny zwrot tej faktury ma już korektę lub czeka na jej rozliczenie.')
+  return sprzedaz
 }
 
 /** Odrzucenie albo wycofanie zwrotu przed korektą (ZGLOSZONY/PRZYJETY → ODRZUCONY). */
@@ -359,7 +387,9 @@ export async function retryCorrection(db: Db, returnId: string, ctx: Ctx & { pot
   await runTx(db, async (tx) => {
     const r = await lockReturn(tx, returnId)
     if (r.status !== 'KOREKTA' || r.correctionState !== 'FAILED') throw new ReturnError('Ponowienie tylko po błędzie korekty')
-    if (r.lastError?.startsWith('timeout') && !ctx.potwierdzone) throw new ReturnError(PONOWIENIE_PO_NIEWIADOMEJ)
+    if (r.lastError?.startsWith('timeout') && !ctx.potwierdzone) throw new ReturnError(r.invoiceDocId === null
+      ? 'Sprawdź w Fakturowni, czy korekta istnieje, i potwierdź jej brak przed ponowieniem.' : PONOWIENIE_PO_NIEWIADOMEJ)
+    if (r.invoiceDocId === null) await sprawdzZlecenieFakturowni(tx, r)
     await tx.return.update({ where: { id: returnId }, data: { correctionState: null, lastError: null } })
     await tx.orderEvent.create({ data: { orderId: r.orderId, kind: 'KOREKTA_PONOWIONA', actorId: ctx.actorId ?? 'panel', data: { returnId, ...(ctx.potwierdzone ? { sprawdzonoWProgramie: true } : {}) } } })
   })
@@ -370,7 +400,7 @@ export async function retryCorrection(db: Db, returnId: string, ctx: Ctx & { pot
 export type CorrectionOutcome = 'WYSTAWIONA' | 'JUZ_WYSTAWIONA' | 'W_TOKU' | 'BLAD' | 'TIMEOUT' | 'LIMIT' | 'NIC'
 
 /** Kolejna próba korekty: stan SENDING zapisany przed żądaniem, żądanie poza transakcją, rozstrzygnięcie. */
-export async function issueCorrection(db: Db, returnId: string, wf: KorektyWfirma, ctx: QueueCtx = {}): Promise<CorrectionOutcome> {
+export async function issueCorrection(db: Db, returnId: string, api: KorektyDokumentow, ctx: QueueCtx = {}): Promise<CorrectionOutcome> {
   const now = ctx.now ?? new Date()
   const b = await runTx(db, async (tx) => {
     const r = await lockReturn(tx, returnId)
@@ -378,20 +408,28 @@ export async function issueCorrection(db: Db, returnId: string, wf: KorektyWfirm
     if (r.correctionState === 'ISSUED') return { outcome: 'JUZ_WYSTAWIONA' as const }
     if (r.correctionState === 'SENDING' || r.correctionState === 'UNKNOWN') return { outcome: 'W_TOKU' as const }
     if (r.correctionState === 'FAILED') return { outcome: 'NIC' as const } // czeka na obsługę (retryCorrection)
-    if (r.invoiceDocId === null) return { outcome: 'NIC' as const } // zwrot przy stanie Kompletora nie idzie do wFirmy
-    // korekta tej faktury z innego zwrotu właśnie w wysyłce: ten zwrot zostaje w kolejce (bez SENDING). Bez tego dwa
-    // przebiegi naraz ustawiały oba SENDING, a adapter (`innaKorektaFaktury`) odmawiał obu. Blokada faktury po
-    // blokadzie zamówienia, na wypadek zwrotów tej samej faktury z różnych zamówień
-    await advisoryLock(tx, `korekta-faktury:${r.organizationId}:${r.invoiceDocId}`)
-    if (await tx.return.findFirst({ where: { invoiceDocId: r.invoiceDocId, id: { not: returnId }, status: 'KOREKTA', correctionState: 'SENDING' }, select: { id: true } })) return { outcome: 'W_TOKU' as const }
+    if ((r.invoiceDocId === null) !== Boolean(api.finansowa)) return { outcome: 'NIC' as const }
+    let invoiceDocId = r.invoiceDocId
+    if (invoiceDocId === null) {
+      try {
+        invoiceDocId = (await sprawdzZlecenieFakturowni(tx, r)).id
+      } catch (e) {
+        if (e instanceof ReturnError) return { outcome: 'NIC' as const }
+        throw e
+      }
+    } else {
+      // W wFirmie ta sama faktura może być powiązana z kilkoma zamówieniami.
+      await advisoryLock(tx, `korekta-faktury:${r.organizationId}:${invoiceDocId}`)
+      if (await tx.return.findFirst({ where: { invoiceDocId, id: { not: returnId }, status: 'KOREKTA', correctionState: 'SENDING' }, select: { id: true } })) return { outcome: 'W_TOKU' as const }
+    }
     const attempt = r.correctionTry + 1
     await tx.return.update({ where: { id: returnId }, data: { correctionTry: attempt, correctionState: 'SENDING', findTries: 0, nextFindAt: null } }) // updatedAt z @updatedAt: sprzątacz SENDING liczy od czasu rzeczywistego
-    return { outcome: 'START' as const, idExternal: `${correctionPrefix(returnId)}${attempt}`, invoiceDocId: r.invoiceDocId, lines: linieKorekty(r.lines) }
+    return { outcome: 'START' as const, idExternal: `${correctionPrefix(returnId)}${attempt}`, invoiceDocId, lines: linieKorekty(r.lines) }
   })
   if (b.outcome !== 'START') return b.outcome
   let res: CorrectionResult
   try {
-    res = await wf.issueCorrection({ idExternal: b.idExternal, invoiceDocId: b.invoiceDocId, lines: b.lines })
+    res = await api.issueCorrection({ idExternal: b.idExternal, invoiceDocId: b.invoiceDocId, lines: b.lines })
   } catch {
     res = { kind: 'TIMEOUT' }
   }
@@ -411,7 +449,7 @@ export async function issueCorrection(db: Db, returnId: string, wf: KorektyWfirm
     await runTx(db, async (tx) => {
       const r = await lockReturn(tx, returnId)
       await tx.return.update({ where: { id: returnId }, data: { correctionState: 'FAILED', lastError: res.message.slice(0, 1000) } })
-      await alert(tx, 'KOREKTA_BLAD', r.orderId, `Błąd korekty faktury ${r.invoiceDocId}: ${res.message}`.slice(0, 1000), `korekta-blad:${b.idExternal}`)
+      await alert(tx, 'KOREKTA_BLAD', r.orderId, `Błąd korekty faktury ${b.invoiceDocId}: ${res.message}`.slice(0, 1000), `korekta-blad:${b.idExternal}`)
     })
     return 'BLAD'
   }
@@ -439,25 +477,26 @@ const linieKorekty = (lines: { productId: string; qty: number }[]) => {
  * zakończona, nie znaleziona po ostatniej próbie → z powrotem do kolejki z kolejnym numerem próby. SENDING starsze
  * niż 2 min (worker padł w trakcie) → UNKNOWN. Walidacja odpowiedzi `find` jak przy fakturach.
  */
-export async function resolveUnknownCorrections(db: Db, wf: KorektyWfirma, ctx: QueueCtx = {}): Promise<{ found: number; requeued: number; waiting: number; errors: number; doSprawdzenia: number }> {
+export async function resolveUnknownCorrections(db: Db, api: KorektyDokumentow, ctx: QueueCtx = {}): Promise<{ found: number; requeued: number; waiting: number; errors: number; doSprawdzenia: number }> {
   const now = ctx.now ?? new Date()
+  const tor = api.finansowa ? TOR_KOREKT_FAKTUROWNI : { invoiceDocId: { not: null } }
   await db.return.updateMany({
-    where: { status: 'KOREKTA', correctionState: 'SENDING', updatedAt: { lt: new Date(now.getTime() - 2 * 60_000) } },
+    where: { ...tor, status: 'KOREKTA', correctionState: 'SENDING', updatedAt: { lt: new Date(now.getTime() - 2 * 60_000) } },
     data: { correctionState: 'UNKNOWN', nextFindAt: now, findTries: 0, lastError: 'porzucona (worker)' },
   })
   const { budget } = ctx
-  const due = await db.return.findMany({ where: { status: 'KOREKTA', correctionState: 'UNKNOWN', nextFindAt: { lte: now } }, orderBy: { nextFindAt: 'asc' }, include: { lines: { select: { productId: true, qty: true } } }, ...(budget ? { take: Math.max(0, budget.left) } : {}) })
+  const due = await db.return.findMany({ where: { ...tor, status: 'KOREKTA', correctionState: 'UNKNOWN', nextFindAt: { lte: now } }, orderBy: { nextFindAt: 'asc' }, include: { lines: { select: { productId: true, qty: true } } }, ...(budget ? { take: Math.max(0, budget.left) } : {}) })
   const stats = { found: 0, requeued: 0, waiting: 0, errors: 0, doSprawdzenia: 0 }
   for (const r of due) {
     if (budget && !budget.take()) break
     const prefix = correctionPrefix(r.id)
     try {
-      const found = validateFound(prefix, await wf.findCorrectionsByPrefix(prefix))
+      const found = validateFound(prefix, await api.findCorrectionsByPrefix(prefix))
       if (found.length > 1) await alert(db, 'DUBLET_KOREKTY', r.orderId, `Więcej niż jedna korekta dla zwrotu ${r.id}: ${found.map((f) => f.docId).join(', ')} — do wyjaśnienia przez biuro`, `dublet-korekty:${r.id}`)
       if (found.length) {
         const f = found[0]!
         // kontrola przed zakończeniem (zwrot musi być jeszcze „W trakcie”); wynik nie zmienia zakończenia
-        const ost = wf.sprawdzZnaleziona && r.invoiceDocId ? await wf.sprawdzZnaleziona({ idExternal: f.idExternal, invoiceDocId: r.invoiceDocId, docId: f.docId, lines: linieKorekty(r.lines) }).catch(() => null) : null
+        const ost = f.ostrzezenie ?? (api.sprawdzZnaleziona && r.invoiceDocId ? await api.sprawdzZnaleziona({ idExternal: f.idExternal, invoiceDocId: r.invoiceDocId, docId: f.docId, lines: linieKorekty(r.lines) }).catch(() => null) : null)
         await completeCorrection(db, r.id, f.docId, f.pz, { ...ctx, now })
         if (ost) await zapiszOstrzezenieKorekty(db, r.id, f.docId, ost)
         stats.found++
@@ -469,7 +508,7 @@ export async function resolveUnknownCorrections(db: Db, wf: KorektyWfirma, ctx: 
         // jeszcze nie widzi; nowa próba z nowym numerem dałaby drugą. Czeka na osobę („Ponów korektę” z potwierdzeniem).
         await runTx(db, async (tx) => {
           await tx.return.update({ where: { id: r.id }, data: { correctionState: 'FAILED', nextFindAt: null, lastError: 'timeout: korekty nie znaleziono po 3 próbach' } })
-          await alert(tx, 'KOREKTA_NIEWIADOMA', r.orderId, `Korekta faktury ${r.invoiceDocId ?? ''} (zwrot ${r.id}): brak odpowiedzi wFirmy i wyszukiwanie jej nie znalazło. Sprawdź w wFirmie, zanim ją ponowisz.`.slice(0, 1000), `korekta-niewiadoma:${r.id}:${r.correctionTry}`)
+          await alert(tx, 'KOREKTA_NIEWIADOMA', r.orderId, `Korekta zwrotu ${r.id}: brak odpowiedzi programu do faktur i wyszukiwanie jej nie znalazło. Sprawdź, czy dokument istnieje, zanim ponowisz.`, `korekta-niewiadoma:${r.id}:${r.correctionTry}`)
         })
         stats.doSprawdzenia++
         continue
@@ -481,7 +520,7 @@ export async function resolveUnknownCorrections(db: Db, wf: KorektyWfirma, ctx: 
       if (e instanceof WfirmaLimitError) throw e
       stats.errors++
       await db.return.update({ where: { id: r.id }, data: { lastError: (e as Error).message.slice(0, 1000) } }).catch(() => {})
-      if (e instanceof FindValidationError) await alert(db, 'WFIRMA_FIND_FILTR', r.orderId, e.message, `find-filtr:${prefix}`)
+      if (e instanceof FindValidationError) await alert(db, api.finansowa ? 'KOREKTA_NIESPRAWDZONA' : 'WFIRMA_FIND_FILTR', r.orderId, e.message, `find-filtr:${prefix}`)
     }
   }
   return stats
@@ -496,8 +535,22 @@ export async function completeCorrection(db: Db, returnId: string, docId: string
     const r = await lockReturn(tx, returnId)
     if (r.correctionState === 'ISSUED') return
     if (r.status !== 'KOREKTA') throw new ReturnError(`Korekta zwrotu ${returnId} w statusie ${r.status}`)
-    await completeCorrectionInTx(tx, r, docId, pz, ctx)
+    if (r.invoiceDocId !== null) return completeCorrectionInTx(tx, r, docId, pz, ctx)
+    await potwierdzKorekteFakturowni(tx, r, docId, ctx)
   })
+}
+
+async function potwierdzKorekteFakturowni(tx: Tx, r: Pick<Return, 'id' | 'orderId'>, docId: string, ctx: Ctx & { recznie?: boolean }) {
+  const now = ctx.now ?? new Date()
+  await tx.return.update({ where: { id: r.id }, data: { status: 'ZAKONCZONY', correctionState: 'ISSUED', correctionDocId: docId, nextFindAt: null, closedAt: now, lastError: null } })
+  await tx.alert.updateMany({ where: { kind: 'FAKTURA_DO_KOREKTY', dedupeKey: `zwrot-dokument:${r.id}`, closedAt: null }, data: { closedAt: now } })
+  const o = await tx.order.findUniqueOrThrow({ where: { id: r.orderId } })
+  const innyZwrot = !!await tx.alert.count({ where: { kind: 'FAKTURA_DO_KOREKTY', ref: o.id, closedAt: null } })
+  await tx.order.update({ where: { id: o.id }, data: { flags: mergeFlags(o, { doKorekty: innyZwrot }) } })
+  await tx.orderEvent.create({ data: {
+    orderId: r.orderId, kind: ctx.recznie ? 'KOREKTA_POZA_KOMPLETOREM' : 'KOREKTA', actorId: ctx.actorId ?? 'system:korekty',
+    data: { returnId: r.id, ...(ctx.recznie ? { numer: docId } : { docId }), program: 'fakturownia.v1' },
+  } })
 }
 
 /**
@@ -510,6 +563,15 @@ export async function zakonczKorektePozaKompletorem(db: Db, returnId: string, ct
   const numer = ctx.numer?.trim().slice(0, 60) || null
   await runTx(db, async (tx) => {
     const r = await lockReturn(tx, returnId)
+    if (r.invoiceDocId === null && await sprzedazDoKorektyFakturowni(tx, r.orderId).then(s => s?.faktura.kind === 'vat')) {
+      if (r.correctionState === 'ISSUED') return
+      if (r.status !== 'ZAKONCZONY' && !(r.status === 'KOREKTA' && (r.correctionState === null || r.correctionState === 'FAILED')))
+        throw new ReturnError('Poczekaj na przyjęcie zwrotu lub wynik korekty w Fakturowni.')
+      if (!numer) throw new ReturnError('Podaj numer wystawionej korekty w Fakturowni.')
+      if (await innaKorektaFakturowni(tx, r.orderId, r.id) === 'w_drodze')
+        throw new ReturnError('Poczekaj na wynik korekty z innego zwrotu tej faktury.')
+      return potwierdzKorekteFakturowni(tx, r, numer, { ...ctx, recznie: true })
+    }
     if (r.status === 'ZAKONCZONY') return
     // „W trakcie” bez wysłanej korekty (czeka w kolejce albo po błędzie) też: pod blokadą zamówienia kolejka nie wyśle jej
     // równolegle (issueCorrection ustawia SENDING pod tą samą blokadą); SENDING/UNKNOWN = korekta mogła już powstać
@@ -585,7 +647,7 @@ async function completeCorrectionInTx(tx: Tx, r: Return & { lines: Prisma.Return
 /** Lista „korekta bez PZ” (3.5 v1.5): pozycje „na stan” zakończonych korekt bez pełnego PZ, niepotwierdzone przez biuro. */
 export async function listCorrectionsWithoutPz(db: Db) {
   const rows = await db.returnLine.findMany({
-    where: { disposition: 'NA_STAN', pzConfirmedAt: null, ret: { status: 'ZAKONCZONY' } },
+    where: { disposition: 'NA_STAN', pzConfirmedAt: null, ret: { status: 'ZAKONCZONY', invoiceDocId: { not: null } } },
     include: { ret: { select: { orderId: true, correctionDocId: true } } },
     orderBy: { id: 'asc' },
   })

@@ -13,7 +13,6 @@ import { applyBlInvoice, applyBlShippedWithoutInvoice, rozliczPozneWzFakturyBl }
 import { toWarsaw } from '../rdzen/kalendarz'
 import { alert } from '../rdzen/stan'
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
-import { type WfirmaReadOnly, wfirmaItems } from '../zrodla/wfirma'
 import { blStatusFamily, type BlFamily } from './bl-porownanie'
 import { pairOrdersFromBlInvoices, type PobierzZamowienieBl, type UzupelnijNumerKanalu } from './parowanie-faktur'
 import { tekstBezZera } from '../pomocniki/json'
@@ -167,42 +166,6 @@ export interface WzLine {
 /** Odczyt ilości wydanych (WZ) do faktury. null = faktury albo WZ jeszcze nie ma (spróbujemy później). */
 export interface WzOdczyt {
   wzForInvoice(docNumber: string): Promise<WzLine[] | null>
-}
-
-const cond = (field: string, value: string) => ({ parameters: { conditions: { condition: { field, operator: 'eq', value } }, limit: 5 } })
-
-/**
- * WZ do faktury z wFirmy: `invoices/find` po pełnym numerze → `warehouse_documents/find` po id faktury → pozycje.
- * Tylko odczyty `find` (blokada zapisu w kliencie). Nazwy pól warunków (`fullnumber`, `invoice_id`) i kształt pozycji WZ są
- * z dokumentacji API2 — do potwierdzenia na żywo przy pierwszym przebiegu (atrapa w testach ma ten sam kształt).
- */
-export class WfirmaWzReader implements WzOdczyt {
-  constructor(private readonly wf: Pick<WfirmaReadOnly, 'call'>) {}
-
-  async wzForInvoice(docNumber: string): Promise<WzLine[] | null> {
-    const inv = await this.wf.call<Record<string, unknown>>('invoices/find', { invoices: cond('fullnumber', docNumber) })
-    const found = wfirmaItems<{ id?: unknown }>(inv['invoices'], 'invoice')
-    const invoiceId = tekstBezZera(found[0]?.id)
-    if (!invoiceId) return null
-    return this.wzForInvoiceId(invoiceId, docNumber)
-  }
-
-  /** Pozycje WZ faktury o znanym id wFirmy (`readWz` adaptera podglądu). */
-  async wzForInvoiceId(invoiceId: string, docNumber: string = invoiceId): Promise<WzLine[] | null> {
-    const wz = await this.wf.call<Record<string, unknown>>('warehouse_documents/find', { warehouse_documents: cond('invoice_id', invoiceId) })
-    const docs = wfirmaItems<Record<string, unknown>>(wz['warehouse_documents'], 'warehouse_document')
-    if (!docs.length) return null
-    const out: WzLine[] = []
-    for (const d of docs) {
-      for (const c of wfirmaItems<Record<string, unknown>>(d['warehouse_document_contents'], 'warehouse_document_content')) {
-        const goodId = tekstBezZera((c['good'] as Record<string, unknown> | undefined)?.['id'])
-        const count = num(c['count'])
-        if (!goodId || count === null) throw new Error(`wFirma: nieczytelna pozycja WZ do faktury ${docNumber}`) // nieczytelne to błąd, nie 0
-        out.push({ wfirmaGoodId: goodId, count })
-      }
-    }
-    return out
-  }
 }
 
 /** Pozycje WZ → ilość w jednostce bazowej per productId (kg → g). Towar spoza katalogu pomijany (zostanie MANUAL). */

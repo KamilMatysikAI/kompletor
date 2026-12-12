@@ -5,7 +5,6 @@
 import { describe, expect, it } from 'vitest'
 import { KOMUNIKAT_ZAMIENNIKA, type OrderRow, type ProductRow, kluczOferty, pozycjeZamowienia, zlozPozycjeDokumentu } from '../dokumenty/pozycje'
 import { linieKsef } from '../ksef/linie'
-import { zlozKorekte } from '../wfirma/korekta-zapis'
 import { wierszKorektyKsef } from '../zwroty/korekta-ksef'
 import { podsumowaniePozycji } from '../karta/uklad'
 import { wartoscPozycjiGr } from './ceny'
@@ -205,20 +204,5 @@ describe('korekta zwrotu zamiennika', () => {
 
   it('KSeF: pozycja bez zamiany bez pola naOferte liczy jak dotąd (qty × cena)', () => {
     expect(wierszKorektyKsef({ nazwa: 'X', jednostka: 'SZT', qty: 2, qtyChannel: null, unitPriceGross: 30, vatRate: '23', zwroconeBazowe: 2, wydaneBazowe: 2 }).bruttoGr).toBe(-6000)
-  })
-
-  it('wFirma: korekta idzie po pozycjach faktury (ilość po zwrocie), bez własnego liczenia ceny — zamiennik 0,05 kg → 0', () => {
-    const k = zlozKorekte({
-      fakturaId: '123',
-      idExternal: 'kor-1',
-      pozycje: [
-        { id: '1', towarId: '9104', nazwa: 'Zamiennik', ilosc: 0.05 },
-        { id: '2', towarId: null, nazwa: 'Wysyłka', ilosc: 1 },
-      ] as never,
-      zwrot: [{ towarId: '9104', ilosc: 0.05 }],
-      opis: 'Zwrot',
-    })
-    expect(k.ok).toBe(true)
-    if (k.ok) expect(Object.fromEntries(k.oczekiwane)).toEqual({ '1': 0, '2': 1 })
   })
 })

@@ -5,7 +5,7 @@
 // licznik menu = zakładka „Brakuje”. Dane fikcyjne, bez sieci.
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
-import { dokumentyZFormularza, programyDoWyboru, UstawieniaDokumentowError, widokDokumentow, zapiszDokumentySprzedazy } from '@/lib/dokumenty/zapis'
+import { dokumentyZFormularza, programyDoWyboru, widokDokumentow, zapiszDokumentySprzedazy } from '@/lib/dokumenty/zapis'
 import { dodajStanowisko } from '@/lib/druk/stanowiska'
 import { liczbaBrakow, linieProduktow, LIMIT_MASOWY, pozycjeBrakow, ukrytePrzyZamknietych, zdecydujMasowo } from '@/lib/panel/braki'
 import { navCounts } from '@/lib/panel/dane'
@@ -40,28 +40,20 @@ const formularz = (pola: Record<string, string>) => {
 }
 
 describe('Dokumenty sprzedaży jednym zapisem', () => {
-  it('lustro wFirmy → Kompletor z programem „bez programu” w jednym zapisie; z powrotem w jednym; błąd = nic nie zapisane', async () => {
+  it('przechodzi z lustra wFirmy na Fakturownię i blokuje powrót', async () => {
     const przed = await widokDokumentow(a)
     expect(przed.zrodloStanu).toBe('WFIRMA')
-    const bez = programy.find((p) => p.program !== 'wfirma')!.program
-    // osobno ten zapis by się nie udał (program inny niż wFirma przy lustrze), razem: najpierw źródło, potem program
-    expect(await zapiszDokumentySprzedazy(a, { zrodlo: 'KOMPLETOR', dokumenty: formularz({ program: bez }) }, 'u-a', programy)).toEqual({ zrodlo: true, dokumenty: true })
-    let v = await widokDokumentow(a)
-    expect([v.zrodloStanu, v.ustawienia.program]).toEqual(['KOMPLETOR', bez])
-    // z powrotem: najpierw program wFirma, potem lustro
-    expect(await zapiszDokumentySprzedazy(a, { zrodlo: 'WFIRMA', dokumenty: formularz({}) }, 'u-a', programy)).toEqual({ zrodlo: true, dokumenty: true })
-    v = await widokDokumentow(a)
-    expect([v.zrodloStanu, v.ustawienia.program]).toEqual(['WFIRMA', 'wfirma'])
-    // to samo jeszcze raz: nic się nie zmienia, bez wpisów w historii
-    const logi = await a.auditLog.count()
-    expect(await zapiszDokumentySprzedazy(a, { zrodlo: 'WFIRMA', dokumenty: formularz({}) }, 'u-a', programy)).toEqual({ zrodlo: false, dokumenty: false })
-    expect(await a.auditLog.count()).toBe(logi)
-    // błąd w drugiej części (przy lustrze program inny niż wFirma, bez zmiany źródła): całość odrzucona
-    await expect(zapiszDokumentySprzedazy(a, { zrodlo: 'WFIRMA', dokumenty: formularz({ program: bez }) }, 'u-a', programy)).rejects.toBeInstanceOf(UstawieniaDokumentowError)
-    // zmiana źródła + zły formularz (dokument przed wysyłką bez programu): źródło zostaje
+    expect(programy.some((p) => p.program === 'wfirma')).toBe(false)
+    // Nieudany zapis programu przy wyjściu zostawia dotychczasowe źródło.
     await expect(zapiszDokumentySprzedazy(a, { zrodlo: 'KOMPLETOR', dokumenty: formularz({ program: 'brak', przedWysylka: 'tak' }) }, 'u-a', programy)).rejects.toThrow(/wymaga programu/)
     expect((await widokDokumentow(a)).zrodloStanu).toBe('WFIRMA')
-    // druga firma bez zmian
+    expect(await zapiszDokumentySprzedazy(a, { zrodlo: 'KOMPLETOR', dokumenty: formularz({ program: 'fakturownia.v1' }) }, 'u-a', programy)).toEqual({ zrodlo: true, dokumenty: true })
+    const logi = await a.auditLog.count()
+    await expect(zapiszDokumentySprzedazy(a, { zrodlo: 'WFIRMA', dokumenty: formularz({}) }, 'u-a', programy)).rejects.toThrow(/wycofane/)
+    await expect(zapiszDokumentySprzedazy(a, { zrodlo: null, dokumenty: formularz({}) }, 'u-a', programy)).rejects.toThrow(/wycofana/)
+    const v = await widokDokumentow(a)
+    expect([v.zrodloStanu, v.ustawienia.program]).toEqual(['KOMPLETOR', 'fakturownia.v1'])
+    expect(await a.auditLog.count()).toBe(logi)
     expect((await widokDokumentow(b)).zrodloStanu).toBe('WFIRMA')
   })
 })

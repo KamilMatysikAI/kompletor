@@ -5,8 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { ustawieniaFirmyAdaptera } from '../adaptery/konta'
 import { rozlozRabatWoo, WOO_MANIFEST, wooOrderFromApi } from '../adaptery/woo'
 import { resztaZaokraglenGr } from '../rdzen/ceny'
-import { zlozFakture } from '../wfirma/faktura'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
+import { parseKonfiguracjaFaktur } from '../dokumenty/konfiguracja'
 import { linieKsef } from '../ksef/linie'
 import { KOD_RABATU_BEZ_PLATNEJ, KOD_RABATU_NIEPEWNEGO, type PozycjaZamowienia, PROG_PEWNOSCI_RABATU_PROC, rabatLiczonyNaDokumencie, type WejsciePozycji, zlozPozycjeDokumentu } from './pozycje'
 import { rabatMaksProcent } from './ustawienia'
@@ -96,9 +95,9 @@ describe('reszta groszy z rabatu nigdy na pozycję za 0 zł', () => {
     expect(wartosci(d)[0]).toBe(0)
     expect(d.linie.every((l) => l.pozycja === 0 || l.bruttoGr > 0)).toBe(true)
     expect(d.bruttoGr).toBe(przed - RABAT)
-    const f = zlozFakture({ idExternal: 'z/3/0', totalGross: o.totalGross, paymentMethod: 'Blik', paymentState: 'PAID', pozycje, konfiguracja: parseKonfiguracjaFaktur({ faktury: { kodyVat: { '23': 1 } } }), kosztWysylki: o.shippingCostGross })
-    expect(f.problemy).toEqual([])
-    expect(f.tresc).not.toBeNull()
+
+
+
   })
 
   it('kontrprzykład, ścieżka stare zamówienie (rabat liczony na dokumencie): gratis 0,00, żadna linia ujemna, suma = kwota', () => {
@@ -161,8 +160,8 @@ describe('jeden limit rabatu (ustawienie firmy) dla adaptera i dokumentu', () =>
     expect(r30.o.lines[0]!.unitPriceGross).toBe(100)
     expect(r30.o.warnings.join(' ')).toContain('większy niż 30%')
     expect(kody(r30.d)).toEqual(['pozycje-drozsze-niz-zamowienie'])
-    const f = zlozFakture({ idExternal: 'z/3/0', totalGross: r30.o.totalGross, paymentMethod: 'Blik', paymentState: 'PAID', pozycje: r30.pozycje, konfiguracja: parseKonfiguracjaFaktur(ust(30)), kosztWysylki: r30.o.shippingCostGross })
-    expect(f.tresc).toBeNull()
+
+
     const r50 = nowe(raw, ust(50))
     expect(r50.o.lines[0]!.unitPriceGross).toBe(60)
     expect(r50.d.problemy).toEqual([])

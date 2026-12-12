@@ -22,6 +22,7 @@ describe('Pełna paczka dla rezerwacji Fakturowni (KOMP-18)', () => {
     expect(pozycjePelnejPaczki({ ...paczka, rezerwacje: [rezerwacja, rezerwacjaKg, { ...rezerwacja, state: 'CONSUMING' }] })).toBeNull()
     expect(pozycjePelnejPaczki({ ...paczka, rezerwacje: [rezerwacja, rezerwacjaKg, { ...rezerwacja, state: 'CONSUMED' }] })).toBeNull()
     expect(pozycjePelnejPaczki({ ...paczka, dopuszczoneSku: ['BOMBKA-1'] })).toBeNull()
+    expect(pozycjePelnejPaczki({ ...paczka, dopuszczoneSku: null })).toEqual({ '114': 2, '219': 1.5 })
     expect(pozycjePelnejPaczki({ ...paczka, towary: new Map([['bombka-1', 114]]) })).toBeNull()
     expect(pozycjePelnejPaczki({ ...paczka, towary: new Map([['bombka-1', 114], ['kawa-1', 114]]) })).toBeNull()
     expect(pozycjePelnejPaczki({ ...paczka, dzieci: 1 })).toBeNull()

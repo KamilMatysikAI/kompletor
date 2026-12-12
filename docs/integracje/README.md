@@ -12,7 +12,6 @@ Kompletor łączy się tylko z systemami, które sam skonfigurujesz. Domyślnie 
 | Allegro | Czyta zamówienia z dziennika zdarzeń Allegro. Z wersją z zapisem wysyła stany ofert, status realizacji i numery nadania; z modułem Wysyłam z Allegro „nadawanie” tworzy przesyłkę, pobiera etykietę i anuluje: [opis](allegro.md). | Bez włączonego zapisu, trybu „praca” i zgody właściciela konta na daną funkcję niczego nie wysyła. Sprawdzone tylko na symulowanym koncie Allegro. Nie zamawia kuriera. |
 | Empik (Mirakl) | Czyta zamówienia. Przyjmuje zamówienia (w cieniu tylko zapisuje „zaakceptowałbym”), alert po czasie. Opis: [Empik](empik.md). | Przyjmowanie, stany, numer nadania i „wysłane” są napisane, ale stoją za wyłącznikiem konta; sprawdzone tylko na symulowanym koncie. |
 | Base Courier (InPost, DPD) | Liczy paczkę na podgląd i sprawdza połączenie. Z modułem „z tworzeniem przesyłek” tworzy przesyłkę (InPost A/B/C, kurier DPD, salon Empik, pobranie), pobiera etykietę PDF i numer listu, anuluje: [opis](basecourier.md). | Bez włączonego nadawania i trybu „praca” niczego nie wysyła. Sprawdzone tylko na atrapie Base Courier, nie na sandboxie. Nie zamawia kuriera. |
-| wFirma | Odczyt towarów i stanów przy imporcie katalogu, odczyt faktur i dokumentów WZ do porównania. | Nie wystawia faktur. Stany towarów czyta też na bieżąco (lustro stanów, co 2 minuty i co noc), tylko odczytem. |
 | BaseLinker | Import katalogu i powiązań, porównanie zamówień i faktur (rozjazdy). | Niczego nie zapisuje w BaseLinkerze. |
 | Shoper, PrestaShop | Czytają zamówienia, oferty i stany. Opis: [Shoper](shoper.md), [PrestaShop](prestashop.md). | Sprawdzone tylko na symulowanym sklepie. Zapis stanów i statusów stoi za wyłącznikiem konta; statusy wysyłają się dopiero po uzupełnieniu tabeli „Statusy w sklepie” na ekranie konta. |
 | IdoSell | Czyta zamówienia (wyszukiwanie po dacie zmiany) i produkty z rozmiarami i stanem wybranego magazynu. Z wersją z zapisem ustawia stany i statusy zamówień: [opis](idosell.md). | Sprawdzone tylko na symulowanym sklepie. Bez włączonego zapisu i trybu „praca” niczego nie wysyła; statusy wysyłają się dopiero po uzupełnieniu tabeli „Statusy w sklepie”. Nie dopisuje numerów nadania do zamówień w IdoSell. |
@@ -20,8 +19,8 @@ Kompletor łączy się tylko z systemami, które sam skonfigurujesz. Domyślnie 
 | Orlen Paczka bezpośrednio | Liczy przesyłkę do punktu albo automatu (rozmiar S/M/L, do 20 kg), sprawdza połączenie. Z modułem „nadawanie za wyłącznikiem” nadaje paczkę, pobiera etykietę i anuluje: [opis](orlenpaczka.md). | Bez pobrania (Orlen Paczka je wycofała) i bez zamawiania kuriera. Bez włączonego nadawania i trybu „praca” niczego nie wysyła. Sprawdzone tylko na atrapie, nie na koncie testowym Orlen Paczki. |
 | GLS bezpośrednio (ADE) | Liczy przesyłkę kurierem albo do punktu GLS (waga, pobranie), sprawdza połączenie. Z modułem „nadawanie za wyłącznikiem” nadaje przesyłkę i pobiera etykietę: [opis](gls.md). | Bez anulowania (ADE nie usuwa przesyłki po potwierdzeniu nadania), zamawiania kuriera i usług dodatkowych. Bez włączonego nadawania i trybu „praca” niczego nie wysyła. Sprawdzone tylko na atrapie, nie na koncie testowym ADE. |
 | Poczta Polska (eNadawca) | Liczy przesyłkę Pocztex Kurier (format S…2XL z wymiarów), sprawdza połączenie i urząd nadania. Z modułem „nadawanie za wyłącznikiem” dodaje przesyłkę do partii dnia, pobiera etykietę PDF, usuwa przesyłkę z partii, wysyła partię i śledzi: [opis](pocztapolska.md). | Bez pobrania, ubezpieczenia i wysyłek za granicę; przycisku „Wyślij partię” na liście jeszcze nie ma. Sprawdzone tylko na atrapie, nie na koncie testowym eNadawcy. |
-| Fakturownia | Czyta stany i ceny wybranych produktów. W trybie zapisu może zakładać i zwalniać rezerwacje; udostępnia PDF wcześniej wystawionego dokumentu: [opis](fakturownia.md). | Zapis jest domyślnie wyłączony. Wystawianie zablokowane do potwierdzenia nadania i rozchodu. |
-| KSeF (firma bez wFirmy) | Składa fakturę FA(3), sprawdza ją ze schematem i odkłada jako szkic. Opis: [KSeF bez wFirmy](ksef.md). | Niczego nie wysyła do KSeF. |
+| [Fakturownia](fakturownia.md) | Import produktów, synchronizacja stanów i cen, rezerwacje i sprzedaż w obiegu ZK, PDF oraz korekta VAT przy zwrocie. | Zapis wymaga włączonych opcji. Sprzedaż wymaga pełnej rezerwacji i nadania z etykietą oraz numerem. Zwroty paragonów rozlicza się w ewidencji zwrotów Fakturowni. |
+| [Faktury Kompletora + KSeF](ksef.md) | Wystawia faktury i korekty, pobiera status KSeF i UPO, generuje PDF. | Domyślnie korzysta ze środowiska testowego. Obsługuje dokumenty w PLN. |
 
 Ścieżki w panelach innych firm opisujemy według ich dokumentacji. Miejsca oznaczone `[do potwierdzenia]` sprawdź u siebie, bo nazwy menu się zmieniają.
 
@@ -34,7 +33,7 @@ Kompletor łączy się tylko z systemami, które sam skonfigurujesz. Domyślnie 
 
 Stany: „Ostatni udany odczyt: dziś 18:09” (sklep czyta zamówienia), „Odczyt zamówień z błędami”, „Zapis wyłączony” (Kompletor tylko czyta albo nadawanie i wystawianie są wyłączone), „Zapisuje stany i statusy”, „Połączenie działa (test …)” (ostatni test zapisany na ekranie kont przewoźników), „Brak tokenu KSeF”, „Niepodłączony”.
 
-Ekran tylko czyta to, co Kompletor już ma w bazie (ostatnie odczyty i testy). Wejście na niego nie łączy się ze sklepami ani przewoźnikami i niczego nie zmienia; test połączenia uruchamiasz na ekranie konta. BaseLinker i wFirma pokazują się tylko u firmy, która je ma; firma bez nich widzi program do faktur jako „Bez programu do faktur” i KSeF jako drogę bez programu księgowego. Logo marek pochodzą z plików Simple Icons (CC0), marki bez pliku mają ikonę rodzaju (sklep, paczka, dokument).
+Ekran tylko czyta to, co Kompletor już ma w bazie (ostatnie odczyty i testy). Wejście na niego nie łączy się ze sklepami ani przewoźnikami i niczego nie zmienia; test połączenia uruchamiasz na ekranie konta. Fakturownia jest dostępna na liście programów do faktur. Przy starszej konfiguracji wFirma jest opisana jako wycofana, a link prowadzi do zmiany programu. Logo marek pochodzą z plików Simple Icons (CC0), marki bez pliku mają ikonę rodzaju (sklep, paczka, dokument).
 
 Czego ten ekran nie robi: nie zmienia kluczy ani trybów (to robią ekrany pod „Zarządzaj”), nie wyłącza integracji i nie pokazuje historii odczytów.
 
@@ -52,12 +51,12 @@ Co się dzieje po wyłączeniu:
 
 Jak włączyć: popraw klucze albo adres i kliknij **„Włącz ponownie”** na banerze. Zapis nowych kluczy albo ustawień konta i zakończone „Połącz z Allegro” / „Połącz z WooCommerce” same zlecają to sprawdzenie. Gdy sprawdzenie nie da wyniku w 5 minut (np. przerwa w pracy serwera), przycisk znowu jest aktywny. Kompletor najpierw sprawdza połączenie. Gdy działa, konto wraca do pracy dokładnie w tym trybie co przedtem (tryb, włączony zapis i ustawienia się nie zmieniają), a czekające zapisy idą same. Gdy test nie przejdzie, konto zostaje wyłączone, a baner mówi, na którym kroku padło (ustawienia konta albo test połączenia).
 
-Czego to nie robi: nie kasuje konta ani jego ustawień i nie zmienia trybu „Tylko podgląd” / „Aktywny”. Programy do faktur wFirma i KSeF mają własne zabezpieczenia (alert przy limicie i złej konfiguracji) i nie wyłączają się same.
+Czego to nie robi: nie kasuje konta ani jego ustawień i nie zmienia trybu „Tylko podgląd” / „Aktywny”. Fakturownia i KSeF mają własne blokady wystawiania dokumentów.
 
 ## Gdzie wpisujesz klucze
 
 - Sklepy (WooCommerce, Shoper, PrestaShop, IdoSell, Allegro, Empik): Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → „Dodaj sklep” (albo „Podłącz” na ekranie Integracje) → kafel platformy. Formularz pokazuje tylko adres i klucze, rzadkie ustawienia są w „Zaawansowane” z wartościami domyślnymi. Nowe konto jest nieaktywne. Dla Allegro sprawdź warunki aktywnych reguł. Dla pozostałych kanałów wyklucz nowe konto w każdej aktywnej regule. Allegro ma przycisk „Połącz z Allegro”, a WooCommerce przycisk „Połącz z WooCommerce” (klucze zapisują się same, ręczne wklejenie zostaje jako druga droga).
-- BaseLinker, wFirma i Base Courier: poleceniem w kontenerze. Wartość podajesz na wejściu polecenia, więc nie zostaje w historii powłoki:
+- BaseLinker i Base Courier: poleceniem w kontenerze. Wartość podajesz na wejściu polecenia, więc nie zostaje w historii powłoki:
 
   ```
   docker compose exec -T web kompletor sekret --firma <skrót firmy> --ustaw BASELINKER_TOKEN --ze-stdin < token.txt
@@ -124,15 +123,13 @@ Potrzebujesz e-maila konta Base Courier i klucza API. Klucz znajdziesz w panelu 
 
 Moduł zwykły („Base Courier (InPost, DPD)”) sprawdza tylko połączenie i liczy parametry paczki. Moduł „z tworzeniem przesyłek” tworzy przesyłki, pobiera etykiety i anuluje, ale tylko z włączonym nadawaniem w regule przewoźnika i dla konta w trybie „praca”: [Base Courier](basecourier.md). **Użyj istniejącego klucza, nie generuj nowego** `[do potwierdzenia]`: nowy może odciąć BaseLinkera.
 
-## wFirma
+## Fakturownia
 
-Potrzebujesz czterech wartości: klucz dostępu (`WFIRMA_ACCESS_KEY`), klucz tajny (`WFIRMA_SECRET_KEY`), klucz aplikacji (`WFIRMA_APP_KEY`) i numer firmy w wFirmie (`WFIRMA_COMPANY_ID`).
+Otwórz **Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży**, wybierz Fakturownię i wpisz subdomenę oraz token. Konfigurację zakresu produktów, cen, rezerwacji i sprzedaży opisuje [Fakturownia](fakturownia.md).
 
-- Klucze API tworzysz w wFirmie w ustawieniach bezpieczeństwa, w części aplikacji i kluczy API `[do potwierdzenia]`.
-- Klucz aplikacji wydaje wFirma `[do potwierdzenia]`.
-- Kompletor wysyła do wFirmy tylko zapytania odczytu (wyszukanie i pobranie). Gdy wFirma odpowie, że przekroczono limit zapytań, Kompletor nie ponawia od razu, żeby nie zabrać limitu programowi, który wystawia u Ciebie faktury.
+## Archiwum wFirmy
 
-Magazyn wFirmy, z którego Kompletor bierze stany, wskazujesz w konfiguracji firmy. Program do faktur i to, kto prowadzi stan magazynu, wybierasz w **Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży** ([Stan magazynu i dokumenty sprzedaży](../dokumenty-sprzedazy.md)). wFirma jest opcjonalna: firma bez niej wysyła i zamyka zamówienia bez faktury.
+Dotychczasowe numery faktur, korekty i ruchy magazynowe pozostają w historii Kompletora. PDF-y historycznych faktur są w archiwum wFirmy. Wyjście z dotychczasowej konfiguracji opisuje [Stan magazynu i dokumenty sprzedaży](../dokumenty-sprzedazy.md#archiwum-wfirmy-i-zmiana-programu).
 
 ## Jak dopisać program do faktur
 

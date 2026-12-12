@@ -2,6 +2,7 @@
 // stanu. Wspólne dla importu katalogu (lib/import/zapis.ts) i „Dodaj produkt” w panelu (lib/produkty) —
 // osobny moduł bez zależności od lib/import/katalog.ts, żeby panel nie wciągał do serwera Next czytania plików nadpisań.
 import type { Prisma, PrismaClient } from '@prisma/client'
+import { normalizujSku } from '../fakturownia/ustawienia'
 import type { PlannedProduct } from './mapowanie'
 
 export const MAIN_WAREHOUSE_ID = 'glowny'
@@ -26,7 +27,7 @@ export async function upsertProduct(
   organizationId: string,
   p: PlannedProduct,
   fetchedAt: string,
-  opts: { pozwolNowy?: () => string | null; wfirmaMatches?: ReadonlyMap<string, ProductMatch> } = {},
+  opts: { pozwolNowy?: () => string | null; wfirmaMatches?: ReadonlyMap<string, ProductMatch>; fakturowniaMatches?: ReadonlyMap<string, ProductMatch | null> } = {},
 ): Promise<{ id: string; unit: 'SZT' | 'KG'; unitConflict?: { from: string; to: string }; created?: boolean }> {
   const { wfirmaMatches } = opts
   const wf = p.wf
@@ -36,7 +37,12 @@ export async function upsertProduct(
       ? (wfirmaMatches.get(wf.id) ?? null)
       : await db.product.findUnique({ where: { organizationId_wfirmaGoodId: { organizationId, wfirmaGoodId: wf.id } }, select })
     : null
-  if (!wf) {
+  if (p.stockFromFakturownia) {
+    const pasujacy = opts.fakturowniaMatches?.get(normalizujSku(p.sku))
+    if (pasujacy === null) throw new Error(`Kilka produktów Kompletora pasuje do SKU „${p.sku}”.`)
+    if (pasujacy && pasujacy.kind !== 'STOCKED') throw new Error(`Produkt o SKU „${p.sku}” istnieje jako ${pasujacy.kind}.`)
+    existing = pasujacy ?? null
+  } else if (!wf) {
     // Zestaw: najpierw po rekordzie BL (SKU zestawu w BL może się zmienić), dopiero potem po SKU (przegląd r2, uwaga 8).
     const viaBl = p.blIds[0] ? await db.blProduct.findUnique({ where: { organizationId_id: { organizationId, id: p.blIds[0] } }, select: { productId: true } }) : null
     if (viaBl?.productId) existing = await db.product.findUnique({ where: { id: viaBl.productId }, select })
@@ -46,7 +52,7 @@ export async function upsertProduct(
     if (existing && p.kind === 'DIGITAL' && existing.kind !== 'DIGITAL')
       throw new Error(`produkt o SKU „${p.sku}” istnieje jako ${existing.kind} — reguła bez stanu nie zmienia rodzaju produktu`)
   }
-  const unitConflict = wf && existing && existing.unit !== wf.unit ? { from: existing.unit, to: wf.unit } : undefined
+  const unitConflict = (wf || p.stockFromFakturownia) && existing && existing.unit !== p.unit ? { from: existing.unit, to: p.unit } : undefined
   const fromWfirma = wf
     ? {
         wfirmaType: wf.type,
@@ -59,7 +65,7 @@ export async function upsertProduct(
         wfirmaSyncedAt: new Date(fetchedAt),
         dataSource: 'WFIRMA' as const,
       }
-    : { nameAccounting: p.title, unit: p.unit }
+    : { nameAccounting: p.title, ...(unitConflict ? {} : { unit: p.unit }) }
   if (existing) {
     // Bez towaru wFirmy nazwa księgowa (z niej faktura) jak tytuł: uzupełniana tylko, gdy pusta — nazwa wpisana
     // w „Dodaj produkt” nie jest nadpisywana nazwą oferty sklepu.
@@ -69,7 +75,7 @@ export async function upsertProduct(
       where: { id: existing.id },
       data: {
         ...fromWfirma,
-        ...(!wf && existing.sku !== p.sku ? { sku: p.sku } : {}),
+        ...(!wf && !p.stockFromFakturownia && existing.sku !== p.sku ? { sku: p.sku } : {}),
         groupId: p.groupId,
         ...(existing.ean ? {} : { ean: p.ean }),
         ...(existing.title ? {} : { title: p.title }),
@@ -107,7 +113,7 @@ export async function createInitialStock(
   p: PlannedProduct,
   actor: string,
   readAt: Date,
-  reason = p.wf ? 'stan startowy z wFirmy (import katalogu)' : 'stan startowy z magazynu BL (przeprowadzka)',
+  reason = p.wf ? 'stan startowy z wFirmy (import katalogu)' : p.stockFromFakturownia ? 'stan startowy z Fakturowni (import katalogu)' : 'stan startowy z magazynu BL (przeprowadzka)',
   exists?: boolean,
 ): Promise<boolean> {
   // produkt z BL (firma bez wFirmy) ma stan startowy z magazynu BL

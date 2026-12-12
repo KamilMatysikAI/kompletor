@@ -53,7 +53,7 @@ export interface UstawieniaDokumentow {
   fakturyWlaczoneOd: string | null
 }
 
-/** Zapis w `Organization.settings.faktury` (obok ustawień wFirmy z lib/wfirma/konfiguracja.ts), wszystko opcjonalne. */
+/** Zapis w `Organization.settings.faktury` (obok ustawień wFirmy z lib/dokumenty/konfiguracja.ts), wszystko opcjonalne. */
 export interface UstawieniaDokumentowJson {
   program?: string
   przedWysylka?: boolean

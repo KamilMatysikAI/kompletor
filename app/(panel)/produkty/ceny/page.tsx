@@ -10,7 +10,7 @@ import { int, money, when } from '@/lib/panel/format'
 import { stronaZ } from '@/lib/panel/tabela'
 import { raportCen, type CennikInfo, type WierszRaportu } from '@/lib/ceny/raport'
 import { STATUS_OPIS, STATUSY, type StatusCeny } from '@/lib/ceny/cena'
-import { dodajCennik, odswiezZWfirmy, usunCennikAkcja, zapiszCeneOferty, zapiszCeneWCenniku, zapiszRegulaKonta, zmienCennikAkcja } from './akcje'
+import { dodajCennik, usunCennikAkcja, zapiszCeneOferty, zapiszCeneWCenniku, zapiszRegulaKonta, zmienCennikAkcja } from './akcje'
 import './ceny.css'
 
 export const metadata = { title: 'Ceny w kanałach' }
@@ -24,7 +24,6 @@ const KOMUNIKATY = {
   konto: 'Źródło ceny konta zapisane.',
   cena: 'Cena w cenniku zapisana.',
   oferta: 'Cena ręczna oferty zapisana.',
-  odswiezanie: 'Zlecone. Ceny z wFirmy dojdą z najbliższym odczytem (do kilku minut).',
 }
 
 const zl = (gr: number | null) => (gr === null ? '—' : money(gr / 100))
@@ -62,13 +61,11 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
   const tylkoReczne = filtr === 'reczne'
   const szukaj = sp(q.szukaj).slice(0, 100)
   const canEdit = ctx.permissions.has('produkty.dodawanie')
-  const [r, hasWfirma, stan, bladCen] = await Promise.all([
+  const [r, hasWfirma, bladCen] = await Promise.all([
     raportCen(ctx.db, { konto, status, szukaj, tylkoReczne }),
     firmaMaWfirme(ctx.db).catch(() => false),
-    ctx.db.wfirmaQueueState.findFirst({ select: { wfirmaPriceGroups: true } }),
     ctx.db.alert.count({ where: { kind: 'WFIRMA_CENY_BLAD', closedAt: null } }),
   ])
-  const grupy = stan?.wfirmaPriceGroups ?? []
   const now = new Date()
   const filtry = { ...(konto ? { konto } : {}), ...(filtr ? { status: filtr } : {}), ...(szukaj ? { szukaj } : {}) }
   const eksport = `/api/produkty/ceny/eksport?${new URLSearchParams(filtry)}`
@@ -96,13 +93,6 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
           </div>
         </div>
         <div className="np-head-actions">
-          {canEdit && hasWfirma && (
-            <form action={odswiezZWfirmy}>
-              <Przycisk type="submit" title="Zleca odczyt stanów i cen z wFirmy teraz (ten sam co nocny); nowe ceny pojawią się w ciągu kilku minut">
-                Odśwież z wFirmy
-              </Przycisk>
-            </form>
-          )}
           <a className={klasyPrzycisku()} href={eksport} download>
             Pobierz XLSX
           </a>
@@ -116,7 +106,7 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
       )}
       {cennikiBezLustra.length > 0 && (
         <Baner ton="ostrzezenie" tytul="Ceny z wFirmy się nie odświeżą.">
-          Cennik {cennikiBezLustra.map((c) => `„${c.name}”`).join(', ')} czyta grupę cen z wFirmy, a ta firma prowadzi stany w Kompletorze, więc pełnego odczytu z wFirmy nie ma i ceny zostają takie, jakie były. Załóż cennik „wpisane w Kompletorze” albo przełącz „Kto prowadzi stan magazynu” na lustro wFirmy (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży).
+          Cennik {cennikiBezLustra.map((c) => `„${c.name}”`).join(', ')} czyta grupę cen z wFirmy, a ta firma prowadzi stany w Kompletorze, więc pełnego odczytu z wFirmy nie ma i ceny zostają takie, jakie były. Wybierz cennik prowadzony w Kompletorze.
         </Baner>
       )}
 
@@ -135,7 +125,7 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
 
       <Karta id="cenniki" tytul="Cenniki" opis="Firma może mieć kilka, np. detaliczny i hurtowy; każde konto kanału wskazuje swój." className="pr-mt">
         {r.cenniki.length === 0 ? (
-          <PustyStan tytul="Brak cenników">{canEdit ? `Dodaj pierwszy niżej${hasWfirma ? ', np. „Detaliczny” z grupy cen „detaliczna” w wFirmie' : ''}.` : 'Cenniki zakłada osoba z uprawnieniem do dodawania produktów.'}</PustyStan>
+          <PustyStan tytul="Brak cenników">{canEdit ? 'Dodaj pierwszy cennik niżej.' : 'Cenniki zakłada osoba z uprawnieniem do dodawania produktów.'}</PustyStan>
         ) : (
           <table className="tbl cards">
             <thead>
@@ -170,7 +160,7 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
         )}
         {pusteGrupy.length > 0 && (
           <p className="muted small">
-            Cennik {pusteGrupy.map((c) => `„${c.name}”`).join(', ')} po odczycie z wFirmy nie ma żadnej ceny: wFirma nie ma grupy cen o tej nazwie albo żaden towar nie ma w niej ceny. Popraw nazwę grupy przyciskiem „Zmień”.
+            Cennik {pusteGrupy.map((c) => `„${c.name}”`).join(', ')} po odczycie z wFirmy nie ma żadnej ceny: wFirma nie ma grupy cen o tej nazwie albo żaden towar nie ma w niej ceny.
           </p>
         )}
         {canEdit && zmien && (
@@ -179,9 +169,7 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
             <form action={zmienCennikAkcja} className="filters cn-form">
               <input type="hidden" name="id" value={zmien.id} />
               <PoleTekstowe id="cn-z-nazwa" name="nazwa" etykieta="Nazwa" required maxLength={80} defaultValue={zmien.name} />
-              {zmien.source === 'WFIRMA' ? (
-                <PoleTekstowe id="cn-z-grupa" name="grupa" etykieta="Grupa cen w wFirmie" required maxLength={60} defaultValue={zmien.wfirmaPriceName ?? ''} list="cn-grupy" pomoc="Po zmianie grupy ceny są nieaktualne do kolejnego odczytu." />
-              ) : (
+              {zmien.source === 'KOMPLETOR' && (
                 <PoleTekstowe id="cn-z-waluta" name="waluta" etykieta="Waluta" maxLength={3} defaultValue={zmien.currency} className="cn-waluta" />
               )}
               <Przycisk type="submit" wariant="glowny">
@@ -206,31 +194,11 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
             <form action={dodajCennik} className="filters cn-form">
               <PoleTekstowe id="cn-nazwa" name="nazwa" etykieta="Nazwa" required maxLength={80} placeholder="Hurtowy" />
               <PoleTekstowe id="cn-klucz" name="klucz" etykieta="Klucz" required maxLength={40} pattern="[a-z0-9][a-z0-9\-]*" placeholder="hurtowy" />
-              <Wybor
-                id="cn-zrodlo"
-                name="zrodlo"
-                etykieta="Skąd ceny"
-                defaultValue={hasWfirma ? 'WFIRMA' : 'KOMPLETOR'}
-                opcje={[...(hasWfirma ? [{ wartosc: 'WFIRMA', etykieta: 'z wFirmy (grupa cen)' }] : []), { wartosc: 'KOMPLETOR', etykieta: 'wpisane w Kompletorze' }]}
-              />
-              {hasWfirma && <PoleTekstowe id="cn-grupa" name="grupa" etykieta="Grupa cen w wFirmie" maxLength={60} placeholder="hurtowa" list="cn-grupy" opcjonalne />}
               <PoleTekstowe id="cn-waluta" name="waluta" etykieta="Waluta" maxLength={3} placeholder="PLN" className="cn-waluta" opcjonalne />
               <Przycisk type="submit" wariant="glowny">
                 Dodaj cennik
               </Przycisk>
             </form>
-            <datalist id="cn-grupy">
-              {grupy.map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
-            <p className="muted small cn-uwaga">
-              {hasWfirma
-                ? grupy.length
-                  ? `Grupy cen z ostatniego odczytu wFirmy: ${grupy.join(', ')}. Cennik z wFirmy jest w PLN; waluta dotyczy cennika wpisanego w Kompletorze.`
-                  : 'Nazwy grup cen z wFirmy pokażą się tu po pierwszym pełnym odczycie („Odśwież z wFirmy”). Cennik z wFirmy jest w PLN.'
-                : 'Cennik z wFirmy jest niedostępny: ta firma prowadzi stany w Kompletorze, więc pełnego odczytu z wFirmy (a z nim cen) nie ma. Zostają ceny wpisane w Kompletorze.'}
-            </p>
           </div>
         )}
       </Karta>
@@ -261,7 +229,7 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
                         name="zrodlo"
                         etykieta="Źródło ceny"
                         defaultValue={k.priceListId ?? ''}
-                        opcje={[{ wartosc: '', etykieta: 'nie ruszaj (kanał)' }, ...r.cenniki.map((c) => ({ wartosc: c.id, etykieta: `cennik ${c.name}${c.currency !== 'PLN' ? ` (${c.currency})` : ''}` }))]}
+                        opcje={[{ wartosc: '', etykieta: 'nie ruszaj (kanał)' }, ...r.cenniki.filter((c) => c.source === 'KOMPLETOR' || c.id === k.priceListId).map((c) => ({ wartosc: c.id, etykieta: `cennik ${c.name}${c.currency !== 'PLN' ? ` (${c.currency})` : ''}` }))]}
                       />
                       <PoleTekstowe id={`cn-k${i}-narzut`} name="narzut" etykieta="Narzut %" inputMode="decimal" placeholder="0" className="cn-narzut" defaultValue={k.regula.regula === 'NARZUT' && k.regula.narzutProc !== null ? String(k.regula.narzutProc).replace('.', ',') : ''} />
                       <Przycisk type="submit">Zapisz</Przycisk>

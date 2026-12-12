@@ -59,8 +59,8 @@ const takieSame = (a: PozycjeRezerwacji, b: PozycjeRezerwacji) => {
 }
 
 /**
- * Pozycje do rezerwacji z rezerwacji Kompletora (ACTIVE) zamówienia, tylko produkty z podzbioru Fakturowni. Kg: gramy
- * Kompletora na kg Fakturowni. Towar z podzbioru bez jednoznacznego towaru w Fakturowni = błąd trwały (nie rezerwujemy
+ * Pozycje do rezerwacji z rezerwacji Kompletora (ACTIVE) zamówienia, w zakresie ustawionym dla Fakturowni. Kg: gramy
+ * Kompletora na kg Fakturowni. Towar w zakresie bez jednoznacznego towaru w Fakturowni = błąd trwały (nie rezerwujemy
  * części zamówienia po cichu).
  */
 async function pozycjeDoRezerwacji(db: Tx, orderId: string, u: UstawieniaFakturowni, poKodzie: ReadonlyMap<string, number>, anulowanie?: string): Promise<PozycjeRezerwacji> {
@@ -72,9 +72,12 @@ async function pozycjeDoRezerwacji(db: Tx, orderId: string, u: UstawieniaFakturo
   const out: PozycjeRezerwacji = {}
   for (const r of res) {
     const p = byId.get(r.productId)
-    if (!p || p.kind !== 'STOCKED' || !u.produkty.includes(normalizujSku(p.sku))) continue
-    const towar = poKodzie.get(normalizujSku(p.sku))
-    if (!towar) throw new BladRezerwacji(`Produkt ${p.sku} z listy Fakturowni nie ma jednoznacznego towaru w Fakturowni (kod)`, true)
+    if (!p || p.kind !== 'STOCKED') continue
+    const sku = normalizujSku(p.sku)
+    if (!u.pelnyKatalog && !u.produkty.includes(sku)) continue
+    if (!sku) throw new BladRezerwacji('Produkt magazynowy nie ma SKU w Kompletorze.', true)
+    const towar = poKodzie.get(sku)
+    if (!towar) throw new BladRezerwacji(`Produkt ${p.sku} nie ma jednoznacznego towaru w Fakturowni (kod)`, true)
     if (lokalneId.has(towar) && lokalneId.get(towar) !== p.id) throw new BladRezerwacji(`Kilka produktów Kompletora pasuje do kodu ${p.sku}`, true)
     lokalneId.set(towar, p.id)
     const q = p.unit === 'KG' ? r.qtyBase / 1000 : r.qtyBase
@@ -121,7 +124,8 @@ async function zapisNadalWlaczony(tx: Tx, organizationId: string, u: UstawieniaF
   const zk = obiegZkWlaczony(u)
   return teraz.rezerwacje && !teraz.suchyPrzebieg && teraz.rezerwacjeOd === u.rezerwacjeOd && teraz.magazynId === u.magazynId &&
     teraz.klientRezerwacjiId === u.klientRezerwacjiId && obiegZkWlaczony(teraz) === zk &&
-    (zk || (teraz.produkty.length === u.produkty.length && teraz.produkty.every((sku) => u.produkty.includes(sku))))
+    !!teraz.pelnyKatalog === !!u.pelnyKatalog &&
+    (zk || u.pelnyKatalog || (teraz.produkty.length === u.produkty.length && teraz.produkty.every((sku) => u.produkty.includes(sku))))
 }
 
 export type WynikRezerwacji = 'UTWORZONA' | 'ZNALEZIONA' | 'JUZ_JEST' | 'BEZ_POZYCJI' | 'SUCHY' | 'NIEPOTWIERDZONA' | 'WSTRZYMANA'

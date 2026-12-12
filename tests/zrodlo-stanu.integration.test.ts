@@ -180,13 +180,10 @@ describe('ACME: lustro wFirmy bez zmian', () => {
 })
 
 describe('preset nowej firmy', () => {
-  it('nowa firma z kreatora: program „brak”, magazyn KOMPLETOR; z magazynem wFirmy: wfirma i WFIRMA', () => {
+  it('nowa firma z kreatora ma program „brak” i magazyn Kompletora', () => {
     const a = presetNowejFirmy({ slug: 'zielona-laka', name: 'Zielona Łąka' })
     expect(a.settings?.faktury).toEqual({ program: 'brak' })
-    expect(a.warehouses).toEqual([expect.objectContaining({ stockSource: 'KOMPLETOR', wfirmaWarehouseId: null })])
-    const b = presetNowejFirmy({ slug: 'z-wfirma', name: 'Z wFirmą', wfirmaWarehouseId: '42' })
-    expect(b.settings?.faktury).toEqual({ program: 'wfirma' })
-    expect(b.warehouses).toEqual([expect.objectContaining({ stockSource: 'WFIRMA' })])
+    expect(a.warehouses).toEqual([{ id: DEFAULT_WAREHOUSE, name: 'Główny', stockSource: 'KOMPLETOR' }])
   })
 
   it('założona firma ma jawne źródło stanu w bazie', async () => {
@@ -231,8 +228,8 @@ describe('ustawienia z panelu', () => {
     expect(await db.auditLog.count()).toBe(0)
   })
 
-  it('źródło WFIRMA wymaga magazynu wFirmy', async () => {
-    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow(/magazynu wFirmy/)
+  it('źródło WFIRMA nie jest dostępne w nowych konfiguracjach', async () => {
+    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow(/wycofane/)
     expect(await zrodloStanu(db)).toBe('KOMPLETOR')
   })
 })
@@ -272,7 +269,7 @@ describe('poprawki przeglądu', () => {
     expect((await stockOf(db, tea)).physical).toBe(4)
   })
 
-  it('lustro wFirmy przyjmuje tylko program wFirma; zmiana na lustro wymaga programu wFirma; zleca pełny odczyt', async () => {
+  it('stare lustro zachowuje program wFirmy i pozwala tylko odejść od tego programu', async () => {
     const lista = programyDoWyboru(defaultRegistry().list())
     const f = (program: string) => {
       const x = new FormData()
@@ -285,13 +282,9 @@ describe('poprawki przeglądu', () => {
 
     await zmienZrodloStanu(db, 'KOMPLETOR', 'u1')
     await zapiszUstawieniaDokumentow(db, f('ksef'), 'u1', lista) // Kompletor + dowolny program: OK
-    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow(BLAD_PARY)
+    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow(/wycofane/)
+    await expect(zapiszUstawieniaDokumentow(db, f('wfirma'), 'u1', lista)).rejects.toThrow(/wycofana/)
     expect(await zrodloStanu(db)).toBe('KOMPLETOR')
-
-    await zapiszUstawieniaDokumentow(db, f('wfirma'), 'u1', lista)
-    await zmienZrodloStanu(db, 'WFIRMA', 'u1')
-    expect(await zrodloStanu(db)).toBe('WFIRMA')
-    expect((await db.wfirmaQueueState.findFirstOrThrow()).fullReadDueSince).not.toBeNull()
   })
 
   it('wydanie z magazynu lustra wFirmy odmawia nawet przy bezpośrednim wywołaniu', async () => {

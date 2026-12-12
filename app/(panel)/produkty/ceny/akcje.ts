@@ -1,11 +1,11 @@
 'use server'
-// Produkty → Ceny w kanałach: ustawienia cen (cenniki, źródło ceny konta, ceny ręczne) i „Odśwież z wFirmy”.
+// Produkty → Ceny w kanałach: ustawienia cen (cenniki, źródło ceny konta, ceny ręczne).
 // Uprawnienie `produkty.dodawanie`. Żadna akcja nie wysyła cen do kanałów ani do wFirmy (docs/ceny.md).
 import type { Channel } from '@prisma/client'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { requirePermission } from '@/lib/panel/kontekst'
-import { CenyError, kwotaZFormularza, narzutZFormularza, usunCennik, ustawCeneOferty, ustawCeneWCenniku, ustawRegulaKonta, utworzCennik, zlecOdswiezenieCen, zmienCennik } from '@/lib/ceny/ustawienia'
+import { CenyError, kwotaZFormularza, narzutZFormularza, usunCennik, ustawCeneOferty, ustawCeneWCenniku, ustawRegulaKonta, utworzCennik, zmienCennik } from '@/lib/ceny/ustawienia'
 
 const ADRES = '/produkty/ceny'
 const t = (f: FormData, k: string) => String(f.get(k) ?? '').trim()
@@ -34,13 +34,12 @@ const cenaZ = (f: FormData) => (t(f, 'cena') === '' ? null : kwotaZFormularza(f.
 
 export async function dodajCennik(f: FormData): Promise<void> {
   const ctx = await requirePermission('produkty.dodawanie')
-  const source = t(f, 'zrodlo') === 'WFIRMA' ? 'WFIRMA' : 'KOMPLETOR'
-  await wykonaj(() => utworzCennik(ctx.db, { key: t(f, 'klucz'), name: t(f, 'nazwa'), source, wfirmaPriceName: t(f, 'grupa') || null, currency: t(f, 'waluta') || null }, ctx.user.id).then(() => undefined), 'cennik')
+  await wykonaj(() => utworzCennik(ctx.db, { key: t(f, 'klucz'), name: t(f, 'nazwa'), source: 'KOMPLETOR', currency: t(f, 'waluta') || null }, ctx.user.id).then(() => undefined), 'cennik')
 }
 
 export async function zmienCennikAkcja(f: FormData): Promise<void> {
   const ctx = await requirePermission('produkty.dodawanie')
-  await wykonaj(() => zmienCennik(ctx.db, t(f, 'id'), { name: t(f, 'nazwa'), wfirmaPriceName: t(f, 'grupa') || null, currency: t(f, 'waluta') || null }, ctx.user.id), 'cennik-zmiana')
+  await wykonaj(() => zmienCennik(ctx.db, t(f, 'id'), { name: t(f, 'nazwa'), currency: t(f, 'waluta') || null }, ctx.user.id), 'cennik-zmiana')
 }
 
 export async function usunCennikAkcja(f: FormData): Promise<void> {
@@ -52,11 +51,16 @@ export async function zapiszRegulaKonta(f: FormData): Promise<void> {
   const ctx = await requirePermission('produkty.dodawanie')
   const zrodlo = t(f, 'zrodlo')
   await wykonaj(async () => {
+    const kontoKanalu = konto(t(f, 'konto'))
+    if (zrodlo && await ctx.db.priceList.count({ where: { id: zrodlo, source: 'WFIRMA' } })) {
+      const istniejace = await ctx.db.channelPriceRule.findFirst({ where: { ...kontoKanalu, priceListId: zrodlo } })
+      if (!istniejace) throw new CenyError('Wybierz cennik prowadzony w Kompletorze.')
+    }
     const narzut = narzutZFormularza(f.get('narzut'))
     await ustawRegulaKonta(
       ctx.db,
       {
-        ...konto(t(f, 'konto')),
+        ...kontoKanalu,
         mode: zrodlo ? 'CENNIK' : 'NIE_RUSZAJ',
         priceListId: zrodlo || null,
         rule: narzut !== null && narzut !== 0 ? 'NARZUT' : 'BEZ_ZMIANY',
@@ -87,9 +91,4 @@ export async function zapiszCeneOferty(f: FormData): Promise<void> {
     if (!o) throw new CenyError(`Na tym koncie nie ma oferty o numerze „${numer}”. Numery ofert widać w tabeli wyżej.`)
     await ustawCeneOferty(ctx.db, o.id, cenaZ(f), ctx.user.id)
   }, 'oferta')
-}
-
-export async function odswiezZWfirmy(): Promise<void> {
-  const ctx = await requirePermission('produkty.dodawanie')
-  await wykonaj(() => zlecOdswiezenieCen(ctx.db), 'odswiezanie')
 }

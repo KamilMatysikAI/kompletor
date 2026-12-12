@@ -7,7 +7,7 @@ zamówień. Jest pisany jako własny zamiennik BaseLinkera dla małej firmy, kt�
 biuro i magazyn.
 
 Kod jest otwarty na licencji GNU AGPL 3.0 (plik `LICENSE`), prawa autorskie: ETIN Group Sp. z o.o.
-Nazwy BaseLinker, Allegro, Empik, WooCommerce, wFirma, nazwy przewoźników i inne znaki towarowe należą do ich
+Nazwy BaseLinker, Allegro, Empik, WooCommerce, Fakturownia, wFirma, nazwy przewoźników i inne znaki towarowe należą do ich
 właścicieli. Używamy ich tylko do wskazania, z czym Kompletor się łączy albo skąd przenosi dane; Kompletor nie jest
 z nimi powiązany ani przez nie wspierany.
 
@@ -105,7 +105,7 @@ Dane są w trzech wolumenach i wszystkie trzeba kopiować razem:
 
 - `pg_data`: baza (firmy, zamówienia, produkty, konta, zaszyfrowane klucze integracji). Kopia na działającej
   instalacji: `docker compose exec db pg_dump -U kompletor kompletor > kopia.sql`.
-- `sekrety`: hasła bazy i klucz szyfrowania. Bez klucza zaszyfrowane klucze integracji (BaseLinker, wFirma, sklepy,
+- `sekrety`: hasła bazy i klucz szyfrowania. Bez klucza zaszyfrowane klucze integracji (BaseLinker, Fakturownia, sklepy,
   Allegro, Empik) z kopii bazy są nie do odczytania i trzeba je wpisać od nowa. Klucz trzymaj osobno od kopii bazy.
 
 - Zdjęcia produktów są w bazie, więc kopia bazy obejmuje zdjęcia, razem z archiwum usuniętych.
@@ -199,12 +199,11 @@ Test `tests/stan-integracji-readme.test.ts` pilnuje, że tabela wymienia każdy 
 | Orlen Paczka | `orlenpaczka.v1`, `orlenpaczka.zapis.v1` | – | całość |
 | GLS | `gls.ade.v1`, `gls.ade.zapis.v1` | – | całość |
 | Poczta Polska (eNadawca) | `pocztapolska.enadawca.v1`, `pocztapolska.enadawca.zapis.v1` | – | całość |
-| [Fakturownia](docs/integracje/fakturownia.md) | `fakturownia.v1` | – | stany i ceny wybranych produktów, rezerwacje, faktury i paragony, PDF |
+| [Fakturownia](docs/integracje/fakturownia.md) | `fakturownia.v1` | – | import i synchronizacja katalogu, rezerwacje ZK, faktury i paragony, WZ, PDF i korekty VAT |
 | KSeF bezpośrednio | `ksef.fa3.v1` | – | całość (domyślnie środowisko testowe KSeF) |
 <!-- stan-integracji:end -->
 
-Faktury i dokumenty WZ z wFirmy (`lib/wfirma/`, poza rejestrem adapterów) działają na produkcji w pierwszej firmie;
-korekty faktur przy zwrotach sprawdziliśmy tylko na atrapie wFirmy.
+wFirma jest wycofana. Dotychczasowe dokumenty pozostają w historii, a oryginały PDF są w archiwum wFirmy. [Zmiana programu i źródła magazynu](docs/dokumenty-sprzedazy.md#archiwum-wfirmy-i-zmiana-programu).
 
 ## Dokumentacja
 
@@ -222,7 +221,7 @@ w Postgresie z `FOR UPDATE SKIP LOCKED`) + vitest.
 
 ```
 app/                 panel Kompletor (logowanie, ekrany tylko do odczytu) + /api/health (lib/zdrowie.ts); proxy.ts – Basic Auth (staging), potem bez sesji nic
-lib/zrodla/          klienty tylko-do-odczytu: baselinker.ts, wfirma.ts, mirakl.ts (+ http.ts: limit tempa, ponawianie)
+lib/zrodla/          klienty tylko-do-odczytu: baselinker.ts, mirakl.ts (+ http.ts: limit tempa, ponawianie)
 lib/import/          import katalogu: normalizacja → mapowanie (czyste) → zapis (baza) → raport (md + CSV)
 lib/worker/          kolejka zadań, rejestr handlerów, pętla per firma (petla.ts)
 lib/db.ts            klienci bazy: firmy (RLS, rola LOGIN) i systemowy; krok instalacji roli aplikacji
@@ -264,7 +263,7 @@ Ten sam kod, ta sama baza i te same migracje. Różni je tylko `APP_MODE` i to, 
 | | Self-host (`APP_MODE=self-host`, domyślnie) | Hosting (`APP_MODE=hosted`) |
 |---|---|---|
 | Firmy w bazie | jedna (albo kilka, wtedy `SELFHOST_ORG_SLUG` wskazuje tę z kluczami w env) | wiele |
-| Klucze API (BL, wFirma, Empik…) | sekrety firmy w bazie **albo** `.env` (fallback tylko dla jedynej / wskazanej firmy) | wyłącznie sekrety firmy w bazie; env serwera nigdy nie jest używany jako klucz firmy |
+| Klucze API (BL, Fakturownia, Empik…) | sekrety firmy w bazie **albo** `.env` (fallback tylko dla jedynej / wskazanej firmy) | wyłącznie sekrety firmy w bazie; env serwera nigdy nie jest używany jako klucz firmy |
 | Panel | logowanie, jedna firma | logowanie, przełącznik firmy dla osób w kilku firmach |
 | Worker | jeden proces, zadania wszystkich firm | to samo |
 
@@ -327,7 +326,7 @@ typu `Channel`, zdrowie kanału per konto i usunięcie `ReservationPolicy.id` s�
 sprzed tej migracji, której oferty już nie ma, ma konto `?` (`ChannelPushLog`).
 
 **Konfiguracja firmy jest w bazie, nie w kodzie:** konta kanałów (`ChannelConfig`: typ kanału + konto, np. trzy
-sklepy Woo to trzy konta kanału `WOO`, z `blStorageId` dla importu z BL), magazyn (`Warehouse.wfirmaWarehouseId`),
+sklepy Woo to trzy konta kanału `WOO`, z `blStorageId` dla importu z BL), magazyn (`Warehouse.stockSource`),
 reguły przewoźników (`CarrierRule`: metoda dostawy → przewoźnik i moduł wysyłki, pierwsza pasująca), sezon i okresy
 rezerwacji (`ReservationPolicy`, jeden wiersz na firmę), ustawienia (`Organization.settings`, np. inventory BL).
 Preset firmy to plik JSON (`seed/presety/<nazwa>.json` albo prywatna nakładka poza repo `prywatne/presety/<nazwa>.json`,
@@ -350,7 +349,7 @@ bez wywołań API i bez naliczania.
 
 **Sekrety per firma:** `IntegrationSecret`, szyfrowane AES-256-GCM kluczem `APP_ENCRYPTION_KEY` z env (32 bajty,
 `openssl rand -hex 32`), AAD = firma + konto + nazwa (szyfrogramu nie da się przenieść do innej firmy ani konta). Sekret jest całej firmy
-(BL, wFirma) albo konta kanału (`--konto WOO/sklep1`: dwa sklepy Woo albo dwa konta Allegro mają osobne klucze;
+(BL, Fakturownia) albo konta kanału (`--konto WOO/sklep1`: dwa sklepy Woo albo dwa konta Allegro mają osobne klucze;
 sekret konta wskazuje `ChannelConfig`, fallback na env działa tylko dla sekretów firmy). Wartości nie
 wychodzą w logach, błędach ani w liście (`listSecrets` zwraca nazwy i daty). Ustawianie bez wpisywania wartości w
 wiersz poleceń: `npm run sekret -- --firma moja-firma --ustaw BASELINKER_TOKEN --z-env BASELINKER_TOKEN` (albo `--ze-stdin`),
@@ -378,7 +377,7 @@ wciąż mamy, więc nikt nie wpisuje sekretów od nowa – przeszyfrowujemy je n
    wersje wpisów w bazie z kluczami z env; w obu przypadkach worker nie wstaje).
    Stary klucz usunąć też z menedżera haseł / kopii kluczy (nie z bazy – tam go nigdy nie było).
 4. Kopie zapasowe bazy sprzed przeszyfrowania dalej otwiera stary klucz: kto ma kopię i stary klucz, ma sekrety. Po
-   wycieku zatem także zmiana samych kluczy API u dostawców (BL, wFirma, Woo, Allegro…) i usunięcie starych kopii
+   wycieku zatem także zmiana samych kluczy API u dostawców (BL, Fakturownia, Woo, Allegro…) i usunięcie starych kopii
    zgodnie z retencją – rotacja klucza głównego chroni bazę od teraz, nie przeszłe kopie.
 
 Planowa rotacja (bez wycieku) to te same kroki 1–3. Kolejna: `3:<nowszy>,2:<obecny>`, potem `--przeszyfruj` i samo `3:`.
@@ -539,16 +538,9 @@ aplikacji, nie w proxy platformy, bo Coolify 4.1.2 odpowiada 500 na pola Basic A
 npm run import:katalog -- [--firma <slug>] --raport <katalog> [--zapisz-zrzut plik.json] [--z-zrzutu plik.json] [--bez-bazy] [--dni 90]
 ```
 
-Firma: `--firma`, inaczej `SELFHOST_ORG_SLUG` albo jedyna firma w bazie. Inventory BL, magazyn wFirmy, sklepy Woo
-(`blStorageId`) i konto Empik bierze z konfiguracji firmy; klucze z jej sekretów (self-host: także z env).
+Firma: `--firma`, inaczej `SELFHOST_ORG_SLUG` albo jedyna firma w bazie. Import czyta katalog, powiązania i opcjonalną sprzedaż z BaseLinkera oraz oferty skonfigurowanego konta Empik. Jeżeli firma ma wybraną i skonfigurowaną Fakturownię, stan startowy może pochodzić z jej magazynu. [Konfiguracja Fakturowni](docs/integracje/fakturownia.md#import-katalogu-i-przeprowadzka-z-baselinkera).
 
-Pobiera (tylko odczyt): katalog BL z powiązaniami (`getInventoryProductsData.links`), produkty sklepów
-Woo widziane przez BL (`getExternalStorageProducts*`), pozycje zamówień BL z 90 dni (bez danych klientów –
-`fromBlOrder` zostawia tylko produkt, ofertę, ilość), towary wFirmy (`goods/find`), oferty Empik (OF21).
-Zapisuje produkty (`Product`, zestawy `BundleComponent`), stan startowy (`Stock` + `StockMovement`
-INITIAL_IMPORT – tylko gdy wiersza nie ma; dalsze lustro wFirmy prowadzi rdzeń), oferty
-(`ChannelOffer` dla jednoznacznych, `ChannelOfferImport` dla wszystkich z wynikiem mapowania), kopie
-`BlProduct` i `WfirmaGood`, przebieg `ImportRun` + błędy per element `ImportIssue`. Import jest idempotentny.
+Import zapisuje produkty, zestawy, stan początkowy brakujących wpisów, powiązania ofert i raport przebiegu. Powtórzenie nie nadpisuje istniejących stanów magazynowych.
 
 Zasady ofert po drugim przeglądzie:
 - Powiązanie pewne (link BL, sprzedaż BL, Empik `shop_sku`, tabela nadpisań) → `ChannelOffer` aktywna.
@@ -558,10 +550,7 @@ Zasady ofert po drugim przeglądzie:
 - Import włącza z powrotem tylko ofertę, którą sam wyłączył (`deactivatedByImportAt`); wyłączenie w panelu jest trwałe.
 - Bezpiecznik masowej deaktywacji (> 20 % aktywnych ofert konta i > 5) można świadomie zdjąć na czas: `ChannelConfig.allowMassOffUntil`
   (data w przyszłości = zgoda; po terminie bezpiecznik wraca sam; drobna 3).
-- Wyłączanie ofert tylko dla kanałów pobranych w całości. Bez towarów wFirmy import odmawia zapisu (`ImportRun FAILED`);
-  CLI bez kluczy wFirmy i bez `--bez-bazy` kończy się kodem 1. Brak kluczy Empiku przy skonfigurowanym koncie Empik nie blokuje importu: Empik pominięty
-  (`ImportIssue` brak-kluczy, przebieg `PARTIAL`), jego oferty nie są wyłączane. Firma bez konta Empik nie dostaje żadnego wpisu o Empiku.
-- Link BL → towar wFirmy spoza pobranego magazynu: produkt nie powstaje (bez cichego dopasowania po SKU/EAN), lista w raporcie.
+- Wyłączanie ofert dotyczy tylko kanałów pobranych w całości. Brak kluczy skonfigurowanego konta Empik oznacza pominięcie tego konta, a jego oferty zachowują status.
 - `dane/nadpisania-ofert/<firma>.csv` albo prywatna nakładka `prywatne/nadpisania-ofert/<firma>.csv` (katalog można wskazać
   `KOMPLETOR_NADPISANIA_KATALOG`; `kanal;konto;id_oferty;sku;uwagi`): oferty powiązane w BL po fakcie, których historia
   `getOrders` ma `product_id = 0`; `<firma>` = id firmy (np. `moja_firma.csv`), konto sprawdzane z konfiguracją firmy.
@@ -569,7 +558,6 @@ Zasady ofert po drugim przeglądzie:
   CSV nie zatwierdza propozycji Woo dopasowanych po SKU – robi to panel (`setOfferActiveManually`). Wiersze kanałów bez
   konta w konfiguracji firmy (`BL_INNE`, `RECZNE`, `EASYTOOLS`) są odrzucane jako nieznane konto.
 - Miejsca na półce z BL (`locations`, np. B-3-4) → `Stock.location` (do sortowania kart zbierania); pusty kod w BL nie kasuje wpisu.
-- Limit wFirmy (`… LIMIT …`, HTTP 429) nie jest ponawiany – tym kluczem BL wystawia faktury.
 - `--zapisz-zrzut nazwa.json` (sama nazwa) zapisuje do `%LOCALAPPDATA%\logistyka\zrzuty`; ścieżka w repo jest odrzucana.
 - Worker: `raportDir` z payloadu tylko jako ścieżka względna w `RAPORTY_DIR` (domyślnie `./raporty`).
 - Oferty znikające z okna sprzedaży (Allegro, inne źródła BL, ręczne, EasyTools) nie są sprzątane – te kanały nie mają
@@ -577,16 +565,6 @@ Zasady ofert po drugim przeglądzie:
   (i > 5) albo pusta lista ofert kanału w źródle (Woo: magazyn sklepu w BL, Empik: OF21 – bez ofert ze sprzedaży) przy
   istniejących wierszach = odmowa dla kanału, `ImportIssue` (raz na kanał), przebieg `PARTIAL`.
 - Nadpisanie z CSV nie wygrywa z bieżącym powiązaniem BL: konflikt idzie do `overrideProblems` (raport, `ImportIssue`).
-- Zadanie workera bez kluczy wFirmy albo z odmową importu z braku kluczy kończy się `FAILED` od razu (`NonRetryableError`,
-  `lib/bledy.ts`). Towary wFirmy niepobrane: 5xx i sieć → zwykły błąd, `ImportRun FAILED`, zadanie się ponawia z odstępem
-  kolejki; limit i odmowa API wFirmy (LIMIT, HTTP 429, inne 4xx) → `ImportRefused`, bez ponawiania (następny przebieg
-  z harmonogramu). Treść odpowiedzi wFirmy trafia do `ImportRun.error`.
-- Reguły katalogu firmy (`lib/import/bez-stanu.ts`) w `Organization.settings.catalog`, nigdy z nazwy pozycji:
-  `noStock.skus` / `noStock.shopCategories` (`"<konto sklepu>:<category_id>"`) → produkt `DIGITAL` (bez stanu: e-book,
-  usługa) i aktywna oferta `mappingSource = CONFIG`, poza progiem braków; `nonOfferSkus` → pozycja z magazynu BL bez oferty
-  kanału (dodatek, składnik zestawu rozbijanego przez BL, id `bl:<id>`) poza progiem, bez oferty. Reguła nie zmienia
-  rodzaju istniejącego produktu ani nie wygrywa z produktem ze stanem o tym SKU (konflikt w raporcie). Preset firmy
-  dokłada brakujący klucz `catalog` do istniejącej firmy.
 
 **Kontrakt panelu (F2) z importem – ręczne zmiany oferty tylko przez `setOfferActiveManually` (`lib/oferty.ts`):**
 1. Zatwierdzenie propozycji albo ręczne włączenie = `active = true`, `mappingSource = MANUAL` (import przestaje ruszać ofertę).
@@ -622,9 +600,7 @@ konfiguracja: Panel → Ustawienia → Agenci AI. Szczegóły: [docs/mcp.md](doc
 
 ## Rdzeń stanów i rezerwacji
 
-`lib/rdzen/` – wg specyfikacji modelu stanów v1.4. Działa tylko lokalnie i w testach:
-**zero adapterów zapisu** (faktury wFirmy i stany kanałów idą przez interfejsy `FakturyWfirma` / `AdapterStanow`,
-w testach atrapy; kanał w trybie `PRACA` bez adaptera kończy się błędem w jobie, nic nie wychodzi).
+`lib/rdzen/` – wg specyfikacji modelu stanów v1.4. Rozlicza stany i rezerwacje w bazie Kompletora. Integracje kanałów i programów fakturowych działają za osobnymi adapterami i ustawieniami firmy.
 
 ```
 stan.ts          runTx (ponowienie 40P01/40001 do 3×), blokada doradcza zamówienia, StockBook (FOR UPDATE
@@ -633,9 +609,8 @@ zamowienia.ts    przyjęcie z idempotencją (InboundEvent), edycja pozycji, pła
                  nieopłaconych, „brak wszystkiego” po terminie, remap niezmapowanych
 rezerwacja.ts    rezerwacja pozycji / zestawu (tylko pełne zestawy), zmniejszenie, zwolnienie
 rozchod.ts       spakowanie, faktura: ruch IN_FLIGHT + CONSUMING przed żądaniem, WZ/MANUAL,
-                 timeout → invoices/find 30 s / 2 / 5 min, „wyślij bez faktury”, „poprawione”, korekta, BL w cieniu
-lustro.ts        odczyt wFirmy: potwierdzanie przyczynowe naszym zegarem, nadmiar rezerwacji, wzrost → allocate;
-                 w cieniu karmi go zadanie rdzen-wfirma (niżej „Lustro stanów wFirmy”)
+                 obsługa historycznych ruchów po dokumentach i ręczne rozliczenie wydania
+lustro.ts        uzgadnianie stanów, nadmiar rezerwacji, wzrost → allocate
 przydzial.ts     rozdział dostawy na „brakuje” (SHIP_LATER → opłacone → nieopłacone), strażnik 5 min
 brakuje.ts       „nie ma na półce”, przycisk nadmiaru, „dośle później” (podzamówienie), odrzucenie przy akceptacji Empik
 propagacja.ts    fanout (oferty + zestawy, bufor, wstrzymane wzrosty), joby per oferta, push CIEN/PRACA,
@@ -750,25 +725,7 @@ suita-kontraktowa.ts wspólna suita, którą przechodzi każdy adapter (runAdapt
 Nowy adapter: definicja `{ manifest, create(ctx) }` w rejestrze (`lib/adaptery/domyslne.ts`), uprząż z kanałem
 w pamięci i `runAdapterContract(uprząż)` w teście (wzór: `lib/adaptery/adaptery.test.ts`).
 
-`lib/wfirma/` – faktura „przygotuj, nie wystawiaj”: `npm run cien -- faktury-podglad --dzien RRRR-MM-DD [--firma <slug>]`
-(w obrazie `node dist/cien.cjs faktury-podglad …`, domyślnie wczoraj) dla każdej faktury BL z dnia składa fakturę, którą wystawiłby
-system, porównuje ją z kopią `BlInvoiceSnapshot` i zapisuje wynik w `InvoiceDryRun` (jeden wiersz na fakturę BL, bez danych klientów);
-wypisuje liczbę zgodnych, różnice per kategoria (brak powiązania, zaokrąglenie, wysyłka, VAT, inne) i numery zamówień. Nic nie
-wystawia i nie woła BL ani wFirmy. Próg 99%: stała `PROG_ZGODNOSCI_PROCENT` w `lib/wfirma/porownanie.ts`. Ustawienia firmy:
-`settings.faktury` (`seriaId`, `kodyVat`, `wysylka.stawkaVat`, `platnosci`; mapowanie płatności czeka na księgowość).
-Kopia BL ma pozycje od tej wersji; starsze faktury porównują się samymi sumami. Adapter `lib/wfirma/adapter-podglad.ts` odmawia
-`issue` bez sieci i nie jest podpięty do workera.
-
-`lib/wfirma/faktura-robocza.ts` – faktura robocza VAT w wFirmie (`normal_draft`) dla jednego zamówienia przed przełączeniem:
-`npm run cien -- faktura-robocza --zamowienie <id> [--wykonaj [--takze-z-nip]]`, `--usun <docId>` i `--sprawdz <docId>`
-(`scripts/faktura-robocza.ts`). Treść z `zlozFaktureZamowienia` (lib/wfirma/adapter-zapis.ts, ta sama co
-`FakturyWfirmaZapis.issue`), inne tylko `type` i `id_external` (`pr/<orderId>`, najwyżej 32 znaki jak w wFirmie); bez `InvoiceAttempt` i bez zmian
-zamówienia. Nabywca prawdziwą drogą (`odbiorcaDoCelu`, moduł `faktura-robocza`): ślad odczytu danych klienta, a bez rekordu
-klienta przy włączonym zapisie odczyt kanału i zapis zaszyfrowanego rekordu; konto w „Tylko podgląd” wymaga rekordu albo
-„zapisu w cieniu” (inaczej odmowa, kod 2). `--wykonaj` tylko dla nabywcy bez NIP-u, chyba że `--takze-z-nip`. Usuwanie
-wyłącznie `WfirmaZapis.usunFaktureRobocza` (świeży odczyt, roboczy typ, numer pusty albo „WRF n”, prefiks próby; stary
-prefiks `proba-robocza/` tylko gdy wskazuje jedno zamówienie firmy). Opis:
-docs/dokumenty-sprzedazy.md, „Faktura robocza przed przełączeniem”.
+Dane nabywcy, kwoty i pozycje zamówienia są współdzielone w `lib/dokumenty/`. Bieżące ustawienia integracji sprzedażowej opisuje [Fakturownia](docs/integracje/fakturownia.md).
 
 `lib/cien/` – cień zamówień (tylko odczyt kanałów i BL, zapis tylko w naszej bazie):
 
@@ -801,18 +758,10 @@ npm run cien -- raport --od <ISO> --porownaj --plik raport.md
 **Faktury BL, sprzedaż dnia, raport rozjazdów, przegląd otwartych** – dalsze zadania cienia (wszystkie
 pod wyłącznikiem `CIEN_ODCZYT`; zadania BL planowane tylko dla firm z tokenem i `baselinker.inventoryId`):
 
-Ustawienie `cien.wzOptional` (domyślnie wyłączone) pomija czekanie na WZ, ale faktura idzie wtedy torem
-BEZ_WZ: ruch MANUAL na każdej pozycji, po dobie alert `RUCH_ZALEGLY` per pozycja i stała pozycja na liście „Dla biura”
-raportu (nie zeruje `ok`, ale lista nigdy nie zejdzie do zera). Nie włączać
-drugiej firmie bez decyzji, co znaczy rozchód bez WZ.
+Import faktur BaseLinkera zapisuje kopię w `BlInvoiceSnapshot`. Historię wydań i dokumentów można przeglądać po przejściu na nowy program.
 
 ```
 faktury-bl.ts        cien-bl-faktury co 2 min: getInvoices od ostatniego numeru → BlInvoiceSnapshot (bez danych nabywcy)
-                     → Order.blOrderId → WZ z wFirmy (invoices/find + warehouse_documents/find) → applyBlInvoice
-                     (rezerwacja CONSUMED, ruch BL_INVOICE); bez WZ po 15 przebiegach ruch MANUAL; bez kluczy wFirmy
-                     faktury czekają; BL „Wysłane” bez faktury → applyBlShippedWithoutInvoice; zamówienie z samymi
-                     e-bookami (DIGITAL) → outcome BEZ_STANU (anulowane: NIC_DO_ROZLICZENIA); błąd faktury po 15
-                     próbach → alert FAKTURA_BL_BLAD (raz na fakturę); „WZ dla żadnej” → FAKTURY_BL_BEZ_WZ raz na dzień
 sprzedaz-dnia.ts     cien-sprzedaz-dnia: po północy (+30 min) za wczoraj, liczba i kwota brutto per konto ze źródła
                      pulpitu (lib/panel/dane.ts salesOrders) kontra BL getOrders po date_add; rozjazd → Alert
                      SPRZEDAZ_DNIA_ROZJAZD z numerami zamówień; ShadowDailyCheck = seria dni do kryterium 7 dni
@@ -827,24 +776,6 @@ raport-dzienny.ts    cien-raport-rozjazdow: raport za wczoraj (spec 9.2 pkt 1–
 przeglad-otwartych.ts cien-przeglad-otwartych raz na dobę: NOWE/DO_REALIZACJI z kopią starszą niż CIEN_PRZEGLAD_GODZIN
                      (domyślnie 24) → getOrder; kanał „nie ma” → DO_WYJASNIENIA + alert, bez anulowania
 ```
-
-WZ nieobowiązkowe (`Organization.settings.cien.wzOptional = true`, domyślnie brak = wyłączone, WZ
-obowiązkowe): dla firmy, która nie wystawia WZ w wFirmie, faktura BL bez WZ idzie od razu torem `BEZ_WZ` (rozchód
-z ruchem MANUAL na każdej pozycji), także bez kluczy wFirmy – bez czekania 15 przebiegów i bez bezpiecznika.
-Flaga czytana z surowego JSON ustawień w `faktury-bl.ts`; ustawia się ją ręcznie w bazie (nie ma jej w `parseOrgSettings`).
-
-**Lustro stanów wFirmy w cieniu** — zadanie `rdzen-wfirma` co 2 min: kolejka wywołań wFirmy
-(`runWfirmaQueueExclusive`, dzierżawa i budżet 20 wywołań) wyłącznie z odczytem stanów
-(`lib/cien/odczyt-stanow-wfirmy.ts`, `goods/find` z warunkiem magazynu przez `WfirmaReadOnly`; faktury i korekty = brak
-adaptera, zero zapisu w wFirmie). Odczyt celowany po każdej fakturze BL (`applyBlInvoice` → zdarzenie `WFIRMA_READ`),
-pełny odczyt stronami co noc (`rdzen-noc`) i po każdym udanym imporcie katalogu (stany z tej samej chwili co
-kopia BL; raport rozjazdów czeka na zlecony odczyt najwyżej 3 h po końcu dnia), a pierwszy zleca sam przebieg, gdy firma
-nie miała żadnego. Limit wFirmy
-(HTTP 429, kod z LIMIT) wstrzymuje całą kolejkę firmy (`WfirmaQueueState.pausedUntil`, alert `WFIRMA_LIMIT`). Bez kluczy
-wFirmy zadanie kończy się cicho (jeden wpis w logu). Wyłącznik `CIEN_LUSTRO_WFIRMY`: `1` włączone, `0` wyłączone
-(handler i harmonogram), puste = jak `CIEN_ODCZYT`. Nazwy warunków API2 (`warehouse_id`, operator `in` dla id) do
-potwierdzenia przy pierwszym przebiegu (adapter odrzuca też po stronie klienta pozycje z innego magazynu, a odpowiedź
-z towarami spoza zapytania kończy się błędem).
 
 ```
 npm run cien -- sprzedaz-dnia [--dzien dzis|RRRR-MM-DD]      porównanie sprzedaży dnia na żądanie (dziś: bez ostatnich 20 min)

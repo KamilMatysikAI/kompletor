@@ -89,7 +89,12 @@ export async function sprzedaj(db: PrismaClient, api: KlientFakturowni, orderId:
     if (t.rodzaj === 'vat' || d.releaseStartedAt) await runTx(db, aktualne)
     t.body.invoice = await nabywcaFaktury(api, t.body.invoice, t.email)
     invoice = { ...bezNabywcy(t.body.invoice), ...(t.wysylkaProduktId ? { wysylkaProduktId: t.wysylkaProduktId } : {}) }
-    migawka = { fakturownia: invoice, doKsef: t.doKsef, wersjaKlienta }
+    const pelne = await pelnePozycjeZk(db, orderId)
+    if ('powod' in pelne) throw new BladTresci(pelne.powod)
+    const powiazaniaTowarow = Object.fromEntries(pelne.pozycje.map(p => [p.id, { id: towary.get(p.sku), tysiaczne: p.tysiaczne }]))
+    migawka = { fakturownia: invoice, doKsef: t.doKsef, wersjaKlienta,
+      ...(!d.releaseStartedAt || migawka.powiazaniaTowarow !== undefined ? { powiazaniaTowarow } : {}),
+    }
     if (d.releaseStartedAt) {
       if (!isDeepStrictEqual(d.saleSnapshot, migawka)) throw new BladTresci('Zmiana danych podczas zwalniania rezerwacji')
     } else {

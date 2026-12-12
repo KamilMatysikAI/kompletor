@@ -6,24 +6,19 @@ import type { OrderRecipient } from '@/lib/adaptery/kontrakt'
 import { shortagesData } from '@/lib/panel/dane'
 import { grupyDoZwrotu } from '@/lib/panel/do-zwrotu'
 import { markRefundedOrder } from '@/lib/rdzen/brakuje'
-import { runWfirmaQueue } from '@/lib/rdzen/kolejka-wfirmy'
 import { finishPicking, startPicking } from '@/lib/rdzen/przejscia'
 import { applyBlInvoice, packOrder, potwierdzDokumentWystawiony, potwierdzPoprawioneWWfirmie } from '@/lib/rdzen/rozchod'
 import { BEZ_KOMPLETU_PO_FAKTURZE, REZERWACJA_POZA_FAKTURA } from '@/lib/rdzen/komplet-po-fakturze'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { BladStanowiska } from '@/lib/stanowisko/cwiczenie'
 import { wyszedlKomplet } from '@/lib/stanowisko/decyzje'
-import { FakturyWfirmaZapis } from '@/lib/wfirma/adapter-zapis'
-import { WfirmaReadOnly } from '@/lib/zrodla/wfirma'
-import { WfirmaZapis } from '@/lib/zrodla/wfirma-zapis'
+import { wystawDokumentTestowy } from './dokument-testowy'
 import { testDb, testSystemDb, truncateAll } from './db'
 import { ACC, bundle, expectInvariants, offer, order, product, seedBase, T0 } from './rdzen-fixtures'
-import { KLUCZE_TESTOWE, WfirmaHttpAtrapa } from './wfirma-http-atrapa'
 
 const db = testDb()
 afterAll(() => db.$disconnect())
 
-const KODY_VAT = { '23': 222, '8': 223, '5': 224, '0': 234 }
 const ODBIORCA: OrderRecipient = {
   dostawa: { imieNazwisko: 'Anna Przykładowa', firma: 'Sklep Testowy', ulica: 'Próbna', numerDomu: '7', numerLokalu: null, kodPocztowy: '00-002', miasto: 'Testowo', kraj: 'PL', telefon: null, email: null },
   punktOdbioru: null,
@@ -31,14 +26,13 @@ const ODBIORCA: OrderRecipient = {
   problemy: [],
 }
 const UZYTKOWNIK = 'biuro-testowe'
-const adapter = (w: WfirmaHttpAtrapa) => new FakturyWfirmaZapis(new WfirmaReadOnly(KLUCZE_TESTOWE, w.fetch, 0), db, { zapis: new WfirmaZapis(KLUCZE_TESTOWE, w.fetch, 0), odbiorca: async () => ODBIORCA })
 const min = (m: number) => new Date(T0.getTime() + m * 60_000)
 
 beforeEach(async () => {
   await truncateAll(db)
   await seedBase(db)
   await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'PRACA' } })
-  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { kodyVat: KODY_VAT, program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
+  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
 })
 
 /**
@@ -46,12 +40,12 @@ beforeEach(async () => {
  * przy pakowaniu (5 braków „do zwrotu”, 248,99 zł), dwie sztuki spakowane. Faktura wystawiona przez kolejkę na spakowane.
  */
 async function zamowienieZFaktura() {
-  const zestaw = await product(db, 'ZESTAW-START-T', 0, { wfirmaGoodId: '9301' })
-  const drobA = await product(db, 'DROB-A-T', 0, { wfirmaGoodId: '9302' })
-  const drobB = await product(db, 'DROB-B-T', 0, { wfirmaGoodId: '9303' })
-  const drobC = await product(db, 'DROB-C-T', 0, { wfirmaGoodId: '9304' })
-  const zestawB = await product(db, 'ZESTAW-B-T', 0, { wfirmaGoodId: '9305' })
-  const sztuka = await product(db, 'SZTUKA-T', 5, { wfirmaGoodId: '9306' })
+  const zestaw = await product(db, 'ZESTAW-START-T', 0)
+  const drobA = await product(db, 'DROB-A-T', 0)
+  const drobB = await product(db, 'DROB-B-T', 0)
+  const drobC = await product(db, 'DROB-C-T', 0)
+  const zestawB = await product(db, 'ZESTAW-B-T', 0)
+  const sztuka = await product(db, 'SZTUKA-T', 5)
   for (const [ext, p] of [['OZ', zestaw], ['OA', drobA], ['OB', drobB], ['OC', drobC], ['OW', zestawB], ['OM', sztuka]] as const) await offer(db, 'WOO_SD', ext, p)
   const lines = [
     { offerExternalId: 'OZ', qty: 1, unitPriceGross: 184.5 },
@@ -66,8 +60,7 @@ async function zamowienieZFaktura() {
   await startPicking(db, id, { now: T0 })
   await finishPicking(db, id, { now: T0 })
   await packOrder(db, id, { now: T0 })
-  const w = new WfirmaHttpAtrapa()
-  await runWfirmaQueue(db, { faktury: adapter(w) }, { now: min(1), tylkoPraca: true })
+  const w = await wystawDokumentTestowy(db, id, async () => ODBIORCA, min(1))
   const liniaZestawu = await db.orderLine.findFirstOrThrow({ where: { orderId: id, productId: zestaw } })
   return { id, zestaw, sztuka, liniaZestawu, atrapa: w }
 }
@@ -165,8 +158,7 @@ async function spakowaneZFaktura(lines: { offerExternalId: string; qty: number; 
   await startPicking(db, id, { now: T0 })
   await finishPicking(db, id, { now: T0 })
   await packOrder(db, id, { now: T0 })
-  const w = new WfirmaHttpAtrapa()
-  await runWfirmaQueue(db, { faktury: adapter(w) }, { now: min(1), tylkoPraca: true })
+  const w = await wystawDokumentTestowy(db, id, async () => ODBIORCA, min(1))
   expect(await db.invoiceAttempt.count({ where: { orderId: id, state: 'ISSUED' } })).toBe(1)
   return { id, atrapa: w }
 }
@@ -175,9 +167,9 @@ const przyjmij = (productId: string, ile: number) => db.stock.updateMany({ where
 
 describe('„Wyszedł komplet” po fakturze: zestaw, stan dzielony, pobranie, faktura BL', () => {
   it('zestaw: przycisk tylko przy pierwszym składniku i dopiero, gdy na stanie są wszystkie składniki; akcja zamyka całą pozycję', async () => {
-    const a = await product(db, 'SKLADNIK-A-T', 0, { wfirmaGoodId: '9311' })
-    const b = await product(db, 'SKLADNIK-B-T', 0, { wfirmaGoodId: '9312' })
-    const luz = await product(db, 'LUZEM-T', 5, { wfirmaGoodId: '9313' })
+    const a = await product(db, 'SKLADNIK-A-T', 0)
+    const b = await product(db, 'SKLADNIK-B-T', 0)
+    const luz = await product(db, 'LUZEM-T', 5)
     const z = await bundle(db, 'ZESTAW-AB-T', [{ id: a, qty: 1 }, { id: b, qty: 2 }])
     await offer(db, 'WOO_SD', 'OZS', z)
     await offer(db, 'WOO_SD', 'OLZ', luz)
@@ -211,8 +203,8 @@ describe('„Wyszedł komplet” po fakturze: zestaw, stan dzielony, pobranie, f
   })
 
   it('dwie pozycje tego samego towaru, stanu na jedną: przycisk tylko przy pierwszej', async () => {
-    const p = await product(db, 'TOWAR-DWA-T', 0, { wfirmaGoodId: '9321' })
-    const luz = await product(db, 'LUZEM-2-T', 5, { wfirmaGoodId: '9322' })
+    const p = await product(db, 'TOWAR-DWA-T', 0)
+    const luz = await product(db, 'LUZEM-2-T', 5)
     await offer(db, 'WOO_SD', 'OP1', p)
     await offer(db, 'WOO_SD', 'OP2', p)
     await offer(db, 'WOO_SD', 'OL2', luz)
@@ -240,8 +232,8 @@ describe('„Wyszedł komplet” po fakturze: zestaw, stan dzielony, pobranie, f
   })
 
   it('pobranie pomniejszone o brak (bez etykiety): alert „dofakturuj” podaje kwotę', async () => {
-    const p = await product(db, 'POBRANIE-T', 0, { wfirmaGoodId: '9331' })
-    const luz = await product(db, 'LUZEM-3-T', 5, { wfirmaGoodId: '9332' })
+    const p = await product(db, 'POBRANIE-T', 0)
+    const luz = await product(db, 'LUZEM-3-T', 5)
     await offer(db, 'WOO_SD', 'OPB', p)
     await offer(db, 'WOO_SD', 'OL3', luz)
     const { id } = await spakowaneZFaktura([{ offerExternalId: 'OPB', qty: 1, unitPriceGross: 42.3 }, { offerExternalId: 'OL3', qty: 1, unitPriceGross: 10 }], 52.3, { paymentState: 'COD', paymentMethod: 'Pobranie' })
@@ -277,8 +269,8 @@ describe('„Wyszedł komplet” po fakturze: zestaw, stan dzielony, pobranie, f
   })
 
   it('dwa zamówienia z brakiem tego samego towaru, stanu na jedno: przycisk tylko przy pierwszym na liście', async () => {
-    const p = await product(db, 'TOWAR-WSPOLNY-T', 0, { wfirmaGoodId: '9341' })
-    const luz = await product(db, 'LUZEM-4-T', 10, { wfirmaGoodId: '9342' })
+    const p = await product(db, 'TOWAR-WSPOLNY-T', 0)
+    const luz = await product(db, 'LUZEM-4-T', 10)
     await offer(db, 'WOO_SD', 'OWS', p)
     await offer(db, 'WOO_SD', 'OL4', luz)
     const linie = [

@@ -34,7 +34,7 @@ beforeEach(async () => {
 })
 
 async function zbierzZAtrapy(fake = new AtrapaBlPrzeprowadzki(), mapa: MapaCzlowieka = MAPA): Promise<ZebraneDane> {
-  return zbierz({ bl: fake.client(), wfirma: null, wfirmaWarehouseId: null }, { mapa, registry, now: NOW })
+  return zbierz({ bl: fake.client() }, { mapa, registry, now: NOW })
 }
 
 /** Liczba wierszy każdej tabeli (klient systemowy, wszystkie firmy). */

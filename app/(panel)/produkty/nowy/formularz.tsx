@@ -1,7 +1,7 @@
 'use client'
 // Formularze „Dodaj produkt”. `FormularzProduktu`: produkt od zera (albo z danymi pobranymi
 // z oferty sklepu / BaseLinkera), sekcje jak w karcie produktu BaseLinkera: podstawowe, ceny i podatek, magazyn,
-// wysyłka, zestaw, opis i zdjęcia. `FormularzDodania`: ścieżka wFirmy (pola z wFirmy tylko do odczytu, reszta jak wyżej).
+// wysyłka, zestaw, opis i zdjęcia.
 // Walidacja po stronie serwera (lib/produkty/karta.ts, lib/produkty/walidacja.ts); tu tylko wygoda (netto na żywo).
 import Link from 'next/link'
 import { useState, useTransition } from 'react'
@@ -28,6 +28,7 @@ export interface DomyslneProduktu {
   cena?: string
   vat?: string
   stan?: string
+  jednostka?: 'SZT' | 'KG'
   opis?: string
 }
 
@@ -130,14 +131,14 @@ function PolaWlasne(props: { state: StanDodania; stan: boolean; opis?: string; n
   )
 }
 
-export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boolean; ai: boolean; skladniki: OpcjaSkladnika[]; zrodlo: { typ: 'KANAL' | 'BL'; ref: string; opis: string } | null }) {
+export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boolean; ai: boolean; skladniki: OpcjaSkladnika[]; zrodlo: { typ: 'KANAL' | 'BL'; ref: string; opis: string } | null; zFakturowni?: boolean }) {
   const [state, action, pending] = useWgrywanie<StanDodania>('produkt-nowy', START, (error) => ({ error, field: 'zdjecia' }))
   const [rodzaj, setRodzaj] = useState<'zwykly' | 'bez-stanu' | 'zestaw'>(props.d.rodzaj ?? (props.hasWfirma ? 'bez-stanu' : 'zwykly'))
   const [cena, setCena] = useState(props.d.cena ?? '')
   const [vat, setVat] = useState(props.d.vat ?? '')
   const [nazwa, setNazwa] = useState(props.d.nazwa ?? '')
   const [sku, setSku] = useState(props.d.sku ?? '')
-  const [unit, setUnit] = useState<'SZT' | 'KG'>('SZT')
+  const [unit, setUnit] = useState<'SZT' | 'KG'>(props.d.jednostka ?? 'SZT')
   const [wiersze, setWiersze] = useState<number[]>([0])
   const RODZAJE: [typeof rodzaj, string][] = [
     ['zwykly', 'Towar ze stanem'],
@@ -147,6 +148,7 @@ export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boole
   return (
     <form action={action} noValidate aria-label="Dodaj produkt" className="stack">
       <input type="hidden" name="rodzaj" value={rodzaj} />
+      {props.zFakturowni && <input type="hidden" name="zrodloTyp" value="FAKTUROWNIA" />}
       {props.zrodlo && (
         <>
           <input type="hidden" name="zrodloTyp" value={props.zrodlo.typ} />
@@ -159,6 +161,7 @@ export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boole
         <div className="card-head">
           <h2 id="h-podst">Produkt</h2>
           {props.zrodlo && <span className="chip leaf">dane z: {props.zrodlo.opis}</span>}
+          {props.zFakturowni && <span className="chip leaf">Dane z Fakturowni</span>}
         </div>
         <div className="field">
           <span className="lbl" id="np-rodzaj-l">
@@ -171,7 +174,7 @@ export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boole
               </button>
             ))}
           </div>
-          {props.hasWfirma && <span className="muted small">Twoja firma prowadzi stany w wFirmie: towar ze stanem pobierz przyciskiem „Pobierz z wFirmy” wyżej.</span>}
+          {props.hasWfirma && <span className="muted small">Przejdź na prowadzenie magazynu w Kompletorze w ustawieniach dokumentów sprzedaży, aby dodawać produkty ze stanem.</span>}
         </div>
         <div className="np-fields pr-mt">
           <div className="field">
@@ -303,38 +306,6 @@ export function FormularzProduktu(props: { d: DomyslneProduktu; hasWfirma: boole
         <Link className="btn ghost" href="/produkty">
           Anuluj
         </Link>
-      </div>
-    </form>
-  )
-}
-
-/** Ścieżka wFirmy: SKU sprawdzone wcześniej, nazwa i EAN do poprawienia, pola własne jak w formularzu produktu. */
-export function FormularzDodania(props: { sku: string; rodzaj: 'wfirma' | 'bez-stanu'; nazwa: string; ean: string; nazwaWymagana: boolean; przycisk: string; stan?: boolean; ai?: boolean }) {
-  const [state, action, pending] = useWgrywanie<StanDodania>('produkt-z-wfirmy', START, (error) => ({ error, field: 'zdjecia' }))
-  const [nazwa, setNazwa] = useState(props.nazwa)
-  return (
-    <form action={action} noValidate aria-label="Dodaj produkt" className="stack">
-      <input type="hidden" name="sku" value={props.sku} />
-      <input type="hidden" name="rodzaj" value={props.rodzaj} />
-      <Blad state={state} />
-      <div className="np-fields">
-        <div className="field">
-          <label htmlFor="np-nazwa">Nazwa w panelu{props.nazwaWymagana ? ' (wymagana, z niej faktura)' : ''}</label>
-          <input className="input" id="np-nazwa" name="nazwa" value={nazwa} onChange={(e) => setNazwa(e.target.value)} maxLength={200} required={props.nazwaWymagana} {...inv(state, 'title')} />
-        </div>
-        <div className="field">
-          <label htmlFor="np-ean">EAN (opcjonalnie)</label>
-          <input className="input mono" id="np-ean" name="ean" defaultValue={props.ean} inputMode="numeric" maxLength={20} {...inv(state, 'ean')} />
-        </div>
-      </div>
-      <details className="pr-more">
-        <summary className="btn small">Półka, wysyłka, opis i zdjęcia (opcjonalnie)</summary>
-        <PolaWlasne state={state} stan={!!props.stan} nazwa={() => nazwa} sku={props.sku} ai={!!props.ai} rodzaj={props.rodzaj === 'bez-stanu' ? 'bez stanu' : 'towar'} />
-      </details>
-      <div className="np-actions">
-        <button className="btn primary" type="submit" disabled={pending}>
-          {pending ? 'Zapisywanie…' : props.przycisk}
-        </button>
       </div>
     </form>
   )

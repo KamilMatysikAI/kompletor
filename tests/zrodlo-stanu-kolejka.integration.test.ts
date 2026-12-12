@@ -1,5 +1,5 @@
 // Drobne poprawki: zmiana źródła stanu przy pracującej kolejce wFirmy,
-// kierunek blokady, zlecony odczyt w tej samej transakcji i zdjęty przy zmianie na Kompletor, firma
+// kierunek blokady, odczyt zdjęty przy zmianie na Kompletor, firma
 // bez wiersza magazynu, alert stanu ujemnego na każde wydanie, faktury włączone bez daty,
 // równoległa faktura i zmiana źródła. Dane fikcyjne, atrapa wFirmy w pamięci.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
@@ -40,16 +40,16 @@ describe('zmiana źródła stanu', () => {
     expect(await zrodloStanu(db)).toBe('KOMPLETOR')
   })
 
-  it('rzeczy w drodze blokują tylko odejście z lustra wFirmy; powrót na lustro przechodzi i zleca pełny odczyt w tej samej transakcji', async () => {
+  it('rzeczy w drodze blokują odejście z lustra wFirmy, a powrót jest wycofany', async () => {
     const tea = await product(db, 'HERB-A121-D11', 5)
     const id = await spakowane(tea, 1)
     expect((await beginInvoice(db, id, { now: T0 })).outcome).toBe('START') // CONSUMING + IN_FLIGHT
     await expect(zmienZrodloStanu(db, 'KOMPLETOR', 'u1')).rejects.toBeInstanceOf(UstawieniaDokumentowError)
     // pułapka z przeglądu: źródło przełączone w trakcie przebiegu (symulacja zapisem wprost)
     await db.warehouse.updateMany({ data: { stockSource: 'KOMPLETOR' } })
-    await zmienZrodloStanu(db, 'WFIRMA', 'u1') // dawniej: blokada na zawsze
-    expect(await zrodloStanu(db)).toBe('WFIRMA')
-    expect((await db.wfirmaQueueState.findFirstOrThrow()).fullReadDueSince).not.toBeNull()
+    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow(/wycofane/)
+    expect(await zrodloStanu(db)).toBe('KOMPLETOR')
+    expect((await db.wfirmaQueueState.findFirst())?.fullReadDueSince ?? null).toBeNull()
   })
 
   it('zmiana na Kompletor zdejmuje zlecony pełny odczyt; lustro w workerze nie zleca go firmie z Kompletorem', async () => {

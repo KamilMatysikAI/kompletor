@@ -410,6 +410,10 @@ przewoźnik, dokumenty sprzedaży, poczta i pierwsze zamówienie testowe. Każdy
 z danych firmy i „Pomiń”. Listę widzi osoba z uprawnieniem „Ustawienia firmy”; „Ukryj listę” chowa ją, a „Pokaż listę
 uruchomienia” przywraca. Szczegóły kroków: [Konfiguracja pierwszego dnia](konfiguracja.md).
 
+Nowa firma korzysta z magazynu Kompletora. Program do faktur ustawisz w **Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży**. Fakturownia wymaga subdomeny i tokenu zapisanych w panelu. Przed włączeniem zapisu ustaw synchronizację, magazyn i obieg ZK zgodnie z [instrukcją Fakturowni](integracje/fakturownia.md).
+
+Przy aktualizacji starszej firmy wpisy wFirmy pozostają w archiwum. Zmianę źródła magazynu i programu do faktur zatwierdzasz w panelu po rozliczeniu ruchów i dokumentów w toku. [Stan magazynu i dokumenty sprzedaży](dokumenty-sprzedazy.md).
+
 ## Dla programistów: baza do developmentu i testów
 
 `compose.yaml` to produkt (baza, panel, worker). Sama baza do pracy nad kodem i do testów jest w osobnym pliku

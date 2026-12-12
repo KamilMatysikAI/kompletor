@@ -151,20 +151,20 @@ describe('zwrot przy stanie Kompletora', () => {
 })
 
 describe('zmiana źródła stanu przy nierozliczonych zwrotach', () => {
-  it('Kompletor → lustro wFirmy: zwrot bez faktury (zgłoszony) blokuje zmianę; po przyjęciu przechodzi', async () => {
+  it('Kompletor → lustro wFirmy: przyjęcie zgłoszonego zwrotu nie otwiera ponownie wycofanego źródła', async () => {
     await db.warehouse.updateMany({ data: { wfirmaWarehouseId: '999001' } }) // magazyn wFirmy podłączony, stan dalej Kompletor
     const a = await product(db, 'A121-W2', 5)
     const { id, lines } = await wydane([{ productId: a, qty: 2 }])
     const rid = await createReturn(db, id, [{ orderLineId: lines[0]!.id, qty: 1 }], { now: T0 })
-    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow('W magazynie są nierozliczone zwroty (1). Zmiana źródła stanu dopiero po ich przyjęciu albo odrzuceniu')
+    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow(/wycofane/)
     expect(await zrodloStanu(db)).toBe('KOMPLETOR')
-    expect((await widokDokumentow(db)).zmianaZrodlaZablokowana).toContain('nierozliczone zwroty (1)')
+    expect((await widokDokumentow(db)).zmianaZrodlaZablokowana).toBeNull()
 
     await receiveReturn(db, rid, 'NA_STAN', { now: T0 })
     expect((await db.return.findUniqueOrThrow({ where: { id: rid } })).status).toBe('ZAKONCZONY')
     expect((await widokDokumentow(db)).zmianaZrodlaZablokowana).toBeNull()
-    await zmienZrodloStanu(db, 'WFIRMA', 'u1')
-    expect(await zrodloStanu(db)).toBe('WFIRMA')
+    await expect(zmienZrodloStanu(db, 'WFIRMA', 'u1')).rejects.toThrow(/wycofane/)
+    expect(await zrodloStanu(db)).toBe('KOMPLETOR')
     await expectInvariants(db)
   })
 

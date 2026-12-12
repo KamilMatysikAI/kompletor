@@ -3,11 +3,11 @@
 // jakimkolwiek problemie XML nie powstaje (`xml: null`), więc nie da się go odłożyć ani wysłać.
 //
 // Faktura liczona od brutto (sklep): netto stawki = suma brutto stawki / (1 + stawka), zaokrąglone do grosza per stawka
-// tą samą funkcją co faktura wFirmy (`nettoGr`, lib/wfirma/faktura.ts). P_15 = suma brutto wierszy. Kwoty w groszach,
+// wspólną funkcją `nettoGr` z lib/dokumenty/pozycje.ts. P_15 = suma brutto wierszy. Kwoty w groszach,
 // zapis dziesiętny bez liczb zmiennoprzecinkowych. Tylko PLN i rodzaj „VAT”; korekty, zaliczki i waluty obce są poza
 // zakresem (problem). Znaki niedozwolone w XML i w KSeF to problem, nigdy cicha zamiana.
 // Problemy mają stałe teksty i ścieżki pól, bez wartości z danych: NIP i nazwa nabywcy nie wychodzą poza XML.
-import { nettoGr } from '../../wfirma/faktura'
+import { nettoGr } from '../../dokumenty/pozycje'
 import {
   FA3_KOD_SYSTEMOWY,
   FA3_NAMESPACE,

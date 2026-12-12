@@ -2,7 +2,6 @@
 // Wartość nigdy nie jest wypisywana i nie idzie w argumentach wiersza poleceń (historia powłoki): czytana ze zmiennej
 // środowiska albo ze stdin.
 //   npm run sekret -- --firma moja-firma --ustaw BASELINKER_TOKEN --z-env BASELINKER_TOKEN
-//   npm run sekret -- --firma moja-firma --ustaw WFIRMA_APP_KEY --ze-stdin  < plik
 //   npm run sekret -- --firma moja-firma --lista
 //   npm run sekret -- --firma moja-firma --usun EMPIK_MIRAKL_API_KEY
 //   … --konto WOO/sklep1     — sekret konta kanału (np. klucz WC jednego z dwóch sklepów Woo), zamiast całej firmy
@@ -14,6 +13,7 @@ import { DEFAULT_CHANNEL_ADAPTER } from '../lib/adaptery'
 import { createOrgClient, createSystemClient } from '../lib/db'
 import { deleteSecret, listSecrets, reencryptSecrets, type SecretScope, setSecret } from '../lib/sekrety'
 import { bramkaOpcji } from '../lib/cli/opcje'
+import { WFIRMA_KEYS } from '../lib/konfiguracja'
 
 /** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
 const POMOC = `kompletor sekret (pomoc: -h, --help)
@@ -22,7 +22,6 @@ Sekrety integracji firmy, szyfrowane kluczem głównym (APP_ENCRYPTION_KEYS albo
 Wartość nigdy nie jest wypisywana i nie idzie w argumentach wiersza poleceń (historia powłoki): czytana ze zmiennej
 środowiska albo ze stdin.
   npm run sekret -- --firma moja-firma --ustaw BASELINKER_TOKEN --z-env BASELINKER_TOKEN
-  npm run sekret -- --firma moja-firma --ustaw WFIRMA_APP_KEY --ze-stdin  < plik
   npm run sekret -- --firma moja-firma --lista
   npm run sekret -- --firma moja-firma --usun EMPIK_MIRAKL_API_KEY
   … --konto WOO/sklep1     — sekret konta kanału (np. klucz WC jednego z dwóch sklepów Woo), zamiast całej firmy
@@ -102,6 +101,7 @@ async function main(): Promise<number> {
     }
     const name = arg('--ustaw')
     if (!name) throw new Error('Podaj --ustaw <NAZWA> (albo --lista / --usun / --przeszyfruj)')
+    if ((WFIRMA_KEYS as readonly string[]).includes(name)) throw new Error('wFirma została wycofana z konfiguracji. Wybierz inny program w ustawieniach dokumentów sprzedaży.')
     const fromEnv = arg('--z-env')
     const value = fromEnv ? process.env[fromEnv] : process.argv.includes('--ze-stdin') ? await readStdin() : undefined
     if (!value) throw new Error(fromEnv ? `Zmienna ${fromEnv} jest pusta` : 'Podaj źródło wartości: --z-env <ZMIENNA> albo --ze-stdin')

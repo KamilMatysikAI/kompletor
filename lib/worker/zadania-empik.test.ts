@@ -4,7 +4,7 @@ import type { RawSources } from '../import/katalog'
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
 
 // (r3, drobna 7): brak kluczy Empiku nie blokuje importu w workerze — Empik pominięty
-// jako FetchIssue brak-kluczy (kanał niepełny), blokują tylko klucze wFirmy.
+// jako FetchIssue brak-kluczy (kanał niepełny).
 const bl = {
   async call(method: string) {
     if (method === 'getInventories') return { inventories: [{ inventory_id: 1, default_price_group: 1 }] }
@@ -17,9 +17,8 @@ vi.mock('../konfiguracja', async (orig) => ({
   ...(await orig<typeof import('../konfiguracja')>()),
   clientsForOrg: vi.fn(async () => ({
     bl,
-    wfirma: null,
+    fakturownia: null,
     empik: null,
-    missing: [],
     missingOptional: ['EMPIK_MIRAKL_BASE_URL', 'EMPIK_MIRAKL_API_KEY'],
     config: { inventoryId: '1', warehouseId: 'glowny', wfirmaWarehouseId: null, shops: [], empikAccountId: '30193', channelNames: {} },
   })),
@@ -32,21 +31,19 @@ const { clientsFrom } = await import('../konfiguracja')
 const { MISSING_KEYS } = await import('../import/katalog')
 
 describe('import-katalogu bez kluczy Empiku', () => {
-  const wfKeys = { BASELINKER_TOKEN: 'atrapa', WFIRMA_ACCESS_KEY: 'a', WFIRMA_SECRET_KEY: 'b', WFIRMA_APP_KEY: 'c', WFIRMA_COMPANY_ID: 'd' }
+  const keys = { BASELINKER_TOKEN: 'atrapa' }
   const cfg = (empikAccountId: string | null) => ({ inventoryId: '1', warehouseId: 'glowny', wfirmaWarehouseId: '123', shops: [], empikAccountId, channelNames: {} })
 
-  it('clientsFrom z kontem Empik: klucze Empiku w missingOptional, missing (blokujące) puste', () => {
-    const c = clientsFrom(wfKeys, cfg('30193'))
-    expect(c.missing).toEqual([])
+  it('clientsFrom z kontem Empik: klucze Empiku w missingOptional', () => {
+    const c = clientsFrom(keys, cfg('30193'))
     expect(c.missingOptional).toEqual(['EMPIK_MIRAKL_BASE_URL', 'EMPIK_MIRAKL_API_KEY'])
     expect(c.empik).toBeNull()
-    expect(clientsFrom({ BASELINKER_TOKEN: 'atrapa' }, cfg('30193')).missing).toEqual(['WFIRMA_ACCESS_KEY', 'WFIRMA_SECRET_KEY', 'WFIRMA_APP_KEY', 'WFIRMA_COMPANY_ID'])
+    expect(c.fakturownia).toBeNull()
   })
 
   it('clientsFrom bez konta Empik (firma tylko Woo/Allegro): missingOptional puste', () => {
-    const c = clientsFrom(wfKeys, cfg(null))
+    const c = clientsFrom(keys, cfg(null))
     expect(c.missingOptional).toEqual([])
-    expect(c.missing).toEqual([])
     expect(c.empik).toBeNull()
   })
 

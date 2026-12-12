@@ -16,6 +16,8 @@ import { BladPrzekazania } from './allegro'
 import { BladTresci } from './dokument'
 import { sprzedaj } from './sprzedaz'
 import { FakturyFakturowni } from './faktury'
+import { przebiegKorektFakturowni } from './korekta-zadanie'
+import { zapisKorektFakturowni } from '../zwroty/dane-korekty-fakturowni'
 import { zapiszOczekiwanieNaDokument } from './etap-dokumentu'
 import { przebiegKatalogu, type WynikKatalogu, indeksTowarow } from './katalog'
 import { KlientFakturowni } from './klient'
@@ -32,6 +34,7 @@ export interface WynikPrzebiegu {
   rezerwacje?: Record<string, number>
   zwolnienia?: Record<string, number>
   dokumenty?: { wystawione: number; blokada?: string; odzyskane?: number; oczekujace?: number }
+  korekty?: Awaited<ReturnType<typeof przebiegKorektFakturowni>>
   bledy: string[]
 }
 
@@ -57,7 +60,8 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
   const u = parseUstawieniaFakturowni(org?.settings ?? null)
   if (!u.magazynId) return { ...wynik, pominiety: 'brak magazynu Fakturowni' }
   const proby = await db.invoiceAttempt.count({ where: { program: FAKTUROWNIA_KEY, documentOnly: true, state: { in: ['UNKNOWN', 'SENDING'] } } })
-  if (!(u.stany || u.ceny || u.rezerwacje || u.dokumenty || proby)) return { ...wynik, pominiety: 'wszystkie funkcje wyłączone' }
+  const korekty = zapisKorektFakturowni(org?.settings)
+  if (!(u.stany || u.ceny || u.rezerwacje || u.dokumenty || proby || korekty)) return { ...wynik, pominiety: 'wszystkie funkcje wyłączone' }
   const s = await resolveSecrets(db, SEKRETY_FAKTUROWNI, { ...deps.secrets, envFallback: false })
   if (!s[SEKRET_DOMENA] || !s[SEKRET_TOKEN]) return { ...wynik, pominiety: 'brak subdomeny albo tokenu Fakturowni' }
   const fetchApi: FetchLike = (url, init) => {
@@ -70,7 +74,7 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
   let indeks: Promise<Map<string, number>> | undefined
   const towary = () => indeks ??= api.wszystkie('/products.json').then((rows) => indeksTowarow(rows).poKodzie)
 
-  const konfiguracja = JSON.stringify([api.origin, u.magazynId, u.cennikId, u.cennikKlucz, u.produkty, u.stany, u.ceny, u.suchyPrzebieg])
+  const konfiguracja = JSON.stringify([api.origin, u.magazynId, u.cennikId, u.cennikKlucz, u.pelnyKatalog ? null : u.produkty, u.stany, u.ceny, u.suchyPrzebieg])
   const poprzedni = ostatniKatalog.get(deps.organizationId)
   const ostatni = poprzedni?.konfiguracja === konfiguracja ? poprzedni : { konfiguracja }
   const nalezny = katalogNalezny(u, ostatni, now)
@@ -93,7 +97,7 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
     const zk = obiegZkWlaczony(u)
     wynik.rezerwacje = {}
     wynik.zwolnienia = {}
-    const zPodzbioru = u.produkty.length
+    const zPodzbioru = !u.pelnyKatalog && u.produkty.length
       ? (await db.product.findMany({ where: { kind: 'STOCKED', sku: { in: u.produkty, mode: 'insensitive' } }, select: { id: true } })).map((p) => p.id)
       : []
     const kwalifikacja: Prisma.OrderWhereInput = {
@@ -103,7 +107,7 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
             { reservations: { some: { state: 'ACTIVE' } } },
             { lines: { some: { removed: false, productId: null } } },
           ] }
-        : { ...konto, reservations: { some: { state: 'ACTIVE', productId: { in: zPodzbioru } } } }),
+        : { ...konto, reservations: { some: { state: 'ACTIVE', ...(u.pelnyKatalog ? {} : { productId: { in: zPodzbioru } }) } } }),
       events: { some: { kind: 'PRZYJETE', createdAt: { gte: new Date(u.rezerwacjeOd) } } },
       invoices: { none: { state: { in: ['SENDING', 'UNKNOWN', 'ISSUED'] } } },
     }
@@ -168,7 +172,7 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
     for (const { orderId } of paczki) {
       deps.signal?.throwIfAborted()
       try {
-        if (await zapiszOczekiwanieNaDokument(db, api, orderId, magazynId, u.produkty, await towary())) {
+        if (await zapiszOczekiwanieNaDokument(db, api, orderId, magazynId, u.pelnyKatalog ? null : u.produkty, await towary())) {
           wynik.dokumenty.oczekujace++
           continue
         }
@@ -220,6 +224,13 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
       wynik.dokumenty.odzyskane = r.found
     } catch (e) {
       wynik.bledy.push(`dokumenty: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300))
+    }
+  }
+  if (korekty) {
+    try {
+      wynik.korekty = await przebiegKorektFakturowni(db, api, now, deps.signal)
+    } catch (e) {
+      wynik.bledy.push(`korekty: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300))
     }
   }
   return wynik

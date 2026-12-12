@@ -28,16 +28,15 @@ vi.mock('@/lib/konfiguracja', async (orig) => ({
   ...(await orig<typeof import('@/lib/konfiguracja')>()),
   clientsForOrg: vi.fn(async () => ({
     bl: {},
-    wfirma: null,
+    fakturownia: null,
     empik: null,
-    missing: [],
     missingOptional: [],
     config: { inventoryId: '1', warehouseId: 'glowny', wfirmaWarehouseId: null, shops: [], empikAccountId: null, channelNames: {} },
   })),
 }))
 vi.mock('@/lib/import/katalog', async (orig) => ({
   ...(await orig<typeof import('@/lib/import/katalog')>()),
-  // atrapa źródeł z opóźnieniem: trwa, dopóki test nie otworzy bramki (jak odczyt BL, wFirmy, Empiku)
+  // Atrapa odczytu źródeł trwa, dopóki test nie otworzy bramki.
   collectSources: vi.fn(async () => {
     stan.pobieranieStart++
     await stan.pobieranie?.otwarta

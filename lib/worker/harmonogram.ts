@@ -45,7 +45,7 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   // wygasanie rezerwacji, zamówienia bez wysyłki, sprzątanie tokenów linków do pobrania (lib/cyfrowe)
   { kind: 'rdzen-wygasanie', everyMs: 5 * 60_000 },
   { kind: 'rdzen-audyt', everyMs: 3600_000 },
-  // nocna pełna synchronizacja kanałów i zlecenie pełnego odczytu wFirmy (handler działa tylko
+  // nocna pełna synchronizacja kanałów (handler działa tylko
   // w godzinie NIGHT_SYNC_HOUR), pełna synchronizacja konta po powrocie kanału (6.4)
   { kind: 'rdzen-noc', everyMs: 3600_000 },
   { kind: 'rdzen-kanaly-powrot', everyMs: 60_000 },
@@ -54,9 +54,6 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   // faktury do KSeF; handler nic nie wysyła bez programu KSeF, „Wystawiaj faktury z Kompletora” i konta w PRACA,
   // a produkcja KSeF dodatkowo wymaga KSEF_PROD_ENABLED=1 i NIP-u firmy w KSEF_PROD_NIPS (lib/ksef/api/bramka.ts)
   { kind: KSEF_WYSYLKA_JOB, everyMs: 2 * 60_000 },
-  // lustro stanów wFirmy w cieniu — kolejka wywołań wFirmy tylko z odczytem (odczyty celowane po fakturach
-  // BL, pełny odczyt stronami). Wyłącznik CIEN_LUSTRO_WFIRMY (`lustroWfirmyZEnv`), egzekwowany też w handlerze.
-  { kind: LUSTRO_WFIRMY_JOB, everyMs: 2 * 60_000 },
   { kind: FAKTUROWNIA_JOB, everyMs: 2 * 60_000 },
   // cień zamówień — planowanie odczytów kont (każde konto ma własny odstęp) i porównanie z BL
   { kind: 'cien-zamowienia-planuj', everyMs: 15_000 },
@@ -65,8 +62,6 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   // faktury BL w cieniu (spec 9.1: co ≤ 2 min), sprzedaż dnia kontra BL i raport rozjazdów (handler
   // zamyka dzień poprzedni po północy, inaczej nic), przegląd otwartych zamówień kontra kanał (raz na dobę)
   { kind: 'cien-bl-faktury', everyMs: 2 * 60_000, requires: 'baselinker' },
-  // WZ z wFirmy — rozliczenie faktur, których cień nie rozliczył, i dokumenty do raportu (handler: lustro + klucze)
-  { kind: 'cien-wz-wfirmy', everyMs: 30 * 60_000 },
   { kind: 'cien-sprzedaz-dnia', everyMs: 3600_000, requires: 'baselinker' },
   { kind: 'cien-raport-rozjazdow', everyMs: 3600_000, requires: 'baselinker' },
   { kind: 'cien-przeglad-otwartych', everyMs: 24 * 3600_000 },
@@ -104,7 +99,6 @@ export const ZADANIA_CIENIA: readonly string[] = [
   POLL_JOB,
   'cien-bl-porownanie',
   'cien-bl-faktury',
-  'cien-wz-wfirmy',
   'cien-sprzedaz-dnia',
   'cien-raport-rozjazdow',
   'cien-przeglad-otwartych',
@@ -140,12 +134,11 @@ export function lustroWfirmyZEnv(env: Record<string, string | undefined>): boole
  * pierwszy po `START_WYLACZNYCH_MS` od startu workera, ale nie wcześniej niż N godzin od ostatniego udanego importu w bazie
  * (`ostatniUdanyImport`). `KATALOG_IMPORT_DNI_SPRZEDAZY` (domyślnie 0 = bez odczytu zamówień BL,
  * czyli bez danych klientów) — okno sprzedaży do raportu mapowania. `CIEN_ODCZYT=0` zdejmuje zadania cienia
- * (`cienOdczytZEnv`), `CIEN_LUSTRO_WFIRMY=0` zdejmuje lustro stanów wFirmy (`lustroWfirmyZEnv`). Zła wartość = błąd na starcie, nie po cichu.
+ * (`cienOdczytZEnv`). Zła wartość to błąd na starcie.
  */
 export function harmonogramZEnv(env: Record<string, string | undefined>): ScheduleEntry[] {
   const cien = cienOdczytZEnv(env)
-  const lustro = lustroWfirmyZEnv(env)
-  const out = HARMONOGRAM_RDZENIA.filter((h) => (cien || !ZADANIA_CIENIA.includes(h.kind)) && (lustro || h.kind !== LUSTRO_WFIRMY_JOB))
+  const out = HARMONOGRAM_RDZENIA.filter((h) => cien || !ZADANIA_CIENIA.includes(h.kind))
   powiadomieniaZEnv(env) // zła wartość POWIADOMIENIA_WYSYLKA, ZULIP_DOZWOLONE_HOSTY, APP_PUBLIC_URL = błąd na starcie
   zapisKlientaZEnv(env) // zła wartość DANE_KLIENTA_ZAPIS = błąd na starcie (rdzeń traktuje ją jak wyłączone)
   const coGodzin = (env.KATALOG_IMPORT_CO_GODZIN ?? '').trim()

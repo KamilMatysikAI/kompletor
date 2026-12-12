@@ -5,7 +5,7 @@
 //   KOMPLETOR_PRESET_PLIK=<ścieżka> nadpisuje ścieżkę presetu `seed <nazwa>` (plik zamontowany do kontenera)
 //   npm run org:seed -- demo                            — wbudowana firma demo z danymi fikcyjnymi (lib/instalacja/demo.ts)
 //   tsx scripts/org.ts adres-startu                     — entrypoint (web): adres kreatora /start, gdy nie ma kont
-//   npm run org:create -- --slug moja-firma --name "Moja firma" [--inventory 12345] [--wfirma-magazyn 678]
+//   npm run org:create -- --slug moja-firma --name "Moja firma" [--inventory 12345]
 //   npm run org:list
 //   tsx scripts/org.ts przewoznicy --firma <slug> [--wykonaj --srodowisko sandbox|produkcja] [--przed-wlasnymi]
 //                                                         — preset umów, domyślnie na sucho; nowe reguły mają nadawanie wyłączone
@@ -49,7 +49,7 @@ Firmy w bazie (kod systemowy).
   KOMPLETOR_PRESET_PLIK=<ścieżka> nadpisuje ścieżkę presetu \`seed <nazwa>\` (plik zamontowany do kontenera)
   npm run org:seed -- demo                            — wbudowana firma demo z danymi fikcyjnymi (lib/instalacja/demo.ts)
   tsx scripts/org.ts adres-startu                     — entrypoint (web): adres kreatora /start, gdy nie ma kont
-  npm run org:create -- --slug moja-firma --name "Moja firma" [--inventory 12345] [--wfirma-magazyn 678]
+  npm run org:create -- --slug moja-firma --name "Moja firma" [--inventory 12345]
   npm run org:list
   tsx scripts/org.ts przewoznicy --firma <slug> [--wykonaj --srodowisko sandbox|produkcja] [--przed-wlasnymi]
                                                         — preset umów, domyślnie na sucho; nowe reguły mają nadawanie wyłączone
@@ -78,7 +78,7 @@ const arg = (name: string) => {
 }
 
 async function main(): Promise<number> {
-  bramkaOpcji({ pomoc: POMOC, opcje: ['--czekaj', '--firma', '--inventory', '--limit-s', '--name', '--partia', '--przed-wlasnymi', '--srodowisko', '--plik', '--slug', '--sprawdz', '--sucho', '--wfirma-magazyn', '--wykonaj'] })
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--czekaj', '--firma', '--inventory', '--limit-s', '--name', '--partia', '--przed-wlasnymi', '--srodowisko', '--plik', '--slug', '--sprawdz', '--sucho', '--wykonaj'] })
   const cmd = process.argv[2]
   const sys = createSystemClient({ poolMax: 1 })
   try {
@@ -120,6 +120,15 @@ async function main(): Promise<number> {
       if (!plik && (!nazwa || nazwa.startsWith('--'))) throw new PresetError('Podaj nazwę presetu (seed <nazwa>) albo --plik <ścieżka>')
       const sciezka = plik ?? sciezkaPresetu(nazwa)
       const preset = await wczytajPreset(sciezka)
+      const dokumentyWfirmy = preset.settings?.faktury?.program === 'wfirma'
+      const magazynyWfirmy = preset.warehouses?.filter((w) => w.wfirmaWarehouseId || w.stockSource === 'WFIRMA') ?? []
+      if (dokumentyWfirmy || magazynyWfirmy.length) {
+        const firma = await sys.organization.findUnique({ where: { id: preset.id }, select: { id: true } })
+        if (!firma) throw new PresetError('wFirma została wycofana z nowych konfiguracji. Wybierz inny program do faktur i usuń powiązania magazynów wFirmy z presetu.')
+        if (dokumentyWfirmy) delete preset.settings!.faktury
+        if (magazynyWfirmy.length) preset.warehouses = preset.warehouses?.filter((w) => !magazynyWfirmy.includes(w))
+        console.log('[org] Dotychczasowa firma: pomijam konfigurację wFirmy z presetu.')
+      }
       console.log(`[org] ${preset.slug} (${sciezka}):`, JSON.stringify(await applyOrgPreset(sys, preset)))
       return 0
     }
@@ -163,7 +172,7 @@ async function main(): Promise<number> {
       const slug = arg('--slug')
       const name = arg('--name')
       if (!slug || !name) throw new Error('Podaj --slug i --name')
-      const preset = presetNowejFirmy({ slug, name, inventoryId: arg('--inventory'), wfirmaWarehouseId: arg('--wfirma-magazyn') ?? null })
+      const preset = presetNowejFirmy({ slug, name, inventoryId: arg('--inventory') })
       console.log(`[org] ${slug}:`, JSON.stringify(await applyOrgPreset(sys, preset)))
       console.log('[org] kanały i klucze: panel (F2) albo seed firmy; klucze API: npm run sekret -- --firma', slug)
       return 0

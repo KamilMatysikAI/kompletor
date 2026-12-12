@@ -8,7 +8,7 @@ import { oznaczOplacone, zapiszPlatnosc } from '@/lib/karta/platnosci'
 import { splitOrder, removeOrderLine } from '@/lib/rdzen/edycja'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { ingestOrder, markPaid } from '@/lib/rdzen/zamowienia'
-import { zaplaconoDoFaktury } from '@/lib/wfirma/platnosci'
+import { zaplaconoDoFaktury } from '@/lib/dokumenty/platnosci'
 import { testDb, truncateAll } from './db'
 import { expectInvariants, order, product, seedBase, T0 } from './rdzen-fixtures'
 

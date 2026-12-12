@@ -17,11 +17,9 @@ describe('collectSources: salesDays = 0', () => {
     } as unknown as BaseLinkerReadOnly
     const raw = await collectSources({
       bl,
-      wfirma: null,
       empik: null,
       inventoryId: '1',
       salesDays: 0,
-      wfirmaWarehouseId: null,
       shopStorages: [],
       channels: { shopAccounts: [], empikAccountId: null },
     })

@@ -1,11 +1,9 @@
 'use server'
-// Karta produktu → Powiązania: „Powiąż z ofertą”, „Odłącz”, „Przepnij na inny produkt”, „Powiąż z towarem
-// wFirmy”. Uprawnienie jak przy edycji karty produktu: `produkty.dodawanie` (biuro). Nic nie idzie do
-// kanału ani do wFirmy: powiązanie to stan Kompletora (lib/produkty/powiazania.ts). Komunikaty tylko nasze teksty.
+// Karta produktu → Powiązania ofert. Uprawnienie jak przy edycji produktu: `produkty.dodawanie`.
 import { revalidatePath } from 'next/cache'
 import { kodKonta, parseKodKonta } from '@/lib/kanaly/konta'
 import { requirePermission } from '@/lib/panel/kontekst'
-import { odlaczOferte, PowiazaniaError, powiazZOferta, przepnijOferte, wskazTowarWfirmy } from '@/lib/produkty/powiazania'
+import { odlaczOferte, PowiazaniaError, powiazZOferta, przepnijOferte } from '@/lib/produkty/powiazania'
 
 export interface StanPowiazan {
   ok: boolean
@@ -52,9 +50,4 @@ export async function odlaczAkcja(_prev: StanPowiazan, form: FormData): Promise<
 export async function przepnijAkcja(_prev: StanPowiazan, form: FormData): Promise<StanPowiazan> {
   const ctx = await requirePermission('produkty.dodawanie')
   return wykonaj(ctx, form, async (productId) => (await przepnijOferte(ctx.db, { productId, offerId: form.get('powiazanie'), cel: form.get('cel'), sztuk: form.get('sztuk'), actorId: ctx.user.id })).info)
-}
-
-export async function wskazTowarAkcja(_prev: StanPowiazan, form: FormData): Promise<StanPowiazan> {
-  const ctx = await requirePermission('produkty.dodawanie')
-  return wykonaj(ctx, form, async (productId) => (await wskazTowarWfirmy(ctx.db, { productId, goodId: form.get('towar'), actorId: ctx.user.id })).info)
 }

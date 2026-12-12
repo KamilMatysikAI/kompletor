@@ -1,7 +1,7 @@
 // Karta produktu → zakładka „Powiązania”: oferty produktu na kontach kanałów (stan powiązania,
 // przelicznik, ostatnio wysłany stan, źródło), „Odłącz” i „Przepnij” ze skutkiem, „Powiąż z ofertą” z wyszukiwarką
-// zapisanej listy ofert i (firma z wFirmą) ręczne wskazanie towaru wFirmy. Wyszukiwanie przez adres (?oferta=, ?konto=,
-// ?towar=, ?przepnij= + ?cel=), więc działa bez skryptów i daje się odświeżyć. Zmiany z uprawnieniem `produkty.dodawanie`
+// zapisanej listy ofert. Wyszukiwanie przez adres (?oferta=, ?konto=,
+// ?przepnij= + ?cel=), więc działa bez skryptów i daje się odświeżyć. Zmiany z uprawnieniem `produkty.dodawanie`
 // (jak edycja karty); „Pobierz oferty” na koncie kanału zostaje przy `ustawienia`.
 import Link from 'next/link'
 import type { PrismaClient, Unit } from '@prisma/client'
@@ -11,8 +11,8 @@ import { accountName } from '@/lib/panel/dane'
 import { int, qty, when } from '@/lib/panel/format'
 import { kodKonta, parseKodKonta } from '@/lib/kanaly/konta'
 import { PERMISSIONS } from '@/lib/auth/uprawnienia'
-import { maListeOfert, powiazaniaProduktu, STAN_POWIAZANIA, szukajOfert, szukajProduktowDoPrzepiecia, szukajTowarowWfirmy, type ProduktDoPrzepiecia, type WierszPowiazania } from '@/lib/produkty/powiazania'
-import { OdlaczOferte, PowiazZOferta, PrzepnijOferte, WskazTowar } from './powiazania'
+import { maListeOfert, powiazaniaProduktu, STAN_POWIAZANIA, szukajOfert, szukajProduktowDoPrzepiecia, type ProduktDoPrzepiecia, type WierszPowiazania } from '@/lib/produkty/powiazania'
+import { OdlaczOferte, PowiazZOferta, PrzepnijOferte } from './powiazania'
 
 type Parametry = Record<string, string | string[] | undefined>
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)
@@ -21,7 +21,6 @@ export interface ProduktPowiazan {
   id: string
   sku: string
   unit: Unit
-  kind: 'STOCKED' | 'BUNDLE' | 'DIGITAL'
   wfirmaGoodId: string | null
 }
 
@@ -58,7 +57,6 @@ export async function SekcjaPowiazan({
   sp,
   canEdit,
   canSettings,
-  hasWfirma,
   now,
 }: {
   db: PrismaClient
@@ -67,7 +65,6 @@ export async function SekcjaPowiazan({
   sp: Parametry
   canEdit: boolean
   canSettings: boolean
-  hasWfirma: boolean
   now: Date
 }) {
   const q = (one(sp.oferta) ?? '').slice(0, 100)
@@ -75,14 +72,11 @@ export async function SekcjaPowiazan({
   const qCel = (one(sp.cel) ?? '').slice(0, 100)
   const kontoKod = one(sp.konto) ?? ''
   const konto = kontoKod ? parseKodKonta(kontoKod) : null
-  const qTowar = (one(sp.towar) ?? '').slice(0, 100)
-  const wfirmaMozliwa = hasWfirma && p.kind !== 'BUNDLE'
-  const [wiersze, maLista, wyniki, towary, obecnyTowar, cele] = await Promise.all([
+  const [wiersze, maLista, wyniki, obecnyTowar, cele] = await Promise.all([
     powiazaniaProduktu(db, p.id),
     canEdit ? maListeOfert(db) : Promise.resolve(false),
     canEdit && q ? szukajOfert(db, q, { konto }) : Promise.resolve([]),
-    canEdit && wfirmaMozliwa && qTowar ? szukajTowarowWfirmy(db, qTowar) : Promise.resolve([]),
-    wfirmaMozliwa && p.wfirmaGoodId ? db.wfirmaGood.findFirst({ where: { id: p.wfirmaGoodId }, select: { id: true, code: true, name: true } }) : Promise.resolve(null),
+    p.wfirmaGoodId ? db.wfirmaGood.findFirst({ where: { id: p.wfirmaGoodId }, select: { id: true, code: true, name: true } }) : Promise.resolve(null),
     canEdit && przepnijId && qCel ? szukajProduktowDoPrzepiecia(db, qCel, p.id) : Promise.resolve([] as ProduktDoPrzepiecia[]),
   ])
   const przepinana = canEdit && przepnijId ? wiersze.find((w) => w.id === przepnijId && w.stan === 'AKTYWNA') : undefined
@@ -238,7 +232,6 @@ export async function SekcjaPowiazan({
               <form method="get" action={`${adres}#powiazania`} className="pw-szukaj" role="search" aria-label="Szukaj oferty">
                 <PoleTekstowe id="pw-q" etykieta="SKU, nazwa, EAN albo numer oferty" name="oferta" defaultValue={q || p.sku} maxLength={100} />
                 <Wybor id="pw-konto" etykieta="Konto" name="konto" defaultValue={konto ? kodKonta(konto) : ''} opcje={[{ wartosc: '', etykieta: 'Wszystkie konta' }, ...kanaly.map((a) => ({ wartosc: kodKonta(a), etykieta: a.name }))]} />
-                {qTowar && <input type="hidden" name="towar" value={qTowar} />}
                 <Przycisk type="submit">Szukaj</Przycisk>
               </form>
               {q && (
@@ -311,84 +304,12 @@ export async function SekcjaPowiazan({
         </section>
       )}
 
-      {wfirmaMozliwa && (
+      {p.wfirmaGoodId && (
         <section className="pw-sekcja" aria-labelledby="h-pw-wfirma">
-          <h3 id="h-pw-wfirma">Towar w wFirmie</h3>
+          <h3 id="h-pw-wfirma">Powiązanie z wFirmą</h3>
           <p className="small">
-            {obecnyTowar ? (
-              <>
-                Powiązany z towarem <b className="mono">{obecnyTowar.code ?? obecnyTowar.id}</b> ({obecnyTowar.name}). Z niego są ceny, VAT, nazwa na fakturze i stan.
-              </>
-            ) : p.wfirmaGoodId ? (
-              <>Powiązany z towarem wFirmy nr {p.wfirmaGoodId} (nie ma go w kopii towarów: odśwież import katalogu).</>
-            ) : (
-              <>Nie jest powiązany z towarem wFirmy. Zwykle łączy się sam, gdy SKU = kod towaru; gdy kod jest inny, wskaż towar niżej.</>
-            )}
+            Towar <b className="mono">{obecnyTowar?.code ?? p.wfirmaGoodId}</b>{obecnyTowar && ` · ${obecnyTowar.name}`}
           </p>
-          {canEdit && (
-            <>
-              <form method="get" action={`${adres}#powiazania`} className="pw-szukaj" role="search" aria-label="Szukaj towaru wFirmy">
-                <PoleTekstowe id="pw-towar" etykieta="Kod, nazwa albo EAN towaru w wFirmie" name="towar" defaultValue={qTowar} maxLength={100} />
-                {q && <input type="hidden" name="oferta" value={q} />}
-                <Przycisk type="submit">Szukaj w wFirmie</Przycisk>
-              </form>
-              {qTowar && (
-                <Tabela
-                  id="produkt-szukaj-towaru"
-                  etykieta="Towary wFirmy"
-                  kolumny={[
-                    { klucz: 'kod', etykieta: 'Kod' },
-                    { klucz: 'nazwa', etykieta: 'Nazwa' },
-                    { klucz: 'produkt', etykieta: 'Produkt w Kompletorze' },
-                    { klucz: 'akcja', etykieta: 'Powiąż' },
-                  ]}
-                  wiersze={towary.map((t) => ({
-                    id: t.id,
-                    etykieta: t.code ?? t.id,
-                    komorki: {
-                      kod: <span className="mono">{t.code ?? '—'}</span>,
-                      nazwa: (
-                        <>
-                          {t.name}
-                          <span className="pw-sub">
-                            {t.type === 'service' ? 'usługa' : t.type === 'set' ? 'komplet' : 'towar'} · {t.unit}
-                            {t.ean ? ` · EAN ${t.ean}` : ''}
-                          </span>
-                        </>
-                      ),
-                      produkt: t.produkt ? (
-                        t.produkt.id === p.id ? (
-                          'ten produkt'
-                        ) : (
-                          <Link href={`/produkty/${t.produkt.id}`} className="mono">
-                            {t.produkt.sku}
-                          </Link>
-                        )
-                      ) : (
-                        '—'
-                      ),
-                      akcja:
-                        t.produkt?.id === p.id ? (
-                          <span className="pw-sub">Już powiązany</span>
-                        ) : (
-                          <WskazTowar
-                            produkt={p.id}
-                            towar={t.id}
-                            powodWylaczenia={t.produkt ? 'Ten towar ma już inny produkt.' : undefined}
-                            pytanie={[
-                              `Ceny, VAT i nazwa na fakturze będą z towaru „${t.code ?? t.id}”. SKU w Kompletorze zostaje (${p.sku}).`,
-                              'Stan produktu weźmie najbliższy odczyt stanów z tego towaru, więc może się zmienić i zmienić to, co dostępne na kanałach.',
-                              ...(p.wfirmaGoodId ? [`Obecny towar (${obecnyTowar?.code ?? p.wfirmaGoodId}) przestanie być powiązany z produktem.`] : []),
-                            ]}
-                          />
-                        ),
-                    },
-                  }))}
-                  pustyStan={<PustyStan tytul="Nie znaleziono towaru">Kopia towarów wFirmy jest z ostatniego importu katalogu. Nowy towar pojawi się po kolejnym imporcie.</PustyStan>}
-                />
-              )}
-            </>
-          )}
         </section>
       )}
     </Karta>

@@ -57,7 +57,7 @@ export default async function KartaZwrotu({ params }: { params: Promise<{ id: st
         }
       />
       <p className="muted">{OPIS_STATUSU[k.status]}</p>
-      {k.lastError && k.status === 'KOREKTA' && <Baner ton="blad" tytul="Korekta nie wyszła:">{k.korekta.potwierdzenie ? k.korekta.powod : k.lastError}</Baner>}
+      {k.lastError && k.status === 'KOREKTA' && (k.correctionState === 'FAILED' || !k.korekta.fakturownia) && <Baner ton="blad" tytul="Korekta nie wyszła:">{k.korekta.potwierdzenie ? k.korekta.powod : k.lastError}</Baner>}
       {/* ostrzeżenie kontroli korekty po zapisie zostaje widoczne po zakończeniu */}
       {k.lastError && k.status === 'ZAKONCZONY' && (
         <Baner ton="ostrzezenie" tytul="Sprawdź korektę w programie do faktur:">
@@ -101,24 +101,29 @@ export default async function KartaZwrotu({ params }: { params: Promise<{ id: st
             </Karta>
           )}
 
-          {(k.status === 'PRZYJETY' || k.status === 'KOREKTA' || k.korekta.szkicKsef || (k.status === 'ZAKONCZONY' && k.korekta.powod)) && (
+          {(k.status === 'PRZYJETY' || k.status === 'KOREKTA' || k.korekta.szkicKsef || (k.status === 'ZAKONCZONY' && (k.korekta.powod || k.korekta.zlecenie || k.korekta.recznie || k.correctionDocId))) && (
             <Karta tytul="Korekta faktury">
-              {k.status === 'PRZYJETY' && (
-                <Korekta returnId={k.id} zlecenie={k.korekta.zlecenie} recznie={k.korekta.recznie} powod={k.korekta.powod} uprawnienie={ctx.permissions.has('zwroty.korekty')} blad={false} />
+              {k.korekta.fakturownia && k.pozycje.some(p => p.disposition === 'NA_STAN') && (
+                <p>Rozlicz pozycje „na stan” osobnym dokumentem magazynowym w Fakturowni. Do tego czasu synchronizacja może cofnąć lokalne przyjęcie.</p>
+              )}
+              {(k.status === 'PRZYJETY' || (k.status === 'ZAKONCZONY' && k.korekta.fakturownia && k.korekta.recznie)) && (
+                <Korekta returnId={k.id} zlecenie={k.korekta.zlecenie} recznie={k.korekta.recznie} powod={k.korekta.powod} uprawnienie={ctx.permissions.has('zwroty.korekty')} blad={false} fakturownia={k.korekta.fakturownia} doKsef={k.korekta.doKsef} />
               )}
               {k.status === 'KOREKTA' &&
                 (k.correctionState === 'FAILED' ? (
-                  <Korekta returnId={k.id} zlecenie={k.korekta.ponowienie !== false} recznie={k.korekta.recznie} powod={k.korekta.powod} uprawnienie={ctx.permissions.has('zwroty.korekty')} blad potwierdzenie={k.korekta.potwierdzenie} />
+                  <Korekta returnId={k.id} zlecenie={k.korekta.ponowienie !== false} recznie={k.korekta.recznie} powod={k.korekta.powod} uprawnienie={ctx.permissions.has('zwroty.korekty')} blad potwierdzenie={k.korekta.potwierdzenie} fakturownia={k.korekta.fakturownia} />
                 ) : (
                   <>
-                    <p>Korekta jest w kolejce programu do faktur. Status zmieni się na „Zakończone”, gdy program ją wystawi.</p>
+                    <p>{k.korekta.fakturownia && k.correctionState === 'UNKNOWN'
+                      ? 'Kompletor sprawdza istniejącą korektę w Fakturowni.'
+                      : 'Korekta jest w kolejce programu do faktur. Status zmieni się na „Zakończone” po potwierdzeniu dokumentu.'}</p>
                     {/* powód tylko, gdy ostrzega (inna korekta tej faktury, poprzednia próba bez odpowiedzi) */}
-                    {k.korekta.recznie && <Korekta returnId={k.id} zlecenie={false} recznie powod={k.korekta.ostrzezenie ?? null} uprawnienie={ctx.permissions.has('zwroty.korekty')} blad={false} ukryjZlecenie />}
+                    {k.korekta.recznie && <Korekta returnId={k.id} zlecenie={false} recznie powod={k.korekta.ostrzezenie ?? k.korekta.powod ?? null} uprawnienie={ctx.permissions.has('zwroty.korekty')} blad={false} ukryjZlecenie fakturownia={k.korekta.fakturownia} />}
                   </>
                 ))}
               {k.status === 'ZAKONCZONY' && k.correctionDocId && <p>Korekta wystawiona: dokument {k.correctionDocId}.</p>}
               {/* po wystawieniu korekty poza KSeF zdanie „wystawiasz przyciskiem…” jest nieaktualne */}
-              {k.status === 'ZAKONCZONY' && !k.correctionDocId && k.korekta.powod && !(pozaKsef && korKsef?.stan === 'WYSTAWIONA') && <p className="muted">{k.korekta.powod}</p>}
+              {k.status === 'ZAKONCZONY' && !k.correctionDocId && !k.korekta.recznie && k.korekta.powod && !(pozaKsef && korKsef?.stan === 'WYSTAWIONA') && <p className="muted">{k.korekta.powod}</p>}
               {k.korekta.szkicKsef && korKsef && (
                 <p style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                   {pozaKsef ? 'Korekta:' : 'Korekta w KSeF:'} <Odznaka ton={korKsef.stan === 'BLAD' ? 'blad' : korKsef.stan === 'WYSTAWIONA' ? 'sukces' : 'info'}>{korKsef.tekst}</Odznaka>

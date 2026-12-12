@@ -8,6 +8,7 @@ import { STATUS_WYSTAWIONA_POZA_KSEF } from '../rdzen/dokument-sprzedazy'
 import { nazwyOsobFirmy } from '../panel/ustawienia-rezerwacji'
 import { innaKorektaFaktury, pozostaloDoZwrotu } from '../rdzen/zwroty'
 import { mozliwoscKorekty, type MozliwoscKorekty } from './korekta'
+import { innaKorektaFakturowni, sprzedazDoKorektyFakturowni, zapisKorektFakturowni } from './dane-korekty-fakturowni'
 import { historiaZwrotu, type WpisHistorii, ZDARZENIA_ZWROTU } from './statusy'
 
 type Db = PrismaClient
@@ -120,7 +121,7 @@ export async function kartaZwrotu(db: Db, returnId: string): Promise<KartaZwrotu
     },
   })
   if (!r) return null
-  const [produkty, linie, zdarzenia, dok, konto, dokument, org, inna] = await Promise.all([
+  const [produkty, linie, zdarzenia, dok, konto, dokument, org, inna, sprzedazFakturowni, innaFakturowni] = await Promise.all([
     db.product.findMany({ where: { id: { in: r.lines.map((l) => l.productId) } }, select: { id: true, sku: true, nameAccounting: true, unit: true } }),
     db.orderLine.findMany({ where: { id: { in: r.lines.map((l) => l.orderLineId) } }, select: { id: true, channelName: true } }),
     db.orderEvent.findMany({ where: { orderId: r.order.id, kind: { in: ZDARZENIA_ZWROTU } }, orderBy: { createdAt: 'asc' }, select: { kind: true, actorId: true, createdAt: true, data: true } }),
@@ -133,6 +134,8 @@ export async function kartaZwrotu(db: Db, returnId: string): Promise<KartaZwrotu
     ]).then(([w, k]) => ({ ile: w + k.length, pozaKsef: k.some((x) => x.status === STATUS_WYSTAWIONA_POZA_KSEF) })),
     db.organization.findFirst({ select: { settings: true } }),
     r.invoiceDocId ? innaKorektaFaktury(db, r.id, r.invoiceDocId) : Promise.resolve(null),
+    r.invoiceDocId === null ? sprzedazDoKorektyFakturowni(db, r.order.id) : Promise.resolve(null),
+    r.invoiceDocId === null ? innaKorektaFakturowni(db, r.order.id, r.id) : Promise.resolve(null),
   ])
   const p = new Map(produkty.map((x) => [x.id, x]))
   const ol = new Map(linie.map((x) => [x.id, x]))
@@ -146,7 +149,12 @@ export async function kartaZwrotu(db: Db, returnId: string): Promise<KartaZwrotu
       const pr = p.get(l.productId)
       return { id: l.id, nazwa: nazwaPozycji(ol.get(l.orderLineId) ?? { channelName: null }, pr), sku: pr?.sku ?? '', qty: l.qty, jednostka: pr?.unit === 'KG' ? 'g' : 'szt.', disposition: l.disposition }
     }),
-    korekta: mozliwoscKorekty({ status: r.status, invoiceDocId: r.invoiceDocId, program: dok.program, fakturyWlaczone: dok.fakturyWlaczone, korektyWlaczone: korektyWlaczone(org?.settings ?? null), trybKonta: konto?.statusMode ?? null, maDokument: dokument.ile > 0, fakturaPozaKsef: dokument.pozaKsef, correctionState: r.correctionState, poNiewiadomej: !!r.lastError?.startsWith('timeout'), innaKorekta: inna ? (inna.wystawiona ? 'wystawiona' : 'w_drodze') : null }),
+    korekta: mozliwoscKorekty({
+      status: r.status, invoiceDocId: r.invoiceDocId, program: dok.program, fakturyWlaczone: dok.fakturyWlaczone, korektyWlaczone: korektyWlaczone(org?.settings ?? null), trybKonta: konto?.statusMode ?? null, maDokument: dokument.ile > 0,
+      fakturaPozaKsef: dokument.pozaKsef, correctionState: r.correctionState, poNiewiadomej: !!r.lastError?.startsWith('timeout'),
+      innaKorekta: r.invoiceDocId ? inna ? (inna.wystawiona ? 'wystawiona' : 'w_drodze') : null : innaFakturowni,
+      ...(sprzedazFakturowni ? { fakturownia: { rodzaj: sprzedazFakturowni.faktura.kind, zapis: zapisKorektFakturowni(org?.settings), doKsef: sprzedazFakturowni.doKsef } } : {}),
+    }),
     historia: historiaZwrotu(r.id, zdarzenia, osoby),
   }
 }

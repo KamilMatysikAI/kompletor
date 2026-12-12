@@ -7,9 +7,8 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { rozlozRabatWoo, wooOrderFromApi } from '../adaptery/woo'
 import { cenaPoRabacieGr, DOMYSLNY_SUFIT_RABATU_PROC, sufitRabatuProc } from '../rdzen/ceny'
-import { zlozFakture } from '../wfirma/faktura'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
-import { formaPlatnosci } from '../wfirma/platnosci'
+import { parseKonfiguracjaFaktur } from '../dokumenty/konfiguracja'
+import { formaPlatnosci } from '../dokumenty/platnosci'
 import { KOD_RABATU_BEZ_PLATNEJ, KOD_RABATU_NIEPEWNEGO, KOMUNIKAT_RABATU, KOMUNIKAT_RABATU_BEZ_PLATNEJ, komunikatDokumentu, type PozycjaZamowienia, rabatLiczonyNaDokumencie, zlozPozycjeDokumentu } from './pozycje'
 import { rabatMaksProcent } from './ustawienia'
 
@@ -174,8 +173,7 @@ describe('rabat liczony na dokumencie przy paczce dodatkowej albo pobraniu = sto
     const pozycje = [poz('A', 1, 10000, { stawkaVat: '8' })]
     const bez = zlozPozycjeDokumentu({ totalGross: 107.99, pozycje, wysylka: W, kosztWysylki: 12.99 })
     expect([wartosci(bez), wysylka(bez)]).toEqual([[9500], 1299])
-    const f = zlozFakture({ idExternal: 'z/1/0', totalGross: 107.99, paymentMethod: 'Za pobraniem', paymentState: 'COD', pozycje, konfiguracja: parseKonfiguracjaFaktur({ faktury: { kodyVat: { '23': 1, '8': 2 } } }), kosztWysylki: 12.99 })
-    expect(f.tresc).toBeNull()
+    const f = zlozPozycjeDokumentu({ totalGross: 107.99, pobranie: true, pozycje, wysylka: W, kosztWysylki: 12.99 })
     expect(f.problemy.map((p) => p.kod)).toEqual([KOD_RABATU_NIEPEWNEGO])
   })
 
@@ -208,9 +206,9 @@ describe('sufit rabatu i pozycja za 0 zł', () => {
     expect(zlozPozycjeDokumentu({ totalGross: 114.99, pozycje: [poz('A', 1, 20000)], wysylka: W, kosztWysylki: 15 }).problemy.map((p) => p.kod)).toEqual(['pozycje-drozsze-niz-zamowienie'])
     const cfg = parseKonfiguracjaFaktur({ faktury: { kodyVat: { '23': 1 }, rabatMaksProcent: 30 } })
     expect(cfg.rabatMaksProcent).toBe(30)
-    const f = zlozFakture({ idExternal: 'z/1/0', totalGross: 135, paymentMethod: 'Blik', paymentState: 'PAID', pozycje: [poz('A', 1, 20000)], konfiguracja: cfg, kosztWysylki: 15 })
+    const f = zlozPozycjeDokumentu({ totalGross: 135, pozycje: [poz('A', 1, 20000)], wysylka: cfg.wysylka, rabatMaksProcent: cfg.rabatMaksProcent, kosztWysylki: 15 })
     expect(f.problemy.map((p) => p.kod)).toEqual(['pozycje-drozsze-niz-zamowienie'])
-    expect(zlozFakture({ idExternal: 'z/1/0', totalGross: 155, paymentMethod: 'Blik', paymentState: 'PAID', pozycje: [poz('A', 1, 20000)], konfiguracja: cfg, kosztWysylki: 15 }).problemy).toEqual([])
+    expect(zlozPozycjeDokumentu({ totalGross: 155, pozycje: [poz('A', 1, 20000)], wysylka: cfg.wysylka, rabatMaksProcent: cfg.rabatMaksProcent, kosztWysylki: 15 }).problemy).toEqual([])
   })
 
   it('ustawienie: domyślnie 50, poza zakresem albo nie liczba = 50', () => {
@@ -300,18 +298,13 @@ describe('przypadki brzegowe rabatu na dokumencie', () => {
 
 describe('wołający przekazują koszt wysyłki i pola reguły rabatu (strażnik źródła)', () => {
   const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8')
-  it('faktura wFirmy (zapis i podgląd) i szkic KSeF podają koszt wysyłki, paczki dodatkowe i (KSeF) sufit z pobraniem', () => {
-    const zapis = src('../wfirma/adapter-zapis.ts')
-    expect(zapis).toContain('kosztWysylki: kosztWysylkiZamowienia(o)')
-    expect(zapis).toContain('paczkiDodatkowe: true')
-    expect(zapis).toContain('rabatMatkiNaDokumencie: true')
-    expect(src('../wfirma/podglad.ts')).toMatch(/kosztWysylki: kosztWysylkiZamowienia\(o\),\s*\.\.\.\(zPaczkami\.has\(o\.id\)/)
+  it('wspólne dane dokumentu i szkic KSeF przekazują koszt wysyłki i informacje o paczkach', () => {
+    expect(src('./dane-zamowienia.ts')).toContain('kosztWysylki: kosztWysylkiZamowienia(o)')
     const szkice = src('../ksef/szkice.ts')
     expect(szkice.match(/kosztWysylki: kosztWysylkiZamowienia\(o\), \.\.\.\(await wejscieDokumentu\(db, settings, o, pozycje\)\)/g)).toHaveLength(2)
     // paczka dodatkowa KSeF na sumę jej pozycji i z rabatem matki, jak faktura wFirmy
     expect(szkice).toContain('totalGross: kwotaPaczkiDodatkowej(pozycje)')
     expect(szkice).toContain('rabatMatkiNaDokumencie: true')
-    expect(src('../wfirma/faktura.ts')).toContain("pobranie: w.paymentState === 'COD'")
   })
 })
 

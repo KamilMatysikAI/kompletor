@@ -9,7 +9,8 @@
 // przeprowadzka) albo konto w trybie innym niż CIEN — np. firma, która pracuje w cieniu własnych kanałów.
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { NonRetryableError } from '../bledy'
-import type { Analysis } from '../import/katalog'
+import { normalizujSku } from '../fakturownia/ustawienia'
+import { bladStanuKatalogu, type Analysis } from '../import/katalog'
 import { persistImport, type PersistStats } from '../import/zapis'
 import { type CarrierRuleT, DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES } from '../rdzen/przewoznicy'
 import { DEFAULT_WAREHOUSE } from '../rdzen/stan'
@@ -300,6 +301,8 @@ export async function zapiszPrzeprowadzke(
 ): Promise<WynikZapisu> {
   const now = opts.now ?? new Date()
   const powody = await powodyOdmowy(db, plan, otwartePoStatusie, [], dane.zamowienia.complete)
+  const bladStanow = bladStanuKatalogu(dane.katalog)
+  if (bladStanow) powody.push(bladStanow.message)
   if (powody.length) throw new OdmowaZapisu(powody)
   const run = await db.importRun.create({ data: { kind: RODZAJ_PRZEBIEGU } })
   const issue = (kind: string, ref: string, message: string) => db.importIssue.create({ data: { runId: run.id, kind, ref: ref.slice(0, 200), message: message.slice(0, 2000) } }).catch(() => {})
@@ -365,25 +368,31 @@ export interface RoznicaStanu {
 }
 
 /**
- * Produkty, które mają już stan w Kompletorze różny od źródła (wFirma albo magazyn BL). Istniejący Stock nie jest
+ * Produkty, które mają już stan w Kompletorze różny od źródła. Istniejący Stock nie jest
  * nadpisywany — różnica idzie do raportu. Tylko odczyt (działa też w trybie próbnym).
  */
 export async function roznicStanow(db: PrismaClient, analiza: Analysis): Promise<RoznicaStanu[]> {
   const planned = analiza.plan.products
     .filter((p) => p.kind === 'STOCKED')
-    .map((p) => ({ sku: p.sku, wfId: p.wf?.id ?? null, count: p.wf ? p.wf.countBase : p.startStock }))
-    .filter((p): p is { sku: string; wfId: string | null; count: number } => p.count !== undefined)
+    .map((p) => ({ sku: p.sku, wfId: p.wf?.id ?? null, count: p.wf ? p.wf.countBase : p.startStock, zFakturowni: p.stockFromFakturownia === true }))
+    .filter((p): p is { sku: string; wfId: string | null; count: number; zFakturowni: boolean } => p.count !== undefined)
   if (!planned.length) return []
   const wfIds = planned.map((p) => p.wfId).filter((x): x is string => !!x)
   const rows = await db.product.findMany({
-    where: { OR: [{ sku: { in: planned.map((p) => p.sku) } }, ...(wfIds.length ? [{ wfirmaGoodId: { in: wfIds } }] : [])] },
-    select: { sku: true, wfirmaGoodId: true, stocks: { where: { warehouseId: DEFAULT_WAREHOUSE }, select: { physical: true } } },
+    ...(planned.some((p) => p.zFakturowni) ? {} : { where: { OR: [{ sku: { in: planned.map((p) => p.sku) } }, ...(wfIds.length ? [{ wfirmaGoodId: { in: wfIds } }] : [])] } }),
+    select: { sku: true, kind: true, wfirmaGoodId: true, stocks: { where: { warehouseId: DEFAULT_WAREHOUSE }, select: { physical: true } } },
   })
   const bySku = new Map(rows.map((r) => [r.sku, r]))
   const byWf = new Map(rows.filter((r) => r.wfirmaGoodId).map((r) => [r.wfirmaGoodId!, r]))
+  const byNormalizedSku = new Map<string, typeof rows[number] | null>()
+  for (const r of rows) {
+    const sku = normalizujSku(r.sku)
+    byNormalizedSku.set(sku, byNormalizedSku.has(sku) ? null : r)
+  }
   const out: RoznicaStanu[] = []
   for (const p of planned) {
-    const r = (p.wfId ? byWf.get(p.wfId) : undefined) ?? bySku.get(p.sku)
+    const r = p.zFakturowni ? byNormalizedSku.get(normalizujSku(p.sku)) : (p.wfId ? byWf.get(p.wfId) : undefined) ?? bySku.get(p.sku)
+    if (p.zFakturowni && r?.kind !== 'STOCKED') continue
     const st = r?.stocks[0]
     if (st && st.physical !== p.count) out.push({ sku: p.sku, kompletor: st.physical, zrodlo: p.count })
   }

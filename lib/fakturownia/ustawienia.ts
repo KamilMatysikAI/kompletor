@@ -25,10 +25,12 @@ export interface UstawieniaFakturowni {
   klientRezerwacjiId: number | null
   /** Podzbiór produktów (SKU Kompletora = `code` w Fakturowni), którym Fakturownia daje stan i cenę. */
   produkty: string[]
+  pelnyKatalog?: boolean
   stany: boolean
   ceny: boolean
   rezerwacje: boolean
   dokumenty: boolean
+  korekty?: boolean
   obiegZk?: boolean
   dzialId?: number | null
   miejsceWystawienia?: string
@@ -64,10 +66,12 @@ export function parseUstawieniaFakturowni(settings: Prisma.JsonValue | null | un
     cennikKlucz: klucz,
     klientRezerwacjiId: identyfikatorFakturowni(f['klientRezerwacjiId']),
     produkty,
+    ...(f['pelnyKatalog'] === true ? { pelnyKatalog: true } : {}),
     stany: f['stany'] === true,
     ceny: f['ceny'] === true,
     rezerwacje: f['rezerwacje'] === true,
     dokumenty: f['dokumenty'] === true,
+    ...(f['korekty'] === true ? { korekty: true } : {}),
     ...(f['obiegZk'] === true ? { obiegZk: true } : {}),
     ...(typeof f['miejsceWystawienia'] === 'string' && f['miejsceWystawienia'].trim() ? { miejsceWystawienia: f['miejsceWystawienia'].trim() } : {}),
     ...(f['dzialId'] !== undefined ? { dzialId: identyfikatorFakturowni(f['dzialId']) } : {}),
@@ -81,7 +85,7 @@ export function parseUstawieniaFakturowni(settings: Prisma.JsonValue | null | un
 
 export function katalogNalezny(u: UstawieniaFakturowni, ostatni: { stany?: number; ceny?: number }, now: Date): { stany: boolean; ceny: boolean } {
   const nalezny = (poprzedni: number | undefined, odstep: number) => poprzedni === undefined || now.getTime() - poprzedni >= odstep
-  const gotowy = !!u.magazynId && !!u.produkty.length
+  const gotowy = !!u.magazynId && (!!u.pelnyKatalog || !!u.produkty.length)
   return {
     stany: gotowy && u.stany && nalezny(ostatni.stany, ODSTEP_STANOW_MS),
     ceny: gotowy && u.ceny && !!u.cennikId && !!u.cennikKlucz && nalezny(ostatni.ceny, ODSTEP_CEN_MS),

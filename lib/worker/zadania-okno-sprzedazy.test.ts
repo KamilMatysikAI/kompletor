@@ -17,9 +17,8 @@ const bl = {
 vi.mock('../konfiguracja', () => ({
   clientsForOrg: vi.fn(async () => ({
     bl,
-    wfirma: null,
+    fakturownia: null,
     empik: null,
-    missing: [],
     missingOptional: [],
     config: { inventoryId: '1', warehouseId: 'glowny', wfirmaWarehouseId: null, shops: [], empikAccountId: null, channelNames: {} },
   })),

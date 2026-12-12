@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { KOMUNIKAT_ZAMIENNIKA, komunikatZamiennika, type PozycjaZamowienia, type WejsciePozycji, zlozPozycjeDokumentu } from '../dokumenty/pozycje'
 import { linieKsef } from '../ksef/linie'
-import { kwotaPaczkiDodatkowej } from '../wfirma/adapter-zapis'
+import { kwotaPaczkiDodatkowej } from '../dokumenty/pozycje'
 import { podsumowaniePozycji } from '../karta/uklad'
 import { rozpiszNaJednostkiBazowe, wartoscPozycjiGr } from './ceny'
 import { czyZamiennik, type LiniaDoPrzeliczenia, pozycjaPierwotnaZamiany, przelicznikiPozycji, zrodloZamiany } from './zamiana'

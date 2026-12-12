@@ -6,7 +6,6 @@ import { bl, sale, shop, smallRaw, TEST_CHANNEL_MAP, testKnownAccounts, wf } fro
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
 import { SourceError, withRetry } from '../zrodla/http'
 import type { MiraklReadOnly } from '../zrodla/mirakl'
-import { WfirmaReadOnly } from '../zrodla/wfirma'
 import { reportDir } from '../worker/zadania'
 import { analyze, channelComplete, collectSources, MISSING_KEYS } from './katalog'
 import { aggregateSales, classifyFromSales, classifyShopOffers, MANUAL_LINE_NAME, offerIntent, planCatalog } from './mapowanie'
@@ -14,8 +13,6 @@ import { applyOfferOverrides, parseOfferOverrides } from './nadpisania'
 import { blProdFromApi } from './normalizacja'
 import { fetchEmpikOffers } from './pobieranie'
 import { renderReport } from './raport'
-
-const okJson = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
 
 describe('uwaga 1: Woo po samym SKU = propozycja; warianty o wspólnym SKU bez powiązania', () => {
   it('dwa warianty 7/70 i 7/71 z SKU X → wieloznaczne z notatką, pojedyncze po SKU → propozycja', () => {
@@ -55,9 +52,9 @@ describe('uwaga 3: brak kluczy = niepełne pobranie', () => {
     },
   } as unknown as BaseLinkerReadOnly
 
-  it('collectSources bez wFirmy i Empiku zapisuje „brak-kluczy” w issues', async () => {
-    const raw = await collectSources({ bl: blStub, wfirma: null, empik: null, inventoryId: '77701', wfirmaWarehouseId: null, shopStorages: [], channels: TEST_CHANNEL_MAP })
-    expect(raw.issues.filter((i) => i.kind === MISSING_KEYS).map((i) => i.ref).sort()).toEqual(['empik', 'wfirma'])
+  it('import z BaseLinkera bez Empiku raportuje tylko brak kluczy Empiku', async () => {
+    const raw = await collectSources({ bl: blStub, empik: null, inventoryId: '77701', shopStorages: [], channels: TEST_CHANNEL_MAP })
+    expect(raw.issues.filter((i) => i.kind === MISSING_KEYS).map((i) => i.ref).sort()).toEqual(['empik'])
   })
 
   it('channelComplete: brak wFirmy → nic; brak Empiku → tylko Empik niepełny; błąd sklepu → tylko ten sklep', () => {
@@ -93,18 +90,7 @@ describe('uwaga 4: link BL do towaru spoza pobranego zbioru', () => {
   })
 })
 
-describe('uwaga 5 i 13: limit wFirmy i ponawianie', () => {
-  const keys = { accessKey: 'a', secretKey: 's', appKey: 'p', companyId: '42' }
-  it.each(['AUTH FAILED LIMIT WAIT 5 MINUTES', 'TOTAL REQUESTS LIMIT EXCEEDED'])('%s → fetch wywołany raz', async (code) => {
-    const f = vi.fn(async () => okJson({ status: { code } }))
-    await expect(new WfirmaReadOnly(keys, f, 0).call('goods/find', {})).rejects.toThrow('bez ponawiania')
-    expect(f).toHaveBeenCalledTimes(1)
-  })
-  it('HTTP 429 z wFirmy → bez ponawiania', async () => {
-    const f = vi.fn(async () => new Response('', { status: 429 }))
-    await expect(new WfirmaReadOnly(keys, f, 0).call('goods/find', {})).rejects.toBeInstanceOf(SourceError)
-    expect(f).toHaveBeenCalledTimes(1)
-  })
+describe('ponawianie błędów odczytu API', () => {
   it('withRetry: błąd w kodzie (SyntaxError) leci od razu, SourceError.retryable i AbortError są ponawiane', async () => {
     const syntax = vi.fn(async () => {
       throw new SyntaxError('zły JSON')

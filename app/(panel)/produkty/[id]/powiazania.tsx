@@ -3,7 +3,7 @@
 // serwerowy (page.tsx + lib/produkty/powiazania.ts), tu tylko formularze akcji.
 import { useActionState } from 'react'
 import { PoleTekstowe, Przycisk, PrzyciskPotwierdz, ToastPoAkcji, useToast } from '@/app/ui'
-import { odlaczAkcja, powiazAkcja, przepnijAkcja, wskazTowarAkcja, type StanPowiazan } from './powiazania-akcje'
+import { odlaczAkcja, powiazAkcja, przepnijAkcja, type StanPowiazan } from './powiazania-akcje'
 
 const START: StanPowiazan = { ok: false, komunikat: null }
 
@@ -92,35 +92,6 @@ export function PrzepnijOferte({ produkt, powiazanie, cel, przelicznik, pytanie,
         }
       >
         Przepnij na ten
-      </PrzyciskPotwierdz>
-    </form>
-  )
-}
-
-/** „Powiąż z tym towarem” przy towarze wFirmy z wyszukiwarki. */
-export function WskazTowar({ produkt, towar, pytanie, powodWylaczenia }: { produkt: string; towar: string; pytanie: string[]; powodWylaczenia?: string }) {
-  const [stan, akcja, pending] = useActionState(wskazTowarAkcja, START)
-  return (
-    <form action={akcja}>
-      <ToastPoAkcji stan={stan} />
-      <input type="hidden" name="produkt" value={produkt} />
-      <input type="hidden" name="towar" value={towar} />
-      <PrzyciskPotwierdz
-        rozmiar="sm"
-        wariant="drugorzedny"
-        ladowanie={pending}
-        powodWylaczenia={powodWylaczenia}
-        tytul="Powiązać produkt z tym towarem wFirmy?"
-        tak="Powiąż z towarem"
-        pytanie={
-          <>
-            {pytanie.map((t) => (
-              <p key={t}>{t}</p>
-            ))}
-          </>
-        }
-      >
-        Powiąż z towarem
       </PrzyciskPotwierdz>
     </form>
   )

@@ -1,13 +1,13 @@
-// Przeprowadzka z BL: zebranie danych (tylko odczyt BL i — gdy firma ma klucze — wFirmy) i przeliczenie
+// Przeprowadzka z BL: zebranie danych (odczyt BL i, po skonfigurowaniu magazynu, Fakturowni) i przeliczenie
 // planu. Bez zapisu w bazie. Wynik zbierania (`ZebraneDane`) to też zrzut na dysk (`--zrzut`): zawiera wyłącznie
 // konfigurację BL, katalog produktów i zamówienia PO parserze (bez danych osobowych).
 import type { AdapterRegistry } from '../adaptery/rejestr'
 import type { CatalogRules } from '../import/bez-stanu'
-import { analyze, collectSources, MISSING_KEYS, type Analysis, type RawSources } from '../import/katalog'
+import { analyze, collectSources, type Analysis, type RawSources } from '../import/katalog'
+import type { ZrodloKataloguFakturowni } from '../import/fakturownia'
 import type { SaleLine } from '../import/normalizacja'
 import type { FetchIssue } from '../import/pobieranie'
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
-import type { WfirmaReadOnly } from '../zrodla/wfirma'
 import { type BlKonfiguracja, channelMapZPlanu, kontoZamowienia, planuj, pobierzKonfiguracje, pobierzKontaKurierow, type PlanKonfiguracji } from './rozpoznanie'
 import { type MapaCzlowieka, mapaStatusow, PUSTA_MAPA, statusyOtwarte } from './statusy'
 import { type BlZamowienie, liniaSprzedazy, pobierzZamowienia } from './zamowienia'
@@ -31,44 +31,7 @@ export interface ZebraneDane {
 
 export interface ZrodlaPrzeprowadzki {
   bl: BaseLinkerReadOnly & { wywolania?: Map<string, number> }
-  wfirma: WfirmaReadOnly | null
-  wfirmaWarehouseId: string | null
-}
-
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 500)
-
-/**
- * [NIEPEWNE] getInventoryProductsStock: `{ products: { <id>: { product_id, stock: { "bl_<magazyn>": ilość },
- * variants: { <id wariantu>: { "bl_<magazyn>": ilość } } } } }`, strony po 1000. Wynik: id produktu/wariantu BL → ilość
- * w magazynie `magazyn` (brak magazynu w odpowiedzi = 0).
- */
-export async function pobierzStanBl(bl: BaseLinkerReadOnly, inventoryId: string, magazyn: string | null, issues: FetchIssue[]): Promise<Record<string, number>> {
-  const out: Record<string, number> = {}
-  const qty = (stock: unknown): number => {
-    if (!stock || typeof stock !== 'object') return 0
-    const o = stock as Record<string, unknown>
-    const v = magazyn ? o[magazyn] : Object.entries(o).find(([k]) => k.startsWith('bl_'))?.[1]
-    const n = typeof v === 'number' ? v : Number(v)
-    return Number.isFinite(n) ? n : 0
-  }
-  for (let page = 1; page < 200; page++) {
-    let list: [string, unknown][]
-    try {
-      const r = await bl.call<{ products: unknown }>('getInventoryProductsStock', { inventory_id: Number(inventoryId), page })
-      list = r.products && typeof r.products === 'object' ? Object.entries(r.products as Record<string, unknown>) : []
-    } catch (e) {
-      issues.push({ kind: 'bl-stany', ref: `strona ${page}`, message: errMsg(e) })
-      break
-    }
-    for (const [id, raw] of list) {
-      const p = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
-      out[id] = qty(p['stock'])
-      const variants = p['variants'] && typeof p['variants'] === 'object' ? (p['variants'] as Record<string, unknown>) : {}
-      for (const [vid, vs] of Object.entries(variants)) out[vid] = qty(vs)
-    }
-    if (list.length < 1000) break
-  }
-  return out
+  fakturownia?: ZrodloKataloguFakturowni | null
 }
 
 /** Linie sprzedaży z zamówień po parserze — źródło powiązań ofert Allegro i innych kanałów bez listy ofert. */
@@ -128,14 +91,12 @@ export async function zbierz(z: ZrodlaPrzeprowadzki, opts: { katalog?: string; k
   if (plan.katalog) {
     const channels = channelMapZPlanu(plan)
     const shopStorages = plan.konta.filter((k) => k.channel === 'WOO' && !k.pominiete && k.blStorageId).map((k) => k.blStorageId!)
-    const useWfirma = !!z.wfirma && !!z.wfirmaWarehouseId
     katalog = await collectSources({
       bl: z.bl,
-      wfirma: useWfirma ? z.wfirma : null,
+      zrodloStanu: z.fakturownia ? { fakturownia: z.fakturownia } : { magazynBl: plan.katalog.magazynStanu },
       empik: null,
       inventoryId: plan.katalog.id,
       salesDays: 0, // zamówień nie czytamy drugi raz: linie sprzedaży z zamówień po parserze niżej
-      wfirmaWarehouseId: useWfirma ? z.wfirmaWarehouseId : null,
       shopStorages,
       channels,
       now,
@@ -148,12 +109,6 @@ export async function zbierz(z: ZrodlaPrzeprowadzki, opts: { katalog?: string; k
       oldestUnix: lines.length ? Math.min(...lines.map((l) => Math.floor(l.soldAt.getTime() / 1000))) : null,
       sinceUnix: Math.floor(now.getTime() / 1000) - 30 * 86_400,
       complete: false,
-    }
-    if (!useWfirma) {
-      katalog.stockSource = 'bl'
-      katalog.blStock = await pobierzStanBl(z.bl, plan.katalog.id, plan.katalog.magazynStanu, katalog.issues)
-      // brak wFirmy to tu tryb pracy, nie brak kluczy
-      katalog.issues = katalog.issues.filter((i) => !(i.kind === MISSING_KEYS && i.ref === 'wfirma'))
     }
   }
   return {

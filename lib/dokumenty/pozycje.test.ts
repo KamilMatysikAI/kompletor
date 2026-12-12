@@ -2,8 +2,6 @@
 // programów; pole `dotyczyProgramu` zamiast listy kodów w KSeF; `zlozFakture` bez zmiany wyniku. Dane fikcyjne, bez bazy.
 import { describe, expect, it } from 'vitest'
 import { linieKsef } from '../ksef/linie'
-import { zlozFakture } from '../wfirma/faktura'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
 import { type PozycjaZamowienia, problemyProgramu, type WejsciePozycji, zlozPozycjeDokumentu } from './pozycje'
 
 const poz = (o: Partial<PozycjaZamowienia> = {}): PozycjaZamowienia => ({ sku: 'A1', rodzaj: 'STOCKED', nazwa: 'Towar A1', jednostka: 'SZT', wfirmaGoodId: null, qty: 2, qtyOdrzucone: 0, naOferte: 1, cenaBruttoGr: 2000, stawkaVat: '23', ...o })
@@ -34,15 +32,10 @@ describe('zlozPozycjeDokumentu', () => {
     expect(p.linie[0]!.goodId).toBe(0)
   })
 
-  it('wFirma i KSeF biorą te same linie z jednego miejsca; faktura wFirmy bez pola dotyczyProgramu (wynik 1:1)', () => {
-    const cfg = parseKonfiguracjaFaktur({ faktury: { kodyVat: { '23': 1001 } } })
-    const f = zlozFakture({ idExternal: 'z/1/0', totalGross: 52.99, paymentMethod: 'BLIK', paymentState: 'PAID', pozycje: [poz()], konfiguracja: cfg })
+  it('KSeF używa wartości brutto z wspólnej funkcji pozycji dokumentu', () => {
     const k = linieKsef(wej())
     const p = zlozPozycjeDokumentu(wej())
-    expect(f.linie).toEqual(p.linie)
     expect(k.wiersze.map((w) => w.bruttoGr)).toEqual(p.linie.map((l) => l.bruttoGr))
-    expect(f.problemy).toEqual([{ kategoria: 'BRAK_POWIAZANIA', kod: 'brak-towaru-wfirmy', sku: 'A1' }])
-    expect('dotyczyProgramu' in f.problemy[0]!).toBe(false)
     expect(k.problemy).toEqual([])
   })
 })

@@ -12,14 +12,6 @@
 //   npm run cien -- sprzedaz-dnia [--dzien dzis|RRRR-MM-DD]   sprzedaż dnia Kompletor kontra BL per konto (
 //                                                             domyślnie dziś, bez ostatnich 20 min); rozjazd = alert
 //   npm run cien -- rozjazdy [--dzien RRRR-MM-DD] [--plik <md>]  dzienny raport rozjazdów z bazy (domyślnie wczoraj)
-//   npm run cien -- faktury-podglad [--dzien RRRR-MM-DD]      faktury, które wystawiłby system, kontra BL (
-//                                                             domyślnie wczoraj); nic nie wystawia, bez odczytów BL i wFirmy
-//   npm run cien -- faktura-robocza --zamowienie <id> [--wykonaj [--takze-z-nip]] | --usun <docId> | --sprawdz <docId>
-//                                                             faktura robocza VAT w wFirmie (bez numeru, bez KSeF) z treścią
-//                                                             złożoną jak prawdziwa faktura; bez --wykonaj na sucho (same pola
-//                                                             kontrolne, bez danych nabywcy); bez zmian w zamówieniu i stanach;
-//                                                             ślad odczytu danych klienta, bez rekordu klienta możliwy jego zapis
-//                                                             (scripts/faktura-robocza.ts, docs/dokumenty-sprzedazy.md)
 //   npm run cien -- punkt-ciecia [--kanal EMPIK] [--konto <id>] [--zapisz] [--maks-wiek-minuty N] [--plik <md>]
 //                                                             przed włączeniem trybu pracy: zamówienia kont w podglądzie
 //                                                             obsłużone już w BaseLinkerze (wg kopii cienia); bez --zapisz
@@ -102,8 +94,6 @@ import { resolveSecrets } from '../lib/sekrety'
 import { BaseLinkerReadOnly } from '../lib/zrodla/baselinker'
 import { diagnozaDziennika, opisDiagnozy, wywolaniaSzerokie } from '../lib/cien/dziennik-diagnoza'
 import { sciezkaPresetu, wczytajPreset } from '../lib/preset-plik'
-import { fakturyPodglad } from './faktury-podglad'
-import { fakturaRoboczaCli } from './faktura-robocza'
 import { rabatWooCli } from './rabat-woo'
 import { archiwumCli, archiwumWooCli } from './archiwum'
 import { opisPunktuCiecia, punktCiecia } from '../lib/kanaly/punkt-ciecia'
@@ -135,14 +125,6 @@ Cień zamówień — narzędzia. Wszystko TYLKO DO ODCZYTU ze źródeł; zapis w
   npm run cien -- sprzedaz-dnia [--dzien dzis|RRRR-MM-DD]   sprzedaż dnia Kompletor kontra BL per konto (
                                                             domyślnie dziś, bez ostatnich 20 min); rozjazd = alert
   npm run cien -- rozjazdy [--dzien RRRR-MM-DD] [--plik <md>]  dzienny raport rozjazdów z bazy (domyślnie wczoraj)
-  npm run cien -- faktury-podglad [--dzien RRRR-MM-DD]      faktury, które wystawiłby system, kontra BL (
-                                                            domyślnie wczoraj); nic nie wystawia, bez odczytów BL i wFirmy
-  npm run cien -- faktura-robocza --zamowienie <id> [--wykonaj [--takze-z-nip]] | --usun <docId> | --sprawdz <docId>
-                                                            faktura robocza VAT w wFirmie (bez numeru, bez KSeF) z treścią
-                                                            złożoną jak prawdziwa faktura; bez --wykonaj na sucho (same pola
-                                                            kontrolne, bez danych nabywcy); bez zmian w zamówieniu i stanach;
-                                                            ślad odczytu danych klienta, bez rekordu klienta możliwy jego zapis
-                                                            (scripts/faktura-robocza.ts, docs/dokumenty-sprzedazy.md)
   npm run cien -- punkt-ciecia [--kanal EMPIK] [--konto <id>] [--zapisz] [--maks-wiek-minuty N] [--plik <md>]
                                                             przed włączeniem trybu pracy: zamówienia kont w podglądzie
                                                             obsłużone już w BaseLinkerze (wg kopii cienia); bez --zapisz
@@ -492,7 +474,7 @@ async function punktCieciaCli(db: PrismaClient): Promise<number> {
 }
 
 async function main(): Promise<number> {
-  bramkaOpcji({ pomoc: POMOC, opcje: ['--do', '--dzien', '--firma', '--kanal', '--klucze-z', '--konto', '--limit-czasu-s', '--limit-na-minute', '--maks-stron', '--maks-wiek-minuty', '--mapa-zrodel', '--minut', '--na-sucho', '--od', '--okno-godzin', '--plik', '--pomin', '--porownaj', '--pozwol-bez-odpowiednika', '--preset', '--prog-bez-odpowiednika', '--sprawdz', '--szeroko', '--takze-w-pracy', '--takze-z-nip', '--usun', '--wykonaj', '--z-faktur-bl', '--z-ofertami', '--z-pliku', '--z-przesylkami', '--zamowienie', '--zamowienie-bl', '--zapisz', '--zrodla-bl'] })
+  bramkaOpcji({ pomoc: POMOC, opcje: ['--do', '--dzien', '--firma', '--kanal', '--klucze-z', '--konto', '--limit-czasu-s', '--limit-na-minute', '--maks-stron', '--maks-wiek-minuty', '--mapa-zrodel', '--minut', '--na-sucho', '--od', '--okno-godzin', '--plik', '--pomin', '--porownaj', '--pozwol-bez-odpowiednika', '--preset', '--prog-bez-odpowiednika', '--szeroko', '--takze-w-pracy', '--wykonaj', '--z-faktur-bl', '--z-ofertami', '--z-pliku', '--z-przesylkami', '--zamowienie-bl', '--zapisz', '--zrodla-bl'] })
   const cmd = process.argv[2]
   const env = envWithLocalKeys(process.env as Env, arg('--klucze-z') ?? process.env['KLUCZE_LOKALNE'])
   if (cmd === 'worker') {
@@ -518,15 +500,13 @@ async function main(): Promise<number> {
     else if (cmd === 'platnosci-w-toku-woo') return await platnosciWTokuWooCli(db)
     else if (cmd === 'potwierdzanie-online-woo') return await potwierdzanieOnlineWooCli(db, { env, envFallback: org.envFallback })
     else if (cmd === 'przywroc-rezerwacje') return await przywrocRezerwacjeCli(db, org.slug)
-    else if (cmd === 'faktury-podglad') await fakturyPodglad(db, dayArg(addDays(toWarsaw(new Date()).day, -1)))
-    else if (cmd === 'faktura-robocza') return await fakturaRoboczaCli(db, { zamowienie: arg('--zamowienie'), wykonaj: flag('--wykonaj'), usun: arg('--usun'), sprawdz: arg('--sprawdz'), takzeZNip: flag('--takze-z-nip'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback } })
     else if (cmd === 'rabat-woo') return await rabatWooCli(db, { od: arg('--od'), do: arg('--do'), konto: arg('--konto'), wykonaj: flag('--wykonaj'), limitNaMinute: arg('--limit-na-minute'), limitCzasuS: arg('--limit-czasu-s'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback } })
     else if (cmd === 'archiwum') return await archiwumCli(db, { kanal: arg('--kanal'), konto: arg('--konto'), od: arg('--od'), do: arg('--do'), zPliku: arg('--z-pliku'), zFakturBl: arg('--z-faktur-bl'), zrodlaBl: arg('--zrodla-bl'), mapaZrodel: arg('--mapa-zrodel'), progBezOdpowiednika: arg('--prog-bez-odpowiednika'), pozwolBezOdpowiednika: flag('--pozwol-bez-odpowiednika'), naSucho: flag('--na-sucho'), wykonaj: flag('--wykonaj'), maksStron: arg('--maks-stron'), plik: arg('--plik'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback } })
     else if (cmd === 'archiwum-woo') return await archiwumWooCli(db, { konto: arg('--konto'), od: arg('--od'), do: arg('--do'), naSucho: flag('--na-sucho'), wykonaj: flag('--wykonaj'), maksStron: arg('--maks-stron'), plik: arg('--plik'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback } })
     else if (cmd === 'allegro-autoryzuj') return await authorizeAllegro(db, { channelAccountId: arg('--konto'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback }, zPrzesylkami: flag('--z-przesylkami'), zOfertami: flag('--z-ofertami') })
     else if (cmd === 'allegro-wysylam-test') return await allegroWysylamTest(db, { channelAccountId: arg('--konto'), registry: defaultRegistry(), src: { env, envFallback: org.envFallback } })
     else {
-      console.error('Użycie: tsx scripts/cien.ts konfiguruj [--preset <nazwa> | --plik <ścieżka>] | test | worker [--minut N] | raport --od <ISO> [--do <ISO>] [--porownaj] [--okno-godzin N] [--plik <md>] | sprzedaz-dnia [--dzien dzis|RRRR-MM-DD] | rozjazdy [--dzien RRRR-MM-DD] [--plik <md>] | faktury-podglad [--dzien RRRR-MM-DD] [--firma <slug>] | faktura-robocza --zamowienie <id> [--wykonaj [--takze-z-nip]] | faktura-robocza --usun <docId> | faktura-robocza --sprawdz <docId> | punkt-ciecia [--kanal K] [--konto <id>] [--zapisz] [--maks-wiek-minuty N] [--plik <md>] | dziennik-diagnoza [--firma <slug>] [--szeroko [--zamowienie-bl <id BL>]] | nieudane-platnosci-woo [--konto <id>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj] | platnosci-w-toku-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj] | potwierdzanie-online-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--wykonaj] | przywroc-rezerwacje [--firma <slug>] [--wykonaj] | allegro-autoryzuj [--konto <id>] [--z-przesylkami] [--z-ofertami] | allegro-wysylam-test [--konto <id>] | rabat-woo [--od RRRR-MM-DD] [--do RRRR-MM-DD] [--konto <id>] [--limit-na-minute N] [--limit-czasu-s N] [--wykonaj] | archiwum [--kanal WOO|ALLEGRO|EMPIK|EASYTOOLS] --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--z-pliku <json> | --z-faktur-bl <jsonl> [--zrodla-bl <csv> --mapa-zrodel "nazwa=KANAŁ|POMIN;…" [--prog-bez-odpowiednika <zł> | --pozwol-bez-odpowiednika]]] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>] | archiwum-woo --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>]  (klucze: --klucze-z <mapa.json>)')
+      console.error('Użycie: tsx scripts/cien.ts konfiguruj [--preset <nazwa> | --plik <ścieżka>] | test | worker [--minut N] | raport --od <ISO> [--do <ISO>] [--porownaj] [--okno-godzin N] [--plik <md>] | sprzedaz-dnia [--dzien dzis|RRRR-MM-DD] | rozjazdy [--dzien RRRR-MM-DD] [--plik <md>] | punkt-ciecia [--kanal K] [--konto <id>] [--zapisz] [--maks-wiek-minuty N] [--plik <md>] | dziennik-diagnoza [--firma <slug>] [--szeroko [--zamowienie-bl <id BL>]] | nieudane-platnosci-woo [--konto <id>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj] | platnosci-w-toku-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--maks-wiek-minuty N] [--wykonaj] | potwierdzanie-online-woo [--konto <id>] [--pomin <numer,numer>] [--takze-w-pracy] [--wykonaj] | przywroc-rezerwacje [--firma <slug>] [--wykonaj] | allegro-autoryzuj [--konto <id>] [--z-przesylkami] [--z-ofertami] | allegro-wysylam-test [--konto <id>] | rabat-woo [--od RRRR-MM-DD] [--do RRRR-MM-DD] [--konto <id>] [--limit-na-minute N] [--limit-czasu-s N] [--wykonaj] | archiwum [--kanal WOO|ALLEGRO|EMPIK|EASYTOOLS] --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--z-pliku <json> | --z-faktur-bl <jsonl> [--zrodla-bl <csv> --mapa-zrodel "nazwa=KANAŁ|POMIN;…" [--prog-bez-odpowiednika <zł> | --pozwol-bez-odpowiednika]]] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>] | archiwum-woo --konto <id> --od RRRR-MM-DD [--do RRRR-MM-DD] [--na-sucho | --wykonaj] [--maks-stron N] [--plik <md>]  (klucze: --klucze-z <mapa.json>)')
       return 2
     }
     return 0

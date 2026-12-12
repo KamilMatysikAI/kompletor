@@ -15,13 +15,12 @@ import { dniSprzedazyZEnv, oknoSprzedazy } from '../import/okno-sprzedazy'
 import { renderReport } from '../import/raport'
 import { persistImport } from '../import/zapis'
 import { NonRetryableError } from '../bledy'
-import { clientsForOrg, type Env, WFIRMA_KEYS } from '../konfiguracja'
+import { clientsForOrg, type Env } from '../konfiguracja'
 import { channelMapOf } from '../organizacje'
 import { auditInvariants, auditStale } from '../rdzen/niezmienniki'
 import { zamknijNieaktualneAlertyFakturyBl } from '../rdzen/faktura-bl'
 import { reapStaleInvoices } from '../rdzen/rozchod'
 import { bezWysylkiPrzyStanieKompletora, type OdczytStanowWfirma, type QueueStats, requestFullRead, runWfirmaQueueExclusive } from '../rdzen/kolejka-wfirmy'
-import { WfirmaStockReader } from '../cien/odczyt-stanow-wfirmy'
 import { accountsToPush, isNightSyncDue, runFanout, runNightlyFullSync, runRecoveredFullSyncs } from '../rdzen/propagacja'
 import { allocationGuard, processAllocateEvents } from '../rdzen/przydzial'
 import { przebiegDosylekPrzedsprzedazy } from '../rdzen/przedsprzedaz-split'
@@ -32,42 +31,30 @@ import { defaultRegistry } from '../adaptery/domyslne'
 import { loadChannelAccounts } from '../adaptery/konta'
 import { AdapterConfigError } from '../adaptery/rejestr'
 import { blOrderHeader, runBlComparison } from '../cien/bl-porownanie'
-import { syncWfirmaWz, WfirmaWzZrodlo, WZ_JOB } from '../cien/wz-wfirmy'
 import { ostatniUdanyPrzebieg, zapiszUdanyPrzebieg } from '../cien/przebiegi'
 import { accountsForComparison, planOrderPolls, POLL_JOB, type PollJobPayload } from '../cien/harmonogram'
 import { DEFAULT_LOOKBACK_MS, pollAccount } from '../cien/odczyt-zamowien'
-import { INVOICES_BACKFILL_DAYS, INVOICES_JOB, syncBlInvoices, WfirmaWzReader } from '../cien/faktury-bl'
+import { INVOICES_BACKFILL_DAYS, INVOICES_JOB, syncBlInvoices } from '../cien/faktury-bl'
 import { odswiezOpisZKanalu } from '../karta/opis-z-kanalu'
 import type { WynikNumeru } from '../cien/parowanie-faktur'
 import { REVIEW_JOB, reviewOpenOrders, reviewStaleMs } from '../cien/przeglad-otwartych'
-import { alertOfficeItems, buildDailyReport, renderDailyReport, REPORT_CHECK, reportWaitsForMirror, saveDailyReport } from '../cien/raport-dzienny'
+import { alertOfficeItems, buildDailyReport, renderDailyReport, REPORT_CHECK, saveDailyReport } from '../cien/raport-dzienny'
 import { dayToClose, runDaySalesCheck, SALES_CHECK, warsawDay } from '../cien/sprzedaz-dnia'
 import { addDays, toWarsaw } from '../rdzen/kalendarz'
-import { WfirmaReadOnly } from '../zrodla/wfirma'
-import { WfirmaZapis } from '../zrodla/wfirma-zapis'
-import { FakturyWfirmaZapis } from '../wfirma/adapter-zapis'
-import { KorektyWfirmaZapis } from '../wfirma/korekta-zapis'
 import { odczytZwrotowKanalow } from '../zwroty/z-kanalu'
-import { dostawcaWfirmy } from '../wfirma/dostawca'
-import { WzWfirmaZapis } from '../wfirma/wz-zapis'
-import { wystawWzDlaWydanych } from '../rdzen/wz-wydanie'
-import { ustawieniaDokumentowFirmy } from '../dokumenty/firma'
-import { korektyWlaczone } from '../dokumenty/ustawienia'
-import { odbiorcaDoCelu } from '../klienci/wejscia'
 import type { FakturyWfirma } from '../rdzen/rozchod'
 import type { KorektyWfirma } from '../rdzen/zwroty'
 import { loadImportConfig } from '../organizacje'
 import { BaseLinkerReadOnly, BaseLinkerStatusZapis } from '../zrodla/baselinker'
 import { przebiegStatusuBl, STATUS_BL_JOB, statusBlFirmy } from '../kanaly/status-bl'
-import { cienOdczytZEnv, KSEF_WYSYLKA_JOB, LUSTRO_WFIRMY_JOB, lustroWfirmyZEnv, ZWROTY_KANALOW_JOB } from './harmonogram'
+import { cienOdczytZEnv, KSEF_WYSYLKA_JOB, lustroWfirmyZEnv, ZWROTY_KANALOW_JOB } from './harmonogram'
 import { przebiegKsefZLimitem } from '../ksef/wysylka'
-import { FAKTUROWNIA_JOB, FAKTUROWNIA_KEY } from '../fakturownia/ustawienia'
+import { FAKTUROWNIA_JOB } from '../fakturownia/ustawienia'
 import { przebiegFakturowni } from '../fakturownia/zadanie'
 import { zadaniePlanuAkcji } from '../akcje/silnik'
 import { przetworzCzas, przetworzZdarzenia, ZADANIE_AUTOMATOW, ZADANIE_AUTOMATOW_CZAS } from '../automaty/silnik'
 import { sprzatajDruk } from '../druk/zlecenia'
 import { sprzatajTokeny } from '../cyfrowe/dostarczenia'
-import { WFIRMA_GOOD_JOB, zadanieOdczytuTowaru } from '../produkty/wfirma-towar'
 import { zadanieTowarUzupelniony } from '../karta/towar-uzupelniony'
 import { TOWAR_UZUPELNIONY_JOB } from '../rdzen/towar-uzupelniony'
 import { ZDJECIA_Z_OFERTY_JOB, zadanieZdjecZOferty } from '../produkty/zdjecia'
@@ -147,26 +134,6 @@ function cienWylaczony(env: Env, kind: string): boolean {
   }
 }
 
-/** Wyłącznik lustra stanów wFirmy w handlerze: jak `cienWylaczony`, zła wartość = błąd bez ponawiania. */
-function lustroWylaczone(env: Env): boolean {
-  try {
-    return !lustroWfirmyZEnv(env)
-  } catch (e) {
-    throw new NonRetryableError(`${LUSTRO_WFIRMY_JOB}: ` + (e instanceof Error ? e.message : String(e)))
-  }
-}
-
-/** Firmy, dla których worker już zalogował brak kluczy wFirmy (jeden ślad na proces, nie co 2 min). */
-const lustroBezKluczy = new Set<string>()
-
-/**
- * Jeden przebieg lustra stanów wFirmy: sam odczyt (`faktury`/`korekty` = null), budżet i dzierżawa kolejki.
- * Pierwszy pełny odczyt po wdrożeniu rusza sam: gdy firma nie ma jeszcze żadnego (`lastFullReadAt`) ani
- * zleconego (`fullReadDueSince`), przebieg go zleca; dalej zleca go noc (`rdzen-noc`). Limit wFirmy wstrzymuje kolejkę
- * w niej samej (`pausedUntil`); inny błąd leci wyżej (Job.lastError).
- */
-/** najwyżej tyle wysyłek z WZ na przebieg (2 wywołania wFirmy na wysyłkę, limit wspólny z fakturami). */
-export const WZ_NA_PRZEBIEG = 10
 /** Pełny odczyt stanów wFirmy w ciągu dnia: nie rzadziej niż co tyle od poprzedniego udanego. */
 export const PELNY_ODCZYT_CO_MS = 10 * 60_000
 
@@ -315,7 +282,6 @@ export const handlers: Record<string, Handler> = {
   'druk-sprzatanie': async (db) => {
     await sprzatajDruk(db)
   },
-  [WFIRMA_GOOD_JOB]: zadanieOdczytuTowaru, // „Dodaj produkt” — jeden towar wFirmy po kodzie, tylko find
   // „Towar uzupełniony” na zamówieniu z brakami: odczyt stanu brakujących produktów z wFirmy i przydział (zlecane z karty)
   [TOWAR_UZUPELNIONY_JOB]: (db, payload, ctx) => zadanieTowarUzupelniony(db, payload, { secrets: ctx.secrets, ...(ctx.job ? { job: ctx.job } : {}) }),
   // zdjęcia z oferty sklepu dla produktu założonego z oferty (https, limit rozmiaru, osłona uploadu)
@@ -403,23 +369,22 @@ export const handlers: Record<string, Handler> = {
     // Raport każdej firmy w osobnym podkatalogu (id firmy).
     const dir = p.raportDir ? reportDir(ctx.secrets.env, path.join(p.raportDir, ctx.organizationId)) : null
     const c = await clientsForOrg(db, ctx.secrets) // sekrety i konfiguracja z bazy — bez sieci
+    if (c.fakturownia?.suchyPrzebieg) {
+      console.log(`[import-katalogu] ${ctx.organizationId}: pominięto import zaplanowany w trybie suchego przebiegu Fakturowni`)
+      return
+    }
     const channels = channelMapOf(c.config)
     const overrides = loadOfferOverrides(ctx.organizationId, new Set(Object.keys(channels.names ?? {})))
-    // Jak w CLI: bez kluczy wFirmy nie czytamy BL ani zamówień, bo persistImport i tak odmówi.
-    // Brak Empiku nie blokuje: źródło pominięte = FetchIssue brak-kluczy, kanał Empik niepełny (r3, drobna 7).
-    if (c.missing.length) throw new NonRetryableError('import-katalogu: brak kluczy wFirmy: ' + c.missing.join(', ') + ' — zadanie zamknięte bez ponawiania')
     const raw = await collectSources({
       bl: c.bl,
-      wfirma: c.wfirma,
+      zrodloStanu: c.fakturownia ? { fakturownia: c.fakturownia } : {},
       empik: c.empik,
       inventoryId: c.config.inventoryId,
       salesDays,
-      wfirmaWarehouseId: c.config.wfirmaWarehouseId,
       shopStorages: c.config.shops.map((x) => x.storageId),
       channels,
     }).catch(async (e: unknown) => {
-      // odmowa BL zostaje w przebiegach importu (jak odmowa wFirmy w persistImport), nie tylko w Job.lastError
-      if (e instanceof BlOdmowaKatalogu) await db.importRun.create({ data: { kind: 'katalog-bl-wfirma', status: 'FAILED', finishedAt: new Date(), error: e.message } }).catch(() => undefined) // błąd zapisu nie przykrywa odmowy
+      if (e instanceof BlOdmowaKatalogu) await db.importRun.create({ data: { kind: 'katalog-bl', status: 'FAILED', finishedAt: new Date(), error: e.message } }).catch(() => undefined)
       throw e
     })
     const a = analyze(raw, overrides, c.config.catalog)
@@ -430,8 +395,6 @@ export const handlers: Record<string, Handler> = {
     const stats = ctx.job ? await zapisNaWylacznosc(db, ctx.job, () => persistImport(db, raw, a), { signal: ctx.signal }) : await persistImport(db, raw, a)
     // treść problemów pobierania w logu workera (ta sama jest w raporcie przebiegu), bez danych klientów
     for (const i of raw.issues.slice(0, LIMIT_TRESCI)) console.warn(`[import-katalogu] ${ctx.organizationId}: problem pobierania: ${liniaProblemu(i)}`)
-    // lustro wFirmy z tej samej chwili co kopia BL (firma bez wFirmy, przeprowadzka z BL: nie ma czego czytać)
-    if (raw.stockSource !== 'bl') await requestMirrorAfterImport(db, ctx.secrets.env)
     if (dir) {
       const rep = renderReport(raw, a, { generatedAt: new Date(), runId: stats.runId })
       await mkdir(dir, { recursive: true })
@@ -526,62 +489,10 @@ export const handlers: Record<string, Handler> = {
     await auditInvariants(db)
     await auditStale(db)
   },
-  // kolejka wywołań wFirmy (kolejka-wfirmy.ts) w cieniu — TYLKO ODCZYT stanów (lustro):
-  // `odczyt` = WfirmaStockReader na WfirmaReadOnly, `faktury` i `korekty` = null (zapis w wFirmie to osobne GO, F2).
-  // Blokada przebiegu na firmę i budżet wywołań (`runWfirmaQueueExclusive`, domyślnie 20 wywołań).
-  // wystawianie faktur w wFirmie za wyłącznikiem firmy „Wystawiaj faktury z Kompletora”
-  // (`settings.faktury.fakturyWlaczone`, program wFirma). Wyłączone = jak dotąd sam odczyt. Wyłączone lustro stanów
-  // (zmienna instancji CIEN_LUSTRO_WFIRMY=0) wyłącza całe zadanie, więc wtedy faktur z Kompletora też nie ma.
-  [LUSTRO_WFIRMY_JOB]: async (db, _payload, ctx) => {
-    if (lustroWylaczone(ctx.secrets.env)) return
-    const dok = await ustawieniaDokumentowFirmy(db)
-    if (dok.program === FAKTUROWNIA_KEY) return
-    const fakturyWlaczone = dok.program === 'wfirma' && dok.fakturyWlaczone
-    const wf = await resolveSecrets(db, WFIRMA_KEYS, ctx.secrets)
-    if (!WFIRMA_KEYS.every((k) => wf[k])) {
-      // firma bez wFirmy: cichy koniec co 2 min, jeden ślad w logu na proces workera
-      if (!lustroBezKluczy.has(ctx.organizationId)) {
-        lustroBezKluczy.add(ctx.organizationId)
-        console.log(`[${LUSTRO_WFIRMY_JOB}] firma ${ctx.organizationId}: brak kluczy wFirmy — lustro stanów pominięte`)
-      }
-      return
-    }
-    lustroBezKluczy.delete(ctx.organizationId)
-    const keys = { accessKey: wf['WFIRMA_ACCESS_KEY']!, secretKey: wf['WFIRMA_SECRET_KEY']!, appKey: wf['WFIRMA_APP_KEY']!, companyId: wf['WFIRMA_COMPANY_ID']! }
-    const reader = new WfirmaStockReader(new WfirmaReadOnly(keys))
-    const zapis = fakturyWlaczone ? new WfirmaZapis(keys) : null
-    const faktury = zapis
-      ? new FakturyWfirmaZapis(new WfirmaReadOnly(keys), db, {
-          zapis,
-          odbiorca: async (orderId) => (await odbiorcaDoCelu(db, orderId, 'FAKTURA', { modul: 'faktury', registry, secrets: ctx.secrets })).odbiorca,
-        })
-      : null
-    // korekty faktur przy zwrotach — ten sam klient zapisu i wyłącznik co faktury (pierwsza korekta = osobne GO)
-    const korekty = zapis && korektyWlaczone((await db.organization.findFirst({ select: { settings: true } }))?.settings ?? null) ? new KorektyWfirmaZapis(new WfirmaReadOnly(keys), db, { zapis }) : null
-    const r = await runLustroWfirmy(db, reader, { faktury, korekty }) // bez `now`: zegar rzeczywisty, requestSentAt każdej strony osobno
-    console.log(`[${LUSTRO_WFIRMY_JOB}] firma ${ctx.organizationId}: ${JSON.stringify({ ...r, ...(reader ? { odczyt: reader.stats } : {}), faktury: !!faktury })}`)
-    if (faktury) {
-      try {
-        const n = await doWyslaniaPoFakturze(db)
-        if (n) console.log(`[${LUSTRO_WFIRMY_JOB}] firma ${ctx.organizationId}: do wysłania po fakturze ${n}`)
-      } catch (e) {
-        console.error(`[${LUSTRO_WFIRMY_JOB}] firma ${ctx.organizationId}: do wysłania po fakturze: ${e instanceof Error ? e.message : String(e)}`)
-      }
-    }
-    // WZ w wFirmie dla zamówień wysłanych bez faktury — ten sam wyłącznik co faktury plus „WZ przy wysyłce bez
-    // faktury” (sprawdzany w `wystawWzDlaWydanych`); po kolejce, gdy wFirma nie wstrzymała pracy limitem. Błąd tu nie
-    // cofa przebiegu kolejki (faktury już poszły): ślad w logu, ponowienie w następnym przebiegu.
-    if (zapis && !r.paused) {
-      try {
-        const w = await wystawWzDlaWydanych(db, dostawcaWfirmy({ wz: new WzWfirmaZapis(new WfirmaReadOnly(keys), zapis) }), { maxOrders: WZ_NA_PRZEBIEG })
-        if (!w.skipped || w.issued + w.found + w.errors + w.waiting) console.log(`[${LUSTRO_WFIRMY_JOB}] firma ${ctx.organizationId}: WZ ${JSON.stringify(w)}`)
-      } catch (e) {
-        console.error(`[${LUSTRO_WFIRMY_JOB}] firma ${ctx.organizationId}: WZ bez faktury: ${e instanceof Error ? e.message : String(e)}`)
-      }
-    }
-  },
-  // Zlecony nocą pełny odczyt czeka w WfirmaQueueState na przebieg kolejki (`rdzen-wfirma`).
-  // Raz na dobę od godziny 3, odporne na dryf i restart (`lastNightSyncAt`); oba kroki idempotentne, ślad na końcu.
+  // Wygaszamy zlecenia zapisane wcześniej w kolejce podczas aktualizacji.
+  'rdzen-wfirma': async () => {},
+  'cien-wz-wfirmy': async () => {},
+  'wfirma-towar-odczyt': async () => {},
   // zwroty klientów z kanałów (Allegro customer-returns) → zwrot „Nowe” z zamówieniem; tylko odczyt kanału
   [ZWROTY_KANALOW_JOB]: async (db, _payload, ctx) => {
     if (cienWylaczony(ctx.secrets.env, ZWROTY_KANALOW_JOB)) return
@@ -604,7 +515,6 @@ export const handlers: Record<string, Handler> = {
   'rdzen-noc': async (db) => {
     const now = new Date()
     if (!(await isNightSyncDue(db, now))) return
-    await requestFullRead(db, { now })
     await runNightlyFullSync(db, { now })
   },
   'rdzen-kanaly-powrot': async (db) => {
@@ -651,10 +561,6 @@ export const handlers: Record<string, Handler> = {
     if (cienWylaczony(ctx.secrets.env, INVOICES_JOB)) return
     const token = await blToken(db, ctx)
     if (!token) return
-    const wf = await resolveSecrets(db, WFIRMA_KEYS, ctx.secrets)
-    const wz = WFIRMA_KEYS.every((k) => wf[k])
-      ? new WfirmaWzReader(new WfirmaReadOnly({ accessKey: wf['WFIRMA_ACCESS_KEY']!, secretKey: wf['WFIRMA_SECRET_KEY']!, appKey: wf['WFIRMA_APP_KEY']!, companyId: wf['WFIRMA_COMPANY_ID']! }))
-      : null
     const bl = new BaseLinkerReadOnly(token)
     // para od strony faktury dla zamówień sprzed okna porównania (getOrders po numerze, tylko odczyt)
     const map = channelMapOf(await loadImportConfig(db))
@@ -673,22 +579,10 @@ export const handlers: Record<string, Handler> = {
       const w = (await odswiezOpisZKanalu(db, orderId, { registry, secrets: ctx.secrets })).wynik
       return w === 'OK' ? 'OK' : w === 'BLAD' ? 'BLAD' : 'BRAK'
     }
-    const r = await syncBlInvoices(db, bl, wz, { initialLookbackMs: windowMs(ctx.secrets.env), fetchBlOrder, uzupelnijNumer, backfillDays })
+    const r = await syncBlInvoices(db, bl, null, { initialLookbackMs: windowMs(ctx.secrets.env), fetchBlOrder, uzupelnijNumer, backfillDays })
     // kompletny odczyt faktur BL (błędy pojedynczych faktur nie przeszkadzają: kopia jest pełna)
     if (r.blComplete) await zapiszUdanyPrzebieg(db, INVOICES_JOB, startedAt)
     if (r.errors.length) throw new Error(`faktury BL: ${r.errors.join('; ')}`.slice(0, 4000))
-  },
-  // WZ z wFirmy (tylko odczyt) — rozliczenie faktur, których rdzeń nie rozliczył (faktura sprzed cienia,
-  // zamówienie bez pary z BL), i dokumenty do raportu rozjazdów. Wymaga lustra wFirmy i kluczy; bez nich cicho nic.
-  [WZ_JOB]: async (db, _payload, ctx) => {
-    if (cienWylaczony(ctx.secrets.env, WZ_JOB) || lustroWylaczone(ctx.secrets.env)) return
-    const wf = await resolveSecrets(db, WFIRMA_KEYS, ctx.secrets)
-    if (!WFIRMA_KEYS.every((k) => wf[k])) return
-    const src = new WfirmaWzZrodlo(new WfirmaReadOnly({ accessKey: wf['WFIRMA_ACCESS_KEY']!, secretKey: wf['WFIRMA_SECRET_KEY']!, appKey: wf['WFIRMA_APP_KEY']!, companyId: wf['WFIRMA_COMPANY_ID']! }))
-    // firma z BL (token) — wiązanie po pozycjach tylko po kompletnym odczycie faktur BL; bez BL od razu
-    const fakturyBl = (await blToken(db, ctx)) ? { ostatniOk: await ostatniUdanyPrzebieg(db, INVOICES_JOB) } : null
-    const r = await syncWfirmaWz(db, src, { fakturyBl })
-    if (r.errors.length) throw new Error(`WZ wFirmy: ${r.errors.join('; ')}`.slice(0, 4000))
   },
   // Harmonogram (bez payloadu): zamyka wczorajszy dzień po północy, raz. Na żądanie: { day: "dzis" | "RRRR-MM-DD" }.
   'cien-sprzedaz-dnia': async (db, payload, ctx) => {
@@ -719,9 +613,6 @@ export const handlers: Record<string, Handler> = {
       // i ponawia się co godzinę); poza tym jeden raport na dzień
       if (existing && (!salesClosed || (existing.stats as { sales?: { final?: boolean } | null } | null)?.sales?.final === true)) return
       if (!salesClosed && now.getTime() - warsawDay(yesterday).to.getTime() < 3 * 3600_000) return
-      // zlecony pełny odczyt lustra (po imporcie katalogu) najpierw — stany BL i wFirmy z tej samej chwili
-      // przy wyłączonym lustrze nikt nie zdejmie znacznika `fullReadDueSince` (zlecenie nocne), więc bez czekania
-      if (!lustroWylaczone(ctx.secrets.env) && reportWaitsForMirror(await db.wfirmaQueueState.findFirst({ select: { fullReadDueSince: true } }), yesterday, now)) return
       day = yesterday
     }
     const r = await buildDailyReport(db, day, now)
