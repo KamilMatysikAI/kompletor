@@ -11,7 +11,7 @@ import { blPoId, ofertaPoId } from '@/lib/produkty/zrodla'
 import type { StanDodania } from './stan'
 
 export async function pobierzDane(form: FormData): Promise<void> {
-  await requirePermission('produkty.dodawanie')
+  const ctx = await requirePermission('produkty.dodawanie')
   const z = String(form.get('z') ?? '')
   const q = String(form.get('q') ?? '').trim().slice(0, 64)
   if (z !== 'oferta' && z !== 'bl' && z !== 'fakturownia') redirect('/produkty/nowy')
