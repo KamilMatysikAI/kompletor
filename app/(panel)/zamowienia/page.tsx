@@ -168,7 +168,9 @@ export default async function Zamowienia({ searchParams }: Props) {
             <span className="zl-numer">
               <Link className="ord" href={href} aria-label={`Otwórz zamówienie ${o.kompletorNo}`}>{o.kompletorNo}</Link>
             </span>
-            <span className="zl-meta">{channelPrefix(o.channel, konto)} {numer}</span>
+            {(f.widok !== 'wszystkie' || o.channel !== 'ALLEGRO') && (
+              <span className="zl-meta">{channelPrefix(o.channel, konto)} {numer}</span>
+            )}
             <span className="z-meta">
               <span className="z-ch">{konto}</span>
               {o.sourceLabel && <span className="zl-zrodlo">{o.sourceLabel}</span>}
