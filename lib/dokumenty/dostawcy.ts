@@ -3,10 +3,6 @@
 // `invoicing` z rejestru — host tworzy adapter (konfiguracja i sekrety jak konta kanałów) i podaje go w `adapter`.
 import type { ChannelAdapter } from '../adaptery/kontrakt'
 import { dostawcaKsef } from '../ksef/dostawca'
-import type { FakturyWfirma } from '../rdzen/rozchod'
-import type { KorektyWfirma } from '../rdzen/zwroty'
-import type { WzWfirma } from '../wfirma/wz'
-import { dostawcaWfirmy } from '../wfirma/dostawca'
 import type { DostawcaDokumentow } from './kontrakt'
 import { ETYKIETA_PROGRAMU, type ProgramDokumentow } from './ustawienia'
 import { dostawcaZAdaptera } from './z-adaptera'
@@ -16,15 +12,13 @@ export const DOSTAWCA_BRAK: DostawcaDokumentow = { program: 'brak', nazwa: ETYKI
 export class BrakDostawcyError extends Error {}
 
 export interface ZaleznosciDostawcy {
-  /** wFirma: API zapisu z kolejki (bez = tylko lustro stanu). */
-  wfirma?: { faktury?: FakturyWfirma | null; korekty?: KorektyWfirma | null; wz?: WzWfirma | null }
   /** Inny program: utworzony adapter z rejestru (rodzaj `invoicing`) o kluczu równym programowi. */
   adapter?: ChannelAdapter | null
 }
 
 export function dostawcaDokumentow(program: ProgramDokumentow, deps: ZaleznosciDostawcy = {}): DostawcaDokumentow {
   if (program === 'brak') return DOSTAWCA_BRAK
-  if (program === 'wfirma') return dostawcaWfirmy(deps.wfirma ?? {})
+  if (program === 'wfirma') return { program, nazwa: ETYKIETA_PROGRAMU.wfirma, zdolnosci: [] }
   if (program === 'ksef') return dostawcaKsef()
   const a = deps.adapter
   if (!a || a.manifest.adapterKey !== program) throw new BrakDostawcyError(`Program do faktur „${program}” nie jest podłączony (brak adaptera w rejestrze)`)

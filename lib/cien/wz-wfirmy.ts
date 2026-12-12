@@ -27,7 +27,6 @@ import { BEZ_KOMPLETU_PO_FAKTURZE } from '../rdzen/komplet-po-fakturze'
 import { applyBlInvoice } from '../rdzen/rozchod'
 import { advisoryLock, alert, DEFAULT_WAREHOUSE, orderLockKey, outbox, runTx } from '../rdzen/stan'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
-import { type WfirmaReadOnly, wfirmaItems } from '../zrodla/wfirma'
 import { type WzLine, wzByProduct } from './faktury-bl'
 import { bezParyPoProbie } from './parowanie-faktur'
 import { tekstBezZera } from '../pomocniki/json'
@@ -48,7 +47,6 @@ export const WZ_UNRESOLVED_ALERT_HOURS = 24
  * założenia (faktury BL czytamy co 2 min, WZ co 30 min), zanim uznamy fakturę za ręczną biura i wiążemy po pozycjach.
  */
 export const WZ_BL_INVOICE_WAIT_MIN = 15
-const MAX_PAGES = 30
 
 export interface WzDokument {
   docId: string
@@ -71,6 +69,14 @@ const idOf = (v: unknown): string | null => {
   return s && s !== '0' ? s : null
 }
 
+export function elementyKopiiWfirmy(collection: unknown, key: string): Record<string, unknown>[] {
+  if (!collection || typeof collection !== 'object') return []
+  return Object.entries(collection).flatMap(([k, v]) => {
+    const item = (v as Record<string, unknown> | null)?.[key]
+    return k !== 'parameters' && item && typeof item === 'object' && !Array.isArray(item) ? [item as Record<string, unknown>] : []
+  })
+}
+
 /** Dokument WZ z odpowiedzi wFirmy. Nieczytelna pozycja to błąd (nie 0), dokument bez numeru albo daty: null. */
 export function parseWz(raw: Record<string, unknown>): WzDokument | null {
   const docId = tekstBezZera(raw['id'])
@@ -79,7 +85,7 @@ export function parseWz(raw: Record<string, unknown>): WzDokument | null {
   const utworzono = tekstBezZera(raw['created'])
   if (!docId || !numer || !data || !utworzono || !/^\d{4}-\d{2}-\d{2}$/.test(data)) return null
   const pozycje: WzLine[] = []
-  for (const c of wfirmaItems<Record<string, unknown>>(raw['warehouse_document_contents'], 'warehouse_document_content')) {
+  for (const c of elementyKopiiWfirmy(raw['warehouse_document_contents'], 'warehouse_document_content')) {
     const goodId = idOf(c['good'])
     const count = num(c['count'])
     if (!goodId || count === null) throw new Error(`wFirma: nieczytelna pozycja ${numer}`)
@@ -103,64 +109,6 @@ export interface WzZrodlo {
   numeryFaktur(od: string, doDnia: string): Promise<Map<string, string>>
   /** Numer jednej faktury po id (gdy nie było jej na liście dni). */
   numerFaktury(invoiceId: string): Promise<string | null>
-}
-
-const and = (...c: { field: string; operator: string; value: string }[]) => ({ and: c.map((condition) => ({ condition })) })
-
-export class WfirmaWzZrodlo implements WzZrodlo {
-  constructor(private readonly wf: Pick<WfirmaReadOnly, 'call'>) {}
-
-  async wzOd(od: string, magazyn: string | null): Promise<{ docs: WzDokument[]; complete: boolean; errors: string[] }> {
-    const docs: WzDokument[] = []
-    const errors: string[] = []
-    // magazyn filtrujemy po odpowiedzi (pole `warehouse.id` dokumentu), nie w warunku: nazwa pola warunku dla dokumentów
-    // magazynowych nie jest potwierdzona na żywo, a zły warunek wFirma odrzuca całe zapytanie
-    const conds = [
-      { field: 'type', operator: 'eq', value: 'WZ' },
-      { field: 'date', operator: 'ge', value: od },
-    ]
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const r = await this.wf.call<Record<string, unknown>>('warehouse_documents/find', { warehouse_documents: { parameters: { conditions: and(...conds), limit: 100, page, order: { asc: 'id' } } } })
-      const items = wfirmaItems<Record<string, unknown>>(r['warehouse_documents'], 'warehouse_document')
-      for (const raw of items) {
-        try {
-          const d = parseWz(raw)
-          if (d && magazyn && d.magazyn && d.magazyn !== magazyn) continue
-          if (d) docs.push(d)
-          else errors.push('WZ bez numeru albo daty — pominięty')
-        } catch (e) {
-          errors.push(e instanceof Error ? e.message : String(e))
-        }
-      }
-      if (items.length < 100) return { docs, complete: true, errors }
-    }
-    errors.push(`ponad ${MAX_PAGES} stron WZ — przerwane`)
-    return { docs, complete: false, errors }
-  }
-
-  async numeryFaktur(od: string, doDnia: string): Promise<Map<string, string>> {
-    const out = new Map<string, string>()
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const r = await this.wf.call<Record<string, unknown>>('invoices/find', {
-        invoices: { parameters: { conditions: and({ field: 'date', operator: 'ge', value: od }, { field: 'date', operator: 'le', value: doDnia }), limit: 100, page } },
-      })
-      // z odpowiedzi bierzemy wyłącznie id i numer; dane nabywcy nie wychodzą poza tę funkcję
-      const items = wfirmaItems<Record<string, unknown>>(r['invoices'], 'invoice')
-      for (const i of items) {
-        const id = tekstBezZera(i['id'])
-        const n = tekstBezZera(i['fullnumber'])
-        if (id && n) out.set(id, n)
-      }
-      if (items.length < 100) break
-    }
-    return out
-  }
-
-  async numerFaktury(invoiceId: string): Promise<string | null> {
-    if (!/^\d+$/.test(invoiceId)) return null
-    const r = await this.wf.call<Record<string, unknown>>(`invoices/get/${invoiceId}`, {})
-    return tekstBezZera(wfirmaItems<Record<string, unknown>>(r['invoices'], 'invoice')[0]?.['fullnumber'])
-  }
 }
 
 // ─── Powiązanie z zamówieniem ───────────────────────────────────────────────

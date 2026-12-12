@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SalesOrder } from '../panel/dane'
 import { blOrderHeader, blOrderTotalCents, type BlOrderHeader } from './bl-porownanie'
-import { blInvoiceContent, blInvoiceHeader, WfirmaWzReader } from './faktury-bl'
+import { blInvoiceContent, blInvoiceHeader } from './faktury-bl'
 import { revisionTime } from './metryki'
 import { arrivedInDay, compareDaySales, dayToClose, divergenceMessage, salesCountBreakdown, warsawDay } from './sprzedaz-dnia'
 
@@ -228,26 +228,6 @@ describe('faktura BL i WZ z wFirmy', () => {
     expect(JSON.stringify(c)).not.toMatch(/@|Testowy/)
   })
 
-  it('WZ: invoices/find → warehouse_documents/find → pozycje; brak faktury albo WZ = null; nieczytelna pozycja = błąd', async () => {
-    const calls: string[] = []
-    let wzBody: Record<string, unknown> = {
-      warehouse_documents: { '0': { warehouse_document: { id: '9', warehouse_document_contents: { '0': { warehouse_document_content: { good: { id: '100' }, count: '2.0000' } }, '1': { warehouse_document_content: { good: { id: '200' }, count: '0.250' } } } } }, parameters: {} },
-    }
-    const wf = {
-      call: async <T,>(p: string): Promise<T> => {
-        calls.push(p)
-        if (p === 'invoices/find') return { invoices: { '0': { invoice: { id: '777' } }, parameters: {} } } as T
-        return wzBody as T
-      },
-    }
-    const r = new WfirmaWzReader(wf)
-    expect(await r.wzForInvoice('FV 12/2026')).toEqual([{ wfirmaGoodId: '100', count: 2 }, { wfirmaGoodId: '200', count: 0.25 }])
-    expect(calls).toEqual(['invoices/find', 'warehouse_documents/find'])
-    wzBody = { warehouse_documents: { parameters: {} } }
-    expect(await r.wzForInvoice('FV 12/2026')).toBeNull()
-    wzBody = { warehouse_documents: { '0': { warehouse_document: { warehouse_document_contents: { '0': { warehouse_document_content: { good: { id: '100' } } } } } } } }
-    await expect(r.wzForInvoice('FV 12/2026')).rejects.toThrow(/nieczytelna/)
-  })
 })
 
 describe('metryka „zmiana w kanale → u nas”', () => {

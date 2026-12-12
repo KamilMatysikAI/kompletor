@@ -9,7 +9,7 @@ import { mapujPozycjeZk, stanObieguZk } from './obieg-zk'
 import { odczytajGotowosc } from './oczekiwanie-na-dokument'
 import { pozycjePelnejPaczki } from './pelna-paczka'
 
-export async function zapiszOczekiwanieNaDokument(db: PrismaClient, api: KlientFakturowni, orderId: string, magazynId: number, dopuszczoneSku: readonly string[], towary: ReadonlyMap<string, number>): Promise<boolean> {
+export async function zapiszOczekiwanieNaDokument(db: PrismaClient, api: KlientFakturowni, orderId: string, magazynId: number, dopuszczoneSku: readonly string[] | null, towary: ReadonlyMap<string, number>): Promise<boolean> {
   const organizationId = organizationIdOf(db)
   const providerAccountKey = kluczKontaFakturowni(api)
   const pobierz = async (tx: Tx) => {

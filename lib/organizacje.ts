@@ -15,7 +15,7 @@ import { LEGACY_ZONES, type ZoneDefT, type ZoneRuleT, validateZoneDef, validateZ
 import type { UstawieniaDokumentowJson } from './dokumenty/ustawienia'
 import { DOMYSLNE_GRUPY_STATUSOW, DOMYSLNE_STATUSY, type GrupaStatusowT, type StatusFirmyT, validateZestawStatusow } from './panel/statusy'
 import type { UstawieniaFirmy } from './firma/profil'
-import type { UstawieniaFaktur } from './wfirma/konfiguracja'
+import type { UstawieniaFaktur } from './dokumenty/konfiguracja'
 import { parsujRegulyPresetu, type GrupaPresetuT, type RegulaPresetuT } from './automaty/szablon'
 import { zastosujAutomatyPresetu } from './automaty/preset'
 import { zmienUstawieniaFirmy } from './firma/zmiana-ustawien'
@@ -31,7 +31,7 @@ export interface OrgSettings {
   baselinker?: { inventoryId?: string; statusy?: BlStatusMap }
   catalog?: { noStock?: { skus?: string[]; shopCategories?: string[] }; nonOfferSkus?: string[] }
   /**
-   * czyta `parseKonfiguracjaFaktur` (lib/wfirma/konfiguracja.ts). Program do faktur i zasady
+   * czyta `parseKonfiguracjaFaktur` (lib/dokumenty/konfiguracja.ts). Program do faktur i zasady
    * wystawiania (`parseUstawieniaDokumentow`, lib/dokumenty/ustawienia.ts).
    */
   faktury?: UstawieniaFaktur & UstawieniaDokumentowJson
@@ -336,10 +336,9 @@ export async function applyOrgPresetTx(tx: Prisma.TransactionClient, p: OrgPrese
 /**
  * Preset nowej, pustej firmy (wspólny dla `npm run org:create` i kreatora /start): magazyn „glowny”,
  * domyślne reguły przewoźników i okresy rezerwacji, bez kanałów (dodaje je panel albo preset firmy). Id = slug
- * z `_` zamiast `-` (przechodzi assertOrgId). Program do faktur jawnie — `brak`, a `wfirma` tylko
- * z podanym magazynem wFirmy (wtedy też źródło stanu WFIRMA); nowa firma nie dostaje wFirmy po cichu.
+ * z `_` zamiast `-` (przechodzi assertOrgId). Stan prowadzi Kompletor, program do faktur wybiera właściciel.
  */
-export function presetNowejFirmy(p: { slug: string; name: string; inventoryId?: string; wfirmaWarehouseId?: string | null; szablon?: SzablonNowejFirmy | null }): OrgPreset {
+export function presetNowejFirmy(p: { slug: string; name: string; inventoryId?: string; szablon?: SzablonNowejFirmy | null }): OrgPreset {
   // szablon przepływu wybrany w kreatorze: jego statusy, grupy i reguły (włączone, firma jest pusta)
   const sz = p.szablon
     ? { statusGroups: p.szablon.statusGroups.map((g) => ({ ...g })), statuses: p.szablon.statuses.map((x) => ({ ...x, carriers: [...x.carriers] })), automationGroups: p.szablon.automationGroups.map((g) => ({ ...g })), automationRules: p.szablon.automationRules.map((r) => ({ ...r, enabled: true })) }
@@ -349,8 +348,8 @@ export function presetNowejFirmy(p: { slug: string; name: string; inventoryId?: 
     id: p.slug.replace(/-/g, '_'),
     slug: p.slug,
     name: p.name.trim(),
-    settings: { ...(p.inventoryId ? { baselinker: { inventoryId: p.inventoryId } } : {}), faktury: { program: p.wfirmaWarehouseId ? 'wfirma' : 'brak' } },
-    warehouses: [{ id: DEFAULT_WAREHOUSE, name: 'Główny', wfirmaWarehouseId: p.wfirmaWarehouseId ?? null, stockSource: p.wfirmaWarehouseId ? 'WFIRMA' : 'KOMPLETOR' }],
+    settings: { ...(p.inventoryId ? { baselinker: { inventoryId: p.inventoryId } } : {}), faktury: { program: 'brak' } },
+    warehouses: [{ id: DEFAULT_WAREHOUSE, name: 'Główny', stockSource: 'KOMPLETOR' }],
   }
 }
 

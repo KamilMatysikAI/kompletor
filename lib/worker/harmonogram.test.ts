@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { FEED_JOB } from '../produkty/zdjecia-feed'
-import { cienOdczytZEnv, HARMONOGRAM_RDZENIA, harmonogramPoStarcie, harmonogramZEnv, LUSTRO_WFIRMY_JOB, lustroWfirmyZEnv, ostatniUdanyImport, START_WYLACZNYCH_MS } from './harmonogram'
+import { cienOdczytZEnv, HARMONOGRAM_RDZENIA, harmonogramPoStarcie, harmonogramZEnv, ostatniUdanyImport, START_WYLACZNYCH_MS } from './harmonogram'
 
 describe('harmonogram workera z env', () => {
   it('bez zmiennych: sam rdzeń, bez importu katalogu', () => {
@@ -32,8 +32,7 @@ describe('harmonogram workera z env', () => {
     const off = kinds({ CIEN_ODCZYT: '0' })
     expect(off.filter((k) => k.startsWith('cien-'))).toEqual([])
     expect(off).toContain('rdzen-propagacja-cien') // propagacja stanów to rdzeń, nie odczyt zamówień
-    // lustro wFirmy przy pustym CIEN_LUSTRO_WFIRMY idzie za cieniem
-    expect(off).toEqual(HARMONOGRAM_RDZENIA.map((h) => h.kind).filter((k) => !k.startsWith('cien-') && k !== LUSTRO_WFIRMY_JOB))
+    expect(off).toEqual(HARMONOGRAM_RDZENIA.map((h) => h.kind).filter((k) => !k.startsWith('cien-')))
     expect(kinds({ CIEN_ODCZYT: '0', KATALOG_IMPORT_CO_GODZIN: '24' })).toContain('import-katalogu')
   })
 
@@ -42,19 +41,6 @@ describe('harmonogram workera z env', () => {
     expect(() => cienOdczytZEnv({ CIEN_ODCZYT: 'false' })).toThrow(/CIEN_ODCZYT/)
     expect(cienOdczytZEnv({ CIEN_ODCZYT: '0' })).toBe(false)
     expect(cienOdczytZEnv({})).toBe(true)
-  })
-
-  // wyłącznik lustra stanów wFirmy
-  it('CIEN_LUSTRO_WFIRMY: 1/0 rozstrzyga, puste = jak CIEN_ODCZYT; co 2 min', () => {
-    const has = (env: Record<string, string | undefined>) => harmonogramZEnv(env).some((h) => h.kind === LUSTRO_WFIRMY_JOB)
-    expect(HARMONOGRAM_RDZENIA.find((h) => h.kind === LUSTRO_WFIRMY_JOB)?.everyMs).toBe(2 * 60_000)
-    expect(has({})).toBe(true)
-    expect(has({ CIEN_ODCZYT: '0' })).toBe(false)
-    expect(has({ CIEN_ODCZYT: '0', CIEN_LUSTRO_WFIRMY: '1' })).toBe(true)
-    expect(has({ CIEN_ODCZYT: '1', CIEN_LUSTRO_WFIRMY: '0' })).toBe(false)
-    expect(has({ CIEN_LUSTRO_WFIRMY: ' 1 ' })).toBe(true)
-    expect(lustroWfirmyZEnv({ CIEN_LUSTRO_WFIRMY: '' })).toBe(true)
-    expect(() => harmonogramZEnv({ CIEN_LUSTRO_WFIRMY: 'tak' })).toThrow(/CIEN_LUSTRO_WFIRMY/)
   })
 })
 

@@ -56,7 +56,7 @@ const MAPA: MapaCzlowieka = parseMapa({ statusy: { '5': 'DO_REALIZACJI' }, przew
 
 async function przebieg(zapisz: boolean, mapa: MapaCzlowieka = MAPA) {
   const fake = atrapa()
-  const dane = await zbierz({ bl: fake.client(), wfirma: null, wfirmaWarehouseId: null }, { mapa, registry, now: NOW })
+  const dane = await zbierz({ bl: fake.client() }, { mapa, registry, now: NOW })
   // tylko metody odczytu: żadnej metody zapisu BL (add*, set*, delete*, run*)
   expect(fake.calls.filter((c) => /^(add|set|delete|run|update)/.test(c.method))).toEqual([])
   return uruchomPrzeprowadzke(db, { firma: 'test-a', dane, mapa, registry, zapisz, now: NOW })

@@ -58,13 +58,11 @@ integrację, i tylko wypełniają pola; resztę wpisujesz sam. Błąd integracji
 
 | Przycisk | Kiedy widoczny | Co robi |
 | --- | --- | --- |
-| **Pobierz z wFirmy** | firma prowadzi magazyn w wFirmie | dotychczasowa ścieżka: SKU → „Sprawdzam w wFirmie…” → dane z wFirmy (niżej) |
 | **Pobierz z oferty sklepu** | firma ma pobrane oferty z co najmniej jednego sklepu | szuka oferty o tym SKU albo EAN w ostatnim pobraniu ofert; nazwa, SKU, EAN, cena, VAT (gdy sklep go podaje: WooCommerce ze stawki klasy podatkowej produktu), stan i zdjęcia (WooCommerce, Allegro, główne zdjęcie z PrestaShop) |
 | **Pobierz z BaseLinkera** | firma ma kopię produktów BaseLinkera (import, przeprowadzka) | nazwa, SKU, EAN, cena, VAT, stan z magazynu BL |
 
 Kilka dopasowań = lista do wyboru. Oferta albo produkt BL już powiązane z produktem prowadzą do jego karty. Zdjęcia
-z oferty sklepu Kompletor pobiera w tle po zapisie (tylko adresy https, do 6 zdjęć). Produkty, które już są w katalogu (import
-z wFirmy albo BaseLinkera) i nie mają żadnego zdjęcia, dostają zdjęcia z powiązanej oferty przy każdym „Pobierz oferty”
+z oferty sklepu Kompletor pobiera w tle po zapisie (tylko adresy https, do 6 zdjęć). Produkty, które już są w katalogu (np. z importu BaseLinkera lub Fakturowni) i nie mają żadnego zdjęcia, dostają zdjęcia z powiązanej oferty przy każdym „Pobierz oferty”
 (dla wszystkich kont naraz może je pobrać administrator serwera). Jedno pobranie zleca najwyżej 200
 produktów, reszta przy następnym. Pobieranie zdjęć (z ofert, z feedu i packshoty AI) ustępuje w kolejce fakturom, WZ,
 etykietom i mailom: Kompletor bierze zdjęcie dopiero wtedy, gdy nic pilnego nie czeka, więc seria zdjęć
@@ -74,33 +72,7 @@ razu z nią powiązany (stan oferty schodzi z tego produktu), także gdy w formu
 uwagę, że SKU różni się od SKU w ofercie. Oferta już powiązana z innym produktem nie założy drugiego, tylko da link
 do tamtego.
 
-### Ścieżka wFirmy
-
-Firma, która prowadzi stany w wFirmie, zakłada towar ze stanem najpierw w magazynie wFirmy, a w Kompletorze wpisuje
-SKU i klika **„Pobierz z wFirmy”**:
-
-1. Gdy towar jest w kopii towarów wFirmy (z ostatniego importu katalogu albo z wcześniejszego sprawdzenia), ekran od
-   razu pokazuje dane z wFirmy. Gdy go nie ma, ekran zleca sprawdzenie i pokazuje „Sprawdzam w wFirmie…”; odświeża się
-   sam co kilka sekund. Sprawdzenie idzie w tle (tylko odczyt z wFirmy), przycisk nie czeka na wFirmę.
-2. Popraw ewentualnie nazwę w panelu i EAN, opcjonalnie uzupełnij półkę, wagę, wymiary, opis i zdjęcia, potem
-   **„Dodaj produkt ze stanem”**.
-
-Rodzaj produktu wynika z typu w wFirmie, nigdy z nazwy: **towar** albo **komplet** → produkt ze stanem (stan startowy
-z wFirmy, dalej lustro magazynu wFirmy); **usługa** → produkt bez stanu. W firmie z wFirmą przycisk „Towar ze stanem”
-w formularzu ręcznym jest wyłączony: towar bez kopii w wFirmie nie miałby stanu ani rozchodu w wFirmie. Bez stanu
-i zestaw zakładasz ręcznie jak każda firma.
-
-Komunikaty ścieżki wFirmy:
-
-- **Produkt o tym SKU już jest**: link do karty; nic nie powstaje drugi raz (także przy dwóch kliknięciach naraz).
-- **Kilka towarów o tym kodzie**: popraw kody w wFirmie, żeby SKU było jednoznaczne.
-- **SKU jest w wFirmie towarem ze stanem** (przy dodawaniu bez stanu): dodaj go jako towar z magazynu.
-- **wFirma chwilowo odmawia, spróbuj za kilka minut**: limit wFirmy; do końca blokady (zwykle 5 minut) ekran nie
-  zleca kolejnego sprawdzenia. Ta sama pauza wstrzymuje lustro stanów wFirmy i odwrotnie.
-- **Sprawdzenie w wFirmie nie ruszyło**: po minucie czekania ekran przestaje się odświeżać; spróbuj później.
-- Towar w innym magazynie wFirmy niż magazyn firmy liczy się jak brak (tak samo robi import katalogu).
-
-Kolejny import katalogu znajduje produkt po towarze wFirmy i nie dubluje produktu, stanu ani ruchu startowego.
+Produkty powiązane wcześniej z wFirmą zachowują swój identyfikator i historię. Po przejściu na magazyn Kompletora możesz tworzyć nowe produkty ze stanem. [Zmiana programu i źródła magazynu](dokumenty-sprzedazy.md#archiwum-wfirmy-i-zmiana-programu).
 
 ## Karta produktu
 
@@ -189,8 +161,7 @@ w nagłówkach bez znaczenia):
   pominięty z innego powodu (np. nowy produkt bez nazwy) nie zostawia w drzewie pustej kategorii. Nazwy „brak” i „(brak)”
   są zajęte (filtr i plik CSV oznaczają nimi produkty bez kategorii).
 
-Firma prowadząca stany w wFirmie zakłada nowe towary ze stanem w wFirmie; import zmienia u niej tylko pola, które
-nie przychodzą z wFirmy.
+Aby dodawać towary ze stanem z CSV po korzystaniu z lustra wFirmy, przejdź w ustawieniach na magazyn Kompletora.
 
 ### Kategorie
 

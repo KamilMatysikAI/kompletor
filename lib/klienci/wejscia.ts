@@ -10,9 +10,8 @@ import type { OrderRecipient } from '../adaptery/kontrakt'
 import type { AdapterRegistry } from '../adaptery/rejestr'
 import type { NabywcaFa3 } from '../ksef/fa3/typy'
 import { BladOdczytuOdbiorcy, BrakZamowieniaOdbiorcy, OdmowaOdczytuOdbiorcy, pobierzOdbiorce, przytnijDoPowodu } from '../odbiorca/pobierz'
-import { naKontrahenta, naOdbiorcePrzesylki, type Przejscie } from '../odbiorca/przejscia'
+import { naKontrahenta, naOdbiorcePrzesylki, type KontrahentFaktury, type Przejscie } from '../odbiorca/przejscia'
 import type { SecretSource } from '../sekrety'
-import type { WejscieFaktury } from '../wfirma/faktura'
 import { dlugosciOdbiorcy, type PoleLimitu } from '../wysylka/allegro-pola'
 import type { OdbiorcaPrzesylki } from '../wysylka/zlecenie'
 import type { FetchLike } from '../zrodla/http'
@@ -151,12 +150,12 @@ export async function dlugosciOdbiorcyZBazy(db: PrismaClient, orderId: string, e
   }
 }
 
-/** Kontrahent faktury wFirma (`WejscieFaktury.kontrahent`). */
+/** Kontrahent faktury. */
 export async function kontrahentFaktury(
   db: PrismaClient,
   orderId: string,
   deps: WejscieDeps,
-): Promise<{ zrodlo: ZrodloWejscia; przejscie: Przejscie<NonNullable<WejscieFaktury['kontrahent']>> }> {
+): Promise<{ zrodlo: ZrodloWejscia; przejscie: Przejscie<KontrahentFaktury> }> {
   const r = await odbiorcaDoCelu(db, orderId, 'FAKTURA', deps)
   if (!r.odbiorca) return { zrodlo: r.zrodlo, przejscie: { ok: false, braki: ['faktura'] } }
   return { zrodlo: r.zrodlo, przejscie: naKontrahenta(r.odbiorca) }

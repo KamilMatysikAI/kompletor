@@ -96,6 +96,45 @@ describe('Dokończenie integracji Fakturowni: ustawienia i okresowa synchronizac
     expect(await db.integrationSecret.count()).toBe(0)
   })
 
+  it('pełny katalog synchronizuje i rezerwuje towary spoza zapisanej listy SKU', async () => {
+    const p = await product(db, 'SZYSZKI-KG', 2000, { unit: 'KG' })
+    await db.product.create({ data: { sku: 'BOMBKA-1', kind: 'DIGITAL', unit: 'SZT', title: 'E-book', nameAccounting: 'E-book' } })
+    await db.priceList.create({ data: { key: 'detal', name: 'Detal', source: 'KOMPLETOR', currency: 'PLN' } })
+    await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'PRACA' } })
+    const pola = {
+      'fakturownia.zakres': 'pelny', 'fakturownia.produkty': 'BOMBKA-1',
+      'fakturownia.stany': 'tak', 'fakturownia.ceny': 'tak', 'fakturownia.rezerwacje': 'tak',
+      'fakturownia.cennikId': '5407', 'fakturownia.cennikKlucz': 'detal', 'fakturownia.tryb': 'zapis',
+    }
+    await zapisz(ustawienia(pola))
+    const dane = order([{ productId: p, qty: 1000 }])
+    const id = (await ingestOrder(db, dane, { now: krok(1) })).orderId!
+    const api = new AtrapaFakturowni()
+    api.towary = TOWARY
+    const fetch = async (url: string, init?: RequestInit) => {
+      const u = new URL(url)
+      if (u.pathname === '/products.json' && u.searchParams.has('warehouse_id')) {
+        return Response.json(u.searchParams.get('page') === '1' ? MAGAZYN : [])
+      }
+      if (u.pathname === '/price_lists/5407.json') return Response.json(CENNIK)
+      return api.fetch(url, init)
+    }
+    expect(await uruchom(krok(2), fetch)).toMatchObject({
+      katalog: { zapisane: { stany: 0, ceny: 1 }, pominiete: 1 },
+      rezerwacje: { UTWORZONA: 1 },
+      bledy: [],
+    })
+    expect(await stockOf(db, p)).toMatchObject({ physical: 2000, reserved: 1000 })
+    const ceny = await db.priceListEntry.findMany()
+    expect(ceny.map((c) => [c.productId, c.priceGross.toFixed(2)])).toEqual([[p, '30.00']])
+    expect(api.dokumenty.map((d) => d['warehouse_actions'])).toEqual([[{ product_id: 105, quantity: 1 }]])
+    await expect(zapisz(ustawienia({ ...pola, 'fakturownia.zakres': 'wybrane', 'fakturownia.subdomena': '', 'fakturownia.token': '' }), krok(3))).rejects.toThrow('Rozlicz otwarte rezerwacje')
+    await cancelOrder(db, id, { now: krok(4) })
+    expect((await uruchom(krok(5), fetch)).zwolnienia).toEqual({ ZWOLNIONA: 1 })
+    expect((await uruchom(krok(12), fetch)).katalog?.zapisane.stany).toBe(1)
+    expect((await stockOf(db, p)).physical).toBe(2500)
+  })
+
   it('zmiana ustawień nie zapisuje sekretów w JSON ani audycie i nie włącza zaległych rezerwacji', async () => {
     const przed = await product(db, 'BOMBKA-1', 50)
     const oStare = (await ingestOrder(db, order([{ productId: przed, qty: 1 }]), { now: krok(-2) })).orderId!

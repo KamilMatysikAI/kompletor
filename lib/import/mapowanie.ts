@@ -1,6 +1,8 @@
 // Czysta logika importu: plan katalogu (BL + wFirma), mapowanie ofert kanałów, duplikaty, zgodność z wFirmą.
 // Bez I/O — testowane jednostkowo. Wynik zapisuje lib/import/zapis.ts, raport składa lib/import/raport.ts.
 import { createHash } from 'node:crypto'
+import { normalizujSku } from '../fakturownia/ustawienia'
+import type { TowarImportuFakturowni } from './fakturownia'
 import {
   normName,
   round2,
@@ -36,6 +38,7 @@ export interface PlannedProduct {
   location: string | null
   /** stan startowy z magazynu BL (firma bez wFirmy, `planCatalog(..., blStock)`); przy towarze wFirmy brak. */
   startStock?: number
+  stockFromFakturownia?: true
   /** źródło danych produktu bez towaru wFirmy (domyślnie BL — import, przeprowadzka); z towarem zawsze WFIRMA. */
   dataSource?: 'RECZNE' | 'KANAL' | 'CSV' | 'BL'
 }
@@ -76,7 +79,7 @@ export function sellableBl(bl: BlProd[]): BlProd[] {
  * stan startowy z magazynu BL (id produktu BL → ilość). Rekord bez SKU albo z SKU powtórzonym w BL nie jest sklejany
  * (ani po nazwie) — trafia do `blWithoutWfirma`, czyli do raportu.
  */
-export function planCatalog(blAll: BlProd[], wfGoods: WfGood[], blStock?: ReadonlyMap<string, number>): CatalogPlan {
+export function planCatalog(blAll: BlProd[], wfGoods: WfGood[], blStock?: ReadonlyMap<string, number>, fakturownia?: ReadonlyMap<string, TowarImportuFakturowni>): CatalogPlan {
   const wfById = new Map(wfGoods.map((g) => [g.id, g]))
   const wfByCode = new Map<string, WfGood[]>()
   for (const g of wfGoods) if (g.code) wfByCode.set(g.code, [...(wfByCode.get(g.code) ?? []), g])
@@ -101,23 +104,30 @@ export function planCatalog(blAll: BlProd[], wfGoods: WfGood[], blStock?: Readon
   const bl = sellableBl(blAll)
 
   const skuCount = new Map<string, number>()
-  if (blStock) for (const p of bl) if (!p.isBundle && p.sku) skuCount.set(p.sku, (skuCount.get(p.sku) ?? 0) + 1)
+  const indexSku = fakturownia ? normalizujSku : (sku: string) => sku
+  if (blStock || fakturownia) for (const p of bl) {
+    if (p.isBundle || !p.sku) continue
+    const sku = indexSku(p.sku)
+    skuCount.set(sku, (skuCount.get(sku) ?? 0) + 1)
+  }
 
   for (const p of bl) {
     if (p.eanRaw && !p.eanValid) plan.invalidEans.push(p)
     if (p.isBundle) continue
-    if (blStock) {
-      if (!p.sku || skuCount.get(p.sku) !== 1) {
+    if (blStock || fakturownia) {
+      const sku = p.sku ? indexSku(p.sku) : ''
+      const towar = fakturownia?.get(sku)
+      if (!p.sku || skuCount.get(sku) !== 1 || (fakturownia && !towar)) {
         plan.blWithoutWfirma.push(p)
         continue
       }
       const key = `bl:${p.id}`
-      const qty = blStock.get(p.id) ?? 0
+      const qty = towar?.count ?? blStock?.get(p.id) ?? 0
       byKey.set(key, {
         key,
         sku: p.sku,
         kind: 'STOCKED',
-        unit: 'SZT',
+        unit: towar?.unit ?? 'SZT',
         groupId: p.parentId,
         wf: null,
         title: p.name,
@@ -127,6 +137,7 @@ export function planCatalog(blAll: BlProd[], wfGoods: WfGood[], blStock?: Readon
         notes: Number.isInteger(qty) ? [] : [`stan BL ${qty} nie jest całkowity — zaokrąglony w dół`],
         location: null,
         startStock: Math.max(0, Math.floor(qty)),
+        ...(towar ? { stockFromFakturownia: true } : {}),
       })
       plan.blToKey.set(p.id, key)
       continue
@@ -196,7 +207,7 @@ export function planCatalog(blAll: BlProd[], wfGoods: WfGood[], blStock?: Readon
       if (!comp || comp.kind !== 'STOCKED') {
         plan.bundleProblems.push({
           bl: p,
-          problem: comp ? `składnik BL ${compBlId} jest zestawem (zestaw w zestawie zabroniony)` : `składnik BL ${compBlId} bez towaru w wFirmie`,
+          problem: comp ? `składnik BL ${compBlId} jest zestawem (zestaw w zestawie zabroniony)` : `składnik BL ${compBlId} bez dopasowania w katalogu`,
         })
         ok = false
         continue

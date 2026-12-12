@@ -11,7 +11,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import type { OrderRecipient } from '@/lib/adaptery/kontrakt'
 import { powiazPozycje } from '@/lib/karta/powiaz'
-import { runWfirmaQueue } from '@/lib/rdzen/kolejka-wfirmy'
 import { finishPicking, startPicking } from '@/lib/rdzen/przejscia'
 import { packOrder } from '@/lib/rdzen/rozchod'
 import { ingestOrder, resolveClarification, ZDARZENIE_DOPIETO_PO_ZBIERANIU } from '@/lib/rdzen/zamowienia'
@@ -19,18 +18,14 @@ import { zdecydujOBraku } from '@/lib/stanowisko/decyzje'
 import { sesjaZamowien } from '@/lib/stanowisko/cwiczenie'
 import { drukujKarty } from '@/lib/stanowisko/karty'
 import { wczytajZamowienia } from '@/lib/stanowisko/zamowienia'
-import { FakturyWfirmaZapis, zlozFaktureZamowienia } from '@/lib/wfirma/adapter-zapis'
-import { WfirmaReadOnly } from '@/lib/zrodla/wfirma'
-import { WfirmaZapis } from '@/lib/zrodla/wfirma-zapis'
 import { kwotyZwrotuBrakow } from '@/lib/zwroty/kwota-braku'
+import { wystawDokumentTestowy, zlozDokumentTestowy } from './dokument-testowy'
 import { testDb, testSystemDb, truncateAll } from './db'
 import { ACC, bundle, expectInvariants, order, product, seedBase, stockOf, T0 } from './rdzen-fixtures'
-import { KLUCZE_TESTOWE, type FakturaAtrapy, WfirmaHttpAtrapa } from './wfirma-http-atrapa'
 
 const db = testDb()
 afterAll(() => db.$disconnect())
 
-const KODY_VAT = { '23': 222, '8': 223, '5': 224, '0': 234 }
 const ODBIORCA: OrderRecipient = {
   dostawa: { imieNazwisko: 'Jan Testowy', firma: null, ulica: 'Testowa', numerDomu: '1', numerLokalu: null, kodPocztowy: '00-001', miasto: 'Testowo', kraj: 'PL', telefon: null, email: null },
   punktOdbioru: null,
@@ -38,21 +33,16 @@ const ODBIORCA: OrderRecipient = {
   problemy: [],
 }
 const odbiorca = async () => ODBIORCA
-const adapter = (w: WfirmaHttpAtrapa) => new FakturyWfirmaZapis(new WfirmaReadOnly(KLUCZE_TESTOWE, w.fetch, 0), db, { zapis: new WfirmaZapis(KLUCZE_TESTOWE, w.fetch, 0), odbiorca })
 const min = (m: number) => new Date(T0.getTime() + m * 60_000)
 const KTO = { userId: 'uzytkownik-testowy', nazwa: 'Magazyn Testowy' }
 const BIURO = 'biuro-testowe'
 
-async function wystaw(m: number): Promise<FakturaAtrapy[]> {
-  const w = new WfirmaHttpAtrapa()
-  await runWfirmaQueue(db, { faktury: adapter(w) }, { now: min(m), tylkoPraca: true })
-  return w.faktury
+async function wystaw(id: string, m: number) {
+  return (await wystawDokumentTestowy(db, id, odbiorca, min(m))).faktury
 }
-const bruttoGr = (f: FakturaAtrapy) => f.pozycje.reduce((s, p) => s + Math.round(p.count * Number(p.price) * 100), 0)
 
 const OFERTA = '900733'
-let gid = 9400
-const towar = (sku: string, stan: number) => product(db, sku, stan, { wfirmaGoodId: String(++gid) })
+const towar = (sku: string, stan: number) => product(db, sku, stan)
 
 /**
  * Odwzorowanie zamówienia z produkcji: 18 pozycji, suma 648,80 zł + wysyłka 24,60 zł = 673,40 zł. Zestaw startowy
@@ -100,7 +90,7 @@ beforeEach(async () => {
   await truncateAll(db)
   await seedBase(db)
   await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'PRACA' } })
-  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { kodyVat: KODY_VAT, program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
+  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
 })
 
 describe('pozycja bez produktu po zbieraniu: produkt jako brak, faktura bez pozycji', () => {
@@ -156,15 +146,15 @@ describe('pozycja bez produktu po zbieraniu: produkt jako brak, faktura bez pozy
     expect(kwoty.get(sh.find((x) => x.productId === wiosna)!.id)).toBe(3881)
     expect([...kwoty.values()].reduce<number>((a, k) => a + (k ?? 0), 0)).toBe(3881 + 3 * 856)
 
-    const zl = await zlozFaktureZamowienia(db, id, { idExternal: `${id}/1/0`, odbiorca })
+    const zl = await zlozDokumentTestowy(db, id, odbiorca)
     expect(zl.kind).toBe('OK')
     if (zl.kind !== 'OK') return
     expect(zl.z.problemy).toEqual([])
     expect(zl.z.bruttoGr).toBe(60891)
-    const faktury = await wystaw(1)
+    const faktury = await wystaw(id, 1)
     expect(faktury).toHaveLength(1)
-    expect(bruttoGr(faktury[0]!)).toBe(60891)
-    expect(faktury[0]!.alreadypaidInitial).toBe('608.91')
+    expect(faktury[0]!.bruttoGr).toBe(60891)
+    expect(faktury[0]!.zaplaconoGr).toBe(60891)
     expect((await db.invoiceAttempt.findFirstOrThrow({ where: { orderId: id } })).state).toBe('ISSUED')
     await expectInvariants(db)
   })
@@ -214,7 +204,7 @@ describe('pozycja bez produktu po zbieraniu: produkt jako brak, faktura bez pozy
 
     await packOrder(db, id, { now: T0 })
     expect((await db.shortage.findMany({ where: { orderLineId: linia.id } })).map((x) => x.state)).toEqual(['COD_REDUCED', 'COD_REDUCED'])
-    const zl = await zlozFaktureZamowienia(db, id, { idExternal: `${id}/1/0`, odbiorca })
+    const zl = await zlozDokumentTestowy(db, id, odbiorca)
     expect(zl.kind).toBe('OK')
     if (zl.kind !== 'OK') return
     expect(zl.z.problemy).toEqual([])

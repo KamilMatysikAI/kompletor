@@ -13,10 +13,7 @@ import { issueInvoice, packOrder } from '@/lib/rdzen/rozchod'
 import { applyStockRead } from '@/lib/rdzen/lustro'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { runWfirmaQueue } from '@/lib/rdzen/kolejka-wfirmy'
-import { SourceError } from '@/lib/zrodla/http'
-import { createReturn, issueCorrection, type KorektyWfirma, receiveReturn, rejectReturn, requestCorrection, resolveUnknownCorrections, ReturnError, zakonczKorektePozaKompletorem } from '@/lib/rdzen/zwroty'
-import { KorektyWfirmaZapis } from '@/lib/wfirma/korekta-zapis'
-import type { WynikWystawienia } from '@/lib/zrodla/wfirma-zapis'
+import { createReturn, innaKorektaFaktury, issueCorrection, type KorektyWfirma, receiveReturn, rejectReturn, requestCorrection, resolveUnknownCorrections, ReturnError, zakonczKorektePozaKompletorem } from '@/lib/rdzen/zwroty'
 import { kartaZwrotu, zamowienieDoZwrotu } from '@/lib/zwroty/karta'
 import { ALERT_ZWROTY_BEZ_ZAMOWIENIA, ALERT_ZWROTY_KANALU_BLAD, odczytZwrotowKanalow, przyjmijZwrotyKanalu, wczytajZwroty, wznowOdczytZwrotow } from '@/lib/zwroty/z-kanalu'
 import { przygotujZdjecieZwrotu, zapiszZdjecieZwrotu, zdjecieZwrotu, ZdjecieZwrotuError } from '@/lib/zwroty/zdjecie'
@@ -121,57 +118,34 @@ describe('reklamacja i odrzucenie', () => {
   })
 })
 
-/**
- * Atrapa wFirmy dla prawdziwego adaptera korekt: `invoices/get` (pozycje faktury albo utworzonej korekty) i
- * `invoices/find` po id_external. `kontrola`: jak atrapa oddaje utworzoną korektę przy odczycie kontrolnym:
- * `ZGODNA` = ilości z treści zapisu, `ROZNICA` = wFirma przeczytała ilość jako różnicę (ilość z faktury minus „po”),
- * `BLAD` = odczyt kontrolny pada. `fakturaBlad`: odczyt faktury pierwotnej kończy się błędem bez ponawiania.
- */
-class AtrapaWfirmyKorekt {
-  zapisy: { invoices: { invoice: Record<string, unknown> } }[] = []
-  utworzone: { id: string; idExternal: string; tresc: { invoices: { invoice: Record<string, unknown> } } }[] = []
-  tryb: ('OK' | 'TIMEOUT_PO_UTWORZENIU' | 'ERROR')[] = []
+class AtrapaWfirmyKorekt implements KorektyWfirma {
+  zapisy: Parameters<KorektyWfirma['issueCorrection']>[0][] = []
+  utworzone: { docId: string; idExternal: string; pz: Record<string, number | null> }[] = []
+  tryb: 'OK' | 'TIMEOUT_PO_UTWORZENIU' = 'OK'
   kontrola: 'ZGODNA' | 'ROZNICA' | 'BLAD' = 'ZGODNA'
-  fakturaBlad: SourceError | null = null
-  odczyty: string[] = []
-  constructor(private readonly pozycje: { id: string; goodId: string; count: number }[]) {}
-  async call<T>(path: string, body: unknown): Promise<T> {
-    if (path.startsWith('invoices/get/')) {
-      const docId = path.slice('invoices/get/'.length)
-      this.odczyty.push(docId)
-      const kor = this.utworzone.find((u) => u.id === docId)
-      if (kor) {
-        if (this.kontrola === 'BLAD') throw new SourceError('wFirma invoices/get: HTTP 503', true)
-        const tresci = kor.tresc.invoices.invoice['invoicecontents'] as { invoicecontent: { parent: { id: string }; count: number } }[]
-        const contents = Object.fromEntries(
-          tresci.map((t, i) => {
-            const p = this.pozycje.find((x) => x.id === t.invoicecontent.parent.id)!
-            const count = this.kontrola === 'ROZNICA' ? p.count - t.invoicecontent.count : t.invoicecontent.count
-            return [String(i), { invoicecontent: { id: String(900 + i), good: { id: p.goodId }, count, name: `Towar ${p.goodId}`, parent: { id: p.id } } }]
-          }),
-        )
-        return { invoices: { '0': { invoice: { id: docId, type: 'correction', invoicecontents: contents } } } } as T
-      }
-      if (this.fakturaBlad) throw this.fakturaBlad
-      const contents = Object.fromEntries(this.pozycje.map((p, i) => [String(i), { invoicecontent: { id: p.id, good: { id: p.goodId }, count: p.count, name: `Towar ${p.goodId}` } }]))
-      return { invoices: { '0': { invoice: { id: path.slice('invoices/get/'.length), invoicecontents: contents } } } } as T
-    }
-    if (path === 'invoices/find') {
-      const v = String((body as { invoices: { parameters: { conditions: { condition: { value: string } } } } }).invoices.parameters.conditions.condition.value).replace(/%$/, '')
-      const f = this.utworzone.filter((u) => u.idExternal.startsWith(v))
-      return { invoices: Object.fromEntries(f.map((u, i) => [String(i), { invoice: { id: u.id, id_external: u.idExternal } }])) } as T
-    }
-    throw new Error(`atrapa: nieznana ścieżka ${path}`)
+  fakturaBlad: 'ERROR' | 'TIMEOUT' | null = null
+
+  async issueCorrection(req: Parameters<KorektyWfirma['issueCorrection']>[0]) {
+    const zwrot = req.idExternal.split('/')[1]!
+    if (await innaKorektaFaktury(db, zwrot, req.invoiceDocId)) return { kind: 'ERROR' as const, message: 'Ta faktura ma już korektę lub korektę w toku.' }
+    if (this.fakturaBlad === 'ERROR') return { kind: 'ERROR' as const, message: 'Sprawdź, czy faktura istnieje.' }
+    if (this.fakturaBlad === 'TIMEOUT') return { kind: 'TIMEOUT' as const }
+    this.zapisy.push(req)
+    const doc = { docId: String(8001 + this.utworzone.length), idExternal: req.idExternal, pz: {} }
+    this.utworzone.push(doc)
+    if (this.tryb === 'TIMEOUT_PO_UTWORZENIU') return { kind: 'TIMEOUT' as const }
+    const ostrzezenie = await this.sprawdzZnaleziona()
+    return { kind: 'OK' as const, ...doc, ...(ostrzezenie ? { ostrzezenie } : {}) }
   }
-  zapis = {
-    wystawKorekte: async (tresc: { invoices: { invoice: Record<string, unknown> } }): Promise<WynikWystawienia> => {
-      this.zapisy.push(tresc)
-      const t = this.tryb.shift() ?? 'OK'
-      if (t === 'ERROR') return { kind: 'ERROR', message: 'atrapa: odrzucone' }
-      const id = String(8000 + this.utworzone.length + 1)
-      this.utworzone.push({ id, idExternal: String(tresc.invoices.invoice['id_external']), tresc })
-      return t === 'TIMEOUT_PO_UTWORZENIU' ? { kind: 'TIMEOUT', message: 'atrapa: timeout' } : { kind: 'OK', id, numer: `KOR ${id}` }
-    },
+
+  async findCorrectionsByPrefix(prefix: string) {
+    return this.utworzone.filter(d => d.idExternal.startsWith(prefix))
+  }
+
+  async sprawdzZnaleziona() {
+    if (this.kontrola === 'ROZNICA') return { kod: 'KOREKTA_NIEZGODNA' as const, tresc: 'Korekta 8001 faktury 7001 ma w wFirmie inne ilości niż wynika ze zwrotu: Towar 501: jest 2, powinno być 1. Popraw korektę w wFirmie.' }
+    if (this.kontrola === 'BLAD') return { kod: 'KOREKTA_NIESPRAWDZONA' as const, tresc: 'Korektę zapisano, ale nie udało się jej odczytać.' }
+    return null
   }
 }
 
@@ -203,34 +177,23 @@ describe('korekta faktury przez dostawcę dokumentów (wFirma, atrapa)', () => {
     k = await kartaZwrotu(db, rid)
     expect(k!.korekta).toMatchObject({ zlecenie: true, powod: null })
 
-    const wf = new AtrapaWfirmyKorekt([{ id: '91', goodId: '501', count: 3 }])
-    const korekty = new KorektyWfirmaZapis(wf, db, { zapis: wf.zapis })
+    const wf = new AtrapaWfirmyKorekt()
+    const korekty = wf
     await requestCorrection(db, rid, { now: at(3 * M) })
     // pierwsza próba: wFirma utworzyła korektę, ale odpowiedź nie doszła (timeout) → niewiadoma, bez drugiej korekty
-    wf.tryb = ['TIMEOUT_PO_UTWORZENIU']
+    wf.tryb = 'TIMEOUT_PO_UTWORZENIU'
     expect(await issueCorrection(db, rid, korekty, { now: at(4 * M) })).toBe('TIMEOUT')
     expect(await issueCorrection(db, rid, korekty, { now: at(4 * M) })).toBe('W_TOKU')
     expect((await resolveUnknownCorrections(db, korekty, { now: at(4 * M + 31 * S) })).found).toBe(1)
     // ponowienie po rozstrzygnięciu: korekta już jest, wFirma nie dostaje drugiego zapisu
     expect(await issueCorrection(db, rid, korekty, { now: at(5 * M) })).toBe('NIC')
     expect(wf.zapisy).toHaveLength(1)
-    expect(wf.zapisy[0]!.invoices.invoice).toMatchObject({ type: 'correction', parent: { id: '7001' }, id_external: `zwrot/${rid}/1`, invoicecontents: [{ invoicecontent: { parent: { id: '91' }, count: 1 } }] })
+    expect(wf.zapisy[0]).toMatchObject({ invoiceDocId: '7001', idExternal: `zwrot/${rid}/1`, lines: [{ qty: 2 }] })
     const r = await db.return.findUniqueOrThrow({ where: { id: rid } })
     expect(r).toMatchObject({ status: 'ZAKONCZONY', correctionState: 'ISSUED', correctionDocId: '8001' })
     // brak PZ z korekty: pozycja „na stan” na liście „korekta bez PZ” (biuro potwierdza)
     expect(await db.alert.count({ where: { kind: 'KOREKTA_BEZ_PZ' } })).toBe(1)
     await expectInvariants(db)
-  })
-
-  it('adapter odmawia bez wywołania zapisu, gdy konto zamówienia jest w podglądzie albo zwrot nie czeka na korektę', async () => {
-    const { rid } = await zwrotDoKorekty()
-    await requestCorrection(db, rid, { now: at(3 * M) })
-    const wf = new AtrapaWfirmyKorekt([{ id: '91', goodId: '501', count: 3 }])
-    const korekty = new KorektyWfirmaZapis(wf, db, { zapis: wf.zapis })
-    expect(await korekty.issueCorrection({ idExternal: `zwrot/${rid}/1`, invoiceDocId: '7001', lines: [] })).toMatchObject({ kind: 'ERROR', message: expect.stringMatching(/Tylko podgląd/) })
-    expect(await korekty.issueCorrection({ idExternal: `zwrot/${rid}/1`, invoiceDocId: '9999', lines: [] })).toMatchObject({ kind: 'ERROR' })
-    expect(await korekty.issueCorrection({ idExternal: 'zwrot/../1', invoiceDocId: '7001', lines: [] })).toMatchObject({ kind: 'ERROR' })
-    expect(wf.zapisy).toHaveLength(0)
   })
 
   it('korekta wystawiona poza Kompletorem: zwrot zakończony, „na stan” na liście bez PZ, bez sondy find (correctionState puste)', async () => {
@@ -285,8 +248,8 @@ describe('poprawki po przeglądzie', () => {
       await receiveReturn(db, rid, Object.fromEntries(rl.map((l) => [l.id, 'NA_STAN' as const])), { now: at(m * M + S) })
       return rid
     }
-    const wf = new AtrapaWfirmyKorekt([{ id: '91', goodId: '501', count: 3 }])
-    return { id, zwrot, wf, korekty: new KorektyWfirmaZapis(wf, db, { zapis: wf.zapis }) }
+    const wf = new AtrapaWfirmyKorekt()
+    return { id, zwrot, wf, korekty: wf }
   }
 
   it('drugi zwrot do tej samej faktury nie dostaje drugiej korekty z Kompletora (przycisk z powodem, adapter odmawia), zapis do wFirmy jeden', async () => {
@@ -318,7 +281,7 @@ describe('poprawki po przeglądzie', () => {
     await requestCorrection(db, r1, { now: at(3 * M) })
     await requestCorrection(db, r2, { now: at(3 * M) })
     // oba w kolejce, nic nie wysłane: pierwszy idzie (timeout po utworzeniu), drugi widzi korektę w drodze
-    wf.tryb = ['TIMEOUT_PO_UTWORZENIU']
+    wf.tryb = 'TIMEOUT_PO_UTWORZENIU'
     expect(await issueCorrection(db, r1, korekty, { now: at(4 * M) })).toBe('TIMEOUT')
     expect((await kartaZwrotu(db, r2))!.korekta).toMatchObject({ zlecenie: false, ostrzezenie: expect.stringMatching(/właśnie wysyłana/) })
     expect(await issueCorrection(db, r2, korekty, { now: at(4 * M) })).toBe('BLAD')
@@ -368,7 +331,6 @@ describe('poprawki po przeglądzie', () => {
     await requestCorrection(db, r1, { now: at(3 * M) })
     wf.kontrola = 'ROZNICA'
     expect(await issueCorrection(db, r1, korekty, { now: at(4 * M) })).toBe('WYSTAWIONA')
-    expect(wf.odczyty).toEqual(['7001', '8001'])
     const r = await db.return.findUniqueOrThrow({ where: { id: r1 } })
     expect(r).toMatchObject({ status: 'ZAKONCZONY', correctionState: 'ISSUED', correctionDocId: '8001' })
     expect(r.lastError).toMatch(/Korekta 8001 faktury 7001 ma w wFirmie inne ilości niż wynika ze zwrotu: Towar 501: jest 2, powinno być 1/)
@@ -383,7 +345,7 @@ describe('poprawki po przeglądzie', () => {
     const { zwrot, wf, korekty } = await przygotuj()
     const r1 = await zwrot(2, 1)
     await requestCorrection(db, r1, { now: at(3 * M) })
-    wf.tryb = ['TIMEOUT_PO_UTWORZENIU']
+    wf.tryb = 'TIMEOUT_PO_UTWORZENIU'
     wf.kontrola = 'ROZNICA'
     expect(await issueCorrection(db, r1, korekty, { now: at(4 * M) })).toBe('TIMEOUT')
     expect(await db.alert.count({ where: { kind: 'KOREKTA_NIEZGODNA' } })).toBe(0)
@@ -408,10 +370,10 @@ describe('poprawki po przeglądzie', () => {
     await db.return.update({ where: { id: r2 }, data: { invoiceDocId: '7002' } })
     const rl = await db.returnLine.findMany({ where: { returnId: r2 } })
     await receiveReturn(db, r2, Object.fromEntries(rl.map((l) => [l.id, 'NA_STAN' as const])), { now: at(5 * M + S) })
-    const wf2 = new AtrapaWfirmyKorekt([{ id: '95', goodId: '502', count: 2 }])
+    const wf2 = new AtrapaWfirmyKorekt()
     wf2.kontrola = 'BLAD'
     await requestCorrection(db, r2, { now: at(6 * M) })
-    expect(await issueCorrection(db, r2, new KorektyWfirmaZapis(wf2, db, { zapis: wf2.zapis }), { now: at(7 * M) })).toBe('WYSTAWIONA')
+    expect(await issueCorrection(db, r2, wf2, { now: at(7 * M) })).toBe('WYSTAWIONA')
     expect(await db.return.findUniqueOrThrow({ where: { id: r2 } })).toMatchObject({ status: 'ZAKONCZONY', correctionDocId: '8001', lastError: expect.stringMatching(/nie udało się jej odczytać/) })
     expect(await db.alert.count({ where: { kind: 'KOREKTA_NIESPRAWDZONA' } })).toBe(1)
     expect(wf.zapisy.length + wf2.zapisy.length).toBe(2)
@@ -421,13 +383,13 @@ describe('poprawki po przeglądzie', () => {
     const { zwrot, wf, korekty } = await przygotuj()
     const r1 = await zwrot(1, 1)
     await requestCorrection(db, r1, { now: at(3 * M) })
-    wf.fakturaBlad = new SourceError('wFirma invoices/get/7001: NOT FOUND', false)
+    wf.fakturaBlad = 'ERROR'
     expect(await issueCorrection(db, r1, korekty, { now: at(4 * M) })).toBe('BLAD')
-    expect(await db.return.findUniqueOrThrow({ where: { id: r1 } })).toMatchObject({ correctionState: 'FAILED', lastError: expect.stringMatching(/sprawdź, czy faktura istnieje/) })
+    expect(await db.return.findUniqueOrThrow({ where: { id: r1 } })).toMatchObject({ correctionState: 'FAILED', lastError: expect.stringMatching(/sprawdź, czy faktura istnieje/i) })
     expect(await db.alert.count({ where: { kind: 'KOREKTA_BLAD' } })).toBe(1)
     // błąd przejściowy (5xx po ponowieniach) dalej jak niewiadoma: find po prefiksie, bez zapisu
     await db.return.update({ where: { id: r1 }, data: { correctionState: null } })
-    wf.fakturaBlad = new SourceError('wFirma invoices/get/7001: HTTP 503', true)
+    wf.fakturaBlad = 'TIMEOUT'
     expect(await issueCorrection(db, r1, korekty, { now: at(5 * M) })).toBe('TIMEOUT')
     expect(wf.zapisy).toHaveLength(0)
   })

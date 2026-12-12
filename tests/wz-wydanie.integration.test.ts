@@ -6,7 +6,7 @@ import { PROBA_PRZETERMINOWANA_MS, referencjaWz, wystawWzDlaWydanych } from '@/l
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { dostawcaDokumentow } from '@/lib/dokumenty/dostawcy'
 import { dokumentyZFormularza, programyDoWyboru, widokDokumentow, zapiszUstawieniaDokumentow } from '@/lib/dokumenty/zapis'
-import type { WzIssueResult, WzWfirma } from '@/lib/wfirma/wz'
+import type { DostawcaDokumentow, WynikDokumentu } from '@/lib/dokumenty/kontrakt'
 import type { PrismaClient } from '@prisma/client'
 import { testDb, truncateAll } from './db'
 import { expectInvariants, order, product, seedBase, T0 } from './rdzen-fixtures'
@@ -14,9 +14,9 @@ import { expectInvariants, order, product, seedBase, T0 } from './rdzen-fixtures
 const db = testDb()
 afterAll(() => db.$disconnect())
 
-type Next = WzIssueResult['kind'] | 'TIMEOUT_AFTER_CREATE' | 'THROW'
+type Next = WynikDokumentu['kind'] | 'TIMEOUT_AFTER_CREATE' | 'THROW'
 
-class FakeWzWfirma implements WzWfirma {
+class FakeWzWfirma {
   docs: { docId: string; idExternal: string; number: string; lines: { wfirmaGoodId: string; count: number }[]; warehouseId: string }[] = []
   next: Next[] = []
   calls: string[] = []
@@ -24,7 +24,7 @@ class FakeWzWfirma implements WzWfirma {
   ignoreFilter = false
   /** program bez numeru dokumentu w odpowiedzi. */
   noNumber = false
-  async issueWz(r: { idExternal: string; warehouseId: string; lines: { wfirmaGoodId: string; count: number }[] }): Promise<WzIssueResult> {
+  async issueWz(r: { idExternal: string; warehouseId: string; lines: { wfirmaGoodId: string; count: number }[] }): Promise<WynikDokumentu> {
     this.calls.push(`issue ${r.idExternal}`)
     const k = this.next.shift() ?? 'OK'
     if (k === 'THROW') throw new Error('przerwane połączenie')
@@ -33,7 +33,7 @@ class FakeWzWfirma implements WzWfirma {
     if (k === 'TIMEOUT') return { kind: 'TIMEOUT' }
     const doc = { docId: String(500 + this.docs.length), idExternal: r.idExternal, number: `WZ ${this.docs.length + 1}/6/11/26`, lines: r.lines, warehouseId: r.warehouseId }
     this.docs.push(doc)
-    return k === 'TIMEOUT_AFTER_CREATE' ? { kind: 'TIMEOUT' } : { kind: 'OK', docId: doc.docId, number: this.noNumber ? null : doc.number }
+    return k === 'TIMEOUT_AFTER_CREATE' ? { kind: 'TIMEOUT' } : { kind: 'OK', docId: doc.docId, numer: this.noNumber ? null : doc.number }
   }
   async findWzByExternal(idExternal: string) {
     this.calls.push(`find ${idExternal}`)
@@ -59,7 +59,11 @@ async function shippedWithoutInvoice(sku = 'A', goodId: string | null = '700'): 
 // chwila włączenia WZ (`wzBezFakturyOd`); domyślnie T0, wysyłki w testach też w T0
 const wlacz = (on: boolean, faktury = true, wzOd: Date | null = T0) =>
   db.organization.updateMany({ data: { settings: { faktury: { program: 'wfirma', wzBezFaktury: on, fakturyWlaczone: faktury, fakturyWlaczoneOd: T0.toISOString(), ...(wzOd ? { wzBezFakturyOd: wzOd.toISOString() } : {}) } } } })
-const zWz = () => dostawcaDokumentow('wfirma', { wfirma: { wz } })
+const zWz = (): DostawcaDokumentow => ({
+  program: 'wfirma', nazwa: 'Atrapa WZ', zdolnosci: ['wz'],
+  wydajWz: (z) => wz.issueWz({ idExternal: z.referencja, warehouseId: z.magazyn, lines: z.pozycje.map((p) => ({ wfirmaGoodId: p.towarId, count: p.ilosc })) }),
+  odszukajWz: async (ref) => (await wz.findWzByExternal(ref)).map((d) => ({ docId: d.docId, referencja: d.idExternal, numer: d.number })),
+})
 
 describe('WZ przy wysyłce bez faktury', () => {
   it('ustawienie z ekranu „Dokumenty sprzedaży”: włączone tylko z wFirmą, zapis i odczyt widoku, wyłączenie zapisuje false', async () => {

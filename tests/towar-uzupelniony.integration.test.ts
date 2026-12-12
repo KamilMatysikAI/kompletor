@@ -193,7 +193,7 @@ describe('Towar uzupełniony', () => {
     expect((await db.wfirmaQueueState.findFirstOrThrow()).runLockId).toBe('inny-przebieg') // cudza dzierżawa nietknięta
   })
 
-  it('zamówienie po zebraniu: stan odświeżony, bez przydziału, podpowiedź „Jednak jest w paczce”; firma bez kluczy wFirmy = komunikat', async () => {
+  it('zamówienie po zebraniu: stan odświeżony bez przydziału; bez czytnika komunikat o wycofaniu wFirmy', async () => {
     const a = await product(db, 'A', 0, { wfirmaGoodId: 'g-a' })
     const r = await ingestOrder(db, order([{ productId: a, qty: 1 }]), { now: at(0) })
     await db.order.update({ where: { id: r.orderId! }, data: { status: 'ZEBRANE' } })
@@ -204,12 +204,12 @@ describe('Towar uzupełniony', () => {
     expect((await stockOf(db, a)).physical).toBe(1)
     expect(await braki(r.orderId!)).toEqual(['OPEN:1'])
     expect(wnioskiTowaru(w).join(' ')).toContain('Jednak jest w paczce')
-    // bez kluczy: zadanie bez czytnika
+    // Zadanie bez czytnika informuje o zmianie źródła stanów.
     await db.order.update({ where: { id: r.orderId! }, data: { status: 'DO_REALIZACJI' } })
     await zlecTowarUzupelniony(db, { orderId: r.orderId!, userId: USER })
     const job = await db.job.findFirstOrThrow({ where: { kind: TOWAR_UZUPELNIONY_JOB, status: 'PENDING' } })
     await zadanieTowarUzupelniony(db, job.payload, { secrets, czytnik: async () => null })
-    expect((await wyniki(r.orderId!)).at(-1)).toMatchObject({ wynik: 'BLAD', komunikat: expect.stringContaining('nie ma kluczy wFirmy') })
+    expect((await wyniki(r.orderId!)).at(-1)).toMatchObject({ wynik: 'BLAD', komunikat: expect.stringContaining('Odczyt stanów z wFirmy został wycofany. Przejdź na magazyn Kompletora') })
   })
 
   it('RLS: zamówienie innej firmy = „nie ma takiego zamówienia”, bez zadania i wpisu', async () => {

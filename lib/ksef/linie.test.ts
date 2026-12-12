@@ -2,7 +2,7 @@
 // zaokrąglenia), bez problemów istniejących tylko przy wFirmie (pole `dotyczyProgramu`). Dane fikcyjne.
 import { describe, expect, it } from 'vitest'
 import type { PozycjaZamowienia, WejsciePozycji } from '../dokumenty/pozycje'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
+import { parseKonfiguracjaFaktur } from '../dokumenty/konfiguracja'
 import { zbudujFa3 } from './fa3/builder'
 import { linieKsef } from './linie'
 

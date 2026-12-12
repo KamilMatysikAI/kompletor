@@ -58,6 +58,7 @@ function opisBezPrzyciecia(i: Pick<FetchIssue, 'kind' | 'ref' | 'message'>): Opi
   const zakres = `${ZAKRES[kind] ?? kind}${i.ref ? ` (${i.ref})` : ''}`
   if (kind.startsWith('bl-')) return { zrodlo: 'BaseLinker', co: zakres, przyczyna: i.message, coZrobic: CO_ZROBIC_BL }
   if (kind.startsWith('wfirma')) return { zrodlo: 'wFirma', co: zakres, przyczyna: i.message }
+  if (kind.startsWith('fakturownia')) return { zrodlo: 'Fakturownia', co: zakres, przyczyna: i.message }
   if (kind.startsWith('empik')) return { zrodlo: 'Empik', co: zakres, przyczyna: i.message }
   return { zrodlo: kind, co: i.ref, przyczyna: i.message }
 }

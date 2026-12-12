@@ -11,7 +11,7 @@ const ROOT = path.resolve(__dirname, '..')
 const POMOCNIK = 'lib/firma/zmiana-ustawien.ts'
 
 const pliki = (): string[] =>
-  execFileSync('git', ['ls-files', '--cached', '-z', '--', 'lib', 'app', 'worker', 'scripts'], { cwd: ROOT, encoding: 'utf8' })
+  execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'lib', 'app', 'worker', 'scripts'], { cwd: ROOT, encoding: 'utf8' })
     .split('\0')
     .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && f !== POMOCNIK)
 
@@ -37,7 +37,16 @@ describe('zapis ustawień firmy', () => {
   })
 
   it('w kodzie nie ma zapisu `settings` bez blokady wiersza firmy (użyj zmienUstawieniaFirmy)', () => {
-    const zle = pliki().flatMap((f) => zapisyBezBlokady(f, readFileSync(path.join(ROOT, f), 'utf8')))
+    const zle = pliki().flatMap((f) => {
+      let tresc: string
+      try {
+        tresc = readFileSync(path.join(ROOT, f), 'utf8')
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw e
+      }
+      return zapisyBezBlokady(f, tresc)
+    })
     expect(zle).toEqual([])
   })
 })

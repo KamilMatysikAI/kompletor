@@ -2,7 +2,7 @@
 // sposób płatności słowem po zmianie, forma płatności faktury i zdarzenia automatów.
 import { describe, expect, it, vi } from 'vitest'
 import { zdarzeniaZDziennika } from '@/lib/automaty/silnik'
-import { formaPlatnosci } from '@/lib/wfirma/platnosci'
+import { formaPlatnosci } from '@/lib/dokumenty/platnosci'
 import { sposobPlatnosci } from './opis'
 import { kierunekZmiany, POWODY_ZMIANY_PLATNOSCI as P, powodZPol } from './pobranie'
 import { rozliczenie } from './platnosci'

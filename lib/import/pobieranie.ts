@@ -3,20 +3,16 @@
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
 import type { MiraklReadOnly } from '../zrodla/mirakl'
 import { SourceError } from '../zrodla/http'
-import { wfirmaItems, type WfirmaReadOnly } from '../zrodla/wfirma'
 import {
   blProdFromApi,
   empikOfferFromApi,
   fromBlOrder,
   shopOffersFromApi,
-  vatRatesFromApi,
-  wfGoodFromApi,
   type BlProd,
   type ChannelMap,
   type EmpikOffer,
   type SaleLine,
   type ShopOffer,
-  type WfGood,
 } from './normalizacja'
 
 export interface FetchIssue {
@@ -35,6 +31,7 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 export interface BlCatalog {
   inventoryId: string
   priceGroupId: string
+  warehouseId?: string
   products: BlProd[]
   integrations: Record<string, unknown>
 }
@@ -80,7 +77,8 @@ export async function fetchBlCatalog(bl: BaseLinkerReadOnly, inventoryId: string
       issues.push({ kind: 'bl-integracje', ref: inventoryId, message: errMsg(e) })
       return {}
     })
-  return { inventoryId, priceGroupId, products: [...uniq.values()], integrations }
+  const warehouse = meta['default_warehouse'] ?? (Array.isArray(meta['warehouses']) ? meta['warehouses'][0] : undefined)
+  return { inventoryId, priceGroupId, ...(typeof warehouse === 'string' && warehouse ? { warehouseId: warehouse } : {}), products: [...uniq.values()], integrations }
 }
 
 /** Produkty sklepów Woo tak, jak widzi je BL (magazyny zewnętrzne shop_*). Paginacja BL bywa ignorowana — stop przy braku nowych id. */
@@ -174,48 +172,6 @@ export async function fetchBlSales(
   return { lines, orders, oldestUnix: oldest, complete }
 }
 
-export async function fetchWfirmaGoods(
-  wf: WfirmaReadOnly,
-  issues: FetchIssue[],
-  warehouseId: string,
-): Promise<{ goods: WfGood[]; total: number | null }> {
-  const vc = await wf.call<{ vat_codes: unknown }>('vat_codes/find', {
-    api: { vat_codes: { parameters: { page: 1, limit: 100 } } },
-  })
-  const vat = vatRatesFromApi(wfirmaItems<Record<string, unknown>>(vc.vat_codes, 'vat_code'))
-  const goods: WfGood[] = []
-  let fetched = 0
-  let total: number | null = null
-  for (let page = 1; page < 100; page++) {
-    const r = await wf.call<{ goods: Record<string, unknown> }>('goods/find', {
-      // Stabilne sortowanie po id dla pełnego odczytu stronami (spec 2.2 pkt 4).
-      api: { goods: { parameters: { page, limit: 100, order: { asc: 'id' } } } },
-    })
-    const params = (r.goods?.['parameters'] ?? {}) as Record<string, unknown>
-    total = Number(params['total']) || total
-    const items = wfirmaItems<Record<string, unknown>>(r.goods, 'good')
-    fetched += items.length
-    for (const raw of items) {
-      try {
-        const g = wfGoodFromApi(raw, vat)
-        // Spec 8.1: stan tylko z magazynu „Główny”; towar z innego magazynu odrzucony z alertem.
-        if (g.warehouseId !== warehouseId) {
-          issues.push({ kind: 'wfirma-inny-magazyn', ref: g.id, message: `towar w magazynie ${g.warehouseId ?? 'brak'}, oczekiwany ${warehouseId} — pominięty` })
-          continue
-        }
-        goods.push(g)
-      } catch (e) {
-        issues.push({ kind: 'wfirma-towar', ref: String(raw['id']), message: errMsg(e) })
-      }
-    }
-    if (items.length < 100) break
-  }
-  if (total !== null && fetched !== total) {
-    issues.push({ kind: 'wfirma-liczba', ref: 'goods/find', message: `pobrano ${fetched} z ${total}` })
-  }
-  return { goods: [...new Map(goods.map((g) => [g.id, g])).values()], total }
-}
-
 /** Błąd w środku stronicowania = null (niepełna lista nie może udawać pełnej — przegląd r2, uwaga 11). */
 export async function fetchEmpikOffers(mk: MiraklReadOnly, issues: FetchIssue[]): Promise<EmpikOffer[] | null> {
   const out: EmpikOffer[] = []
@@ -229,6 +185,40 @@ export async function fetchEmpikOffers(mk: MiraklReadOnly, issues: FetchIssue[])
       issues.push({ kind: 'empik-oferty', ref: String(offset), message: errMsg(e) })
       return null
     }
+  }
+  return out
+}
+
+/**
+ * [NIEPEWNE] getInventoryProductsStock: `{ products: { <id>: { product_id, stock: { "bl_<magazyn>": ilość },
+ * variants: { <id wariantu>: { "bl_<magazyn>": ilość } } } } }`, strony po 1000. Wynik: id produktu/wariantu BL → ilość
+ * w magazynie `magazyn` (brak magazynu w odpowiedzi = 0).
+ */
+export async function pobierzStanBl(bl: BaseLinkerReadOnly, inventoryId: string, magazyn: string | null, issues: FetchIssue[]): Promise<Record<string, number>> {
+  const out: Record<string, number> = {}
+  const qty = (stock: unknown): number => {
+    if (!stock || typeof stock !== 'object') return 0
+    const o = stock as Record<string, unknown>
+    const v = magazyn ? o[magazyn] : Object.entries(o).find(([k]) => k.startsWith('bl_'))?.[1]
+    const n = typeof v === 'number' ? v : Number(v)
+    return Number.isFinite(n) ? n : 0
+  }
+  for (let page = 1; page < 200; page++) {
+    let list: [string, unknown][]
+    try {
+      const r = await bl.call<{ products: unknown }>('getInventoryProductsStock', { inventory_id: Number(inventoryId), page })
+      list = r.products && typeof r.products === 'object' ? Object.entries(r.products as Record<string, unknown>) : []
+    } catch (e) {
+      issues.push({ kind: 'bl-stany', ref: `strona ${page}`, message: errMsg(e) })
+      break
+    }
+    for (const [id, raw] of list) {
+      const p = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+      out[id] = qty(p['stock'])
+      const variants = p['variants'] && typeof p['variants'] === 'object' ? (p['variants'] as Record<string, unknown>) : {}
+      for (const [vid, vs] of Object.entries(variants)) out[vid] = qty(vs)
+    }
+    if (list.length < 1000) break
   }
   return out
 }

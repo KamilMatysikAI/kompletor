@@ -5,16 +5,14 @@ import { mkdtemp } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { WfirmaStockReader } from '@/lib/cien/odczyt-stanow-wfirmy'
+import type { OdczytStanowWfirma } from '@/lib/rdzen/kolejka-wfirmy'
 import { alertOfficeItems, buildDailyReport, type DailyReport, OFFICE_ALERT, renderDailyReport, REPORT_CHECK, reportWaitsForMirror } from '@/lib/cien/raport-dzienny'
 import { applyStockRead } from '@/lib/rdzen/lustro'
 import { SALES_CHECK } from '@/lib/cien/sprzedaz-dnia'
-import { applyBlInvoice, applyBlShippedWithoutInvoice } from '@/lib/rdzen/rozchod'
+import { applyBlInvoice, applyBlShippedWithoutInvoice, WfirmaLimitError } from '@/lib/rdzen/rozchod'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { LUSTRO_WFIRMY_JOB } from '@/lib/worker/harmonogram'
 import { handlers, requestMirrorAfterImport, runLustroWfirmy } from '@/lib/worker/zadania'
-import { SourceError } from '@/lib/zrodla/http'
-import { assertWfirmaReadOnly } from '@/lib/zrodla/wfirma'
 import { ORG_A, testDb, truncateAll } from './db'
 import { bundle, expectInvariants, offer, order, product, seedBase, stockOf } from './rdzen-fixtures'
 
@@ -29,32 +27,29 @@ const WH = '999001' // Warehouse.wfirmaWarehouseId z seedBase
 const T = new Date('2026-10-27T08:00:00.000Z')
 const min = (n: number) => new Date(T.getTime() + n * 60_000)
 
-type Cond = { condition: { field: string; operator: string; value: string } }
-
-/** Atrapa wFirmy API2 na poziomie `call`: tylko odczyt (strażnik jak w kliencie), goods/find z warunkami i stronami. */
-class FakeApi2 {
+class FakeOdczytStanow implements OdczytStanowWfirma {
   goods = new Map<string, { count: number; wh: string }>()
   paths: string[] = []
-  /** tyle kolejnych żądań kończy się limitem wFirmy (HTTP 429) */
   limitNext = 0
-  async call<T>(path: string, body: unknown): Promise<T> {
-    assertWfirmaReadOnly(path)
-    this.paths.push(path)
+
+  private towary(warehouseId: string) {
+    this.paths.push('goods/find')
     if (this.limitNext > 0) {
       this.limitNext--
-      throw new SourceError(`wFirma ${path}: HTTP 429 (limit) — bez ponawiania`, false)
+      throw new WfirmaLimitError('limit odczytu stanów')
     }
-    if (path !== 'goods/find') throw new Error(`atrapa: nieobsługiwana ścieżka ${path}`)
-    const p = (body as { api: { goods: { parameters: { page: number; limit: number; conditions?: Cond | { and: Cond[] } } } } }).api.goods.parameters
-    const conds = !p.conditions ? [] : 'and' in p.conditions ? p.conditions.and : [p.conditions]
-    let list = [...this.goods.entries()].sort((a, b) => Number(a[0]) - Number(b[0]))
-    for (const { condition: c } of conds) {
-      if (c.field === 'warehouse_id') list = list.filter(([, g]) => g.wh === c.value)
-      else if (c.field === 'id' && c.operator === 'in') list = list.filter(([id]) => c.value.split(',').includes(id))
-      else throw new Error(`atrapa: nieznany warunek ${c.field}`)
-    }
-    const page = list.slice((p.page - 1) * p.limit, p.page * p.limit)
-    return { goods: { ...Object.fromEntries(page.map(([id, g], i) => [String(i), { good: { id, code: `T-${id}`, name: `Towar testowy ${id}`, unit: 'szt.', count: g.count, warehouse: { id: g.wh } } }])), parameters: { total: list.length } } } as T
+    return [...this.goods.entries()].filter(([, g]) => g.wh === warehouseId)
+      .sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([wfirmaGoodId, g]) => ({ wfirmaGoodId, count: g.count }))
+  }
+
+  async readGoodsPage(page: number, warehouseId: string) {
+    const items = this.towary(warehouseId).slice((page - 1) * 100, page * 100)
+    return { items, last: items.length < 100 }
+  }
+
+  async readGoods(goodIds: string[], warehouseId: string) {
+    return this.towary(warehouseId).filter(g => goodIds.includes(g.wfirmaGoodId))
   }
 }
 
@@ -71,11 +66,11 @@ describe('lustro wFirmy: handler i kolejka z samym odczytem', () => {
   it('pierwszy przebieg sam zleca pełny odczyt; strony w budżecie 20 wywołań, reszta w następnym przebiegu; pozycja z innego magazynu pominięta', async () => {
     const a = await product(db, 'T-001', 10, { wfirmaGoodId: '101' })
     const b = await product(db, 'T-002', 4, { wfirmaGoodId: '102' })
-    const api = new FakeApi2()
+    const api = new FakeOdczytStanow()
     api.goods.set('101', { count: 7, wh: WH })
     api.goods.set('102', { count: 9, wh: '777' }) // inny magazyn: nigdy nie wchodzi do stanu
     for (let i = 0; i < 2500; i++) api.goods.set(String(10_000 + i), { count: 1, wh: WH }) // 25 stron (towary spoza katalogu)
-    const reader = new WfirmaStockReader(api)
+    const reader = api
     const r1 = await runLustroWfirmy(db, reader, { now: min(0) })
     expect(r1).toMatchObject({ fullReadRequested: true, paused: false, calls: 20, fullReadPages: 20, fullReadDone: false, invoices: 0, corrections: 0 })
     expect(api.paths).toHaveLength(20)
@@ -99,10 +94,10 @@ describe('lustro wFirmy: handler i kolejka z samym odczytem', () => {
 
   it('limit wFirmy (429) → kolejka wstrzymana (pausedUntil), zero kolejnych wywołań w tym przebiegu i do końca blokady, alert', async () => {
     await product(db, 'T-001', 10, { wfirmaGoodId: '101' })
-    const api = new FakeApi2()
+    const api = new FakeOdczytStanow()
     api.goods.set('101', { count: 7, wh: WH })
     api.limitNext = 1
-    const reader = new WfirmaStockReader(api)
+    const reader = api
     const r1 = await runLustroWfirmy(db, reader, { now: min(0) })
     expect(r1).toMatchObject({ paused: true, pausedUntil: min(5), calls: 1 })
     expect(api.paths).toHaveLength(1)
@@ -137,9 +132,9 @@ describe('odczyt celowany po fakturze BL (1c) i scenariusz końcowy', () => {
     expect(await db.outboxEvent.count({ where: { kind: 'WFIRMA_READ' } })).toBe(1)
     expect(await stockOf(db, a)).toMatchObject({ physical: 8, pendingDelta: -2 })
 
-    const api = new FakeApi2()
+    const api = new FakeOdczytStanow()
     api.goods.set('101', { count: 8, wh: WH }) // wFirma po WZ
-    const r = await runLustroWfirmy(db, new WfirmaStockReader(api), { now: min(3) })
+    const r = await runLustroWfirmy(db, api, { now: min(3) })
     expect(r).toMatchObject({ targetedReads: 1, fullReadPages: 0, calls: 1 })
     expect(r.fullReadRequested).toBeUndefined()
     expect(await db.pendingMovement.findFirstOrThrow({ where: { id: mv.id } })).toMatchObject({ state: 'CONFIRMED' })
@@ -163,9 +158,9 @@ describe('odczyt celowany po fakturze BL (1c) i scenariusz końcowy', () => {
     const orderId = await reservedOrder(a, 3, min(0))
     await applyBlInvoice(db, orderId, 'FV/T/3', { [a]: 3 }, { now: min(1) })
     await db.outboxEvent.deleteMany({ where: { kind: 'WFIRMA_READ' } }) // stan jak na stagingu: ruch bez zdarzenia
-    const api = new FakeApi2()
+    const api = new FakeOdczytStanow()
     api.goods.set('101', { count: 7, wh: WH })
-    const r = await runLustroWfirmy(db, new WfirmaStockReader(api), { now: min(30 * 60) })
+    const r = await runLustroWfirmy(db, api, { now: min(30 * 60) })
     expect(r).toMatchObject({ fullReadRequested: true, fullReadDone: true, targetedReads: 0 })
     expect(await db.pendingMovement.findFirstOrThrow({ where: { orderId } })).toMatchObject({ state: 'CONFIRMED' })
     expect(await stockOf(db, a)).toMatchObject({ physical: 7, pendingDelta: 0 })
@@ -504,9 +499,9 @@ describe('raport rozjazdów: stany z jednej chwili i ujemny stan', () => {
     expect(reportWaitsForMirror(pending, DAY, NOW)).toBe(true)
     expect(reportWaitsForMirror(pending, DAY, new Date('2026-11-05T02:01:00Z'))).toBe(false) // 3 h po północy: bez czekania
 
-    const api = new FakeApi2()
+    const api = new FakeOdczytStanow()
     api.goods.set('110', { count: 10, wh: WH })
-    const r = await runLustroWfirmy(db, new WfirmaStockReader(api), { now: new Date(BL_AT.getTime() + 2 * 60_000) })
+    const r = await runLustroWfirmy(db, api, { now: new Date(BL_AT.getTime() + 2 * 60_000) })
     expect(r.fullReadDone).toBe(true)
     expect(await stockOf(db, a)).toMatchObject({ wfirmaCount: 10, physical: 10 })
     expect(reportWaitsForMirror(await db.wfirmaQueueState.findFirst({ select: { fullReadDueSince: true } }), DAY, NOW)).toBe(false)
@@ -555,7 +550,7 @@ describe('raport rozjazdów: stany z jednej chwili i ujemny stan', () => {
     await expectInvariants(db)
   })
 
-  describe('handler cien-raport-rozjazdow czeka na zlecony pełny odczyt', () => {
+  describe('handler cien-raport-rozjazdow po wycofaniu lustra', () => {
     afterEach(() => {
       vi.useRealTimers()
     })
@@ -568,18 +563,11 @@ describe('raport rozjazdów: stany z jednej chwili i ujemny stan', () => {
       return db.shadowDailyCheck.count({ where: { kind: REPORT_CHECK, day: DAY } })
     }
 
-    it('znacznik pełnego odczytu stoi: 01:00 w Warszawie brak raportu, 03:30 raport jest (granica 3 h)', async () => {
+    it.each(['0', '1'])('publikuje raport o 01:00 w Warszawie mimo starego znacznika i ustawienia lustra %s', async (tryb) => {
       await base()
       await requestMirrorAfterImport(db, { CIEN_LUSTRO_WFIRMY: '1' }, { now: BL_AT })
-      expect(await runHandlerAt('2026-11-05T00:00:00Z', { CIEN_LUSTRO_WFIRMY: '1' })).toBe(0)
-      expect(await runHandlerAt('2026-11-05T02:30:00Z', { CIEN_LUSTRO_WFIRMY: '1' })).toBe(1)
-    })
-
-    it('lustro wyłączone: stary znacznik nie wstrzymuje raportu — wiersz o 00:02 UTC (01:02 w Warszawie)', async () => {
-      await base()
-      await requestMirrorAfterImport(db, { CIEN_LUSTRO_WFIRMY: '1' }, { now: BL_AT }) // zlecenie sprzed wyłączenia lustra
       expect((await db.wfirmaQueueState.findFirst())?.fullReadDueSince).not.toBeNull()
-      expect(await runHandlerAt('2026-11-05T00:02:00Z', { CIEN_LUSTRO_WFIRMY: '0' })).toBe(1)
+      expect(await runHandlerAt('2026-11-05T00:00:00Z', { CIEN_LUSTRO_WFIRMY: tryb })).toBe(1)
     })
   })
 })

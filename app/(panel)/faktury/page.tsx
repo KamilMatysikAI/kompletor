@@ -72,7 +72,6 @@ export default async function Faktury({ searchParams }: Props) {
   const [dane, u] = await Promise.all([listaFaktur(ctx.db, f), ustawieniaDokumentowFirmy(ctx.db)])
   const now = new Date()
   const mozePdf = mozeKlient
-  const mozeKorekty = ctx.permissions.has('zwroty.korekty')
   const wylaczone = u.fakturyWlaczone ? null : 'Wystawianie faktur z Kompletora jest wyłączone (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży)'
   const qs = (zmiany: Record<string, string | undefined>) => {
     const p = new URLSearchParams()
@@ -87,7 +86,6 @@ export default async function Faktury({ searchParams }: Props) {
 
   const wiersze: WierszTabeli[] = dane.wiersze.map((w) => {
     const pdfHref = w.pdf ? `/api/faktury/pdf?k=${encodeURIComponent(w.klucz)}` : null
-    const powodPonow = w.ponow === 'korekta-wfirma' ? (mozeKorekty ? null : 'Brak uprawnienia „Zwroty: zlecenie korekty faktury”') : wylaczone
     return {
       id: w.klucz,
       etykieta: `${w.rodzaj === 'korekta' ? 'Korekta' : 'Faktura'} ${w.numer ?? w.zamowienie}`,
@@ -157,7 +155,7 @@ export default async function Faktury({ searchParams }: Props) {
                 </span>
               )
             ) : null}
-            {w.ponow ? <PonowDokument klucz={w.klucz} etykieta={w.ponow === 'ksef' && w.stan === 'POZA_KSEF' ? 'Wystaw fakturę' : w.ponow === 'ksef' && w.stan === 'SZKIC' ? 'Wyślij do KSeF' : 'Ponów'} powodWylaczenia={powodPonow} potwierdzenie={w.ponow === 'korekta-wfirma' && (w.blad ?? '').startsWith('timeout')} /> : null}
+            {w.ponow ? <PonowDokument klucz={w.klucz} etykieta={w.stan === 'POZA_KSEF' ? 'Wystaw fakturę' : w.stan === 'SZKIC' ? 'Wyślij do KSeF' : 'Ponów'} powodWylaczenia={wylaczone} /> : null}
             {w.rodzaj === 'faktura' && w.stan === 'WYSTAWIONA' ? (
               <PrzyciskLink href={`/zwroty/nowy?zamowienie=${w.orderId}`} wariant="cichy" rozmiar="sm" title="Korekta powstaje ze zwrotu albo reklamacji zamówienia">
                 Korekta

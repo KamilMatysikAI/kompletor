@@ -1,18 +1,9 @@
-// dostawcy danych produktu dla „Dodaj produkt” (przyciski „Pobierz z…”). Każdy dostawca tylko czyta bazę
-// (kopie z ostatniego odczytu kanału albo importu BL) — żadnych wywołań API z akcji panelu. wFirma ma osobny przepływ
-// (lib/produkty/dodawanie.ts: odczyt jednego towaru w workerze), bo kopii towaru może jeszcze nie być.
-//
-// Które przyciski widać, zależy od firmy: „Pobierz z wFirmy” tylko z wFirmą, „Pobierz z oferty sklepu” tylko z kontem
-// kanału, które ma odczytane oferty, „Pobierz z BaseLinkera” tylko z kopią produktów BL. Błąd dostawcy (np. brak tabeli
-// po częściowej migracji) nie blokuje formularza: dostawca jest wtedy niewidoczny, a formularz działa ręcznie.
 import type { PrismaClient } from '@prisma/client'
-import { firmaMaWfirme } from '../kanaly/firma'
 import { normalizeEan } from '../import/normalizacja'
 import type { StawkaVat } from './karta'
 import { VAT_STAWKI } from './karta'
 
 export interface Zrodla {
-  wfirma: boolean
   oferta: boolean
   bl: boolean
 }
@@ -25,12 +16,11 @@ export async function dostepneZrodla(db: PrismaClient): Promise<Zrodla> {
       return d
     }
   }
-  const [wfirma, oferta, bl] = await Promise.all([
-    safe(() => firmaMaWfirme(db), false),
+  const [oferta, bl] = await Promise.all([
     safe(async () => (await db.channelOfferRead.count({ take: 1 })) > 0, false),
     safe(async () => (await db.blProduct.count({ take: 1 })) > 0, false),
   ])
-  return { wfirma, oferta, bl }
+  return { oferta, bl }
 }
 
 export interface Propozycja {

@@ -41,17 +41,25 @@ export function PolaFakturowni({ u, wybrana, subdomena, token, cenniki }: {
         </div>
       </div>
       <div className="field" style={{ marginTop: 16 }}>
-        <label htmlFor="fw-sku">Kody SKU do synchronizacji i rezerwacji poza obiegiem ZK</label>
+        <label htmlFor="fw-zakres">Zakres synchronizacji i rezerwacji poza obiegiem ZK</label>
+        <select className="input" id="fw-zakres" name="fakturownia.zakres" defaultValue={u.pelnyKatalog ? 'pelny' : 'wybrane'} aria-describedby="fw-zakres-pomoc">
+          <option value="wybrane">Wybrane SKU</option>
+          <option value="pelny">Wszystkie produkty magazynowe</option>
+        </select>
+        <span className="small muted" id="fw-zakres-pomoc">Pełny katalog dopasowuje produkty magazynowe Kompletora po SKU. Zmiana zakresu może objąć także wcześniejsze zamówienia, które przyjęto od daty włączenia rezerwacji i które nadal się kwalifikują.</span>
+      </div>
+      <div className="field">
+        <label htmlFor="fw-sku">Kody w trybie Wybrane SKU</label>
         <textarea className="input" id="fw-sku" name="fakturownia.produkty" rows={3} defaultValue={u.produkty.join('\n')} aria-describedby="fw-sku-pomoc" />
-        <span className="small muted" id="fw-sku-pomoc">Wpisz po jednym kodzie w wierszu. Pozostałe produkty zachowują dotychczasowe źródła stanów i cen.</span>
+        <span className="small muted" id="fw-sku-pomoc">Wpisz po jednym kodzie w wierszu. Lista jest zapisana także w trybie pełnego katalogu.</span>
       </div>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.stany" value="tak" defaultChecked={wybrana && u.stany} />
-        <span>Pobieraj stany wybranych produktów</span>
+        <span>Pobieraj stany produktów</span>
       </label>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.ceny" value="tak" defaultChecked={wybrana && u.ceny} />
-        <span>Pobieraj ceny wybranych produktów</span>
+        <span>Pobieraj ceny produktów</span>
       </label>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.rezerwacje" value="tak" defaultChecked={wybrana && u.rezerwacje} />
@@ -62,6 +70,10 @@ export function PolaFakturowni({ u, wybrana, subdomena, token, cenniki }: {
         <span>Obieg ZK i automatyczna sprzedaż po nadaniu
           <span className="sub">Dla nowych zamówień WooCommerce i Allegro. Rezerwuj wszystkie pozycje magazynowe przed zbieraniem. Po spakowaniu całości, pobraniu etykiety i numeru przesyłki wystaw paragon lub fakturę. Zapisz PDF i przekaż dokument do Allegro dla zamówień z tego kanału.</span>
         </span>
+      </label>
+      <label className="checkrow">
+        <input type="checkbox" name="fakturownia.korekty" value="tak" defaultChecked={wybrana && u.korekty} />
+        <span>Zezwalaj na korekty faktur przy zwrotach<span className="sub">Korekta jest zlecana przez operatora na karcie zwrotu. Wystawianie wymaga trybu zapisu i aktywnego konta sklepu.</span></span>
       </label>
       <div className="field">
         <label htmlFor="fw-miejsce">Miejsce wystawienia faktur</label>

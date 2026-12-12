@@ -8,7 +8,6 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { zalozProdukt } from '@/lib/kanaly/produkt'
 import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
-import { addProduct } from '@/lib/produkty/dodawanie'
 import { edytujProdukt, edytujSklad, zalozProduktReczny } from '@/lib/produkty/karta'
 import { dodajZdjecia, glowneZdjecia, miniaturyDoWydruku, plikZdjecia, usunZdjecie, zadanieZdjecZOferty, zdjeciaProduktu, zlecZdjeciaZOferty, zmienZdjecie, ZDJECIA_Z_OFERTY_JOB } from '@/lib/produkty/zdjecia'
 import { dostepneZrodla, ofertaPoId, zOferty } from '@/lib/produkty/zrodla'
@@ -47,7 +46,7 @@ describe('Dodaj produkt bez wFirmy i bez BaseLinkera', () => {
   it('towar ze stanem: dane, netto, stan startowy, lokalizacja, waga, wymiary, źródło RECZNE i audyt', async () => {
     await firma()
     const z = await dostepneZrodla(a)
-    expect(z).toEqual({ wfirma: false, oferta: false, bl: false })
+    expect(z).toEqual({ oferta: false, bl: false })
     const r = await zalozProduktReczny(
       a,
       {
@@ -127,16 +126,10 @@ describe('Dodaj produkt bez wFirmy i bez BaseLinkera', () => {
     expect(await a.product.count()).toBe(1)
   })
 
-  it('firma z wFirmą: towar ze stanem tylko przez „Pobierz z wFirmy”; ścieżka wFirmy daje produkt WFIRMA', async () => {
+  it('firma z wFirmą: ręczne dodanie ze stanem wymaga przejścia na magazyn Kompletora', async () => {
     await firma(true)
     expect(await zalozProduktReczny(a, { rodzaj: 'zwykly', sku: 'W-1', form: { nazwa: 'Ręczny' } }, USER, { hasWfirma: true })).toMatchObject({ ok: false, field: 'rodzaj' })
     expect((await zalozProduktReczny(a, { rodzaj: 'bez-stanu', sku: 'USL-1', form: { nazwa: 'Usługa' } }, USER, { hasWfirma: true })).ok).toBe(true)
-    const run = await a.importRun.create({ data: { kind: 'katalog-bl-wfirma', status: 'OK' } })
-    await a.wfirmaGood.create({ data: { id: '900', code: 'WF-9', name: 'Towar wFirmy', type: 'good', unit: 'szt.', vatRate: '23', priceNetRetail: '10', priceGrossRetail: '12.3', count: '4', warehouseId: '900014', importRunId: run.id } })
-    const w = await addProduct(a, { sku: 'WF-9', rodzaj: 'wfirma' }, USER)
-    expect(w).toMatchObject({ ok: true, created: true })
-    if (!w.ok) return
-    expect(await a.product.findUniqueOrThrow({ where: { id: w.productId } })).toMatchObject({ dataSource: 'WFIRMA', wfirmaGoodId: '900' })
     expect((await a.product.findFirstOrThrow({ where: { sku: 'USL-1' } })).dataSource).toBe('RECZNE')
   })
 })
@@ -165,11 +158,10 @@ describe('Karta produktu: edycja i historia', () => {
     await firma(true)
     const run = await a.importRun.create({ data: { kind: 'katalog-bl-wfirma', status: 'OK' } })
     await a.wfirmaGood.create({ data: { id: '901', code: 'WF-1', name: 'Nazwa księgowa', type: 'good', unit: 'szt.', vatRate: '23', priceNetRetail: '10', priceGrossRetail: '12.3', count: '2', warehouseId: '900014', importRunId: run.id } })
-    const w = await addProduct(a, { sku: 'WF-1', rodzaj: 'wfirma' }, USER)
-    if (!w.ok) throw new Error('wfirma')
-    const e = await edytujProdukt(a, w.productId, { nazwa: 'Nazwa w sklepie', cena: '99', vat: '5', cenaZakupu: '1', waga: '80' }, USER)
+    const w = await a.product.create({ data: { sku: 'WF-1', title: 'Nazwa księgowa', nameAccounting: 'Nazwa księgowa', dataSource: 'WFIRMA', kind: 'STOCKED', unit: 'SZT', wfirmaGoodId: '901', vatRate: '23', priceGross: '12.3' } })
+    const e = await edytujProdukt(a, w.id, { nazwa: 'Nazwa w sklepie', cena: '99', vat: '5', cenaZakupu: '1', waga: '80' }, USER)
     expect(e).toMatchObject({ ok: true, zmiany: ['title', 'weightG'] })
-    const p = await a.product.findUniqueOrThrow({ where: { id: w.productId } })
+    const p = await a.product.findUniqueOrThrow({ where: { id: w.id } })
     expect(p).toMatchObject({ title: 'Nazwa w sklepie', nameAccounting: 'Nazwa księgowa', vatRate: '23', weightG: 80 })
     expect(p.priceGross?.toString()).toBe('12.3')
   })

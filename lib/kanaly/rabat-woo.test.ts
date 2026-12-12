@@ -7,8 +7,8 @@ import { WOO_MANIFEST, wooOrderFromApi, wooOrderZRabatem } from '../adaptery/woo
 import { WOO_ZAPIS_KEY } from '../adaptery/woo-zapis'
 import { KOD_RABATU_NIEPEWNEGO, type PozycjaZamowienia } from '../dokumenty/pozycje'
 import { cenaPoRabacieGr } from '../rdzen/ceny'
-import { zlozFakture } from '../wfirma/faktura'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
+import { zlozPozycjeDokumentu } from '../dokumenty/pozycje'
+import { parseKonfiguracjaFaktur } from '../dokumenty/konfiguracja'
 import { type LiniaStanu, planPrzeliczenia, type StanZamowienia } from './rabat-woo'
 
 const KONF = parseKonfiguracjaFaktur({ faktury: { kodyVat: { '23': 1 } } })
@@ -75,13 +75,11 @@ const poz = (l: LiniaStanu, extra: Partial<PozycjaZamowienia> = {}): PozycjaZamo
 })
 
 function faktura(stan: StanZamowienia, o: { cod?: boolean; pozycje?: PozycjaZamowienia[]; paczkiDodatkowe?: boolean; totalGross?: number; kosztWysylki?: number | null } = {}) {
-  return zlozFakture({
-    idExternal: 'z/1/0',
+  return zlozPozycjeDokumentu({
     totalGross: o.totalGross ?? stan.totalGr / 100,
-    paymentMethod: o.cod ? 'Za pobraniem' : 'Blik',
-    paymentState: o.cod ? 'COD' : 'PAID',
+    pobranie: o.cod,
     pozycje: o.pozycje ?? stan.linie.map((l) => poz(l)),
-    konfiguracja: KONF,
+    wysylka: KONF.wysylka,
     kosztWysylki: o.kosztWysylki === undefined ? (stan.kosztWysylkiGr === null ? null : stan.kosztWysylkiGr / 100) : o.kosztWysylki,
     ...(o.paczkiDodatkowe ? { paczkiDodatkowe: true } : {}),
   })

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { assertBlReadOnly, BaseLinkerReadOnly } from './baselinker'
 import { ReadOnlyViolation, SourceError } from './http'
 import { MiraklReadOnly } from './mirakl'
-import { assertWfirmaReadOnly, WfirmaReadOnly, wfirmaItems } from './wfirma'
 
 const okJson = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
 
@@ -36,38 +35,6 @@ describe('BaseLinker — tylko odczyt', () => {
 
   it('assertBlReadOnly przepuszcza get*', () => {
     expect(() => assertBlReadOnly('getInventoryProductsData')).not.toThrow()
-  })
-})
-
-describe('wFirma — tylko odczyt', () => {
-  it.each(['goods/add', 'invoices/add', 'invoices/edit/5', 'goods/delete/1', 'webhooks/add', 'goods/find/../add', 'goods/get/abc'])(
-    'odrzuca %s',
-    (p) => expect(() => assertWfirmaReadOnly(p)).toThrow(ReadOnlyViolation),
-  )
-  it.each(['goods/find', 'invoices/find', 'goods/get/123', 'vat_codes/find'])('przepuszcza %s', (p) =>
-    expect(() => assertWfirmaReadOnly(p)).not.toThrow(),
-  )
-
-  it('klucze w nagłówkach, company_id w adresie, status != OK = błąd', async () => {
-    const f = vi.fn(async (_url: string, _init?: RequestInit) => okJson({ status: { code: 'OK' }, goods: {} }))
-    const c = new WfirmaReadOnly({ accessKey: 'a', secretKey: 's', appKey: 'p', companyId: '42' }, f, 0)
-    await c.call('goods/find', {})
-    expect(f.mock.calls[0]![0]).toContain('company_id=42')
-    expect((f.mock.calls[0]![1]!.headers as Record<string, string>)['secretKey']).toBe('s')
-    const g = vi.fn(async () => okJson({ status: { code: 'NOT FOUND' } }))
-    const c2 = new WfirmaReadOnly({ accessKey: 'a', secretKey: 's', appKey: 'p', companyId: '42' }, g, 0)
-    await expect(c2.call('goods/find', {})).rejects.toThrow('NOT FOUND')
-  })
-
-  it('call() z zapisem nie wysyła żądania', async () => {
-    const f = vi.fn()
-    const c = new WfirmaReadOnly({ accessKey: 'a', secretKey: 's', appKey: 'p', companyId: '42' }, f, 0)
-    await expect(c.call('goods/add', {})).rejects.toBeInstanceOf(ReadOnlyViolation)
-    expect(f).not.toHaveBeenCalled()
-  })
-
-  it('wfirmaItems pomija „parameters”', () => {
-    expect(wfirmaItems({ parameters: { total: 1 }, '0': { good: { id: 1 } } }, 'good')).toEqual([{ id: 1 }])
   })
 })
 

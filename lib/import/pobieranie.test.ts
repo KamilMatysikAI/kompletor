@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
-import type { WfirmaReadOnly } from '../zrodla/wfirma'
-import { fetchBlSales, fetchWfirmaGoods, type FetchIssue } from './pobieranie'
+import { fetchBlSales, type FetchIssue } from './pobieranie'
 
 const order = (id: number, ts: number) => ({
   order_id: id,
@@ -42,21 +41,5 @@ describe('fetchBlSales: paginacja getOrders', () => {
     expect(r.orders).toBe(100)
     expect(r.complete).toBe(false)
     expect(issues[0]!.kind).toBe('bl-zamowienia')
-  })
-})
-
-describe('fetchWfirmaGoods: tylko magazyn główny', () => {
-  it('towar z innego magazynu jest pomijany z alertem', async () => {
-    const good = (key: string, id: string, wh: number) => ({ [key]: { good: { id, name: 'x', unit: 'szt.', count: '1', warehouse: { id: wh } } } })
-    const wf = {
-      async call(path: string) {
-        if (path === 'vat_codes/find') return { vat_codes: {} }
-        return { goods: { parameters: { total: '2' }, ...good('0', '1', 900014), ...good('1', '2', 828384) } }
-      },
-    } as unknown as WfirmaReadOnly
-    const issues: FetchIssue[] = []
-    const r = await fetchWfirmaGoods(wf, issues, '900014')
-    expect(r.goods.map((g) => g.id)).toEqual(['1'])
-    expect(issues.some((i) => i.kind === 'wfirma-inny-magazyn' && i.ref === '2')).toBe(true)
   })
 })

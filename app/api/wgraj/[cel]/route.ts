@@ -6,7 +6,7 @@ import type { NextRequest } from 'next/server'
 import { akcjaZdjec } from '@/app/(panel)/produkty/[id]/produkt-akcje'
 import { akcjaPlikow } from '@/app/(panel)/produkty/[id]/pliki-akcje'
 import { importujCsv } from '@/app/(panel)/produkty/csv/akcje'
-import { dodajProdukt, zapiszNowyProdukt } from '@/app/(panel)/produkty/nowy/akcje'
+import { zapiszNowyProdukt } from '@/app/(panel)/produkty/nowy/akcje'
 import { wgrajLogoFirmy } from '@/app/(panel)/ustawienia/firma/akcje'
 import { dodajZdjecie, stworzZwrot } from '@/app/(panel)/zwroty/akcje'
 import type { Permission } from '@/lib/auth/uprawnienia'
@@ -52,7 +52,6 @@ const CELE: Record<string, CelWgrywania> = {
     },
   },
   'produkt-nowy': { maxBajtow: UPLOAD_ROUTE_MAX_BYTES, sprawdzDostep: dostep('produkty.dodawanie'), wykonaj: (f) => zapiszNowyProdukt({ error: null, field: null }, f) },
-  'produkt-z-wfirmy': { maxBajtow: UPLOAD_ROUTE_MAX_BYTES, sprawdzDostep: dostep('produkty.dodawanie'), wykonaj: (f) => dodajProdukt({ error: null, field: null }, f) },
   'produkty-csv': { maxBajtow: CSV_POLICY.maxBytes + ZAPAS, sprawdzDostep: dostep('produkty.dodawanie'), wykonaj: (f) => importujCsv({ blad: null, wynik: null }, f) },
   'zwrot-nowy': { maxBajtow: ZDJECIE_ZWROTU_POLICY.maxBytes + ZAPAS, sprawdzDostep: dostep('zwroty.przyjecie'), wykonaj: (f) => stworzZwrot({ blad: null }, f) },
   'zwrot-zdjecie': { maxBajtow: ZDJECIE_ZWROTU_POLICY.maxBytes + ZAPAS, sprawdzDostep: dostep('zwroty.przyjecie'), wykonaj: (f) => dodajZdjecie({ blad: null }, f) },

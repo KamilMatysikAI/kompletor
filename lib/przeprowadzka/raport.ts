@@ -58,7 +58,7 @@ export interface RaportJson {
   tryb: 'PROBNY' | 'ZAPIS'
   wygenerowano: string
   pobrano: string
-  katalog: { id: string; nazwa: string; magazynStanu: string | null; zrodloStanu: 'wFirma' | 'magazyn BL' } | null
+  katalog: { id: string; nazwa: string; magazynStanu: string | null; zrodloStanu: 'wFirma' | 'magazyn BL' | 'Fakturownia' } | null
   /** wszystkie katalogi produktów BL (wybór katalogu na ekranie przeprowadzki). */
   katalogiBl: { id: string; nazwa: string }[]
   powodyOdmowy: string[]
@@ -144,7 +144,7 @@ export function zbudujRaport(d: DaneRaportu): RaportJson {
   const ofertyZeSprzedazy = a ? a.offers.filter((o) => o.source === 'BL_ORDERS' || (o.channel !== 'WOO' && o.channel !== 'EMPIK')).length : 0
   const zam = d.zamowienia
   const bezSku = a ? a.plan.blWithoutWfirma.filter((p) => !p.isBundle) : []
-  const zrodloStanu = raw?.stockSource === 'bl' ? 'magazyn BL' : 'wFirma'
+  const zrodloStanu = raw?.stockSource === 'bl' ? 'magazyn BL' : raw?.stockSource === 'fakturownia' ? 'Fakturownia' : 'wFirma'
 
   const imp = importStatusow(d)
   const coPrzejdzie: Record<string, number> = {
@@ -169,7 +169,7 @@ export function zbudujRaport(d: DaneRaportu): RaportJson {
       wiersz: 'Produkty (z wariantami, bez rodziców wariantów)',
       bl: sellable.length,
       plan: produktyPlan.reduce((n, p) => n + (p.kind === 'DIGITAL' ? 0 : p.blIds.length), 0),
-      uwagi: `bez produktu w planie: ${bezSku.length} (brak SKU / SKU powtórzone / bez towaru wFirmy), zestawy z problemem: ${a?.plan.bundleProblems.length ?? 0}`,
+      uwagi: `bez produktu w planie: ${bezSku.length} (brak jednoznacznego dopasowania SKU), zestawy z problemem: ${a?.plan.bundleProblems.length ?? 0}`,
     },
     {
       wiersz: 'Oferty (sklepy z BL + kanały ze sprzedaży)',
@@ -209,7 +209,11 @@ export function zbudujRaport(d: DaneRaportu): RaportJson {
       przewoznicy: plan.decyzjePrzewoznikow.map((x) => ({ metoda: x.metoda, zamowien: x.zamowien, podpowiedz: x.podpowiedz, powod: x.powod })),
       zrodlaBezAdaptera: plan.konta.filter((k) => k.ostrzezenie).map((k) => ({ zrodlo: `${k.zrodlo.typ}:${k.zrodlo.id}`, konto: `${k.channel}/${k.channelAccountId}`, powod: k.ostrzezenie! })),
       ofertyBezPowiazania: decyzjeOfert(a),
-      produktyBezSku: bezSku.map((p) => ({ idBl: p.id, nazwa: p.name, powod: !p.sku ? 'brak SKU' : raw?.stockSource === 'bl' ? `SKU „${p.sku}” powtórzone w BL` : 'bez towaru w wFirmie' })),
+      produktyBezSku: bezSku.map((p) => ({
+        idBl: p.id, nazwa: p.name, powod: !p.sku ? 'brak SKU' :
+          zrodloStanu === 'magazyn BL' ? `SKU „${p.sku}” powtórzone w BL` :
+            zrodloStanu === 'Fakturownia' ? `Brak jednoznacznego dopasowania SKU „${p.sku}” w Fakturowni` : 'bez towaru w wFirmie',
+      })),
       produktyBezEan: sellable.filter((p) => !p.isBundle && !p.ean).length,
       zestawy: (a?.plan.bundleProblems ?? []).map((x) => ({ idBl: x.bl.id, sku: x.bl.sku, problem: x.problem })),
       zamowieniaDoWyjasnienia: zam
@@ -334,7 +338,7 @@ export function renderMarkdown(r: RaportJson, plan: PlanKonfiguracji): string {
   L.push('### Oferty bez powiązania albo do zatwierdzenia')
   L.push('')
   L.push(tabela(['Kanał', 'Konto', 'Oferta', 'SKU', 'Powód'], r.doDecyzji.ofertyBezPowiazania.map((o) => [o.kanal, o.konto, o.oferta, o.sku, o.powod])))
-  L.push('### Produkty bez produktu w planie (bez SKU, SKU powtórzone, bez towaru wFirmy)')
+  L.push('### Produkty bez jednoznacznego dopasowania')
   L.push('')
   L.push('Nie sklejamy produktów po samej nazwie. Popraw SKU w BL albo zdecyduj w panelu po zapisie.')
   L.push('')

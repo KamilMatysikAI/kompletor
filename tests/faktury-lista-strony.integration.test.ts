@@ -142,7 +142,7 @@ describe('lista faktur: strony w bazie', () => {
         [`${id}/2/1`, 'BLAD'],
       ]),
     )
-    expect((await listaFaktur(a, { zakladka: 'faktury', tylkoBledy: true })).wiersze.map((w) => w.ponow)).toEqual(['wfirma'])
+    expect((await listaFaktur(a, { zakladka: 'faktury', tylkoBledy: true })).wiersze.map((w) => w.ponow)).toEqual([null])
 
     // korekty: zwrot z korektą wFirmy i korekta KSeF
     await a.return.create({ data: { orderId: id, invoiceDocId: '901', correctionState: 'FAILED', lastError: 'wFirma: brak pozycji' } })
@@ -151,7 +151,7 @@ describe('lista faktur: strony w bazie', () => {
     expect(k.razem).toBe(2)
     expect(k.wiersze.map((w) => w.rodzaj)).toEqual(['korekta', 'korekta'])
     expect(k.wiersze.find((w) => w.program === 'ksef')).toMatchObject({ numer: 'KOR 1/11/2026', korygowana: `KS 1/11/2026 ${id.slice(-4)}` })
-    expect(k.wiersze.find((w) => w.program === 'wfirma')).toMatchObject({ stan: 'BLAD', ponow: 'korekta-wfirma', korygowana: '901' })
+    expect(k.wiersze.find((w) => w.program === 'wfirma')).toMatchObject({ stan: 'BLAD', ponow: null, korygowana: '901' })
     expect((await listaFaktur(a, { zakladka: 'korekty', tylkoBledy: true })).razem).toBe(1)
   })
 

@@ -15,9 +15,8 @@ import { STATUS_WYSTAWIONA_POZA_KSEF, STATUSY_KSEF_WYSYLKA } from '../rdzen/doku
 import { kontrahentDoWystawienia } from '../odbiorca/przejscia'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { blokadaFakturyWaluta, obcaWaluta, powodFakturyRecznej, WALUTA_DOMYSLNA, walutyZamowien } from '../rdzen/waluta'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
-import { opisBledu, pozycjeZamowienia } from '../wfirma/podglad'
-import { kosztWysylkiZamowienia, kwotaPaczkiDodatkowej, type PozycjaZamowienia, rabatLiczonyNaDokumencie, type WejsciePozycji, WYBOR_BRAKOW_POZA_DOKUMENTEM } from '../dokumenty/pozycje'
+import { parseKonfiguracjaFaktur } from '../dokumenty/konfiguracja'
+import { kosztWysylkiZamowienia, kwotaPaczkiDodatkowej, type PozycjaZamowienia, pozycjeZamowienia, rabatLiczonyNaDokumencie, type WejsciePozycji, WYBOR_BRAKOW_POZA_DOKUMENTEM } from '../dokumenty/pozycje'
 import { rabatMaksProcent } from '../dokumenty/ustawienia'
 import { zbudujFa3 } from './fa3/builder'
 import type { ProblemFa3 } from './fa3/typy'
@@ -26,6 +25,16 @@ import { parseKonfiguracjaKsef, programFaktur } from './konfiguracja'
 import { linieKsef } from './linie'
 import { nabywcaKsef, odbiorcaDoCelu } from '../klienci/wejscia'
 import type { NabywcaFa3, WejscieFa3 } from './fa3/typy'
+
+/** Treść błędu na konsolę: krótka, a błąd Prismy tylko z nazwy i kodu, bo jego komunikat potrafi cytować argumenty zapytania. */
+function opisBledu(e: unknown): string {
+  if (!(e instanceof Error)) return String(e).slice(0, 300)
+  if (e.name.startsWith('PrismaClient')) {
+    const kod = (e as { code?: unknown }).code
+    return typeof kod === 'string' ? `${e.name} ${kod}` : e.name
+  }
+  return e.message.slice(0, 300)
+}
 
 type Db = PrismaClient
 
@@ -149,7 +158,7 @@ export function fakturaPozaKsef(o: { wantInvoiceNip: boolean }, konsumenciDoKsef
 type ProductRow = Product & { bundleComponents: { componentId: string; qtyBase: number }[] }
 type OrderRow = Prisma.OrderGetPayload<{ include: { lines: true } }>
 
-/** Ten sam klucz oferty co `pozycjeZamowienia` (lib/wfirma/podglad.ts). */
+/** Ten sam klucz oferty co `pozycjeZamowienia` (lib/dokumenty/pozycje.ts). */
 const kluczOferty = (channel: string, konto: string, oferta: string) => `${channel}|${konto}|${oferta}`
 
 export async function slowniki(db: Db, orders: OrderRow[]): Promise<{ products: Map<string, ProductRow>; offers: Map<string, number> }> {
@@ -174,11 +183,9 @@ export interface OpcjeKsef {
 }
 
 /**
- * pola reguły rabatu na całe zamówienie, te same co faktura wFirmy (`zlozFakture`): sufit
- * rabatu firmy, pobranie i paczki dodatkowe zamówienia głównego.
+ * Pola reguły rabatu na całe zamówienie: limit rabatu firmy, pobranie i paczki dodatkowe zamówienia głównego.
  * (punkt 8): paczka dodatkowa (podzamówienie z `totalGross` 0) ma kwotę = sumę swoich pozycji
- * (`kwotaPaczkiDodatkowej`), a rabat liczony na dokumencie matki zatrzymuje też ją (`rabatMatkiNaDokumencie`); jak
- * `lib/wfirma/adapter-zapis.ts`. Wcześniej szkic paczki 2 brał `totalGross` 0 i stawał na „pozycje droższe niż zamówienie”.
+ * (`kwotaPaczkiDodatkowej`), a rabat liczony na dokumencie matki zatrzymuje też ją (`rabatMatkiNaDokumencie`).
  */
 async function wejscieDokumentu(db: Db, settings: Prisma.JsonValue, o: OrderRow, pozycje: PozycjaZamowienia[]): Promise<Pick<WejsciePozycji, 'totalGross' | 'rabatMaksProcent' | 'pobranie' | 'paczkiDodatkowe' | 'rabatMatkiNaDokumencie'>> {
   const sufit = rabatMaksProcent(settings)

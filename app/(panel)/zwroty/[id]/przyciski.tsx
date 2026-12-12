@@ -77,7 +77,7 @@ export function OdbiorPaczki({ returnId, pozycje, powodWylaczenia, stanKompletor
   )
 }
 
-export function Korekta({ returnId, zlecenie, recznie, powod, uprawnienie, blad, ukryjZlecenie, potwierdzenie }: { returnId: string; zlecenie: boolean; recznie: boolean; powod: string | null; uprawnienie: boolean; blad: boolean; /** korekta już w kolejce: bez drugiego „Zleć” */ ukryjZlecenie?: boolean; /** ponowienie po niewiadomej tylko po zaznaczeniu „sprawdziłem w programie” */ potwierdzenie?: boolean }) {
+export function Korekta({ returnId, zlecenie, recznie, powod, uprawnienie, blad, ukryjZlecenie, potwierdzenie, fakturownia, doKsef }: { returnId: string; zlecenie: boolean; recznie: boolean; powod: string | null; uprawnienie: boolean; blad: boolean; /** korekta już w kolejce: bez drugiego „Zleć” */ ukryjZlecenie?: boolean; /** ponowienie po niewiadomej tylko po zaznaczeniu „sprawdziłem w programie” */ potwierdzenie?: boolean; fakturownia?: boolean; doKsef?: boolean }) {
   const [pending, start] = useTransition()
   const [sprawdzone, setSprawdzone] = useState(false)
   const [numer, setNumer] = useState('')
@@ -108,7 +108,20 @@ export function Korekta({ returnId, zlecenie, recznie, powod, uprawnienie, blad,
             Ponów korektę
           </Przycisk>
         </>
-      ) : ukryjZlecenie ? null : (
+      ) : ukryjZlecenie ? null : fakturownia ? (
+        <ZPytaniem
+          wariant="glowny"
+          ladowanie={pending}
+          powodWylaczenia={brak ?? (zlecenie ? undefined : (powod ?? 'Korekty nie da się teraz zlecić'))}
+          pytanie={doKsef
+            ? 'Potwierdź, że korekta jeszcze nie istnieje. Fakturownia wystawi korektę i zleci jej wysyłkę do KSeF. Rozliczenie towaru w Fakturowni wymaga osobnego dokumentu magazynowego.'
+            : 'Potwierdź, że korekta jeszcze nie istnieje. Fakturownia wystawi korektę faktury. Rozliczenie towaru w Fakturowni wymaga osobnego dokumentu magazynowego.'}
+          tak="Zleć korektę"
+          onTak={() => run(() => zlecKorekte(returnId), 'Korekta Fakturowni zlecona')}
+        >
+          Zleć korektę w Fakturowni
+        </ZPytaniem>
+      ) : (
         <Przycisk wariant="glowny" ladowanie={pending} powodWylaczenia={brak ?? (zlecenie ? undefined : (powod ?? 'Korekty nie da się teraz zlecić'))} onClick={() => run(() => zlecKorekte(returnId), 'Korekta zlecona: program do faktur wystawi ją w ciągu kilku minut')}>
           Zleć korektę faktury
         </Przycisk>
@@ -118,15 +131,17 @@ export function Korekta({ returnId, zlecenie, recznie, powod, uprawnienie, blad,
         <div className="zw-recznie">
           <div className="field">
             <label htmlFor="zw-numer-korekty">
-              Numer korekty w programie <span className="muted small">(opcjonalnie)</span>
+              Numer korekty {fakturownia ? 'w Fakturowni' : <>w programie <span className="muted small">(opcjonalnie)</span></>}
             </label>
             <input className="input" id="zw-numer-korekty" value={numer} maxLength={60} onChange={(e) => setNumer(e.target.value)} />
           </div>
           <ZPytaniem
             wariant="drugorzedny"
             ladowanie={pending}
-            powodWylaczenia={brak ?? undefined}
-            pytanie="Zwrot zostanie zakończony. Pozycje „na stan” trafią na listę „korekta bez PZ” do potwierdzenia, uszkodzone wyjdą ze sprzedaży od razu."
+            powodWylaczenia={brak ?? (fakturownia && !numer.trim() ? 'Podaj numer korekty w Fakturowni' : undefined)}
+            pytanie={fakturownia
+              ? 'Kompletor zapisze podany numer jako potwierdzenie rozliczenia faktury.'
+              : 'Zwrot zostanie zakończony. Pozycje „na stan” trafią na listę „korekta bez PZ” do potwierdzenia, uszkodzone wyjdą ze sprzedaży od razu.'}
             tak="Zakończ zwrot"
             onTak={() => run(() => zakonczPozaKompletorem(returnId, numer), 'Zwrot zakończony')}
           >

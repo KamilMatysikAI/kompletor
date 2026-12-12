@@ -14,7 +14,8 @@
 // (lib/organizacje.ts), nie import.
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
-import { channelComplete, MISSING_KEYS, SALES_ONLY_CHANNELS, shopFetchFailed, type Analysis, type RawSources } from './katalog'
+import { normalizujSku } from '../fakturownia/ustawienia'
+import { bladStanuKatalogu, channelComplete, MISSING_KEYS, SALES_ONLY_CHANNELS, shopFetchFailed, type Analysis, type RawSources } from './katalog'
 import { isSyntheticOfferId, offerIntent, type PlannedProduct } from './mapowanie'
 import { NonRetryableError } from '../bledy'
 import type { ChannelT } from './normalizacja'
@@ -109,7 +110,14 @@ export async function persistImport(
   const organizationId = organizationIdOf(db)
   // przeprowadzka firmy bez wFirmy (stockSource 'bl') — produkty i stan z BL, bez wFirmy z założenia.
   const blOnly = raw.stockSource === 'bl'
-  if (!raw.wfirma && !blOnly) {
+  const zFakturowni = raw.stockSource === 'fakturownia'
+  const bladStanow = bladStanuKatalogu(raw)
+  if (bladStanow) {
+    const message = errMsg(bladStanow.message)
+    await db.importRun.create({ data: { kind: 'katalog-bl', status: 'FAILED', finishedAt: now, error: message } })
+    throw bladStanow.retryable ? new Error(message) : new ImportRefused(message)
+  }
+  if (!raw.wfirma && !blOnly && !zFakturowni) {
     const missingKeys = raw.issues.some((i) => i.kind === MISSING_KEYS && i.ref === 'wfirma')
     const wfIssues = raw.issues.filter((i) => i.kind === 'wfirma')
     // Limit wFirmy, HTTP 429 i inne 4xx: ponowienie z kolejki tylko przedłuża blokadę klucza, którym BL wystawia
@@ -127,7 +135,7 @@ export async function persistImport(
     await db.importRun.create({ data: { kind: 'katalog-bl-wfirma', status: 'FAILED', finishedAt: now, error: message } })
     throw missingKeys || refused ? new ImportRefused(message) : new Error(message)
   }
-  const run = await db.importRun.create({ data: { kind: blOnly ? 'katalog-bl' : 'katalog-bl-wfirma' } })
+  const run = await db.importRun.create({ data: { kind: blOnly || zFakturowni ? 'katalog-bl' : 'katalog-bl-wfirma' } })
   let issues = 0
   // problemy spoza pobierania (nadpisania, zapis pozycji) do raportu przebiegu; pobieranie opisuje raw.issues
   const inne: string[] = []
@@ -256,6 +264,13 @@ export async function persistImport(
     // Produkty po towarze wFirmy i ich stan w magazynie głównym wczytane porcjami (bez dwóch odczytów na produkt).
     // Porcje idą po kolei, więc zestaw widzi składniki zapisane we wcześniejszych porcjach.
     const wfirmaMatches = new Map<string, ProductMatch>()
+    const fakturowniaMatches = new Map<string, ProductMatch | null>()
+    if (zFakturowni) {
+      for (const p of await db.product.findMany({ select: PRODUCT_MATCH_SELECT })) {
+        const sku = normalizujSku(p.sku)
+        fakturowniaMatches.set(sku, fakturowniaMatches.has(sku) ? null : p)
+      }
+    }
     const stanyGlowne = new Map<string, string | null>()
     for (const porcjaProduktow of porcje(ordered)) {
       const wfIds = porcjaProduktow.flatMap((p) => (p.wf ? [p.wf.id] : []))
@@ -280,12 +295,12 @@ export async function persistImport(
       for (const p of porcjaProduktow) {
         try {
           const zPorcji = !!znane && !!p.wf
-          const { id, unit, unitConflict, created: nowy } = await upsertProduct(db, organizationId, p, raw.fetchedAt, { pozwolNowy, wfirmaMatches: zPorcji ? znane : undefined })
+          const { id, unit, unitConflict, created: nowy } = await upsertProduct(db, organizationId, p, raw.fetchedAt, { pozwolNowy, wfirmaMatches: zPorcji ? znane : undefined, fakturowniaMatches })
           keyToId.set(p.key, id)
           unitOf.set(p.key, unit)
           if (unitConflict) {
             // Zmiana jednostki to decyzja biura, nie importu: Stock jest w starej jednostce bazowej (przegląd r2, uwaga 9).
-            await issue('jednostka', p.key, `jednostka w wFirmie zmieniona ${unitConflict.from} → ${unitConflict.to} — produkt zostaje w ${unitConflict.from}, do decyzji biura`)
+            await issue('jednostka', p.key, `jednostka w źródle ${p.stockFromFakturownia ? 'Fakturownia' : 'wFirma'} zmieniona ${unitConflict.from} → ${unitConflict.to}. W Kompletorze pozostaje ${unitConflict.from}.`)
           }
           if (p.kind === 'BUNDLE') {
             const comps = p.components.map((c) => {

@@ -9,9 +9,6 @@ import { podgladKsef } from '@/lib/ksef/szkice'
 import { kandydaciKsef } from '@/lib/ksef/wysylka'
 import { ALERT_FAKTURA_OBCA_WALUTA, FAKTURA_OBCA_WALUTA, powodFakturyRecznej } from '@/lib/rdzen/waluta'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
-import { wystawRobocza } from '@/lib/wfirma/faktura-robocza'
-import { WfirmaReadOnly } from '@/lib/zrodla/wfirma'
-import { WfirmaZapis } from '@/lib/zrodla/wfirma-zapis'
 import { ORG_A, testDb, testSystemDb, truncateAll } from './db'
 import { order, product, seedBase, T0 } from './rdzen-fixtures'
 
@@ -139,21 +136,5 @@ describe('podgląd KSeF na karcie', () => {
     const pln = await zamowienie('PLN')
     expect(await podgladKsef(db, czk.id)).toMatchObject({ nieDotyczy: POWOD_CZK, zapisany: null })
     expect(await podgladKsef(db, pln.id)).toMatchObject({ nieDotyczy: null, zapisany: null })
-  })
-})
-
-describe('faktura robocza (scripts/faktura-robocza.ts)', () => {
-  it('zamówienie w CZK: odmowa z powodem waluty, bez żadnego żądania do wFirmy', async () => {
-    await sys.organization.update({ where: { id: ORG_A }, data: { settings: { faktury: { kodyVat: { '23': 222 }, seriaId: '1' } } as never } })
-    const czk = await zamowienie('CZK')
-    let zadania = 0
-    const fetch = (async () => {
-      zadania++
-      throw new Error('bez sieci w teście')
-    }) as never
-    const klucze = { accessKey: 'a', secretKey: 's', appKey: 'p', companyId: '1' }
-    const w = await wystawRobocza(db, czk.id, { odczyt: new WfirmaReadOnly(klucze, fetch, 0), zapis: new WfirmaZapis(klucze, fetch, 0), odbiorca: async () => null })
-    expect(w).toEqual({ kind: 'ODMOWA', message: POWOD_CZK })
-    expect(zadania).toBe(0)
   })
 })

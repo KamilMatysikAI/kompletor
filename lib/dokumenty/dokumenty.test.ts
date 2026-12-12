@@ -9,11 +9,10 @@ import { daneFirmyDoMaila, parseProfilFirmy, poprawnyRachunek, ProfilFirmyError,
 import { ACME_PRESET } from '../../tests/preset-testowy'
 import { parseKonfiguracjaKsef } from '../ksef/konfiguracja'
 import { type FaktyPrzejscia, powodOdmowy } from '../rdzen/przejscia'
-import type { FakturyWfirma } from '../rdzen/rozchod'
 import { zrodloZMagazynu } from '../rdzen/zrodlo-stanu'
 import { parseNadawca } from '../wysylka/zlecenie-dpd'
 import { BrakDostawcyError, DOSTAWCA_BRAK, dostawcaDokumentow } from './dostawcy'
-import { problemyDostawcy, umieOdszukac, umiePrzygotowac, umieWystawic } from './kontrakt'
+import { problemyDostawcy, umiePrzygotowac, umieWystawic } from './kontrakt'
 import { dokumentPrzedWydaniem, parseUstawieniaDokumentow, programFaktur } from './ustawienia'
 import { dostawcaZAdaptera } from './z-adaptera'
 
@@ -53,23 +52,10 @@ describe('dostawcy dokumentów', () => {
     expect(dostawcaDokumentow('brak')).toBe(DOSTAWCA_BRAK)
     for (const p of ['brak', 'wfirma', 'ksef'] as const) expect(problemyDostawcy(dostawcaDokumentow(p))).toEqual([])
     const wf = dostawcaDokumentow('wfirma')
-    expect(wf.zdolnosci).toEqual(['stan.magazynu'])
+    expect(wf.zdolnosci).toEqual([])
     expect(umieWystawic(wf)).toBe(false)
     expect(umiePrzygotowac(dostawcaDokumentow('ksef'))).toBe(true)
     expect(() => dostawcaDokumentow('fakturownia.v1')).toThrow(BrakDostawcyError)
-  })
-
-  it('wFirma za interfejsem: wystawienie i odszukanie przez FakturyWfirma, wynik bez zmian', async () => {
-    const calls: string[] = []
-    const faktury: FakturyWfirma = {
-      issue: async (r) => (calls.push(`issue ${r.idExternal} ${r.paymentMethod}`), { kind: 'OK', docId: 'D1', wz: {} }),
-      findByPrefix: async (p) => (calls.push(`find ${p}`), [{ docId: 'D1', idExternal: `${p}1`, wz: {} }]),
-    }
-    const d = dostawcaDokumentow('wfirma', { wfirma: { faktury } })
-    expect(problemyDostawcy(d)).toEqual([])
-    expect(umieWystawic(d) && (await d.wystaw({ referencja: 'o1/1/1', pozycje: [], platnosc: 'transfer' }))).toEqual({ kind: 'OK', docId: 'D1' })
-    expect(umieOdszukac(d) && (await d.odszukaj('o1/1/'))).toEqual([{ docId: 'D1', referencja: 'o1/1/1' }])
-    expect(calls).toEqual(['issue o1/1/1 transfer', 'find o1/1/'])
   })
 
   it('nowy program jednym adapterem: zdolności z manifestu i metod, readOnly bez wystawiania', async () => {
@@ -145,14 +131,14 @@ describe('warunki przejść (źródło stanu Kompletor)', () => {
 })
 
 describe('architektura', () => {
-  it('lib/rdzen i lib/dokumenty nie importują z lib/wfirma (wFirma tylko jako implementacja dostawcy)', () => {
+  it('rdzeń dokumentów nie zależy od wycofanego adaptera wFirmy', () => {
     const zle: string[] = []
     for (const dir of ['rdzen', 'dokumenty']) {
       const base = join(__dirname, '..', dir)
       for (const f of readdirSync(base)) {
         if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue
         const src = readFileSync(join(base, f), 'utf8')
-        if (/from '(\.\.\/wfirma|@\/lib\/wfirma)/.test(src) && !(dir === 'dokumenty' && f === 'dostawcy.ts') && !(dir === 'dokumenty' && f === 'zapis.ts')) zle.push(`${dir}/${f}`)
+        if (/from '(\.\.\/wfirma|@\/lib\/wfirma)/.test(src)) zle.push(`${dir}/${f}`)
       }
     }
     expect(zle).toEqual([])

@@ -1,4 +1,4 @@
-// Stany i ceny z Fakturowni dla podzbioru produktów (jak produkcyjny katalog Base<>Fakturownia, app/catalog.py).
+// Stany i ceny z Fakturowni dla wybranego zakresu produktów.
 //
 // Reguły:
 //   - produkt Kompletora = towar Fakturowni o tym samym kodzie (`code` = SKU, bez wielkości liter); kod, który
@@ -185,11 +185,16 @@ export async function przebiegKatalogu(db: PrismaClient, api: KlientFakturowni, 
   if (zCenami && !cennik) throw new Error(`Fakturownia: nie ma cennika Kompletora o kluczu „${u.cennikKlucz}”`)
   if (cennik && cennik.currency !== 'PLN') throw new Error(`Fakturownia: cennik „${u.cennikKlucz}” nie jest w PLN`)
 
-  const rows = await db.product.findMany({ select: { id: true, sku: true, kind: true, unit: true } })
-  const wPodzbiorze = rows.filter((p) => u.produkty.includes(normalizujSku(p.sku)))
-  const ids = wPodzbiorze.map((p) => p.id)
+  const rows = await db.product.findMany({
+    ...(u.pelnyKatalog ? { where: { kind: 'STOCKED' as const } } : {}),
+    select: { id: true, sku: true, kind: true, unit: true },
+  })
+  const podzbior = new Set(u.pelnyKatalog ? rows.map((p) => normalizujSku(p.sku)).filter(Boolean) : u.produkty)
+  const wPodzbiorze = rows.filter((p) => podzbior.has(normalizujSku(p.sku)))
+  const poId = u.pelnyKatalog ? {} : { productId: { in: wPodzbiorze.map((p) => p.id) } }
+  const poProdukcie = u.pelnyKatalog ? { product: { kind: 'STOCKED' as const } } : poId
   const zajeteId = async () => (await db.reservation.findMany({
-    where: { productId: { in: ids }, warehouseId: wh, OR: [
+    where: { ...poId, warehouseId: wh, OR: [
       { state: { in: ['ACTIVE', 'CONSUMING'] } },
       { order: { fakturowniaRezerwacje: { some: { OR: [
         { stan: { not: 'ZWOLNIONA' } },
@@ -200,9 +205,9 @@ export async function przebiegKatalogu(db: PrismaClient, api: KlientFakturowni, 
     select: { productId: true }, distinct: ['productId'],
   })).map((r) => r.productId)
   const [stock, zajetePrzed, wpisy] = await Promise.all([
-    u.stany ? db.stock.findMany({ where: { productId: { in: ids }, warehouseId: wh }, select: { productId: true, physical: true, pendingDelta: true, version: true } }) : [],
+    u.stany ? db.stock.findMany({ where: { ...poProdukcie, warehouseId: wh }, select: { productId: true, physical: true, pendingDelta: true, version: true } }) : [],
     u.stany ? zajeteId() : [],
-    cennik ? db.priceListEntry.findMany({ where: { priceListId: cennik.id, productId: { in: ids } }, select: { productId: true, priceGross: true } }) : [],
+    cennik ? db.priceListEntry.findMany({ where: { ...poProdukcie, priceListId: cennik.id }, select: { productId: true, priceGross: true } }) : [],
   ])
   const indeks = indeksTowarow(await api.wszystkie('/products.json'))
   const stany = u.stany ? stanyZMagazynu(await api.wszystkie('/products.json', { warehouse_id: u.magazynId })) : null
@@ -214,7 +219,7 @@ export async function przebiegKatalogu(db: PrismaClient, api: KlientFakturowni, 
     const s = stanOf.get(p.id)
     return { id: p.id, sku: p.sku, kind: p.kind, unit: p.unit, stan: s?.physical ?? 0, zajety: zajety.has(p.id) || (s?.pendingDelta ?? 0) !== 0, cena: cenaOf.get(p.id) ?? null }
   })
-  const plan = planKatalogu({ produkty, podzbior: u.produkty, indeks, stany, ceny })
+  const plan = planKatalogu({ produkty, podzbior: [...podzbior], indeks, stany, ceny })
   const wynik: WynikKatalogu = { ...plan, zapisane: { stany: 0, ceny: 0 }, suchy: u.suchyPrzebieg }
   if (u.suchyPrzebieg) return wynik
 

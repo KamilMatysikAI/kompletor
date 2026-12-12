@@ -9,10 +9,9 @@ import { FAKTUROWNIA_BRAK_NADANIA, FAKTUROWNIA_KEY } from '../fakturownia/ustawi
 import { sprawdzZmianeProgramuFakturowni, zapiszFakturownieTx, type FormularzFakturowni } from '../fakturownia/zapis'
 import { parseKonfiguracjaKsef, SRODOWISKA_FIRMY, type SrodowiskoFirmy, WZOR_FAKTUR, WZOR_KOREKT } from '../ksef/konfiguracja'
 import { normalizujWzor, OKRESY_RESETU, type OkresResetu, problemySerii } from '../ksef/numeracja'
-import { requestFullReadInTx } from '../rdzen/kolejka-wfirmy'
 import { DEFAULT_WAREHOUSE, type Tx } from '../rdzen/stan'
 import { ETYKIETA_ZRODLA, type ZrodloStanu, ZRODLA_STANU, zrodloZMagazynu } from '../rdzen/zrodlo-stanu'
-import { parseKonfiguracjaFaktur } from '../wfirma/konfiguracja'
+import { parseKonfiguracjaFaktur } from '../dokumenty/konfiguracja'
 import {
   ETYKIETA_PROGRAMU,
   MOMENTY_WYSTAWIENIA,
@@ -51,7 +50,6 @@ export interface ProgramDoWyboru {
 export function programyDoWyboru(manifesty: readonly AdapterManifest[]): ProgramDoWyboru[] {
   const out: ProgramDoWyboru[] = [
     { program: 'brak', nazwa: ETYKIETA_PROGRAMU.brak, opis: 'Kompletor nie wystawia dokumentów: zamówienie zamyka się po wysyłce bez faktury. Faktury wystawiasz poza systemem.' },
-    { program: 'wfirma', nazwa: ETYKIETA_PROGRAMU.wfirma, opis: 'Faktury wystawiane w wFirmie z Kompletora (po włączeniu „Wystawiaj faktury z Kompletora”), numer i PDF na karcie zamówienia. Wymaga kluczy wFirmy w konfiguracji firmy.' },
     {
       program: 'ksef',
       nazwa: ETYKIETA_PROGRAMU.ksef,
@@ -59,9 +57,10 @@ export function programyDoWyboru(manifesty: readonly AdapterManifest[]): Program
     },
   ]
   for (const m of manifesty) {
-    if (m.kind !== 'invoicing' || programZWartosci(m.adapterKey) === 'ksef') continue
+    const program = programZWartosci(m.adapterKey)
+    if (m.kind !== 'invoicing' || program === 'ksef' || program === 'wfirma') continue
     if (m.adapterKey === FAKTUROWNIA_KEY) {
-      out.push({ program: m.adapterKey, nazwa: m.displayName, opis: 'Synchronizacja produktów, rezerwacje i dokumenty sprzedaży. W obiegu ZK Kompletor wystawia paragon lub fakturę po pobraniu etykiety i numeru przesyłki.' })
+      out.unshift({ program: m.adapterKey, nazwa: m.displayName, opis: 'Synchronizacja produktów, rezerwacje i dokumenty sprzedaży. W obiegu ZK Kompletor wystawia paragon lub fakturę po pobraniu etykiety i numeru przesyłki.' })
       continue
     }
     const umie = [m.capabilities.includes('invoice.issue') && 'wystawia', m.capabilities.includes('invoice.correct') && 'koryguje', m.capabilities.includes('invoice.pdf') && 'daje PDF'].filter(Boolean)
@@ -82,8 +81,6 @@ export interface WidokDokumentow {
   konsumenciDoKsef: boolean
   podstawaZwolnienia: string | null
   zrodloStanu: ZrodloStanu
-  /** Magazyn wskazuje magazyn wFirmy (warunek źródła WFIRMA). */
-  magazynWfirmy: boolean
   /** Powód, dla którego źródła stanu nie da się teraz zmienić; null = można. */
   zmianaZrodlaZablokowana: string | null
   /** Ustawienia z kodami VAT wFirmy (preset): pokazywane tylko do odczytu. */
@@ -130,15 +127,6 @@ async function blokadaZmianyZrodla(db: PrismaClient | Tx, warehouseId: string): 
   return null
 }
 
-/**
- * Czy można przejść na lustro wFirmy (KOMPLETOR → WFIRMA), zwrot zgłoszony przy stanie Kompletora
- * nie ma faktury do korekty, więc po przełączeniu nie dałoby się go przyjąć (przyjęcie przy lustrze wymaga dokumentu).
- */
-async function blokadaPrzejsciaNaLustro(db: PrismaClient | Tx): Promise<string | null> {
-  const n = await db.return.count({ where: { invoiceDocId: null, status: { in: ['ZGLOSZONY', 'PRZYJETY'] } } })
-  return n ? zwrotyNierozliczone(n) : null
-}
-
 export async function widokDokumentow(db: PrismaClient, warehouseId = DEFAULT_WAREHOUSE): Promise<WidokDokumentow> {
   const org = await db.organization.findFirst({ select: { settings: true } })
   const w = await magazyn(db, warehouseId)
@@ -159,8 +147,7 @@ export async function widokDokumentow(db: PrismaClient, warehouseId = DEFAULT_WA
     konsumenciDoKsef: ks.konsumenciDoKsef,
     podstawaZwolnienia: ks.podstawaZwolnienia,
     zrodloStanu: zrodlo,
-    magazynWfirmy: !!w?.wfirmaWarehouseId,
-    zmianaZrodlaZablokowana: zrodlo === 'WFIRMA' ? await blokadaZmianyZrodla(db, warehouseId) : await blokadaPrzejsciaNaLustro(db),
+    zmianaZrodlaZablokowana: zrodlo === 'WFIRMA' ? await blokadaZmianyZrodla(db, warehouseId) : null,
     kodyVatWfirmy: wf.kodyVat,
     wzBezFaktury: wzBezFaktury(settings),
     wzBezFakturyNiedostepne: ZAPIS_WZ_DOSTEPNY ? null : POWOD_WZ_NIEDOSTEPNE,
@@ -198,16 +185,18 @@ export interface FormularzDokumentow {
   walutaZamowienia?: boolean
 }
 
-export function dokumentyZFormularza(form: FormData): FormularzDokumentow {
+export function dokumentyZFormularza(form: FormData, opcje: { przejscieNaFakturownie?: boolean } = {}): FormularzDokumentow {
   const s = (k: string) => String(form.get(k) ?? '')
   const b = (k: string) => form.get(k) === 'tak'
+  const program = s('program')
+  const fakturownia = opcje.przejscieNaFakturownie && program === FAKTUROWNIA_KEY
   return {
-    program: s('program'),
-    przedWysylka: b('przedWysylka'),
-    wystawiajPrzy: s('wystawiajPrzy'),
-    tylkoNaZadanie: b('tylkoNaZadanie'),
-    rodzaj: s('rodzaj'),
-    ...(form.has('fakturyWlaczonePole') ? { fakturyWlaczone: b('fakturyWlaczone') } : {}),
+    program,
+    przedWysylka: !fakturownia && b('przedWysylka'),
+    wystawiajPrzy: fakturownia ? 'WYSLANE' : s('wystawiajPrzy'),
+    tylkoNaZadanie: !fakturownia && b('tylkoNaZadanie'),
+    rodzaj: fakturownia ? 'faktura' : s('rodzaj'),
+    ...(form.has('fakturyWlaczonePole') ? { fakturyWlaczone: !fakturownia && b('fakturyWlaczone') } : {}),
     seriaKod: s('seriaKod'),
     seriaWzor: s('seriaWzor'),
     seriaReset: s('seriaReset'),
@@ -241,7 +230,7 @@ type TxKlient = Prisma.TransactionClient
 function planDokumentow(db: PrismaClient, input: FormularzDokumentow, actorId: string, programy: readonly ProgramDoWyboru[], ctx: { now?: Date; fakturownia?: FormularzFakturowni; env?: Env }): (tx: TxKlient) => Promise<boolean> {
   const organizationId = organizationIdOf(db)
   const program = programZWartosci(input.program)
-  if (!program || !programy.some((p) => p.program === program)) throw new UstawieniaDokumentowError('Wybierz program do faktur z listy')
+  if (!program || (program !== 'wfirma' && !programy.some((p) => p.program === program))) throw new UstawieniaDokumentowError('Wybierz program do faktur z listy')
   if (!(MOMENTY_WYSTAWIENIA as readonly string[]).includes(input.wystawiajPrzy)) throw new UstawieniaDokumentowError('Wybierz, kiedy wystawiać dokument')
   // moment „po opłaceniu” filtruje zamówienia po płatności tylko w automacie KSeF; kolejka wFirmy wystawiłaby fakturę
   // nieopłaconemu zamówieniu (odczyt ustawień i tak zamienia go wtedy na „po spakowaniu”)
@@ -254,7 +243,7 @@ function planDokumentow(db: PrismaClient, input: FormularzDokumentow, actorId: s
   if (input.korektyWlaczone && program !== 'wfirma') throw new UstawieniaDokumentowError('„Korekty faktur przy zwrotach z Kompletora” działają dziś tylko z programem wFirma')
   if (input.walutaZamowienia && program !== 'wfirma') throw new UstawieniaDokumentowError('„Faktury w walucie zamówienia” działają dziś tylko z programem wFirma (Faktury Kompletora + KSeF wystawia tylko w PLN)')
   if (input.wzBezFaktury && !ZAPIS_WZ_DOSTEPNY) throw new UstawieniaDokumentowError(`„WZ przy wysyłce bez faktury”: ${POWOD_WZ_NIEDOSTEPNE}`)
-  if (input.fakturyWlaczone && program !== 'wfirma' && program !== 'ksef' && program !== FAKTUROWNIA_KEY) throw new UstawieniaDokumentowError('Wybierz wFirmę, Fakturownię albo Faktury Kompletora + KSeF, aby wystawiać dokumenty z Kompletora.')
+  if (input.fakturyWlaczone && program !== 'wfirma' && program !== 'ksef' && program !== FAKTUROWNIA_KEY) throw new UstawieniaDokumentowError('Wybierz Faktury Kompletora + KSeF albo skonfiguruj obieg ZK w Fakturowni.')
   const seriaKod = tekst(input.seriaKod)
   const seriaWzor = tekst(input.seriaWzor) ?? WZOR_FAKTUR
   const seriaReset = (OKRESY_RESETU as readonly string[]).includes(input.seriaReset) ? (input.seriaReset as OkresResetu) : 'ROK'
@@ -284,9 +273,10 @@ function planDokumentow(db: PrismaClient, input: FormularzDokumentow, actorId: s
   return async (tx) => {
     const rows = await tx.$queryRaw<{ settings: Prisma.JsonValue }[]>`SELECT settings FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`
     if (!rows[0]) throw new Error('Brak firmy klienta')
-    // lustro wFirmy zdejmuje towar fakturą z WZ, więc wymaga programu wFirma
-    if (program !== 'wfirma' && zrodloZMagazynu(await tx.warehouse.findFirst({ where: { id: DEFAULT_WAREHOUSE }, select: { stockSource: true, wfirmaWarehouseId: true } })) === 'WFIRMA')
-      throw new UstawieniaDokumentowError(BLAD_PARY)
+    const wFirmaProwadziStan = zrodloZMagazynu(await tx.warehouse.findFirst({ where: { id: DEFAULT_WAREHOUSE }, select: { stockSource: true, wfirmaWarehouseId: true } })) === 'WFIRMA'
+    if (program === 'wfirma' && parseUstawieniaDokumentow(rows[0].settings, { maWfirme: wFirmaProwadziStan }).program !== 'wfirma')
+      throw new UstawieniaDokumentowError('wFirma została wycofana z nowych konfiguracji. Wybierz inny program do faktur.')
+    if (program !== 'wfirma' && wFirmaProwadziStan) throw new UstawieniaDokumentowError(BLAD_PARY)
     const settings: Json = isObj<Json>(rows[0].settings) ? rows[0].settings : {}
     const f: Json = isObj<Json>(settings['faktury']) ? settings['faktury'] : {}
     const k: Json = isObj<Json>(settings['ksef']) ? settings['ksef'] : {}
@@ -362,13 +352,11 @@ function planDokumentow(db: PrismaClient, input: FormularzDokumentow, actorId: s
 }
 
 /**
- * Źródło stanu magazynu z panelu. WFIRMA tylko przy magazynie wskazującym magazyn wFirmy; zmiana zablokowana, gdy coś
- * jest w drodze (rezerwacje w fakturze, ruchy do potwierdzenia). Ślad w AuditLog.
+ * Źródło stanu magazynu z panelu. Przejście na Kompletor wymaga rozliczenia ruchów z wFirmą.
  */
 export async function zmienZrodloStanu(db: PrismaClient, zrodlo: string, actorId: string, warehouseId = DEFAULT_WAREHOUSE): Promise<ZrodloStanu> {
   const plan = planZrodla(db, zrodlo, actorId, warehouseId)
   const wynik = await db.$transaction((tx) => plan(tx))
-  // zlecenie pełnego odczytu lustra wFirmy jest w tej samej transakcji (planZrodla)
   return wynik.nowe
 }
 
@@ -390,9 +378,8 @@ function planZrodla(db: PrismaClient, zrodlo: string, actorId: string, warehouse
     const w = rows[0]
     if (!w) throw new UstawieniaDokumentowError('Nie ma takiego magazynu')
     const przed = zrodloZMagazynu(w)
-    if (przed === nowe && (w.stockSource === nowe || o.tylkoZmiana)) return { przed, nowe, zmiana: false }
-    if (nowe === 'WFIRMA' && !w.wfirmaWarehouseId) throw new UstawieniaDokumentowError('Lustro wFirmy wymaga magazynu wFirmy podłączonego do tego magazynu (konfiguracja firmy)')
-    if (nowe === 'WFIRMA' && parseUstawieniaDokumentow(org[0].settings, { maWfirme: true }).program !== 'wfirma') throw new UstawieniaDokumentowError(BLAD_PARY)
+    if (przed === nowe && (nowe === 'WFIRMA' || w.stockSource === nowe || o.tylkoZmiana)) return { przed, nowe, zmiana: false }
+    if (nowe === 'WFIRMA') throw new UstawieniaDokumentowError('Lustro magazynu wFirmy zostało wycofane z nowych konfiguracji.')
     if (przed !== nowe) {
       // przebieg kolejki wFirmy w toku mógłby założyć fakturę w drodze już po zmianie.
       // Wiersz dzierżawy pod blokadą (kolejność Organization → Warehouse → WfirmaQueueState, kolejka bierze dzierżawę
@@ -403,19 +390,13 @@ function planZrodla(db: PrismaClient, zrodlo: string, actorId: string, warehouse
       const q = await tx.$queryRaw<{ runLockUntil: Date | null }[]>`SELECT "runLockUntil" FROM "WfirmaQueueState" WHERE "organizationId" = ${organizationId} FOR UPDATE`
       const teraz = (await tx.$queryRaw<{ n: Date }[]>`SELECT now() AS n`)[0]!.n
       if (q[0]?.runLockUntil && q[0].runLockUntil > teraz) throw new UstawieniaDokumentowError('Kolejka wFirmy właśnie pracuje: spróbuj za chwilę.')
-      // z lustra wFirmy: rzeczy w drodze należą do wFirmy (powrót na lustro rozliczy je sam); na lustro: zwroty bez
-      // faktury zgłoszone przy Kompletorze muszą się najpierw zakończyć
-      const blokada = przed === 'WFIRMA' ? await blokadaZmianyZrodla(tx, warehouseId) : await blokadaPrzejsciaNaLustro(tx)
+      const blokada = await blokadaZmianyZrodla(tx, warehouseId)
       if (blokada) throw new UstawieniaDokumentowError(blokada)
     }
     await tx.warehouse.update({ where: { organizationId_id: { organizationId: organizationIdOf(db), id: warehouseId } }, data: { stockSource: nowe } })
     await tx.auditLog.create({ data: { entity: 'Warehouse.stockSource', entityId: warehouseId, actorId, before: { zrodlo: przed, jawne: w.stockSource ?? null }, after: { zrodlo: nowe } } })
     if (przed !== nowe) {
-      const teraz = (await tx.$queryRaw<{ n: Date }[]>`SELECT now() AS n`)[0]!.n
-      // (w tej samej transakcji): lustro po przełączeniu z Kompletora — stan z korekt panelu zastąpi pełny
-      // odczyt wFirmy przy najbliższym przebiegu. Odwrotnie: zlecony odczyt lustra już nie dotyczy, zdejmujemy go.
-      if (nowe === 'WFIRMA') await requestFullReadInTx(tx, organizationId, teraz)
-      else await tx.wfirmaQueueState.updateMany({ where: { organizationId }, data: { fullReadDueSince: null, fullReadPage: 0 } })
+      await tx.wfirmaQueueState.updateMany({ where: { organizationId }, data: { fullReadDueSince: null, fullReadPage: 0 } })
     }
     return { przed, nowe, zmiana: przed !== nowe }
   }
@@ -423,8 +404,7 @@ function planZrodla(db: PrismaClient, zrodlo: string, actorId: string, warehouse
 
 /**
  * ekran „Dokumenty sprzedaży” jednym zapisem: źródło stanu i ustawienia dokumentów w jednej transakcji
- * (wszystko albo nic). Kolejność wewnątrz wynika z pary źródło/program: przejście na lustro wFirmy wymaga najpierw
- * programu wFirma, a zmiana programu z wFirmy na inny wymaga najpierw źródła „Kompletor”. `zrodlo` puste = bez zmiany
+ * (wszystko albo nic). Wyjście z wFirmy wymaga najpierw zmiany źródła na „Kompletor”. `zrodlo` puste = bez zmiany
  * (np. zmiana źródła zablokowana i pole wyłączone).
  */
 export async function zapiszDokumentySprzedazy(
@@ -436,16 +416,10 @@ export async function zapiszDokumentySprzedazy(
 ): Promise<{ zrodlo: boolean; dokumenty: boolean }> {
   const pD = planDokumentow(db, dane.dokumenty, actorId, programy, ctx)
   const pZ = dane.zrodlo ? planZrodla(db, dane.zrodlo, actorId, DEFAULT_WAREHOUSE, { tylkoZmiana: true }) : null
-  const wynik = await db.$transaction(async (tx) => {
-    if (pZ && dane.zrodlo === 'WFIRMA') {
-      const dokumenty = await pD(tx)
-      return { zrodlo: (await pZ(tx)).zmiana, dokumenty }
-    }
+  return db.$transaction(async (tx) => {
     const zrodlo = pZ ? (await pZ(tx)).zmiana : false
     return { zrodlo, dokumenty: await pD(tx) }
   })
-  // zlecenie pełnego odczytu lustra idzie w tej samej transakcji (planZrodla)
-  return wynik
 }
 
 export const BLAD_PARY = 'Lustro magazynu wFirmy wymaga programu wFirma (to faktura zdejmuje towar). Żeby wybrać inny program, najpierw przełącz „Kto prowadzi stan magazynu” na Kompletor.'

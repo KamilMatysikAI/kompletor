@@ -8,7 +8,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import type { OrderRecipient } from '@/lib/adaptery/kontrakt'
 import { shortagesData } from '@/lib/panel/dane'
-import { runWfirmaQueue } from '@/lib/rdzen/kolejka-wfirmy'
 import { finishPicking, startPicking } from '@/lib/rdzen/przejscia'
 import { packOrder, ponowFaktureRecznie } from '@/lib/rdzen/rozchod'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
@@ -16,17 +15,13 @@ import { BladStanowiska, dolozBrakDoPaczki, otworzZSesji, rozpoznajSkan, sesjaZa
 import { drukujKarty } from '@/lib/stanowisko/karty'
 import { gabarytyDla } from '@/lib/stanowisko/gabaryty'
 import { wyszedlKomplet } from '@/lib/stanowisko/decyzje'
-import { FakturyWfirmaZapis } from '@/lib/wfirma/adapter-zapis'
-import { WfirmaReadOnly } from '@/lib/zrodla/wfirma'
-import { WfirmaZapis } from '@/lib/zrodla/wfirma-zapis'
+import { wystawDokumentTestowy } from './dokument-testowy'
 import { testDb, testSystemDb, truncateAll } from './db'
 import { ACC, expectInvariants, offer, order, product, seedBase, T0 } from './rdzen-fixtures'
-import { KLUCZE_TESTOWE, WfirmaHttpAtrapa } from './wfirma-http-atrapa'
 
 const db = testDb()
 afterAll(() => db.$disconnect())
 
-const KODY_VAT = { '23': 222, '8': 223, '5': 224, '0': 234 }
 const ODBIORCA: OrderRecipient = {
   dostawa: { imieNazwisko: 'Jan Testowy', firma: null, ulica: 'Testowa', numerDomu: '1', numerLokalu: null, kodPocztowy: '00-001', miasto: 'Testowo', kraj: 'PL', telefon: null, email: null },
   punktOdbioru: null,
@@ -34,12 +29,10 @@ const ODBIORCA: OrderRecipient = {
   problemy: [],
 }
 const UZYTKOWNIK = 'biuro-testowe'
-const adapter = (w: WfirmaHttpAtrapa) => new FakturyWfirmaZapis(new WfirmaReadOnly(KLUCZE_TESTOWE, w.fetch, 0), db, { zapis: new WfirmaZapis(KLUCZE_TESTOWE, w.fetch, 0), odbiorca: async () => ODBIORCA })
 const min = (m: number) => new Date(T0.getTime() + m * 60_000)
 
-async function wystaw(m: number, w = new WfirmaHttpAtrapa()) {
-  await runWfirmaQueue(db, { faktury: adapter(w) }, { now: min(m), tylkoPraca: true })
-  return w.faktury
+async function wystaw(id: string, m: number) {
+  return (await wystawDokumentTestowy(db, id, async () => ODBIORCA, min(m))).faktury
 }
 
 /** Dostawa przyjęta w programie magazynowym i odczytana przez Kompletor (stan fizyczny rośnie). */
@@ -73,12 +66,12 @@ beforeEach(async () => {
   await truncateAll(db)
   await seedBase(db)
   await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'PRACA' } })
-  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { kodyVat: KODY_VAT, program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
+  await testSystemDb().organization.update({ where: { id: 'test_a' }, data: { settings: { faktury: { program: 'wfirma', fakturyWlaczone: true, fakturyWlaczoneOd: T0.toISOString() } } as never } })
 })
 
 describe('„Wyszedł komplet” po spakowaniu', () => {
   it('(a)+(c) stan pozwala: brak zamknięty bez zwrotu, „Ponów fakturę” wystawia fakturę na całość z jednym rozchodem', async () => {
-    const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
+    const lizak = await product(db, 'LIZAK-T', 4)
     await offer(db, 'WOO_SD', 'OL', lizak)
     const id = await spakowaneZBrakiem([{ offerExternalId: 'OL', qty: 6, unitPriceGross: 10 }], 70)
     const l1 = await linia(id)
@@ -110,9 +103,9 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
     expect(await stanZamowienia(id)).toBe(stan)
 
     await ponowFaktureRecznie(db, id, { now: min(5) })
-    const faktury = await wystaw(6)
+    const faktury = await wystaw(id, 6)
     expect(faktury).toHaveLength(1)
-    expect(faktury[0]!.pozycje.find((p) => p.goodId === 9201)).toMatchObject({ count: 6, price: '10.00' })
+    expect(faktury[0]!.linie.find((p) => p.sku === 'LIZAK-T')).toMatchObject({ ilosc: 6, cenaBruttoGr: 1000 })
     const fv = await db.invoiceAttempt.findFirstOrThrow({ where: { orderId: id, state: 'ISSUED' } })
     // jeden rozchód na 6 sztuk: ruch faktury z rezerwacji, bez drugiego ruchu z akcji
     const ruchy = await db.pendingMovement.findMany({ where: { orderId: id, state: { not: 'CANCELLED' } } })
@@ -125,7 +118,7 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
   })
 
   it('(b) stan nie pozwala: czytelna odmowa „najpierw przyjmij towar na stan”, nic się nie zmienia', async () => {
-    const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
+    const lizak = await product(db, 'LIZAK-T', 4)
     await offer(db, 'WOO_SD', 'OL', lizak)
     const id = await spakowaneZBrakiem([{ offerExternalId: 'OL', qty: 6, unitPriceGross: 10 }], 70)
     const l1 = await linia(id)
@@ -138,8 +131,8 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
   })
 
   it('(d) prawdziwy brak na innej pozycji zostaje do zwrotu, a faktura obejmuje to, co wyszło w paczce', async () => {
-    const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
-    const kubek = await product(db, 'KUBEK-T', 1, { wfirmaGoodId: '9202' })
+    const lizak = await product(db, 'LIZAK-T', 4)
+    const kubek = await product(db, 'KUBEK-T', 1)
     await offer(db, 'WOO_SD', 'OL', lizak)
     await offer(db, 'WOO_SD', 'OK', kubek)
     const id = await spakowaneZBrakiem(
@@ -160,19 +153,19 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
     expect((await shortagesData(db)).refunds.filter((z) => z.orderId === id)).toHaveLength(1)
     // Brak „do zwrotu” zdjęty z treści: 6 lizaków (komplet) + 1 kubek z paczki + wysyłka 10 zł,
     // 110 − 20 zł za brakujący kubek
-    const faktury = await wystaw(4)
+    const faktury = await wystaw(id, 4)
     expect(faktury).toHaveLength(1)
-    expect(faktury[0]!.pozycje.map((p) => [p.goodId, p.count, p.price])).toEqual([
-      [9201, 6, '10.00'],
-      [9202, 1, '20.00'],
-      [0, 1, '10.00'],
+    expect(faktury[0]!.linie.map((p) => [p.sku, p.ilosc, p.cenaBruttoGr])).toEqual([
+      ['LIZAK-T', 6, 1000],
+      ['KUBEK-T', 1, 2000],
+      [null, 1, 1000],
     ])
-    expect(faktury[0]!.alreadypaidInitial).toBe('90.00')
+    expect(faktury[0]!.zaplaconoGr).toBe(9000)
     await expectInvariants(db)
   })
 
   it('faktura w toku: odmowa bez zmian; faktura wystawiona: tor „dofakturuj” (bez rezerwacji, test pełny w A-468)', async () => {
-    const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
+    const lizak = await product(db, 'LIZAK-T', 4)
     await offer(db, 'WOO_SD', 'OL', lizak)
     const id = await spakowaneZBrakiem([{ offerExternalId: 'OL', qty: 6, unitPriceGross: 10 }], 70)
     const l1 = await linia(id)
@@ -190,7 +183,7 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
   })
 
   it('pobranie: bez etykiety zamyka pomniejszenie pobrania, z etykietą odmawia', async () => {
-    const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
+    const lizak = await product(db, 'LIZAK-T', 4)
     await offer(db, 'WOO_SD', 'OL', lizak)
     const id = await spakowaneZBrakiem([{ offerExternalId: 'OL', qty: 6, unitPriceGross: 10 }], 70, { paymentState: 'COD', paymentMethod: 'Pobranie' })
     const l1 = await linia(id)
@@ -204,7 +197,7 @@ describe('„Wyszedł komplet” po spakowaniu', () => {
   })
 
   it('konto w podglądzie: odmowa', async () => {
-    const lizak = await product(db, 'LIZAK-T', 4, { wfirmaGoodId: '9201' })
+    const lizak = await product(db, 'LIZAK-T', 4)
     await offer(db, 'WOO_SD', 'OL', lizak)
     const id = await spakowaneZBrakiem([{ offerExternalId: 'OL', qty: 6, unitPriceGross: 10 }], 70)
     await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'CIEN' } })

@@ -187,7 +187,7 @@ export async function runWfirmaQueue(db: Db, api: WfirmaApi, ctx: { now?: Date; 
   // zwrot konta w podglądzie czeka w „W trakcie” bez wywołania wFirmy (korekta poza Kompletorem); żadnego konta
   // w trybie Aktywny = brak nowych korekt (null, bez zapytania)
   const korektyGdzie: Prisma.ReturnWhereInput | null =
-    konta && !konta.length ? null : { status: 'KOREKTA', correctionState: null, ...(konta ? { order: { OR: konta.map((k) => ({ channel: k.channel, channelAccountId: k.channelAccountId })) } } : {}) }
+    konta && !konta.length ? null : { status: 'KOREKTA', invoiceDocId: { not: null }, correctionState: null, ...(konta ? { order: { OR: konta.map((k) => ({ channel: k.channel, channelAccountId: k.channelAccountId })) } } : {}) }
   const urgentWork = async () =>
     (faktury ? await pendingInvoices(db, 1, konta, fakturyOd) : []).length > 0 || (korekty && korektyGdzie ? await db.return.count({ where: korektyGdzie }) : 0) > 0
 
@@ -230,7 +230,7 @@ export async function runWfirmaQueue(db: Db, api: WfirmaApi, ctx: { now?: Date; 
     }
     // 1b. Korekty (zwroty, anulowanie po fakturze, brakujące pozycje).
     if (korekty) {
-      if (await db.return.count({ where: { status: 'KOREKTA', correctionState: { in: ['UNKNOWN', 'SENDING'] } } })) {
+      if (await db.return.count({ where: { status: 'KOREKTA', invoiceDocId: { not: null }, correctionState: { in: ['UNKNOWN', 'SENDING'] } } })) {
         const c = await ensureFindCheck(db, state, 'KOR', (p) => korekty.findCorrectionsByPrefix(p), () => knownCorrection(db), stats, now, budget)
         state = c.state
         if (c.ok) await resolveUnknownCorrections(db, korekty, { ...ctxNow, budget })
@@ -585,7 +585,7 @@ async function knownInvoice(db: Db): Promise<{ prefix: string; docId: string } |
 
 /** Sonda pozytywna korekt: ostatnia wystawiona korekta po prefiksie `zwrot/<id>/`. */
 async function knownCorrection(db: Db): Promise<{ prefix: string; docId: string } | null> {
-  const r = await db.return.findFirst({ where: { correctionState: 'ISSUED', correctionDocId: { not: null } }, orderBy: { closedAt: 'desc' }, select: { id: true, correctionDocId: true } })
+  const r = await db.return.findFirst({ where: { invoiceDocId: { not: null }, correctionState: 'ISSUED', correctionDocId: { not: null } }, orderBy: { closedAt: 'desc' }, select: { id: true, correctionDocId: true } })
   return r ? { prefix: correctionPrefix(r.id), docId: r.correctionDocId! } : null
 }
 

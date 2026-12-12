@@ -12,8 +12,7 @@ import { runBlComparison, type BlOrderHeader } from '@/lib/cien/bl-porownanie'
 import { syncBlInvoices, type WzLine, type WzOdczyt } from '@/lib/cien/faktury-bl'
 import { accountsForComparison } from '@/lib/cien/harmonogram'
 import { pollAccount } from '@/lib/cien/odczyt-zamowien'
-import { parseWz, syncWfirmaWz, type WzDokument, type WzZrodlo } from '@/lib/cien/wz-wfirmy'
-import { wfirmaItems } from '@/lib/zrodla/wfirma'
+import { elementyKopiiWfirmy, parseWz, syncWfirmaWz, type WzDokument, type WzZrodlo } from '@/lib/cien/wz-wfirmy'
 import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
 import { testDb, truncateAll } from './db'
 import { FakeBl, sec } from './bl-atrapa'
@@ -27,7 +26,7 @@ afterAll(async () => {
 const NAGRANIA = path.join(__dirname, 'nagrania', 'wfirma-wz')
 const nagranie = (f: string) => JSON.parse(readFileSync(path.join(NAGRANIA, f), 'utf8')) as Record<string, unknown>
 /** Wszystkie nagrane WZ (lista od 24.10, wybrane dokumenty z raportu 04.11). */
-const NAGRANE_WZ: WzDokument[] = wfirmaItems<Record<string, unknown>>(nagranie('wz-lista-od-2026-10-24-wybrane.json')['warehouse_documents'], 'warehouse_document').map((d) => parseWz(d)!)
+const NAGRANE_WZ: WzDokument[] = elementyKopiiWfirmy(nagranie('wz-lista-od-2026-10-24-wybrane.json')['warehouse_documents'], 'warehouse_document').map((d) => parseWz(d)!)
 const wzNr = (n: string) => NAGRANE_WZ.find((d) => d.numer === n)!
 /** Numery faktur nagranych WZ (id faktury wFirmy → pełny numer), z odpowiedzi `invoices/get`. */
 const FAKTURY: Record<string, string> = {

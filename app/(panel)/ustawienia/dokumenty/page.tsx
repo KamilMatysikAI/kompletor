@@ -14,7 +14,7 @@ import { ETYKIETA_SRODOWISKA, SRODOWISKA_FIRMY, parseKonfiguracjaKsef } from '@/
 import { OKRESY_RESETU } from '@/lib/ksef/numeracja'
 import { KSEF_TOKEN } from '@/lib/ksef/wysylka'
 import { requirePermission } from '@/lib/panel/kontekst'
-import { ETYKIETA_ZRODLA, ZRODLA_STANU } from '@/lib/rdzen/zrodlo-stanu'
+import { ETYKIETA_ZRODLA } from '@/lib/rdzen/zrodlo-stanu'
 import { zapiszDokumenty } from './akcje'
 import { PolaFakturowni } from './fakturownia'
 
@@ -22,10 +22,6 @@ export const metadata = { title: 'Dokumenty sprzedaży' }
 
 const WYNIK = { '1': 'Zapisano.', zrodlo: 'Zapisano. Zmieniło się też to, kto prowadzi stan magazynu.', 'bez-zmian': 'Nic się nie zmieniło.' }
 
-const OPIS_ZRODLA = {
-  KOMPLETOR: 'Towar schodzi ze stanu przy „Do wysyłki / Do odbioru”. Stan poprawiasz korektą na karcie produktu. Dokument sprzedaży to osobna sprawa.',
-  WFIRMA: 'Stan to kopia magazynu wFirmy: towar schodzi fakturą z dokumentem WZ, a odczyt z wFirmy to potwierdza.',
-} as const
 const RESET = { ROK: 'co rok', MIESIAC: 'co miesiąc', NIGDY: 'nigdy' } as const
 
 export default async function DokumentySprzedazy() {
@@ -35,6 +31,8 @@ export default async function DokumentySprzedazy() {
   const u = v.ustawienia
   const ksef = u.program === 'ksef' || u.program === 'ksef.fa3.v1'
   const fakturownia = u.program === FAKTUROWNIA_KEY
+  const wFirma = u.program === 'wfirma'
+  const lustroWfirmy = v.zrodloStanu === 'WFIRMA'
   // token KSeF tylko jako informacja „zapisany / brak” (wartości nie czytamy), produkcja z bramki serwera
   const maToken = (await ctx.db.integrationSecret.count({ where: { name: KSEF_TOKEN, channel: null, channelAccountId: null } })) > 0
   const settings = (await ctx.db.organization.findFirst({ select: { settings: true } }))?.settings ?? null
@@ -51,31 +49,25 @@ export default async function DokumentySprzedazy() {
       <ToastZAdresuZapisu komunikaty={WYNIK} />
 
       <form action={zapiszDokumenty} className="stack" aria-label="Dokumenty sprzedaży">
-      <Karta tytul="Kto prowadzi stan magazynu" akcje={<span className="chip">{ETYKIETA_ZRODLA[v.zrodloStanu]}</span>}>
-          <fieldset className="plain" disabled={!!v.zmianaZrodlaZablokowana}>
-            <legend className="sr">Źródło stanu</legend>
-            {ZRODLA_STANU.map((z) => (
-              <label key={z} className="checkrow">
-                <input type="radio" name="zrodlo" value={z} defaultChecked={v.zrodloStanu === z} disabled={z === 'WFIRMA' && !v.magazynWfirmy} />
-                <span>
-                  <b>{ETYKIETA_ZRODLA[z]}</b>
-                  <span className="sub">
-                    {OPIS_ZRODLA[z]}
-                    {z === 'WFIRMA' && !v.magazynWfirmy ? ' Niedostępne: magazyn nie jest połączony z magazynem wFirmy.' : ''}
-                  </span>
-                </span>
+        <Karta id="zrodlo-stanu" tytul="Kto prowadzi stan magazynu" akcje={<span className="chip">{ETYKIETA_ZRODLA[v.zrodloStanu]}</span>}>
+          {lustroWfirmy && (
+            <>
+              <label className="checkrow">
+                <input type="checkbox" name="zrodlo" value="KOMPLETOR" disabled={!!v.zmianaZrodlaZablokowana} />
+                <span>Przełącz prowadzenie stanu na Kompletor</span>
               </label>
-            ))}
-          </fieldset>
-          {v.zmianaZrodlaZablokowana && <p className="small muted">{v.zmianaZrodlaZablokowana}</p>}
-      </Karta>
+              <p className="small muted">{v.zmianaZrodlaZablokowana ?? 'Aby przejść na inny program do faktur, zaznacz to pole i od razu wybierz nowy program.'}</p>
+            </>
+          )}
+        </Karta>
 
-        <Karta tytul="Program do faktur" opis={v.programWywnioskowany ? 'Ustawione automatycznie na podstawie magazynu; zapisz, żeby potwierdzić' : undefined}>
+        <Karta id="program-do-faktur" tytul="Program do faktur" opis={!wFirma && v.programWywnioskowany ? 'Ustawione automatycznie na podstawie magazynu; zapisz, żeby potwierdzić' : undefined}>
+          {wFirma && <p className="small muted">Dotychczasowy program: wFirma. Aby zmienić ustawienia dokumentów, wybierz nowy program.</p>}
           <fieldset className="plain">
             <legend className="sr">Program do faktur</legend>
             {programy.map((p) => (
               <label key={p.program} className="checkrow">
-                <input type="radio" name="program" value={p.program} defaultChecked={u.program === p.program} />
+                <input type="radio" name="program" value={p.program} defaultChecked={u.program === p.program} required />
                 <span>
                   <b>{p.nazwa}</b>
                   <span className="sub">{p.opis}</span>
@@ -94,11 +86,11 @@ export default async function DokumentySprzedazy() {
         >
           <input type="hidden" name="fakturyWlaczonePole" value="tak" />
           <label className="checkrow">
-            <input type="checkbox" name="fakturyWlaczone" value="tak" defaultChecked={u.fakturyWlaczone} disabled={fakturownia} />
+            <input type="checkbox" name="fakturyWlaczone" value="tak" defaultChecked={u.fakturyWlaczone} disabled={fakturownia || wFirma} />
             <span>
               Wystawiaj faktury z Kompletora
               <span className="sub">
-                {fakturownia ? 'PDF wcześniej wystawionego dokumentu nadal otworzysz przy zamówieniu i na liście faktur.' : 'Kompletor wystawia fakturę w wFirmie albo bezpośrednio w KSeF. Numer i PDF pojawiają się przy zamówieniu. Zamówienia kont w trybie „Tylko podgląd” nie dostają dokumentu z Kompletora.'}
+                {fakturownia ? 'PDF wcześniej wystawionego dokumentu nadal otworzysz przy zamówieniu i na liście faktur.' : wFirma ? 'Dotychczasowe ustawienie wFirmy.' : 'Kompletor wystawia fakturę bezpośrednio w KSeF. Numer i PDF pojawiają się przy zamówieniu. Zamówienia kont w trybie „Tylko podgląd” nie dostają dokumentu z Kompletora.'}
               </span>
             </span>
           </label>
@@ -144,46 +136,18 @@ export default async function DokumentySprzedazy() {
             <span>Tylko gdy klient prosi o fakturę (np. podał NIP)</span>
           </label>
           <label className="checkrow">
-            <input type="checkbox" name="przedWysylka" value="tak" defaultChecked={u.przedWysylka} disabled={fakturownia} />
+            <input type="checkbox" name="przedWysylka" value="tak" defaultChecked={u.przedWysylka} disabled={fakturownia || wFirma} />
             <span>
               Dokument przed wysyłką
-              <span className="sub">{fakturownia ? 'W obiegu ZK zamówienie przechodzi do Wysłanych po zapisaniu PDF i przekazaniu dokumentu do Allegro, jeśli dotyczy.' : 'Towar nie wyjdzie, dopóki dokument nie jest wystawiony. Wymaga programu do faktur. Przy stanie z wFirmy faktura jest zawsze przed wysyłką.'}</span>
+              <span className="sub">{fakturownia ? 'W obiegu ZK zamówienie przechodzi do Wysłanych po zapisaniu PDF i przekazaniu dokumentu do Allegro, jeśli dotyczy.' : 'Towar nie wyjdzie, dopóki dokument nie jest wystawiony. Wymaga programu do faktur.'}</span>
             </span>
           </label>
-          <label className="checkrow">
-            <input type="checkbox" name="wzBezFaktury" value="tak" defaultChecked={v.wzBezFaktury} disabled={u.program !== 'wfirma' || !!v.wzBezFakturyNiedostepne} />
-            <span>
-              WZ przy wysyłce bez faktury
-              <span className="sub">
-                Gdy faktura z Kompletora nie wychodzi i zamówienie wysyłasz przyciskiem „Wyślij bez faktury”, Kompletor zakłada w wFirmie dokument WZ, zamiast zostawiać pozycję „Wydane bez dokumentu” do ręcznego zamknięcia. Wymaga włączonego „Wystawiaj faktury z Kompletora”.{' '}
-                {u.program !== 'wfirma' ? 'Dostępne tylko z programem wFirma (stan magazynu prowadzony w wFirmie).' : (v.wzBezFakturyNiedostepne ?? '')}
-              </span>
-            </span>
-          </label>
-          <input type="hidden" name="korektyWlaczonePole" value="tak" />
-          <label className="checkrow">
-            <input type="checkbox" name="korektyWlaczone" value="tak" defaultChecked={v.korektyWlaczone} disabled={u.program !== 'wfirma'} />
-            <span>
-              Korekty faktur przy zwrotach z Kompletora
-              <span className="sub">
-                Na karcie zwrotu przycisk „Zleć korektę faktury” wystawia korektę w wFirmie. Wyłączone = korektę wystawiasz w wFirmie sam i kończysz zwrot przyciskiem „Korekta wystawiona poza Kompletorem”. Wymaga włączonego „Wystawiaj faktury z Kompletora”. Pierwszą korektę po włączeniu sprawdź w wFirmie.
-                {u.program !== 'wfirma' ? ' Dostępne tylko z programem wFirma.' : ''}
-              </span>
-            </span>
-          </label>
-          {fakturownia ? <p className="small muted">W obiegu ZK zamówienia w walucie obcej otrzymują fakturę w walucie zamówienia.</p> : <>
-          <input type="hidden" name="walutaZamowieniaPole" value="tak" />
-          <label className="checkrow">
-            <input type="checkbox" name="walutaZamowienia" value="tak" defaultChecked={v.walutaZamowienia} disabled={u.program !== 'wfirma'} />
-            <span>
-              Faktury w walucie zamówienia
-              <span className="sub">
-                Zamówienie w innej walucie niż złotówki (np. Allegro w Czechach) dostaje fakturę w wFirmie w tej walucie, z cenami i wysyłką jak w zamówieniu. Wyłączone: takie zamówienie czeka na fakturę wystawioną ręcznie. Zamówienia sprzed włączenia: sprawdź w wFirmie, czy mają fakturę, i kliknij „Ponów fakturę” na karcie.
-                {u.program !== 'wfirma' ? ' Dostępne tylko z programem wFirma.' : ''}
-              </span>
-            </span>
-          </label>
-          </>}
+          {wFirma && (
+            <p className="small muted">
+              Dotychczas w wFirmie: WZ bez faktury {v.wzBezFaktury ? 'włączone' : 'wyłączone'}, korekty przy zwrotach {v.korektyWlaczone ? 'włączone' : 'wyłączone'}, faktury w walucie zamówienia {v.walutaZamowienia ? 'włączone' : 'wyłączone'}.
+            </p>
+          )}
+          {fakturownia && <p className="small muted">W obiegu ZK zamówienia w walucie obcej otrzymują fakturę w walucie zamówienia.</p>}
         </Karta>
 
         <Karta tytul="Pozycja wysyłki na dokumencie" opis={fakturownia ? 'W obiegu ZK nazwa dostawy pochodzi z karty usługi w Fakturowni. Stawkę VAT wybierzesz poniżej.' : 'Nazwa i stawka VAT kosztu wysyłki na fakturze'}>
@@ -209,7 +173,7 @@ export default async function DokumentySprzedazy() {
           zwijana
           otwarta={ksef}
           tytul="Numeracja i KSeF (tylko Faktury Kompletora + KSeF)"
-          opis={ksef ? 'Używane przy programie Faktury Kompletora + KSeF' : 'Nieużywane przy wybranym programie (np. wFirma numeruje faktury sama); rozwiń, gdy przechodzisz na KSeF'}
+          opis={ksef ? 'Używane przy programie Faktury Kompletora + KSeF' : 'Rozwiń, gdy wybierasz Faktury Kompletora + KSeF'}
         >
           <div className="grid g3">
             <div className="field">
@@ -291,7 +255,7 @@ export default async function DokumentySprzedazy() {
               </span>
             </span>
           </label>
-          {Object.keys(v.kodyVatWfirmy).length > 0 && (
+          {wFirma && Object.keys(v.kodyVatWfirmy).length > 0 && (
             <p className="small muted">
               Kody VAT konta wFirmy: {Object.entries(v.kodyVatWfirmy).map(([s, id]) => `${s} → ${id}`).join(', ')} (ustawia konfiguracja firmy).
             </p>

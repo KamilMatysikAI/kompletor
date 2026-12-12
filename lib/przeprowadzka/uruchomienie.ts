@@ -4,6 +4,7 @@
 import type { PrismaClient } from '@prisma/client'
 import type { AdapterRegistry } from '../adaptery/rejestr'
 import { organizationIdOf } from '../db'
+import { bladStanuKatalogu } from '../import/katalog'
 import { loadCatalogRules } from '../organizacje'
 import { przelicz, zamowieniaDoPrzeniesienia, type ZebraneDane } from './przebieg'
 import { renderMarkdown, zbudujRaport, type RaportJson } from './raport'
@@ -41,6 +42,8 @@ export async function uruchomPrzeprowadzke(db: PrismaClient, u: Uruchomienie): P
   const otwarte = new Set(plan.statusy.filter((s) => !TERMINALNE.has(s.status)).map((s) => s.blStatusId))
   const zamowieniaPominiete = u.dane.zamowienia.otwarte.filter((o) => otwarte.has(o.order_status_id)).length - doPrzeniesienia.length
   const powody = await powodyOdmowy(db, plan, otwartePoStatusie, statusyNiepobrane, u.dane.zamowienia.complete)
+  const bladStanow = bladStanuKatalogu(u.dane.katalog)
+  if (bladStanow) powody.push(bladStanow.message)
   // plan statusów firmy z BL i automatów liczony ze stanu PRZED zapisem (raport zapisu pokazuje, co dodał)
   const przed = await statusyFirmy(db)
   const automatyZalozone = znacznikAutomatowBl((await db.organization.findFirst({ select: { settings: true } }))?.settings) !== null

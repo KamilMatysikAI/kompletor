@@ -92,10 +92,14 @@ export function renderReport(raw: RawSources, a: Analysis, meta: { generatedAt: 
   if (raw.wfirma) {
     const c = a.compliance!
     L.push(`- wFirma: **${fmt(raw.wfirma.goods.length)}** towarów w magazynie wFirmy. Produkty BL (bez zestawów) z odpowiednikiem w wFirmie: **${fmt(c.checked - c.withoutCounterpart.length)} z ${fmt(c.checked)}** (po linku BL ${fmt(c.byMatch.LINK)}, po SKU ${fmt(c.byMatch.SKU)}, po EAN ${fmt(c.byMatch.EAN)}); bez odpowiednika **${fmt(c.withoutCounterpart.length)}**.`)
+  } else if (raw.stockSource === 'fakturownia') {
+    L.push(`- Fakturownia: **${fmt(raw.fakturownia?.length ?? 0)}** poprawnych SKU. Połączono **${fmt(stocked.length)}** produktów BL po SKU. Bez jednoznacznego dopasowania: **${fmt(a.plan.blWithoutWfirma.length)}**.`)
+  } else if (raw.stockSource === 'bl') {
+    L.push('- Stany startowe pochodzą z magazynu BaseLinkera.')
   } else {
     L.push('- wFirma: **nie pobrano** (brak kluczy albo błąd) — sekcja zgodności pusta.')
   }
-  L.push(`- Produkty w nowym systemie po imporcie: **${fmt(stocked.length)}** ze stanem (towar/komplet wFirmy) + **${fmt(bundles.length)}** zestawów wirtualnych.`)
+  L.push(`- Produkty w nowym systemie po imporcie: **${fmt(stocked.length)}** ze stanem + **${fmt(bundles.length)}** zestawów wirtualnych.`)
   L.push(`- Zamówienia BL od ${sinceDate} (${raw.salesDays} dni): **${fmt(raw.sales.orders)}** (najstarsze potwierdzone: ${oldest}); użyte tylko pozycje: produkt, oferta, ilość.`)
   if (raw.sales.complete === false) {
     L.push('- **UWAGA: sprzedaż pobrana niepełna** (błąd albo przerwanie `getOrders`, szczegóły w „Problemy przy pobieraniu”) — liczby sprzedaży i próg poniżej są zaniżone.')

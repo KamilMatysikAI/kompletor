@@ -7,11 +7,9 @@ import { BlOdmowaKatalogu, LIMIT_PRZYCZYNY, liniaProblemu, przytnijPrzyczyne, ra
 
 const zrodla = (bl: BaseLinkerReadOnly) => ({
   bl,
-  wfirma: null,
   empik: null,
   inventoryId: '1',
   salesDays: 0,
-  wfirmaWarehouseId: null,
   shopStorages: ['shop_1'],
   channels: { shopAccounts: [], empikAccountId: null },
 })

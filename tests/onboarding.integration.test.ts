@@ -151,7 +151,7 @@ describe('przeprowadzka z BaseLinkera z panelu', () => {
     expect(s.wToku).toBeNull()
     expect(s.proba?.status).toBe('OK')
     // ten sam raport co CLI (zbierz + uruchomPrzeprowadzke na tej samej atrapie)
-    const cli = await uruchomPrzeprowadzke(db, { firma: 'x', dane: await zbierz({ bl: new AtrapaBlPrzeprowadzki().client(), wfirma: null, wfirmaWarehouseId: null }, { registry, now: NOW }), registry, zapisz: false, now: NOW })
+    const cli = await uruchomPrzeprowadzke(db, { firma: 'x', dane: await zbierz({ bl: new AtrapaBlPrzeprowadzki().client() }, { registry, now: NOW }), registry, zapisz: false, now: NOW })
     expect(s.proba!.s!.coPrzejdzie).toEqual(cli.raport.coPrzejdzie)
     expect(s.proba!.s!.powodyOdmowy).toHaveLength(cli.powodyOdmowy.length)
     expect(s.proba!.s!.powodyOdmowy.join(' ')).toMatch(/Status Xyz.*sekcji „Decyzje”/) // ekran: formularz zamiast pliku mapy

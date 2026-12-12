@@ -1,4 +1,4 @@
-// Import katalogu, stanów startowych i powiązań ofert z BL + zgodność z wFirmą. Wszystko TYLKO DO ODCZYTU ze źródeł.
+// Import katalogu, stanów startowych i powiązań ofert. Źródła BL, Fakturownia i Empik są tylko do odczytu.
 //
 //   npm run import:katalog -- [--firma <slug>] [--raport <katalog>] [--zapisz-zrzut <plik.json>] [--z-zrzutu <plik.json>]
 //                             [--bez-bazy | --na-sucho] [--dni N] [--klucze-z <mapa.json>]
@@ -10,7 +10,7 @@
 // klientów). Więcej niż sufit = błąd; lokalnie, żeby raport liczył sprzedaż, ustaw np. KATALOG_IMPORT_DNI_SPRZEDAZY=90.
 //
 // --firma: firma, do której idzie import; domyślnie SELFHOST_ORG_SLUG albo jedyna firma w bazie.
-// Konfiguracja (inventory BL, magazyn wFirmy, sklepy, konto Empik) z bazy firmy; klucze z jej sekretów, w self-hoście
+// Konfiguracja (katalog BL, magazyn Fakturowni, sklepy, konto Empik) z bazy firmy; klucze z jej sekretów, w self-hoście
 // jednofirmowym także z env. Tabela nadpisań: dane/nadpisania-ofert/<id firmy>.csv.
 //
 // --klucze-z <mapa.json> (albo env KLUCZE_LOKALNE): brakujące klucze z plików .env innych projektów wg mapy trzymanej
@@ -18,7 +18,6 @@
 // Zrzut (--zapisz-zrzut) zawiera dane produktów i linie sprzedaży (produkt, ilość, id zamówienia BL) —
 // bez danych klientów; i tak trzymaj go poza repo: sama nazwa pliku ląduje w %LOCALAPPDATA%logistykazrzuty,
 // ścieżka wewnątrz repo jest odrzucana.
-// Brak kluczy któregoś źródła bez --bez-bazy = kod wyjścia 1 (niepełny przebieg wyłączałby oferty).
 import 'dotenv/config'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -41,7 +40,7 @@ import { bramkaOpcji } from '../lib/cli/opcje'
 /** Pomoc polecenia (`-h`, `--help`): ten sam opis co na górze pliku. */
 const POMOC = `kompletor import-katalogu (pomoc: -h, --help)
 
-Import katalogu, stanów startowych i powiązań ofert z BL + zgodność z wFirmą. Wszystko TYLKO DO ODCZYTU ze źródeł.
+Import katalogu i powiązań ofert z BL oraz stanów startowych z Fakturowni albo magazynu BL. Wszystko TYLKO DO ODCZYTU ze źródeł.
 
   npm run import:katalog -- [--firma <slug>] [--raport <katalog>] [--zapisz-zrzut <plik.json>] [--z-zrzutu <plik.json>]
                             [--bez-bazy | --na-sucho] [--dni N] [--klucze-z <mapa.json>]
@@ -52,7 +51,7 @@ Import katalogu, stanów startowych i powiązań ofert z BL + zgodność z wFirm
 klientów). Więcej niż sufit = błąd; lokalnie, żeby raport liczył sprzedaż, ustaw np. KATALOG_IMPORT_DNI_SPRZEDAZY=90.
 
 --firma: firma, do której idzie import; domyślnie SELFHOST_ORG_SLUG albo jedyna firma w bazie.
-Konfiguracja (inventory BL, magazyn wFirmy, sklepy, konto Empik) z bazy firmy; klucze z jej sekretów, w self-hoście
+Konfiguracja (katalog BL, magazyn Fakturowni, sklepy, konto Empik) z bazy firmy; klucze z jej sekretów, w self-hoście
 jednofirmowym także z env. Tabela nadpisań: dane/nadpisania-ofert/<id firmy>.csv.
 
 --klucze-z <mapa.json> (albo env KLUCZE_LOKALNE): brakujące klucze z plików .env innych projektów wg mapy trzymanej
@@ -60,7 +59,7 @@ poza repo (scripts/klucze-lokalne.ts), bez kopiowania ich do tego repo i bez wyp
 Zrzut (--zapisz-zrzut) zawiera dane produktów i linie sprzedaży (produkt, ilość, id zamówienia BL) —
 bez danych klientów; i tak trzymaj go poza repo: sama nazwa pliku ląduje w %LOCALAPPDATA%logistykazrzuty,
 ścieżka wewnątrz repo jest odrzucana.
-Brak kluczy któregoś źródła bez --bez-bazy = kod wyjścia 1 (niepełny przebieg wyłączałby oferty).`
+Brak tokenu BL albo kluczy do wybranego magazynu Fakturowni przerywa import. Brak kluczy Empiku pomija to źródło.`
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name)
@@ -137,30 +136,22 @@ async function run(env: Env, fromDump: string | undefined, noDb: boolean, org: O
     const c = await clientsForOrg(db!, { env, envFallback: org!.envFallback })
     channels = channelMapOf(c.config)
     rules = c.config.catalog
-    if (c.missing.length) {
-      if (!noDb) {
-        console.error(`[import] brak kluczy: ${c.missing.join(', ')} — zapis do bazy odrzucony (sekrety firmy, .env albo --bez-bazy)`)
-        return 1
-      }
-      console.warn(`[import] brak kluczy: ${c.missing.join(', ')} — te źródła pominięte (tylko raport, bez bazy)`)
-    }
     if (c.missingOptional.length) console.warn(`[import] brak kluczy: ${c.missingOptional.join(', ')} — Empik pominięty, jego oferty nie są wyłączane`)
     const zamowienia = salesDays
       ? `zamówienia BL (${salesDays} dni)`
       : 'bez zamówień BL (KATALOG_IMPORT_DNI_SPRZEDAZY=0: raport bez sprzedaży, oferty nie będą wyłączane)'
-    console.log(`[import] firma ${org!.slug}: pobieram BL katalog, sklepy Woo (przez BL), ${zamowienia}, wFirma, Empik — tylko odczyt…`)
+    console.log(`[import] firma ${org!.slug}: pobieram katalog BL, sklepy Woo (przez BL), ${zamowienia}, stany z ${c.fakturownia ? 'Fakturowni' : 'BL'} i oferty Empiku.`)
     raw = await collectSources({
       bl: c.bl,
-      wfirma: c.wfirma,
+      zrodloStanu: c.fakturownia ? { fakturownia: c.fakturownia } : {},
       empik: c.empik,
       inventoryId: c.config.inventoryId,
       salesDays,
-      wfirmaWarehouseId: c.config.wfirmaWarehouseId,
       shopStorages: c.config.shops.map((x) => x.storageId),
       channels,
     }).catch(async (e: unknown) => {
       // odmowa BL zostaje w przebiegach importu jak w workerze; na sucho nic nie zapisujemy
-      if (e instanceof BlOdmowaKatalogu && !noDb && db) await db.importRun.create({ data: { kind: 'katalog-bl-wfirma', status: 'FAILED', finishedAt: new Date(), error: e.message } }).catch(() => undefined) // błąd zapisu nie przykrywa odmowy
+      if (e instanceof BlOdmowaKatalogu && !noDb && db) await db.importRun.create({ data: { kind: 'katalog-bl', status: 'FAILED', finishedAt: new Date(), error: e.message } }).catch(() => undefined)
       throw e
     })
   }
@@ -186,7 +177,7 @@ async function run(env: Env, fromDump: string | undefined, noDb: boolean, org: O
     console.log(`[import] raport: ${path.join(dir, 'raport-mapowania.md')} + ${Object.keys(rep.csv).length} CSV`)
   }
   console.log(
-    `[import] BL ${raw.bl.products.length}, wFirma ${raw.wfirma?.goods.length ?? 0}, oferty ${a.offers.length}, ` +
+    `[import] BL ${raw.bl.products.length}, oferty ${a.offers.length}, ` +
       `produkty ${a.plan.products.length}, problemy pobierania ${raw.issues.length}`,
   )
   for (const i of raw.issues.slice(0, LIMIT_TRESCI)) console.warn(`[import] problem pobierania: ${liniaProblemu(i)}`)

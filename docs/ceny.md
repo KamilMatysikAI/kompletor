@@ -4,13 +4,13 @@ Ekran **Produkty → Ceny w kanałach** (adres `/produkty/ceny`) pokazuje, jaka 
 (sklep, Allegro, Empik), skąd Kompletor ją bierze i kiedy ostatnio ją odświeżył, a obok cenę, którą ma kanał.
 Wiersze z różnicą są na czerwono. Ten sam widok pobierzesz jako plik Excela (XLSX).
 
-**Kompletor na razie tylko pokazuje.** Nie wysyła cen do kanałów, nie zmienia cen w wFirmie i nie rusza promocji
+**Kompletor na razie tylko pokazuje.** Nie wysyła cen do kanałów ani nie rusza promocji
 w sklepie. Zmianę ceny w kanale robisz jak dotąd: w panelu kanału albo w sklepie.
 
 ## Gdzie to jest i kto widzi
 
 Przycisk **„Ceny w kanałach”** nad listą produktów. Ekran i plik widzi każdy, kto widzi listę produktów. Ustawienia
-(cenniki, źródło ceny konta, ceny ręczne, „Odśwież z wFirmy”) zmienia osoba z uprawnieniem do dodawania produktów
+(cenniki, źródło ceny konta, ceny ręczne) zmienia osoba z uprawnieniem do dodawania produktów
 (domyślnie Właściciel i Biuro).
 
 ## Cenniki
@@ -18,42 +18,9 @@ Przycisk **„Ceny w kanałach”** nad listą produktów. Ekran i plik widzi ka
 Cennik to lista cen produktów. Firma może mieć kilka, np. **detaliczny** i **hurtowy**; każde konto kanału wskazuje
 swój. Dzięki temu sklep hurtowy ma ceny niezależne od detalicznych.
 
-Cennik bierze ceny z jednego źródła:
+Nowe cenniki zakładasz w Kompletorze. Cenę wpisujesz po SKU w sekcji „Ceny wpisane ręcznie”. Cena musi być większa od zera, a pusta kwota ją usuwa. [Fakturownia](integracje/fakturownia.md) może zasilać wskazany cennik w PLN po włączeniu synchronizacji cen.
 
-- **z wFirmy**: z grupy cen towaru w wFirmie (np. „detaliczna”, „hurtowa”; nazwa jak w wFirmie, wielkość liter bez
-  znaczenia). Cenę zmieniasz w wFirmie. Grupa, w której towar ma cenę 0, liczy się jak brak ceny. Pod formularzem
-  nowego cennika widać nazwy grup cen, które przyszły w ostatnim odczycie z wFirmy.
-- **wpisane w Kompletorze**: cenę wpisujesz na tym ekranie (sekcja „Ceny wpisane ręcznie”, po SKU). Cena musi być
-  większa od zera; pusta kwota usuwa cenę.
-
-Cennik poprawisz albo usuniesz przyciskiem **„Zmień”** przy cenniku: nazwę, grupę cen w wFirmie (np. po literówce) albo
-walutę cennika wpisanego w Kompletorze. Po zmianie grupy cen dotychczasowe ceny są nieaktualne do kolejnego odczytu
-z wFirmy. Cennika, który wskazuje konto kanału, nie da się usunąć: najpierw zmień źródło ceny tego konta.
-
-### Kiedy zmiana z wFirmy dojdzie do Kompletora
-
-Ceny z wFirmy przychodzą przy pełnym odczycie stanów z wFirmy: co noc oraz po kliknięciu **„Odśwież z wFirmy”**
-(albo „Synchronizuj stany” na liście produktów). Po kliknięciu nowe ceny są w Kompletorze po kilku minutach.
-Odczyt cen nie wysyła do wFirmy żadnego dodatkowego zapytania: ceny są w tej samej odpowiedzi co stany.
-
-Przy każdym cenniku z wFirmy widać datę ostatniego pełnego odczytu, a przy każdej ofercie: kiedy cena została
-odświeżona. Towar, który w danej grupie cen nie ma już ceny albo nie wrócił w ostatnim odczycie, ma status
-**„cena nieaktualna”**: Kompletor nie liczy z niej ceny oczekiwanej, dopóki wFirma znów jej nie poda.
-
-Gdy ceny z odczytu nie zapiszą się w Kompletorze (np. błąd bazy), stany i tak się zapisują, firma dostaje
-powiadomienie „wFirma: ceny do cenników nie zapisały się”, a cenniki z wFirmy nie dostają nowej daty odczytu. Pierwszy
-odczyt bez błędów zamyka powiadomienie.
-
-### Kiedy cennik z wFirmy nie działa
-
-Cennik z wFirmy odświeża się **tylko** przy pełnym odczycie stanów z wFirmy, czyli w firmie, w której stany prowadzi
-lustro wFirmy (**Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży**, „Kto prowadzi stan magazynu”: „Lustro magazynu wFirmy”). Firma, w której stany prowadzi Kompletor, nie może
-założyć cennika z wFirmy: Kompletor odmówi i wyjaśni dlaczego, bo takie ceny nigdy by się nie odczytały. Taka firma
-zakłada cennik „wpisane w Kompletorze”.
-
-Odczyt obejmuje tylko towary z magazynu wFirmy, który lustro czyta. Produkt bez stanu (np. e-book, usługa) albo towar
-z innego magazynu wFirmy nie wraca w odczycie, więc w cenniku z wFirmy nie dostanie ceny (status „brak ceny
-w cenniku”). Dla takich produktów ustaw cenę ręczną oferty albo osobny cennik wpisany w Kompletorze.
+Przyciskiem **„Zmień”** poprawisz nazwę, walutę albo usuniesz cennik. Przed usunięciem cennika używanego na koncie zmień źródło ceny tego konta. Dawne ceny z wFirmy pozostają w podglądzie, a źródło ceny na koncie możesz przełączyć na cennik Kompletora.
 
 ## Skąd cena w kanale (każde konto osobno)
 
@@ -71,7 +38,7 @@ każdej oferty: wpisz numer oferty (albo znajdź ją szukaniem nad tabelą i kli
 
 ## Waluta
 
-Każdy cennik ma walutę: cennik z wFirmy jest w PLN, cennik wpisany w Kompletorze może mieć inną (np. EUR). Kompletor
+Każdy cennik ma walutę: cennik może mieć walutę inną niż PLN (np. EUR). Kompletor
 nie przelicza kursów. Gdy kanał podaje cenę w innej walucie niż cennik konta (np. sklep w EUR), wiersz ma status
 **„inna waluta”** zamiast różnicy, a ustawienie takiego cennika na koncie w innej walucie zostaje odrzucone. Waluta
 oferty pochodzi z „Pobierz oferty” (sklep WooCommerce: waluta sklepu z jego ustawień, Allegro i Empik: waluta oferty).
@@ -93,8 +60,8 @@ promocji nie ma. Rabat Empiku, którego Kompletor nie umie odczytać, daje „ka
 |---|---|
 | zgodna | cena regularna w kanale = cena wg Kompletora |
 | różnica | kanał ma inną cenę; kolumna „Różnica” = cena w kanale − cena wg Kompletora (zł i %) |
-| brak ceny w cenniku | produkt nie ma ceny w cenniku konta (np. nie ma jej w tej grupie cen w wFirmie albo cena to 0) |
-| cena nieaktualna | cennik z wFirmy nie potwierdził tej ceny w ostatnim pełnym odczycie (towar stracił cenę w grupie, zniknął z odczytu albo odczyt miał błąd) |
+| brak ceny w cenniku | produkt nie ma ceny w cenniku konta |
+| cena nieaktualna | historyczna cena z wFirmy nie została potwierdzona przed wycofaniem odczytów |
 | inna waluta | kanał podaje cenę w innej walucie niż cennik konta; kwot nie porównujemy |
 | kanał nie podał ceny | ostatni odczyt ofert nie miał ceny (np. sklep z cenami netto bez stawki VAT) albo ofert jeszcze nie pobrano |
 | kanał ma własne ceny | konto ustawione na „nie ruszaj” |

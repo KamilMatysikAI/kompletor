@@ -3,7 +3,7 @@
 //
 // źródło idzie przez program do faktur firmy (Ustawienia → Dokumenty sprzedaży, lib/dokumenty):
 // `brak` → BRAK (firma nie wystawia dokumentów w Kompletorze; reguła i tak nie planuje maila bez wystawionej faktury),
-// `wfirma` → plik z wFirmy (`zrodloPdfZProgramu`), `ksef` → nasz generator przez tę samą funkcję (faktura przyjęta
+// `wfirma` → plik z archiwum, jeśli zapisano kopię lokalną, `ksef` → nasz generator przez tę samą funkcję (faktura przyjęta
 // w KSeF albo wystawiona poza KSeF dla osoby prywatnej), inny program → dostawca dokumentów ze zdolnością `pdf`
 // (`umiePdf(d)` i `d.pdf(docId)`). Dostawca bez tej zdolności = BRAK, chwilowy błąd dostawcy = POZNIEJ. Numer
 // dokumentu do tematu maila z próby wystawienia (InvoiceAttempt.number), gdy program go podał.
@@ -75,14 +75,14 @@ const krotko = (e: unknown) => (e instanceof Error ? e.message : String(e)).repl
  * klienta (aktor `system:poczta`) jak przy wFirmie: PDF niesie pełne dane nabywcy.
  */
 export function zrodloPdfZDokumentow(deps: { env?: Record<string, string | undefined>; fetch?: FetchLike; dostawca?: FabrykaDostawcy } = {}): ZrodloPdf {
-  const wfirma = zrodloPdfZProgramu(deps.env ?? process.env, deps.fetch)
+  const wbudowany = zrodloPdfZProgramu(deps.env ?? process.env, deps.fetch)
   const fabryka = deps.dostawca ?? fabrykaWbudowana
   return {
     async pobierz(db, p) {
       const { program } = await ustawieniaDokumentowFirmy(db)
       if (program === 'brak') return { stan: 'BRAK', powod: 'firma nie wystawia dokumentów sprzedaży w Kompletorze (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży)' }
       // Wbudowana Fakturownia korzysta z programu zapisanego przy próbie. Jawna fabryka adaptera może ją zastąpić.
-      if (program === 'wfirma' || program === 'ksef' || (program === FAKTUROWNIA_KEY && !deps.dostawca)) return wfirma.pobierz(db, p)
+      if (program === 'wfirma' || program === 'ksef' || (program === FAKTUROWNIA_KEY && !deps.dostawca)) return wbudowany.pobierz(db, p)
       let d: DostawcaDokumentow | null
       try {
         d = await fabryka(db, program)

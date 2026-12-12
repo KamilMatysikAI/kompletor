@@ -11,7 +11,7 @@
 // --raport: katalog na raport (Markdown + JSON); domyślnie lokalny katalog użytkownika. Ścieżka w repo = błąd.
 // --zrzut / --z-zrzutu: zebrane dane (konfiguracja BL, katalog, zamówienia PO odrzuceniu danych osobowych) — poza repo.
 // Token: sekret firmy BASELINKER_TOKEN (`npm run sekret -- --firma <slug> --ustaw BASELINKER_TOKEN --ze-stdin`);
-// klucze wFirmy opcjonalne (z nimi stan startowy z wFirmy, bez nich z magazynu BL).
+// Stan startowy z wybranego magazynu Fakturowni albo z magazynu BL.
 // Kody wyjścia: 0 — gotowe (tryb próbny także przy sprawach do decyzji), 1 — błąd albo odmowa zapisu.
 import 'dotenv/config'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -19,7 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { defaultRegistry } from '../lib/adaptery/domyslne'
 import { createOrgClient, createSystemClient } from '../lib/db'
-import { WFIRMA_KEYS, type Env } from '../lib/konfiguracja'
+import { fakturowniaDoImportu, type Env } from '../lib/konfiguracja'
 import { envSecretsAllowed, listActiveOrganizations } from '../lib/organizacje'
 import { BlPrzeprowadzka } from '../lib/przeprowadzka/metody'
 import { wczytajZrzut, zbierz, type ZebraneDane } from '../lib/przeprowadzka/przebieg'
@@ -27,8 +27,6 @@ import { parseMapa, PUSTA_MAPA } from '../lib/przeprowadzka/statusy'
 import { uruchomPrzeprowadzke } from '../lib/przeprowadzka/uruchomienie'
 import { OdmowaZapisu } from '../lib/przeprowadzka/zapis'
 import { resolveSecrets } from '../lib/sekrety'
-import { DEFAULT_WAREHOUSE } from '../lib/rdzen/stan'
-import { WfirmaReadOnly } from '../lib/zrodla/wfirma'
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name)
@@ -78,19 +76,16 @@ async function main(): Promise<number> {
       if (arg('--katalog') && arg('--katalog') !== dane.katalogArg) throw new Error(`zrzut zebrany dla katalogu ${dane.katalogArg ?? '(domyślny)'} — --katalog zbierz od nowa`)
       console.log(`[przeprowadzka] dane ze zrzutu ${zZrzutu} (pobrane ${dane.pobrano})`)
     } else {
-      const secrets = await resolveSecrets(db, ['BASELINKER_TOKEN', ...WFIRMA_KEYS], { env, envFallback: org.envFallback })
+      const src = { env, envFallback: org.envFallback }
+      const secrets = await resolveSecrets(db, ['BASELINKER_TOKEN'], src)
       if (!secrets['BASELINKER_TOKEN']) {
         console.error(`[przeprowadzka] brak tokenu BL: npm run sekret -- --firma ${org.slug} --ustaw BASELINKER_TOKEN --ze-stdin`)
         return 1
       }
       const bl = new BlPrzeprowadzka(secrets['BASELINKER_TOKEN'])
-      const wfirma = WFIRMA_KEYS.every((k) => secrets[k])
-        ? new WfirmaReadOnly({ accessKey: secrets['WFIRMA_ACCESS_KEY']!, secretKey: secrets['WFIRMA_SECRET_KEY']!, appKey: secrets['WFIRMA_APP_KEY']!, companyId: secrets['WFIRMA_COMPANY_ID']! })
-        : null
-      const wh = await db.warehouse.findFirst({ where: { id: DEFAULT_WAREHOUSE }, select: { wfirmaWarehouseId: true } })
-      if (wfirma && !wh?.wfirmaWarehouseId) console.warn('[przeprowadzka] klucze wFirmy są, ale magazyn firmy nie ma wfirmaWarehouseId — stan startowy z magazynu BL')
-      console.log(`[przeprowadzka] firma ${org.slug}: czytam BL (tylko metody z listy)${wfirma && wh?.wfirmaWarehouseId ? ' i wFirmę' : ''}…`)
-      dane = await zbierz({ bl, wfirma, wfirmaWarehouseId: wh?.wfirmaWarehouseId ?? null }, { katalog: arg('--katalog'), mapa, registry })
+      const fakturownia = await fakturowniaDoImportu(db, src)
+      console.log(`[przeprowadzka] firma ${org.slug}: czytam katalog BL i stan z ${fakturownia ? 'Fakturowni' : 'magazynu BL'}.`)
+      dane = await zbierz({ bl, fakturownia }, { katalog: arg('--katalog'), mapa, registry })
     }
     const zrzut = arg('--zrzut')
     if (zrzut) {

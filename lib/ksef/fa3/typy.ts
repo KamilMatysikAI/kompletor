@@ -10,7 +10,7 @@ export const FA3_WARIANT = 3
 /** Zapis w szkicu (`KsefInvoiceDraft.wersjaSchemy`). */
 export const FA3_WERSJA = `${FA3_KOD_SYSTEMOWY} ${FA3_WERSJA_SCHEMY}`
 
-/** Stawka po normalizacji (`stawka()` z lib/wfirma/faktura.ts) → kod P_12 i pola sum (P_13_x netto, P_14_x VAT). */
+/** Stawka po normalizacji (`stawka()` z lib/dokumenty/pozycje.ts) → kod P_12 i pola sum (P_13_x netto, P_14_x VAT). */
 export interface StawkaFa3 {
   p12: string
   netto: string

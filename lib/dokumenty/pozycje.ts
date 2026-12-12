@@ -1,8 +1,6 @@
 // Pozycje dokumentu sprzedaży wspólne dla wszystkich programów do faktur.
 //
-// Jedno miejsce, które z zamówienia robi linie dokumentu: wFirma (`zlozFakture`, lib/wfirma/faktura.ts), szkic KSeF
-// (`linieKsef`, lib/ksef/linie.ts) i każdy kolejny program (faktury v2, Fakturownia, korekty) biorą linie STĄD i dokładają
-// tylko to, co jest ich własne (kody VAT konta, forma płatności w słowniku programu, treść żądania).
+// KSeF i Fakturownia korzystają z tych samych kwot i ilości. Każdy program dodaje własną treść dokumentu.
 //
 // Reguły (spec 3.4, 15.1):
 // - wszystko w groszach (liczby całkowite); ilość pozycji `qty − qtyOdrzucone` w jednostce bazowej, cena za sztukę oferty

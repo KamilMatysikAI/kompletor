@@ -14,7 +14,7 @@ type Paczka = {
   linie: readonly Linia[]
   rezerwacje: readonly Rezerwacja[]
   produkty: readonly Produkt[]
-  dopuszczoneSku: readonly string[]
+  dopuszczoneSku: readonly string[] | null
   towary: ReadonlyMap<string, number>
 }
 
@@ -22,7 +22,7 @@ export function pozycjePelnejPaczki(p: Paczka): PozycjeRezerwacji | null {
   if (p.parentOrderId || p.packageNo !== 1 || p.dzieci !== 0 || p.braki !== 0 || !p.lokalnyMagazynId || !p.linie.length) return null
   const produkty = new Map(p.produkty.map((x) => [x.id, x]))
   if (produkty.size !== p.produkty.length) return null
-  const dopuszczone = new Set(p.dopuszczoneSku.map(normalizujSku))
+  const dopuszczone = p.dopuszczoneSku && new Set(p.dopuszczoneSku.map(normalizujSku))
   const zliczone = new Map<string, number>()
   const lokalneId = new Map<number, string>()
   const tysiaczne = new Map<number, number>()
@@ -41,7 +41,7 @@ export function pozycjePelnejPaczki(p: Paczka): PozycjeRezerwacji | null {
     const sku = produkt && normalizujSku(produkt.sku)
     const id = sku && identyfikatorFakturowni(p.towary.get(sku))
     if (!linia || !produkt || produkt.kind !== 'STOCKED' || linia.productId !== r.productId || !sku ||
-        !dopuszczone.has(sku) || !id || !Number.isSafeInteger(r.qtyBase) || r.qtyBase <= 0 ||
+        (dopuszczone && !dopuszczone.has(sku)) || !id || !Number.isSafeInteger(r.qtyBase) || r.qtyBase <= 0 ||
         (produkt.unit !== 'SZT' && produkt.unit !== 'KG')) return null
     const poprzedni = lokalneId.get(id)
     if (poprzedni && poprzedni !== produkt.id) return null

@@ -9,7 +9,7 @@ import { kosztWysylkiZamowienia, type OrderRow, pozycjeZamowienia, type PozycjaZ
 import { slowniki } from '@/lib/ksef/szkice'
 import { wartoscPozycjiGr } from '@/lib/rdzen/ceny'
 import { PRZESYLKA_AKTYWNA, przewoznicyAnulujaZKompletora } from '@/lib/rdzen/brakuje'
-import { kwotaPaczkiDodatkowej } from '@/lib/wfirma/adapter-zapis'
+import { kwotaPaczkiDodatkowej } from '@/lib/dokumenty/pozycje'
 
 export type KwotyPaczek = { kwotyGr: Map<string, number>; powod: null } | { kwotyGr: null; powod: string }
 
