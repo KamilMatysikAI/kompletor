@@ -65,6 +65,12 @@ describe('planKatalogu', () => {
     expect(p).toEqual({ stany: [], ceny: [], pominiete: [{ sku: 'bombka-1', powod: 'DUBLET_KODU' }] })
   })
 
+  it('planuje wyzerowanie starej rezerwacji nawet przy takim samym stanie z Fakturowni', () => {
+    const produkty = [produkt('BOMBKA-1', { stan: 7, wyzerujRezerwacje: true })]
+    const p = planKatalogu({ produkty, podzbior: ['bombka-1'], indeks, stany, ceny: null })
+    expect(p.stany).toEqual([{ productId: 'p-BOMBKA-1', sku: 'BOMBKA-1', z: 7, na: 7 }])
+  })
+
   it('idempotentne: te same wartości = pusty plan', () => {
     const produkty = [produkt('BOMBKA-1', { stan: 7, cena: 12.99 })]
     const p = planKatalogu({ produkty, podzbior: ['bombka-1'], indeks, stany, ceny })

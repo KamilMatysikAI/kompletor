@@ -3,6 +3,7 @@
 //   (1) blokada doradcza zamówienia → (2) wiersze Stock rosnąco po productId → (3) Order/OrderLine/Reservation/…
 // `db`/`tx` to zawsze klient jednej firmy (lib/db.ts, RLS) — surowe SQL widzi tylko jej wiersze, a
 // INSERT bez "organizationId" dostaje firmę z sesji. Klucze blokad doradczych zawierają firmę (blokady są globalne).
+import { stanFakturowni } from '../fakturownia/zrodlo-stanu'
 import type { Prisma, PrismaClient } from '@prisma/client'
 
 export type Tx = Prisma.TransactionClient
@@ -96,10 +97,13 @@ export class StockBook {
   private readonly before = new Map<string, StockRow>()
   private readonly touched = new Set<string>()
 
-  constructor(readonly warehouseId: string) {}
+  // W jednym przydziale dostawy tej samej sztuki nie można rozdać dwóm pozycjom.
+  private readonly przydzielono = new Map<string, number>()
+
+  constructor(readonly warehouseId: string, readonly stanFakturowni = false) {}
 
   static async lock(tx: Tx, warehouseId: string, productIds: Iterable<string>): Promise<StockBook> {
-    const book = new StockBook(warehouseId)
+    const book = new StockBook(warehouseId, warehouseId === DEFAULT_WAREHOUSE && await stanFakturowni(tx))
     await book.lockMore(tx, productIds)
     return book
   }
@@ -116,6 +120,10 @@ export class StockBook {
     for (const r of rows) {
       this.rows.set(r.productId, { ...r })
       this.before.set(r.productId, { ...r })
+      if (this.stanFakturowni && r.reserved > 0) {
+        const physical = availableOf(r)
+        this.set(r.productId, { physical, wfirmaCount: physical - r.pendingDelta, reserved: 0, overcommitSince: null, overcommitListedAt: null })
+      }
     }
   }
 
@@ -129,15 +137,19 @@ export class StockBook {
 
   available(productId: string): number {
     const r = this.rows.get(productId)
-    return r ? availableOf(r) : 0
+    return r ? Math.max(0, availableOf(r) - (this.przydzielono.get(productId) ?? 0)) : 0
   }
 
   change(productId: string, d: { reserved?: number; physical?: number; pending?: number }): void {
     const r = this.rows.get(productId)
     if (!r) throw new Error(`brak zablokowanego wiersza Stock dla ${productId}`)
-    r.reserved += d.reserved ?? 0
+    if (this.stanFakturowni && d.reserved) {
+      this.przydzielono.set(productId, Math.max(0, (this.przydzielono.get(productId) ?? 0) + d.reserved))
+      if (!d.pending && !d.physical) return
+    } else r.reserved += d.reserved ?? 0
     r.pendingDelta += d.pending ?? 0
-    r.physical += (d.physical ?? 0) + (d.pending ?? 0)
+    if (this.stanFakturowni) r.wfirmaCount -= d.pending ?? 0
+    r.physical += (d.physical ?? 0) + (this.stanFakturowni ? 0 : d.pending ?? 0)
     if (r.reserved < 0) throw new Error(`reserved < 0 dla ${productId}`)
     if (r.pendingDelta > 0) throw new Error(`pendingDelta > 0 dla ${productId}`)
     this.touched.add(productId)

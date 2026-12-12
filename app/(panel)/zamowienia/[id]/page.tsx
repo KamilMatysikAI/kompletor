@@ -47,6 +47,7 @@ import { OdswiezajFakture } from './odswiezaj-fakture'
 import { stanSprawdzenia } from '@/lib/karta/towar-uzupelniony'
 import { ZLECENIE_WAZNE_MS } from '@/lib/rdzen/towar-uzupelniony'
 import { zrodloStanu } from '@/lib/rdzen/zrodlo-stanu'
+import { stanFakturowni } from '@/lib/fakturownia/zrodlo-stanu'
 import { stanObieguZk } from '@/lib/fakturownia/obieg-zk'
 
 export const metadata = { title: 'Zamówienie' }
@@ -236,7 +237,7 @@ export default async function Zamowienie({ params, searchParams }: Props) {
       </div>
 
       {/* najpierw co jest w paczce, potem dla kogo (uwaga z 09.11) */}
-      <Pozycje d={d} obiegZk={!!(zk || etapFakturowni)} uprawnienia={ctx.permissions} edytuj={edytuj === 'pozycje'} sposobNowejPaczki={sposobNowejPaczki} />
+      <Pozycje d={d} stanZewnetrzny={await stanFakturowni(ctx.db)} obiegZk={!!(zk || etapFakturowni)} uprawnienia={ctx.permissions} edytuj={edytuj === 'pozycje'} sposobNowejPaczki={sposobNowejPaczki} />
       <div className="card kz-dwie kz-informacje">
         <Szczegoly d={d} />
         <Platnosc d={d} uprawnienia={ctx.permissions} />

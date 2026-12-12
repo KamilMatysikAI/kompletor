@@ -1,3 +1,4 @@
+import { stanFakturowni, zewnetrznyStan } from './zrodlo-stanu'
 import type { Prisma } from '@prisma/client'
 import type { Env } from '../konfiguracja'
 import { zaszyfrujSekret, zapiszSekretTx } from '../sekrety'
@@ -51,11 +52,17 @@ const aktywneRezerwacje = async (tx: Prisma.TransactionClient) => await tx.faktu
   ] },
 }) || await tx.fakturowniaDokument.count({ where: { completedAt: null, saleStartedAt: { not: null }, order: { status: { not: 'ANULOWANE' } } } })
 
+async function sprawdzPowrotDoLokalnegoStanu(tx: Prisma.TransactionClient) {
+  if (await tx.reservation.findFirst({ where: { warehouseId: 'glowny', state: { in: ['ACTIVE', 'CONSUMING'] } }, select: { id: true } }))
+    throw new UstawieniaFakturowniError('Zakończ otwarte przydziały do kompletacji przed wyłączeniem stanów z Fakturowni.')
+}
+
 export async function sprawdzZmianeProgramuFakturowni(tx: Prisma.TransactionClient, odchodzimy: boolean): Promise<void> {
   if (await tx.invoiceAttempt.count({ where: { state: { in: ['SENDING', 'UNKNOWN'] } } })) {
     throw new UstawieniaFakturowniError('Rozlicz dokumenty w toku, zanim zmienisz program na Fakturownię albo z Fakturowni.')
   }
   if (odchodzimy && await aktywneRezerwacje(tx)) throw new UstawieniaFakturowniError('Rozlicz otwarte rezerwacje Fakturowni, zanim zmienisz program.')
+  if (odchodzimy && await stanFakturowni(tx)) await sprawdzPowrotDoLokalnegoStanu(tx)
   if (odchodzimy && await tx.return.count({ where: { status: 'KOREKTA', invoiceDocId: null } }))
     throw new UstawieniaFakturowniError('Rozlicz zlecone korekty Fakturowni, zanim zmienisz program.')
 }
@@ -130,6 +137,7 @@ export async function zapiszFakturownieTx(
     ...(wysylkaProduktId ? { wysylkaProduktId } : {}),
     suchyPrzebieg: input.suchyPrzebieg, rezerwacjeOd,
   }
+  if (ctx.tenSamProgram && zewnetrznyStan(przed) && !zewnetrznyStan(ustawienia)) await sprawdzPowrotDoLokalnegoStanu(tx)
   const zmiana = JSON.stringify(przed) !== JSON.stringify(ustawienia)
   if (zmiana) await tx.auditLog.create({ data: { entity: 'Organization.fakturownia', entityId: ctx.organizationId, actorId: ctx.actorId, before: { ...przed }, after: { ...ustawienia } } })
   return { ustawienia, zmiana: zmiana || !!subdomena || !!input.token }

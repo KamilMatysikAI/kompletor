@@ -110,6 +110,18 @@ export async function allocate(
       // także SHIP_LATER tylko przed zbieraniem: po spakowaniu podzamówienia rezerwacja nie byłaby już skonsumowana
       const eligible = BEFORE_PICKING.includes(order.status) ? rows : []
       if (!eligible.length) continue
+      if (book.stanFakturowni) {
+        const ids = parts.map(p => p.productId)
+        const naPolce = await tx.pendingMovement.findFirst({ where: { orderId: order.id, state: 'MANUAL', type: 'STOCK_MISSING', idempotencyKey: { startsWith: `brak-na-polce:${c0.orderLineId}:` } }, select: { id: true } })
+        if (naPolce) continue
+        const przydzialy = await tx.reservation.groupBy({
+          by: ['productId'], where: { orderId: order.id, warehouseId: wh, productId: { in: ids }, state: 'ACTIVE' }, _sum: { qtyBase: true },
+        })
+        for (const p of parts) {
+          const wydzielone = przydzialy.find(r => r.productId === p.productId)?._sum.qtyBase ?? 0
+          possible = Math.min(possible, Math.floor(((book.get(p.productId)?.physical ?? 0) - wydzielone) / p.perUnit))
+        }
+      }
       // jednostki brakujące per składnik (dla zestawu każdy składnik ma (n−k)·q)
       let missing = Infinity
       for (const p of parts) {

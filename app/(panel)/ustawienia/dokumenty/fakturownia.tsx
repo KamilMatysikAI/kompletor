@@ -55,7 +55,7 @@ export function PolaFakturowni({ u, wybrana, subdomena, token, cenniki }: {
       </div>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.stany" value="tak" defaultChecked={wybrana && u.stany} />
-        <span>Pobieraj stany produktów</span>
+        <span>Pobieraj stany produktów<span className="sub">Przy pełnym katalogu i aktywnym obiegu ZK w trybie zapisu dostępność pochodzi z Fakturowni. Przydział do kompletacji nie pomniejsza jej ponownie.</span></span>
       </label>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.ceny" value="tak" defaultChecked={wybrana && u.ceny} />

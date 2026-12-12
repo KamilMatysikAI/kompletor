@@ -18,7 +18,7 @@ export interface Korekta {
   reason: string
 }
 
-export async function korektaStanu(db: PrismaClient, k: Korekta, opts: { actorId: string; now?: Date; warehouseId?: string; wolnyStanPrzed?: number; wersjaStanuPrzed?: number }): Promise<{ delta: number }> {
+export async function korektaStanu(db: PrismaClient, k: Korekta, opts: { actorId: string; now?: Date; warehouseId?: string; wolnyStanPrzed?: number; wersjaStanuPrzed?: number }): Promise<{ delta: number; wyzerowanoRezerwacje?: boolean }> {
   const wh = opts.warehouseId ?? DEFAULT_WAREHOUSE
   const now = opts.now ?? new Date()
   if (await firmaMaWfirme(db, wh)) throw new KontoError('Firma z wFirmą koryguje stan dokumentem w wFirmie: tu stan to lustro wFirmy')
@@ -37,12 +37,19 @@ export async function korektaStanu(db: PrismaClient, k: Korekta, opts: { actorId
       update: {},
     })
     const book = await StockBook.lock(tx, wh, [p.id])
+    if (book.stanFakturowni && opts.wolnyStanPrzed === undefined) throw new KontoError('Stan magazynowy zmień w Fakturowni.')
     const row = book.get(p.id)!
     // Odczyt zewnętrzny nie widzi jednoczesnego wydania ani rezerwacji Kompletora.
-    if (opts.wolnyStanPrzed !== undefined && (row.reserved !== 0 || row.pendingDelta !== 0 || row.physical !== opts.wolnyStanPrzed)) return { delta: 0 }
+    if (opts.wolnyStanPrzed !== undefined && (row.reserved !== 0 || (!book.stanFakturowni && row.pendingDelta !== 0) || row.physical !== opts.wolnyStanPrzed)) return { delta: 0 }
     if (opts.wersjaStanuPrzed !== undefined && row.version !== opts.wersjaStanuPrzed) return { delta: 0 }
     const delta = k.physicalAfter - row.physical
-    if (delta === 0) return { delta }
+    if (delta === 0) {
+      if (book.stanFakturowni) {
+        await book.flush(tx, now)
+        return { delta, wyzerowanoRezerwacje: true }
+      }
+      return { delta }
+    }
     book.change(p.id, { physical: delta })
     const after = book.get(p.id)!
     book.set(p.id, {
