@@ -200,7 +200,7 @@ export default async function KontoKanalu({ params, searchParams }: Props) {
       />
 
       {wylaczone && (
-        <WylaczonePoBledach stan={wylaczone} now={now} akcja={wlaczPonownie} pola={{ konto: kod }} />
+        <WylaczonePoBledach stan={wylaczone} now={now} akcja={wlaczPonownie} pola={{ konto: kod }} ostatniTest={{ testOk: k.testOk, testCheckedAt: k.testCheckedAt }} />
       )}
 
       {teraz >= 0 && (
