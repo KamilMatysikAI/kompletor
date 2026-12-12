@@ -14,6 +14,8 @@ import { runBlComparison } from '@/lib/cien/bl-porownanie'
 import { accountsForComparison, planOrderPolls } from '@/lib/cien/harmonogram'
 import { NOT_READING_ALERT, pollAccount } from '@/lib/cien/odczyt-zamowien'
 import { loadShadowReading } from '@/lib/cien/stan-odczytu'
+import { stanObieguZk } from '@/lib/fakturownia/obieg-zk'
+import { runReservationExpiry } from '@/lib/rdzen/zamowienia'
 import { resolveSecrets, setSecret } from '@/lib/sekrety'
 import { authorizeAllegro } from '@/scripts/allegro-autoryzacja'
 import { API, AUTH, checkoutForm, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeAllegro, UA } from './allegro-atrapa'
@@ -66,6 +68,30 @@ beforeEach(async () => {
 const poll = (now: Date, d: PrismaClient = db) => allegroAccount(d).then((acc) => pollAccount(d, acc, { registry: defaultRegistry(), secrets: SRC, fetch: fake.fetch, now: () => now }))
 
 describe('Allegro w stanie cienia i porównaniu z BL', () => {
+  it.each(['9001', '9002'])('płatność po 48 godzinach przenosi to samo zamówienie do ZK, oferta %s', async (offerId) => {
+    await db.orderStatusDef.create({ data: { key: 'ZK', name: 'ZK', baseStatus: 'DO_REALIZACJI' } })
+    await storeTokens(iso(4000))
+    const form = { id: 'zakup-48h', boughtAt: iso(-1), lines: [{ id: 'li-1', offerId, qty: 2, price: 25 }] }
+    fake.putForm({ ...form, status: 'FILLED_IN', paid: null, updatedAt: iso(-1) }, 'FILLED_IN')
+    expect(await poll(T)).toMatchObject({ nowe: 1, bledyTrwale: 0 })
+    const row = await db.order.findFirstOrThrow({ where: { externalId: form.id } })
+    const nieoplacone = { status: 'NOWE', companyStatus: null, paymentState: 'UNPAID' }
+    expect(row).toMatchObject(nieoplacone)
+    const read = () => db.order.findUniqueOrThrow({ where: { id: row.id } })
+    await poll(at(1440))
+    await runReservationExpiry(db, { now: at(2879) })
+    expect(await read()).toMatchObject(nieoplacone)
+
+    fake.putForm({ ...form, status: 'READY_FOR_PROCESSING', paid: 50, updatedAt: iso(2879) }, 'READY_FOR_PROCESSING')
+    expect(await poll(at(2880))).toMatchObject({ zmiany: 1, bledyTrwale: 0, doPonowienia: 0 })
+    expect(await read()).toMatchObject({ status: 'DO_REALIZACJI', companyStatus: 'ZK', paymentState: 'PAID' })
+    expect(await stanObieguZk(db, row.id)).toMatchObject({ stan: 'OCZEKUJE' })
+    await poll(at(2882))
+    expect(await db.order.count({ where: { externalId: form.id } })).toBe(1)
+    expect((await stockOf(db, a)).reserved).toBe(offerId === '9001' ? 2 : 0)
+    expect(fake.nonGet()).toEqual([])
+  })
+
   it('withoutAdapter = 0, konto Allegro planowane, czytane do rdzenia i sparowane z BL po external_order_id', async () => {
     await storeTokens(iso(600))
     const st = await loadShadowReading(db, { enabled: true, now: T })
