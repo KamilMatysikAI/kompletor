@@ -9,11 +9,16 @@ import { SZABLON_INPOST, USLUGI_SHIPX, type UslugaShipx } from './inpost'
 import { isGabaryt } from '../stanowisko/gabaryty'
 import type { OdbiorcaPrzesylki } from './zlecenie'
 import { odczytajTelefon } from './telefon'
+import type { NadawcaDpd } from './zlecenie-dpd'
+import { rozdzielAdres } from './zlecenie'
 
 export interface UstawieniaZleceniaInpost {
   /** `custom_attributes.sending_method`, np. dispatch_order [NIEPEWNE: pełna lista wartości]. */
   sendingMethod: string
   ubezpieczenie?: number | null
+  nadawca?: NadawcaDpd
+  komentarz?: string
+  dodatkowePaczki?: readonly PreparedParcel[]
 }
 
 const isUsluga = (v: unknown): v is UslugaShipx => typeof v === 'string' && (USLUGI_SHIPX as readonly string[]).includes(v)
@@ -37,7 +42,11 @@ export function telefonShipx(telefon: string): string {
 }
 
 export function buildShipmentPayload(parcel: PreparedParcel, recipient: OdbiorcaPrzesylki & { kraj?: string | null }, ustawienia: UstawieniaZleceniaInpost, potwierdzoneOstrzezenia: readonly string[] = []): Record<string, unknown> {
-  const bledy = parcel.problems.filter((p) => p.poziom === 'BLAD' || !potwierdzoneOstrzezenia.includes(p.kod))
+  const paczki = [parcel, ...(ustawienia.dodatkowePaczki ?? [])]
+  if (paczki.length > 99) throw new Error('Przesyłka nie jest gotowa: ShipX obsługuje maksymalnie 99 paczek')
+  if (paczki.length > 1 && parcel.courierCode !== 'inpost_courier_standard') throw new Error('Przesyłka nie jest gotowa: ta usługa ShipX nie obsługuje wielu paczek w jednej przesyłce')
+  if (paczki.some(p => p.courierCode !== parcel.courierCode || p.pickupPoint !== parcel.pickupPoint)) throw new Error('Przesyłka nie jest gotowa: paczki mają różne usługi albo punkty odbioru')
+  const bledy = paczki.flatMap(p => p.problems).filter((p) => p.poziom === 'BLAD' || !potwierdzoneOstrzezenia.includes(p.kod))
   if (bledy.length) throw new Error(`Przesyłka nie jest gotowa: ${bledy.map((p) => p.kod).join(', ')}`)
   if (recipient.kraj && recipient.kraj.trim().toUpperCase() !== 'PL') throw new Error('Przesyłka nie jest gotowa: kraj')
   const phone = telefonShipx(recipient.telefon)
@@ -46,7 +55,7 @@ export function buildShipmentPayload(parcel: PreparedParcel, recipient: Odbiorca
   if (paczkomat && !parcel.pickupPoint) throw new Error('Przesyłka nie jest gotowa: punkt')
   const szablon = isGabaryt(parcel.gabaryt) ? SZABLON_INPOST[parcel.gabaryt] : undefined
   if (paczkomat && !szablon) throw new Error('Przesyłka nie jest gotowa: gabaryt')
-  if ((!paczkomat || parcel.profilPaczkiId) && (![parcel.sideXCm, parcel.sideYCm, parcel.sideZCm, parcel.weightKg].every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0))) throw new Error('Przesyłka nie jest gotowa: wymiary')
+  if (paczki.some(p => (!paczkomat || p.profilPaczkiId) && ![p.sideXCm, p.sideYCm, p.sideZCm, p.weightKg].every(v => typeof v === 'number' && Number.isFinite(v) && v > 0))) throw new Error('Przesyłka nie jest gotowa: wymiary')
   // pełny adres idzie zawsze, gdy jest; przy paczkomacie niepełny adres domowy pomijamy (FAQ integracji InPost:
   // adres niepotrzebny przy paczkomacie), zamiast wysyłać ulicę bez numeru albo zgadywać numer. Kurier: adres wymagany.
   const adresPelny = !!(recipient.ulica && recipient.numerDomu && recipient.kodPocztowy && recipient.miasto)
@@ -71,13 +80,33 @@ export function buildShipmentPayload(parcel: PreparedParcel, recipient: Odbiorca
           }
         : {}),
     },
-    // [NIEPEWNE: dokładny kształt parcels; paczkomat szablonem, kurier wymiarami w mm i wagą w kg]
-    parcels: paczkomat && !parcel.profilPaczkiId
-      ? [{ template: szablon }]
-      : [{ ...(paczkomat ? { template: szablon } : {}), dimensions: { length: (parcel.profilPaczkiId ? parcel.sideZCm! : parcel.sideXCm!) * 10, width: parcel.sideYCm! * 10, height: (parcel.profilPaczkiId ? parcel.sideXCm! : parcel.sideZCm!) * 10, unit: 'mm' }, weight: { amount: parcel.weightKg, unit: 'kg' } }],
+    parcels: paczki.map(p => paczkomat && !p.profilPaczkiId
+      ? { template: szablon }
+      : { ...(paczkomat ? { template: szablon } : {}), dimensions: { length: (p.profilPaczkiId ? p.sideZCm! : p.sideXCm!) * 10, width: p.sideYCm! * 10, height: (p.profilPaczkiId ? p.sideXCm! : p.sideZCm!) * 10, unit: 'mm' }, weight: { amount: p.weightKg, unit: 'kg' } }),
+    ...(ustawienia.nadawca ? { sender: nadawcaShipx(ustawienia.nadawca) } : {}),
+    ...(ustawienia.komentarz ? { comments: Array.from(ustawienia.komentarz).slice(0, 100).join('') } : {}),
     custom_attributes: { sending_method: ustawienia.sendingMethod, ...(paczkomat ? { target_point: parcel.pickupPoint } : {}) },
     ...(parcel.codAmount !== null
       ? { cod: pln(parcel.codAmount), insurance: pln(parcel.codAmount) }
       : ustawienia.ubezpieczenie ? { insurance: pln(ustawienia.ubezpieczenie) } : {}),
+  }
+}
+
+function nadawcaShipx(n: NadawcaDpd): Record<string, unknown> {
+  const adres = rozdzielAdres(n.address)
+  if (!adres) throw new Error('Brak danych nadawcy firmy: numer domu w adresie')
+  if (n.countryCode.toUpperCase() !== 'PL') throw new Error('Nadawca ShipX musi mieć adres w Polsce')
+  return {
+    company_name: n.name,
+    ...imieINazwisko(n.fullName),
+    phone: telefonShipx(n.phone),
+    ...(n.email ? { email: n.email } : {}),
+    address: {
+      street: adres.ulica,
+      building_number: adres.numerLokalu ? `${adres.numerDomu}/${adres.numerLokalu}` : adres.numerDomu,
+      city: n.city,
+      post_code: n.postalCode,
+      country_code: 'PL',
+    },
   }
 }

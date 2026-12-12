@@ -59,6 +59,8 @@ export interface OpcjeZleceniaBaseCourier {
   nadawca: NadawcaBaseCourier
   /** Treść pola „Zawartość przesyłki”: z referencją hosta (`zawartoscPrzesylki`). */
   zawartosc: string
+  numeryZamowienia?: string
+  dodatkowePaczki?: readonly PreparedParcel[]
   /** Rachunek nadawcy na zwrot pobrań (26 cyfr); wymagany, gdy przesyłka ma pobranie, a wysyłany zawsze, gdy poprawny. */
   kontoPobran: string | null
   platnosc: PlatnoscBaseCourier
@@ -108,15 +110,15 @@ export function kontoPobranPoprawne(v: string | null | undefined): string | null
   return /^\d{26}$/.test(s) ? s : null
 }
 
-/**
- * „Zawartość przesyłki” z referencją Kompletora: po niej człowiek znajdzie przesyłkę w panelu Base Courier, gdy
- * odpowiedź API zginęła (API nie ma wyszukiwania po referencji). Referencja NA POCZĄTKU: limit
- * długości pola nie jest znany, a obcięty koniec nie może zabrać referencji. Po niej numer zamówienia do pokazania
- * (numer widoczny w kanale, `numerNaEtykiete` w lib/wysylka/nadanie.ts), gdy krótki.
- */
-export function zawartoscPrzesylki(reference: string, numerZamowienia?: string | null): string {
-  const nr = numerZamowienia && /^[0-9A-Za-z_/-]{1,30}$/.test(numerZamowienia) ? `; zam. ${numerZamowienia}` : ''
-  return `ref. ${reference}${nr}`
+export function opisNumerowZamowienia(numerZamowienia?: string | null, kompletorNo?: number): string {
+  const zrodlo = numerZamowienia?.replace(/[\r\n\t]/g, ' ').trim()
+  return [kompletorNo !== undefined ? `Kompletor #${kompletorNo}` : '', zrodlo ? `zam. ${zrodlo}` : ''].filter(Boolean).join('; ')
+}
+
+/** Referencja na początku pozwala odszukać zlecenie, nawet gdy Base skróci opis. */
+export function zawartoscPrzesylki(reference: string, numerZamowienia?: string | null, kompletorNo?: number): string {
+  const nr = opisNumerowZamowienia(numerZamowienia, kompletorNo)
+  return `ref. ${reference}${nr ? `; ${nr}` : ''}`
 }
 
 /**
@@ -180,7 +182,11 @@ export function polaPodjazdu(p: { data: string; odMin: number; doMin: number }):
 }
 
 export function buildCreateOrderPayload(draft: PreparedParcel, recipient: OdbiorcaPrzesylki, potwierdzoneOstrzezenia: readonly string[], opcje: OpcjeZleceniaBaseCourier): Record<string, unknown> {
-  const bledy = draft.problems.filter((p) => p.poziom === 'BLAD' || !potwierdzoneOstrzezenia.includes(p.kod))
+  const dodatkowe = opcje.dodatkowePaczki ?? []
+  if (dodatkowe.length && (['paczkomaty', 'paczkomaty_eco', 'paczkomaty_allegro_smart', 'orlen'].includes(draft.courierCode ?? '') || draft.pickupPoint)) throw new Error('Base Courier: ta usługa nie obsługuje wielu paczek w jednej przesyłce')
+  if (dodatkowe.some(p => p.courierCode !== draft.courierCode || p.pickupPoint !== draft.pickupPoint)) throw new Error('Przesyłka nie jest gotowa: paczki mają różne usługi albo punkty odbioru')
+  if (dodatkowe.some(p => ![p.sideXCm, p.sideYCm, p.sideZCm, p.weightKg].every(v => typeof v === 'number' && Number.isFinite(v) && v > 0))) throw new Error('Przesyłka nie jest gotowa: wymiary albo waga dodatkowej paczki')
+  const bledy = [draft, ...dodatkowe].flatMap(p => p.problems).filter((p) => p.poziom === 'BLAD' || !potwierdzoneOstrzezenia.includes(p.kod))
   if (bledy.length) throw new Error(`Przesyłka nie jest gotowa: ${bledy.map((p) => p.kod).join(', ')}`)
   if (!draft.courierCode || draft.sideXCm === null || draft.sideYCm === null || draft.sideZCm === null || draft.weightKg === null) throw new Error('Przesyłka nie jest gotowa: brak kodu kuriera, wymiarów albo wagi')
   const konto = kontoPobranPoprawne(opcje.kontoPobran)
@@ -211,6 +217,7 @@ export function buildCreateOrderPayload(draft: PreparedParcel, recipient: Odbior
       ...(draft.codAmount !== null ? { uptake: draft.codAmount } : {}),
       ...(cover !== null ? { cover } : {}),
     },
+    ...(dodatkowe.length ? { SearchParcel: dodatkowe.map(p => ({ side_x: p.sideXCm, side_y: p.sideYCm, side_z: p.sideZCm, weight: p.weightKg })) } : {}),
     Cart: [
       {
         Order: {
@@ -234,6 +241,7 @@ export function buildCreateOrderPayload(draft: PreparedParcel, recipient: Odbior
           taker_email: recipient.email,
           taker_point: draft.pickupPoint ?? '',
           package_content: opcje.zawartosc,
+          ...(opcje.numeryZamowienia ? { ref_number: opcje.numeryZamowienia } : {}),
           ...(!opcje.bezPodjazdu && opcje.podjazd ? polaPodjazdu(opcje.podjazd) : {}),
         },
       },

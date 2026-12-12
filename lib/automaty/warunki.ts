@@ -48,7 +48,7 @@ export function spelnia(w: Warunek, f: FaktyWarunkow): boolean {
     case 'pobranie':
       return (f.paymentState === 'COD') === w.wartosc
     case 'oplacone':
-      return (f.paymentState === 'PAID' || f.paymentState === 'COD') === w.wartosc
+      return (f.paymentState === 'PAID') === w.wartosc
     case 'przesylka':
       return neg(zawieraFraze(f.deliveryMethod, w.frazy), w.nie)
     case 'przewoznik':

@@ -22,7 +22,7 @@ import { statusyKuriera } from './status-kuriera'
 import type { Carrier, OrderStatus, Prisma, PrismaClient, Shipment, ShipmentState, ShippingModule } from '@prisma/client'
 import { appModeOf } from '@/lib/organizacje'
 import { defaultRegistry } from '../adaptery/domyslne'
-import { AdapterError, hasOrderFeed, hasPickupApplicability, hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, type ChannelAdapter, type LabelFormat, type PotwierdzenieRecznego, type ShipmentCreator, type WriteOutcome } from '../adaptery/kontrakt'
+import { AdapterError, hasOrderFeed, hasPickupApplicability, hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, type ChannelAdapter, type LabelFormat, type PotwierdzenieRecznego, type PreparedParcel, type ShipmentCreator, type WriteOutcome } from '../adaptery/kontrakt'
 import { createAccountAdapter } from '../adaptery/konta'
 import { AdapterConfigError, deriveReference, type AdapterRegistry } from '../adaptery/rejestr'
 import { executeWrite } from '../adaptery/zapis'
@@ -199,6 +199,7 @@ export async function adapterNadania(db: Db, regula: RegulaNadania, orderId: str
     const org = await db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } })
     const ustawienia = konfiguracjaZKontem(org?.settings, key, regula.config)
     if (typeof ustawienia['bezplatneUbezpieczenie'] === 'string') config['bezplatneUbezpieczenie'] = ustawienia['bezplatneUbezpieczenie']
+    if (key === 'allegro.wysylam.zapis.v1' && typeof ustawienia['kontoPobran'] === 'string') config['kontoPobran'] = ustawienia['kontoPobran']
     const przewoznik = ustawienia['przewoznikOdbioru']
     if (typeof przewoznik === 'string' && przewoznik.trim()) config['przewoznikOdbioru'] = przewoznik.trim()
     return createWysylamAdapter(db, registry, o.channelAccountId, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, adapterKey: key, config, ...(deps.http ? { http: deps.http } : {}), ...oslonaNadania(deps) })
@@ -285,6 +286,7 @@ export interface ZlecenieNadania {
   orderId: string
   poPakowaniu?: { drillId: string; stationId: string }
   gabaryt?: string | null
+  dodatkoweGabaryty?: string[]
   /** Kody ostrzeżeń przesyłki, które człowiek świadomie przyjął (wartości robocze wymiarów, wagi). */
   potwierdzoneOstrzezenia?: readonly string[]
   /**
@@ -364,7 +366,7 @@ export function potwierdzoneZgodnieZTekstem(problemy: readonly { kod: string; te
 export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNadania = {}): Promise<WynikNadania> {
   const organizationId = organizationIdOf(db)
   // sposób wysyłki odczytany PRZED bramką: rezerwacja pod blokadą porównuje go ze świeżym
-  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, channelNumber: true, carrier: true, shippingModule: true, flags: true, paymentState: true, paymentMethod: true, currency: true, totalGross: true, channelAccountId: true, parentOrderId: true, deliveryMethod: true } })
+  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, channelNumber: true, kompletorNo: true, carrier: true, shippingModule: true, flags: true, paymentState: true, paymentMethod: true, currency: true, totalGross: true, channelAccountId: true, parentOrderId: true, deliveryMethod: true } })
   if (!o) return { wynik: 'ODMOWA', powod: 'Nie ma takiego zamówienia.' }
   // pozycje odczytane PRZED parametrami przesyłki: rezerwacja pod blokadą porównuje je ze świeżymi (zmiana pozycji na karcie)
   const pozycjePrzed = await podpisPozycji(db, o.id)
@@ -385,6 +387,17 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
     gabaryt = dopuszczenie.gabaryt
   }
 
+  const dodatkoweGabaryty = z.dodatkoweGabaryty ?? []
+  if (!Array.isArray(dodatkoweGabaryty) || dodatkoweGabaryty.some((kod) => typeof kod !== 'string' || !/^profil_[a-z0-9_]{1,32}$/.test(kod)))
+    return { wynik: 'ODMOWA', powod: 'Dla każdego dodatkowego kartonu wybierz profil paczki.' }
+  if (dodatkoweGabaryty.length && (!gabaryt?.startsWith('profil_') || !/^(?:inpost\.shipx|basecourier|allegro\.wysylam)\.zapis\.v\d+$/.test(b.regula.adapterKey)))
+    return { wynik: 'ODMOWA', powod: 'Wiele kartonów wymaga profilu głównej paczki i modułu InPost ShipX, Base Courier lub Wysyłam z Allegro.' }
+
+  if (dodatkoweGabaryty.length && b.carrier === 'PACZKOMATY')
+    return { wynik: 'ODMOWA', powod: 'Wiele kartonów w jednym nadaniu jest dostępne tylko dla kuriera, nie dla Paczkomatów.' }
+  if (WYSYLAM_KEY_RE.test(b.regula.adapterKey) && dodatkoweGabaryty.length > 9)
+    return { wynik: 'ODMOWA', powod: 'Wysyłam z Allegro przyjmuje najwyżej 10 kartonów w jednym nadaniu.' }
+
   let odb: Awaited<ReturnType<typeof odbiorcaPrzesylki>>
   const wersjaPrzed = await wersjaKlienta(db, o.id)
   try {
@@ -400,7 +413,13 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
   const wersjaOdbiorcy = await wersjaKlienta(db, o.id)
   if (odb.zrodlo === 'BAZA' && wersjaOdbiorcy !== wersjaPrzed) return { wynik: 'ODMOWA', powod: ZMIANA_ODBIORCY }
   let p: Awaited<ReturnType<typeof przesylkaDoNadania>>
+  const dodatkowePaczki: PreparedParcel[] = []
   try {
+    for (const kod of dodatkoweGabaryty) {
+      const dodatkowa = await przesylkaDoNadania(db, o.id, kod, odb.punktOdbioru?.kod ?? null, odb.recipient)
+      if (dodatkowa.wynik !== 'przygotowane') return { wynik: 'ODMOWA', powod: dodatkowa.powod }
+      dodatkowePaczki.push({ ...dodatkowa.parcel, codAmount: null })
+    }
     p = await przesylkaDoNadania(db, o.id, gabaryt, odb.punktOdbioru?.kod ?? null, odb.recipient)
   } catch (e) {
     if (e instanceof BladPrzesylki) return { wynik: 'ODMOWA', powod: e.message }
@@ -424,13 +443,14 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
   await deps.poOdczycieOdbiorcy?.()
   // problemy INFO (np. waga domyślna z ustawień przewoźnika firmy) są zgodą firmy daną raz w ustawieniach,
   // więc idą do adaptera jako potwierdzone; człowiek potwierdza tylko ostrzeżenia
-  const potwierdzone = [...new Set([...potwierdzoneZgodnieZTekstem(p.parcel.problems, z.potwierdzoneOstrzezenia ?? [], z.potwierdzoneTeksty), ...p.parcel.problems.filter((x) => x.poziom === 'INFO').map((x) => x.kod)])]
-  const bledy = p.parcel.problems.filter((x) => x.poziom === 'BLAD')
+  const problemy = [...p.parcel.problems, ...dodatkowePaczki.flatMap((paczka) => paczka.problems)]
+  const potwierdzone = [...new Set([...potwierdzoneZgodnieZTekstem(problemy, z.potwierdzoneOstrzezenia ?? [], z.potwierdzoneTeksty), ...problemy.filter((x) => x.poziom === 'INFO').map((x) => x.kod)])]
+  const bledy = problemy.filter((x) => x.poziom === 'BLAD')
   if (bledy.length) return { wynik: 'ODMOWA', powod: `Przesyłka nie jest gotowa: ${bledy.map((x) => x.tekst).join(' ')}` }
-  const doPotwierdzenia = p.parcel.problems.filter((x) => x.poziom === 'OSTRZEZENIE' && !potwierdzone.includes(x.kod))
+  const doPotwierdzenia = problemy.filter((x) => x.poziom === 'OSTRZEZENIE' && !potwierdzone.includes(x.kod))
   if (doPotwierdzenia.length) return { wynik: 'ODMOWA', powod: POWOD_DO_POTWIERDZENIA, doPotwierdzenia: doPotwierdzenia.map((x) => ({ kod: x.kod, tekst: x.tekst })) }
   // dla workera: ostrzeżenia przyjęte teraz, z tekstem z tego liczenia (inne liczenie w workerze = nowe zaznaczenie)
-  const przyjete = p.parcel.problems.filter((x) => x.poziom === 'OSTRZEZENIE' && potwierdzone.includes(x.kod))
+  const przyjete = problemy.filter((x) => x.poziom === 'OSTRZEZENIE' && potwierdzone.includes(x.kod))
   const potwierdzoneDoWorkera = przyjete.map((x) => x.kod)
   const tekstyDoWorkera = Object.fromEntries(przyjete.map((x) => [x.kod, x.tekst]))
 
@@ -456,9 +476,12 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
     let profil: ProfilPaczki | null = null
     if (p.parcel.profilPaczkiId) {
       const rows = await tx.$queryRaw<{ settings: Prisma.JsonValue }[]>`SELECT settings FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`
-      const aktualny = odczytajProfile(obiekt(rows[0]?.settings)['profilePaczek']).find((profil) => profil.id === p.parcel.profilPaczkiId)
-      if (!aktualny || !profilDlaModulu(aktualny, b.regula!.adapterKey) || aktualny.lengthCm !== p.parcel.sideZCm || aktualny.widthCm !== p.parcel.sideYCm || aktualny.heightCm !== p.parcel.sideXCm || aktualny.weightG / 1000 !== p.parcel.weightKg) return { zmianaSposobu: true as const }
-      profil = aktualny
+      const profile = odczytajProfile(obiekt(rows[0]?.settings)['profilePaczek'])
+      for (const paczka of [p.parcel, ...dodatkowePaczki]) {
+        const aktualny = profile.find((profil) => profil.id === paczka.profilPaczkiId)
+        if (!aktualny || !profilDlaModulu(aktualny, b.regula!.adapterKey) || aktualny.lengthCm !== paczka.sideZCm || aktualny.widthCm !== paczka.sideYCm || aktualny.heightCm !== paczka.sideXCm || aktualny.weightG / 1000 !== paczka.weightKg) return { zmianaSposobu: true as const }
+        if (paczka === p.parcel) profil = aktualny
+      }
     }
     if (auto) {
       const dopuszczenie = await bramkaNadaniaPoPakowaniu(tx, auto)
@@ -469,7 +492,7 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
     if ((await podpisPozycji(tx, o.id)) !== pozycjePrzed) return { zmianaPozycji: true as const }
     // zmiana płatności na karcie (pobranie, lib/karta/pobranie.ts, ta sama blokada przesyłki) po odczycie: kwota pobrania jest sprzed niej
     if (!o.parentOrderId && (await tx.order.findUnique({ where: { id: o.id }, select: { paymentState: true } }))?.paymentState !== o.paymentState) return { zmianaPlatnosci: true as const }
-    const dane = { state: 'TWORZENIE' as const, adapterKey: b.regula!.adapterKey, carrier: b.carrier!, parcelSize: p.parcel.gabaryt, weightKg: p.parcel.weightKg, codAmount: p.parcel.codAmount, requestedBy: z.userId, lastError: null, failureKind: null, accountSuffix: kontoReguly(b.regula!) }
+    const dane = { state: 'TWORZENIE' as const, adapterKey: b.regula!.adapterKey, carrier: b.carrier!, parcelSize: p.parcel.gabaryt, parcelProfiles: dodatkowePaczki.length ? [gabaryt!, ...dodatkoweGabaryty] : [], weightKg: p.parcel.weightKg, codAmount: p.parcel.codAmount, requestedBy: z.userId, lastError: null, failureKind: null, accountSuffix: kontoReguly(b.regula!) }
     // worker: wiersz zarezerwował panel z danymi z chwili kliknięcia; inne dane teraz = zmiana po kliknięciu
     if (moja) return zgodnaRezerwacja(akt!, dane) ? { nowa: akt!, ponowienie: deps.przejmij!.ponowienie } : { zmianaDanych: true as const }
     const blad = await tx.shipment.findFirst({ where: { orderId: o.id, packageNo: o.packageNo, extraNo: 0, state: 'BLAD' }, orderBy: { createdAt: 'desc' } })
@@ -497,7 +520,7 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
     // Jedna próba: ponowienie zadania po awarii w połowie zapisu mogłoby wysłać przesyłkę drugi raz (pierwsza próba
     // nie przegląda nadanych); taka przesyłka po progu zawieszenia dostaje „Sprawdź u przewoźnika”, jak dotąd.
     if (doWorkera) {
-      const zadanie: ZadanieNadania = { shipmentId: r.nowa.id, orderId: o.id, gabaryt: gabaryt ?? null, potwierdzone: potwierdzoneDoWorkera, teksty: tekstyDoWorkera, userId: z.userId, ponowienie: r.ponowienie === true }
+      const zadanie: ZadanieNadania = { shipmentId: r.nowa.id, orderId: o.id, gabaryt: gabaryt ?? null, dodatkoweGabaryty, potwierdzone: potwierdzoneDoWorkera, teksty: tekstyDoWorkera, userId: z.userId, ponowienie: r.ponowienie === true }
       await enqueue(tx as unknown as PrismaClient, ZADANIE_NADANIA, zadanie as unknown as Prisma.InputJsonValue, { dedupeKey: `${ZADANIE_NADANIA}:${r.nowa.id}:${r.nowa.attempt}`, maxAttempts: 1 })
     }
     return r
@@ -537,7 +560,7 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
   const waluta = p.parcel.profilPaczkiId ? o.currency : p.parcel.codAmount !== null ? await walutaZamowieniaPoId(db, o.id) : null
   const numerEtykiety = await numerNaEtykiete(db, o)
   const out = await executeWrite(adapter, s.reference, () =>
-    adapter.createShipment({ parcel: p.parcel, carrier: b.carrier!, recipient: odb.recipient!, metodaDostawy: o.deliveryMethod, punktOdbioru: odb.punktOdbioru?.kod ?? null, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie, podjazd, ...(waluta ? { waluta } : {}), ...(p.parcel.profilPaczkiId ? { wartoscZamowienia: p.wartoscZamowienia } : {}) }, s.reference),
+    adapter.createShipment({ parcel: p.parcel, ...(dodatkowePaczki.length ? { additionalParcels: dodatkowePaczki } : {}), kompletorNo: o.kompletorNo, carrier: b.carrier!, recipient: odb.recipient!, metodaDostawy: o.deliveryMethod, punktOdbioru: odb.punktOdbioru?.kod ?? null, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie, podjazd, ...(waluta ? { waluta } : {}), ...(p.parcel.profilPaczkiId ? { wartoscZamowienia: p.wartoscZamowienia } : {}) }, s.reference),
   )
   return zapiszWynik(db, s, adapter, out, { userId: z.userId, deps })
 }
@@ -545,10 +568,10 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
 /** Rezerwacja panelu zgadza się z tym, co worker policzył teraz (moduł, przewoźnik, gabaryt, waga, pobranie, konto). */
 function zgodnaRezerwacja(
   s: Shipment,
-  d: { adapterKey: string; carrier: Carrier; parcelSize: string | null; weightKg: unknown; codAmount: unknown; accountSuffix: string | null },
+  d: { adapterKey: string; carrier: Carrier; parcelSize: string | null; parcelProfiles: string[]; weightKg: unknown; codAmount: unknown; accountSuffix: string | null },
 ): boolean {
   const liczba = (v: unknown) => (v === null || v === undefined ? null : Number(v))
-  return s.adapterKey === d.adapterKey && s.carrier === d.carrier && s.parcelSize === d.parcelSize && liczba(s.weightKg) === liczba(d.weightKg) && liczba(s.codAmount) === liczba(d.codAmount) && s.accountSuffix === d.accountSuffix
+  return s.adapterKey === d.adapterKey && s.carrier === d.carrier && s.parcelSize === d.parcelSize && JSON.stringify(s.parcelProfiles) === JSON.stringify(d.parcelProfiles) && liczba(s.weightKg) === liczba(d.weightKg) && liczba(s.codAmount) === liczba(d.codAmount) && s.accountSuffix === d.accountSuffix
 }
 
 /** Żądanie panelu po zleceniu workerowi: krótko czeka na wynik, potem „tworzę w tle” (karta odświeża stan sama). */
@@ -570,6 +593,7 @@ export interface ZadanieNadania {
   shipmentId: string
   orderId: string
   gabaryt: string | null
+  dodatkoweGabaryty?: string[]
   /** Kody ostrzeżeń przyjęte przy kliknięciu, z tekstem, który człowiek widział. */
   potwierdzone: string[]
   teksty: Record<string, string>
@@ -587,10 +611,12 @@ function zadanieNadania(v: unknown): ZadanieNadania | null {
   const orderId = id('orderId')
   const userId = typeof x['userId'] === 'string' && x['userId'].length > 0 && x['userId'].length <= 200 ? x['userId'] : null
   if (!shipmentId || !orderId || !userId) return null
+  if (x['dodatkoweGabaryty'] !== undefined && (!Array.isArray(x['dodatkoweGabaryty']) || x['dodatkoweGabaryty'].some((kod) => typeof kod !== 'string' || !/^profil_[a-z0-9_]{1,32}$/.test(kod)))) return null
+  const dodatkoweGabaryty = (x['dodatkoweGabaryty'] ?? []) as string[]
   const potwierdzone = Array.isArray(x['potwierdzone']) ? x['potwierdzone'].filter((k): k is string => typeof k === 'string').slice(0, 20) : []
   const t = x['teksty'] && typeof x['teksty'] === 'object' && !Array.isArray(x['teksty']) ? (x['teksty'] as Record<string, unknown>) : {}
   const teksty = Object.fromEntries(Object.entries(t).filter((e): e is [string, string] => typeof e[1] === 'string'))
-  return { shipmentId, orderId, gabaryt: typeof x['gabaryt'] === 'string' ? x['gabaryt'] : null, potwierdzone, teksty, userId, ponowienie: x['ponowienie'] === true }
+  return { shipmentId, orderId, gabaryt: typeof x['gabaryt'] === 'string' ? x['gabaryt'] : null, dodatkoweGabaryty, potwierdzone, teksty, userId, ponowienie: x['ponowienie'] === true }
 }
 
 /**
@@ -602,7 +628,7 @@ export async function wykonajNadanieWTle(db: Db, payload: unknown, deps: DepsNad
   const z = zadanieNadania(payload)
   if (!z) throw new Error('zadanie nadania: zły payload')
   const { wTle: _bezCzekania, ...reszta } = deps
-  const w = await utworzPrzesylke(db, { orderId: z.orderId, gabaryt: z.gabaryt, potwierdzoneOstrzezenia: z.potwierdzone, potwierdzoneTeksty: z.teksty, userId: z.userId }, { ...reszta, przejmij: { shipmentId: z.shipmentId, ponowienie: z.ponowienie } })
+  const w = await utworzPrzesylke(db, { orderId: z.orderId, gabaryt: z.gabaryt, dodatkoweGabaryty: z.dodatkoweGabaryty, potwierdzoneOstrzezenia: z.potwierdzone, potwierdzoneTeksty: z.teksty, userId: z.userId }, { ...reszta, przejmij: { shipmentId: z.shipmentId, ponowienie: z.ponowienie } })
   if (w.wynik === 'ODMOWA') await db.shipment.updateMany({ where: { id: z.shipmentId, state: 'TWORZENIE' }, data: { state: 'BLAD', failureKind: 'TRWALY', lastError: krotko(w.powod) } })
   return w
 }
@@ -691,11 +717,11 @@ async function zakonczUtworzona(
     if (!zmieniono) return wynikIstniejacej(w)
     return { wynik: 'NIEJEDNOZNACZNA', przesylka: w, istniala: false }
   }
-  const numer = await numerNadania(adapter, externalRef, true)
+  const numer = await numerNadania(adapter, externalRef, true, s.parcelProfiles.length > 1)
   const actorId = `user:${o.userId}`
   const w = await runTx(db, async (tx) => {
     await advisoryLock(tx, kluczBlokadyPrzesylki(s.orderId))
-    const u = await tx.shipment.updateMany({ where: { id: s.id, state: { in: NIEROZSTRZYGNIETE } }, data: { state: 'UTWORZONA', externalRef, trackingNumber: numer.numer, failureKind: null, lastError: [o.uwaga, numer.blad].filter(Boolean).join(' ') || null, ...numer.odbior } })
+    const u = await tx.shipment.updateMany({ where: { id: s.id, state: { in: NIEROZSTRZYGNIETE } }, data: { state: 'UTWORZONA', externalRef, trackingNumber: numer.numer, parcelTrackingNumbers: numer.numery, failureKind: null, lastError: [o.uwaga, numer.blad].filter(Boolean).join(' ') || null, ...numer.odbior } })
     if (!u.count) return null
     // `uwaga` = informacja przewoźnika przy udanym nadaniu (np. zmieniony punkt odbioru); karta czyta ją ze zdarzenia.
     // Przesyłka dodatkowa ma własne zdarzenie bez pola `nadanie` (numer zamówienia w API, automaty „utworzono
@@ -729,14 +755,18 @@ async function zakonczUtworzona(
   return { wynik: 'UTWORZONA', przesylka: fresh, istniala: false, info: info.length ? info.join(' ') : null }
 }
 
-async function numerNadania(adapter: ChannelAdapter & ShipmentCreator, externalRef: string, zPrzewoznikiem = false): Promise<{ numer: string | null; blad: string | null; odbior?: { pickupCarrierKey: string } }> {
-  if (typeof adapter.getTrackingNumber !== 'function') return { numer: externalRef, blad: null }
-  let wynik: { numer: string | null; blad: string | null }
+async function numerNadania(adapter: ChannelAdapter & ShipmentCreator, externalRef: string, zPrzewoznikiem = false, wielopaczka = false): Promise<{ numer: string | null; numery: string[]; blad: string | null; odbior?: { pickupCarrierKey: string } }> {
+  const wieleNumerow = wielopaczka && typeof adapter.getTrackingNumbers === 'function'
+  if (!wieleNumerow && typeof adapter.getTrackingNumber !== 'function') return { numer: externalRef, numery: wielopaczka ? [externalRef] : [], blad: null }
+  let wynik: { numer: string | null; numery: string[]; blad: string | null }
   try {
-    const n = await adapter.getTrackingNumber(externalRef)
-    wynik = { numer: n, blad: n ? null : 'Przewoźnik jeszcze nie nadał numeru: „Pobierz etykietę” spróbuje ponownie.' }
+    const numery = wieleNumerow
+      ? await adapter.getTrackingNumbers!(externalRef)
+      : [await adapter.getTrackingNumber!(externalRef)].filter((n): n is string => !!n)
+    const numer = numery[0] || null
+    wynik = { numer, numery: wielopaczka ? numery : [], blad: numer ? null : 'Przewoźnik jeszcze nie nadał numeru: „Pobierz etykietę” spróbuje ponownie.' }
   } catch (e) {
-    return { numer: null, blad: `Numer nadania niedostępny: ${krotko(e instanceof Error ? e.message : String(e))}` }
+    return { numer: null, numery: [], blad: `Numer nadania niedostępny: ${krotko(e instanceof Error ? e.message : String(e))}` }
   }
   // moduł zamawiający odbiór konkretnych przesyłek: zapisujemy fakt (przewoźnika przesyłki u pośrednika, np. paczka
   // Wysyłam z Allegro nadawana w automacie), nie werdykt; czy czeka na kuriera z Kompletora, liczy wybór przesyłek
@@ -876,7 +906,7 @@ export interface ZlecenieDodatkowej {
 export async function utworzDodatkowa(db: Db, z: ZlecenieDodatkowej, deps: DepsNadania = {}): Promise<WynikNadania> {
   const organizationId = organizationIdOf(db)
   if (!Number.isInteger(z.numer) || z.numer < 1 || z.numer > 99) return { wynik: 'ODMOWA', powod: 'Odśwież kartę zamówienia i dodaj przesyłkę ponownie.' }
-  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, channelNumber: true, parentOrderId: true, carrier: true } })
+  const o = await db.order.findUnique({ where: { id: z.orderId }, select: { id: true, packageNo: true, externalId: true, channelNumber: true, kompletorNo: true, parentOrderId: true, carrier: true } })
   if (!o) return { wynik: 'ODMOWA', powod: 'Nie ma takiego zamówienia.' }
   const istniejaca = await db.shipment.findFirst({ where: { orderId: o.id, packageNo: o.packageNo, extraNo: z.numer } })
   // ponowne kliknięcie tego samego okna: przesyłka o tym numerze już jest (BLAD wraca do ponowienia tą samą referencją)
@@ -968,7 +998,7 @@ export async function utworzDodatkowa(db: Db, z: ZlecenieDodatkowej, deps: DepsN
   if (!hasShipmentCreator(adapter)) return zapiszBlad(db, s, { kind: 'TRWALY', reference: s.reference, message: 'Moduł przewoźnika nie tworzy przesyłek.' })
   const numerEtykiety = await numerNaEtykiete(db, o)
   const out = await executeWrite(adapter, s.reference, () =>
-    adapter.createShipment({ parcel, carrier: regula.carrier, recipient: odb.recipient!, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie }, s.reference),
+    adapter.createShipment({ parcel, kompletorNo: o.kompletorNo, carrier: regula.carrier, recipient: odb.recipient!, potwierdzoneOstrzezenia: potwierdzone, orderExternalId: o.externalId, orderNumber: numerEtykiety, ponowienie }, s.reference),
   )
   return zapiszWynik(db, s, adapter, out, { userId: z.userId, deps })
 }
@@ -1038,13 +1068,17 @@ export async function pobierzEtykiete(db: Db, shipmentId: string, deps: DepsNada
     await db.shipment.update({ where: { id: s.id }, data: { labelError: m } })
     return { blad: m }
   }
-  if (!s.trackingNumber) {
-    const n = await numerNadania(adapter, s.externalRef)
-    if (n.numer) {
+  if (!s.trackingNumber || (s.parcelProfiles.length > 1 && typeof adapter.getTrackingNumbers === 'function' && (s.parcelTrackingNumbers.length < s.parcelProfiles.length || s.parcelTrackingNumbers.some((numer) => !numer)))) {
+    const n = await numerNadania(adapter, s.externalRef, false, s.parcelProfiles.length > 1)
+    if (n.numer || n.numery.length) {
+      const numery = s.parcelProfiles.length > 1
+        ? Array.from({ length: s.parcelProfiles.length }, (_, i) => n.numery[i] || s.parcelTrackingNumbers[i] || (i === 0 ? s.trackingNumber : '') || '')
+        : []
+      const numer = numery[0] || n.numer || s.trackingNumber
       await runTx(db, async (tx) => {
         await advisoryLock(tx, kluczBlokadyPrzesylki(s.orderId))
-        const u = await tx.shipment.updateMany({ where: { id: s.id, trackingNumber: null }, data: { trackingNumber: n.numer, lastError: null } })
-        if (u.count && s.extraNo === 0) await zglosNumerNadania(tx, { shipmentId: s.id, orderId: s.orderId, packageNo: s.packageNo, carrier: s.carrier, adapterKey: s.adapterKey, trackingNumber: n.numer! }, deps.actorId ?? 'system:wysylka')
+        const u = await tx.shipment.updateMany({ where: { id: s.id, trackingNumber: s.trackingNumber }, data: { trackingNumber: numer, parcelTrackingNumbers: numery, lastError: null } })
+        if (u.count && numer && !s.trackingNumber && s.extraNo === 0) await zglosNumerNadania(tx, { shipmentId: s.id, orderId: s.orderId, packageNo: s.packageNo, carrier: s.carrier, adapterKey: s.adapterKey, trackingNumber: numer }, deps.actorId ?? 'system:wysylka')
       })
     }
   }
@@ -1458,6 +1492,7 @@ export interface WidokPrzesylki {
   przewoznik: Carrier
   gabaryt: string | null
   numer: string | null
+  numeryPodpaczek?: string[]
   /** strona śledzenia u przewoźnika dla utworzonej przesyłki (`linkSledzeniaPanelu`); null = sam numer */
   link: string | null
   etykieta: boolean
@@ -1498,6 +1533,7 @@ export async function widokPrzesylki(db: Db, orderId: string, now = new Date(), 
     przewoznik: s.carrier,
     gabaryt: s.parcelSize && s.parcelSize in GABARYTY ? GABARYTY[s.parcelSize as Gabaryt] : s.parcelSize,
     numer: s.trackingNumber,
+    numeryPodpaczek: s.parcelProfiles.length > 1 ? s.parcelProfiles.map((_, i) => s.parcelTrackingNumbers[i] || (i === 0 ? s.trackingNumber : '') || '') : [],
     link: s.state === 'UTWORZONA' ? linkSledzeniaPanelu(s.carrier, s.trackingNumber, s.adapterKey) : null,
     etykieta: !!s.labelCiphertext,
     etykietaBlad: s.labelError,

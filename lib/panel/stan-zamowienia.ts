@@ -30,7 +30,7 @@ const WYSLANE: readonly OrderStatus[] = ['WYSLANE', 'ODEBRANE']
 function platnosc(o: WejscieStanu): IkonaStanu {
   const r = 'platnosc' as const
   if (o.paymentState === 'PAID') return { rodzaj: r, ton: 'sukces', opis: 'Płatność: opłacone' }
-  if (o.paymentState === 'COD') return { rodzaj: r, ton: 'info', opis: 'Płatność: za pobraniem, przy odbiorze' }
+  if (o.paymentState === 'COD') return { rodzaj: r, ton: 'info', opis: 'Płatność: nieopłacone (pobranie)' }
   if (o.paymentState === 'PARTIAL') return { rodzaj: r, ton: 'blad', opis: 'Płatność: niedopłata' }
   if (o.status === 'ANULOWANE') return { rodzaj: r, ton: 'neutralny', opis: 'Płatność: brak (zamówienie anulowane)' }
   if (WYSLANE.includes(o.status)) return { rodzaj: r, ton: 'blad', opis: 'Płatność: wysłane bez wpłaty' }

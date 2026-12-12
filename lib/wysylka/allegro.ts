@@ -7,7 +7,7 @@ import type { PreparedParcel, ShipmentInput, ShipmentProblem } from '../adaptery
 import { UnreadableDataError } from '../adaptery/kontrakt'
 import { jednostkaWaluty } from '../panel/format'
 import { GABARYTY, isGabaryt, type Gabaryt } from '../stanowisko/gabaryty'
-import { kwotaPobrania, LIMIT_WAGI_G, waga, type UstawieniaPrzesylki } from './przesylka'
+import { kwotaPobrania, waga, type UstawieniaPrzesylki } from './przesylka'
 import { isObj } from '../pomocniki/json'
 
 /**
@@ -21,8 +21,8 @@ export const WYMIARY_ALLEGRO: Partial<Record<Gabaryt, readonly [number, number, 
   ALLEGRO_C: [41, 38, 64],
 }
 
-/** Limit wagi paczki Allegro: na razie ten sam co Base Courier (25 kg). DO POTWIERDZENIA (`limits.weight`). */
-export const LIMIT_WAGI_ALLEGRO_G = LIMIT_WAGI_G
+/** Limit kartonu w Kompletorze; niższy limit metody sprawdza propozycja Allegro. */
+export const LIMIT_WAGI_ALLEGRO_G = 30_000
 
 const blad = (kod: string, tekst: string): ShipmentProblem => ({ kod, poziom: 'BLAD', tekst })
 const ostrzezenie = (kod: string, tekst: string): ShipmentProblem => ({ kod, poziom: 'OSTRZEZENIE', tekst })
@@ -40,7 +40,7 @@ export function wyliczPrzesylkeAllegro(input: ShipmentInput, u: UstawieniaPrzesy
   // waga domyślna Wysyłam z Allegro żyje w regule przewoźnika, panel jej nie edytuje (docs/wysylam-z-allegro.md)
   const w = waga(input, u, { gdzieUstawienie: null })
   problems.push(...w.problemy)
-  if (w.gramy > LIMIT_WAGI_ALLEGRO_G) problems.push(blad('waga_limit', `Paczka waży ${w.gramy / 1000} kg, limit to ${LIMIT_WAGI_ALLEGRO_G / 1000} kg (limit Allegro do potwierdzenia).`))
+  if (w.gramy > LIMIT_WAGI_ALLEGRO_G) problems.push(blad('waga_limit', `Paczka waży ${w.gramy / 1000} kg, limit to ${LIMIT_WAGI_ALLEGRO_G / 1000} kg.`))
   const pob = kwotaPobrania({ paymentState: input.paymentState, paymentMethod: input.paymentMethod, totalGross: input.totalGross, kwotaNiepewna: input.codAmountUncertain, waluta: input.currency, walutaPrzekazywana: true })
   problems.push(...pob.problemy)
   if (pob.kwota !== null) problems.push(ostrzezenie('pobranie_konto', 'Pobranie przez Allegro: Allegro może wymagać właściciela i numeru konta do wypłaty pobrania. Sprawdź przed nadaniem.'))

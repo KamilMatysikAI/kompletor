@@ -114,7 +114,9 @@ describe('warunki z bieżącego stanu', () => {
   })
   it('pobranie, opłacone, kwota, fraza bez wielkości liter i polskich znaków', () => {
     expect(spelnia({ typ: 'pobranie', wartosc: true }, fakty({ paymentState: 'COD' }))).toBe(true)
-    expect(spelnia({ typ: 'oplacone', wartosc: true }, fakty({ paymentState: 'COD' }))).toBe(true)
+    expect(spelnia({ typ: 'oplacone', wartosc: true }, fakty({ paymentState: 'COD' }))).toBe(false)
+    expect(spelnia({ typ: 'oplacone', wartosc: false }, fakty({ paymentState: 'COD' }))).toBe(true)
+    expect(spelnia({ typ: 'oplacone', wartosc: true }, fakty({ paymentState: 'PAID' }))).toBe(true)
     expect(spelnia({ typ: 'oplacone', wartosc: true }, fakty({ paymentState: 'UNPAID' }))).toBe(false)
     expect(spelnia({ typ: 'kwota', od: 100, do: 150 }, fakty())).toBe(true)
     expect(spelnia({ typ: 'kwota', od: 121 }, fakty())).toBe(false)

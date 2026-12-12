@@ -187,6 +187,7 @@ export const ALLEGRO_WYSYLAM_ZAPIS_MANIFEST: AdapterManifest = {
       description:
         'Limity długości pól odbiorcy (podgląd przesyłki ostrzeże przed nadaniem, gdy pole jest dłuższe): wpisy po średniku, „fragment nazwy metody dostawy: pole=liczba”, pola: firma, odbiorca, ulica, miasto; bez nazwy metody = każda metoda. Przykład: „Allegro One: firma=30; InPost: firma=40”. Allegro nie publikuje tych limitów, dopisuj je po odmowach „pole … jest za długie”',
     },
+    { key: 'kontoPobran', type: 'string', required: false, description: 'Polski rachunek do zwrotu pobrań: 26 cyfr, opcjonalnie z prefiksem PL. Wymagany tylko dla przesyłek za pobraniem.' },
     { key: 'bezplatneUbezpieczenie', type: 'string', required: false, description: 'Bezpłatna deklaracja wartości dla kartonów. Wpisz pełną nazwę metody, walutę i limit w formacie NAZWA:PLN:KWOTA. Oddziel wpisy przecinkami. Ochrona w cenie przesyłki nie oznacza bezpłatnej deklaracji. W razie wątpliwości pozostaw puste.' },
     { key: 'nadawca', type: 'json', required: false, description: 'obiekt JSON z danymi nadawcy firmy (adres odbioru paczek; wstawia host przy zamawianiu kuriera)' },
   ],
@@ -752,6 +753,30 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
       if (pr.status === 404) return { kind: 'TRWALY', reference, message: `${what}: Allegro nie ma propozycji dostawy dla tego zamówienia (inna metoda dostawy niż Wysyłam z Allegro?)` }
       if (pr.status < 200 || pr.status >= 300) return { kind: 'TRWALY', reference, message: `${what}: propozycja dostawy HTTP ${pr.status}` }
       const suggested = obj(obj(pr.body)['suggestedInput'])
+      const dodatkowe = req.additionalParcels ?? []
+      const dodatkoweWymiary: WymiaryPaczkiCm[] = []
+      if (dodatkowe.length) {
+        const krajNadania = obj(suggested['sender'])['countryCode']
+        if (krajNadania === 'PL') return { kind: 'TRWALY', reference, message: `${what}: Dla przesyłek nadawanych z Polski Allegro nie obsługuje wielu kartonów w jednym nadaniu. Wybierz przewoźnika obsługującego wielopaczki.` }
+        if (krajNadania !== 'CZ') return { kind: 'TRWALY', reference, message: `${what}: Brak potwierdzonej usługi obsługującej wiele kartonów w jednym nadaniu dla kraju nadania.` }
+        const metodyWielopaczkowe = new Set([
+          '0ace25bc-e52d-442b-8464-9442cdd03cd3', '1ac54854-0027-45fa-9150-9442cdd03cd3',
+          '0bc319e4-3002-485f-b39f-de32f6078d63', '1ae3d249-d160-4785-8556-3ce9c0cbd059',
+          '0c0e7023-4ad0-4883-8183-de8eb3fec6ac', '1c0e7023-76d8-4fd0-b5bf-de8eb3fec6ac',
+          '0667a6f9-c2f3-450b-b90a-c9184b861e4e', '1667a6f9-1903-4f7e-97f4-c9184b861e4e',
+        ])
+        if (!metodyWielopaczkowe.has(String(suggested['deliveryMethodId']))) return { kind: 'TRWALY', reference, message: `${what}: Brak potwierdzonej usługi DPD z Czech obsługującej wiele kartonów w jednym nadaniu.` }
+        let opcje: AllegroDeliveryOption[]
+        try { opcje = parseDeliveryOptions(pr.body).filter((o) => o.packageType === 'PACKAGE') } catch { return { kind: 'TRWALY', reference, message: `${what}: Nieczytelne limity usługi dla wielu paczek.` } }
+        const limit = opcje.length === 1 ? opcje[0]!.limits : null
+        if (!limit?.dimensions?.lengthCm || !limit.dimensions.widthCm || !limit.dimensions.heightCm || !limit.weightKg) return { kind: 'TRWALY', reference, message: `${what}: Brak jednoznacznych limitów usługi dla wielu paczek.` }
+        for (const [i, paczka] of [req.parcel, ...dodatkowe].entries()) {
+          if (!paczka.sideXCm || !paczka.sideYCm || !paczka.sideZCm || !paczka.weightKg || paczka.weightKg > limit.weightKg) return { kind: 'TRWALY', reference, message: `${what}: Paczka ${i + 1} bez wymiarów, wagi lub przekracza limit wagi usługi.` }
+          const dop = dopasujWymiaryDoLimitu({ length: paczka.sideZCm, width: paczka.sideYCm, height: paczka.sideXCm }, opcje)
+          if (dop.przyciete) return { kind: 'TRWALY', reference, message: `${what}: Paczka ${i + 1} przekracza limit wymiarów usługi.` }
+          if (i > 0) dodatkoweWymiary.push(dop.wymiary)
+        }
+      }
       let wymiaryProfilu: WymiaryPaczkiCm | null = null
       let ubezpieczenieProfilu: AllegroKwota | null = null
       if (req.parcel.profilPaczkiId) {
@@ -793,13 +818,15 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
           opcjeDostawy = []
           limitNieczytelny = true
         }
+        const limityWagi = [...new Set(opcjeDostawy.filter((o) => o.packageType === 'PACKAGE').map((o) => o.limits.weightKg).filter((w): w is number => w !== null))]
+        if (limityWagi.length === 1 && g.weightKg !== null && g.weightKg > limityWagi[0]!) return { kind: 'TRWALY', reference, message: `${what}: Paczka 1 przekracza limit wagi usługi (${limityWagi[0]} kg).` }
         const gabaryt = { length: g.sideZCm, width: g.sideYCm, height: g.sideXCm }
         dop = dopasujWymiaryDoLimitu(gabaryt, opcjeDostawy)
         wyslane = g.problems.some((p) => p.kod === 'wymiary_domyslne') ? dop.wymiary : gabaryt
       }
       let payload: Record<string, unknown>
       try {
-        payload = buildCreateCommandPayload(req.parcel, input, { commandId, labelFormat: this.ctx.config['formatEtykiety'] === 'ZPL' ? 'ZPL' : 'PDF', referenceNumber: reference.slice(0, 8), ...(wyslane ? { wymiary: wyslane } : {}), ...(req.waluta ? { walutaPobrania: req.waluta } : {}), ...(req.parcel.profilPaczkiId ? { ubezpieczenieProfilu } : {}) }, req.potwierdzoneOstrzezenia ?? [])
+        payload = buildCreateCommandPayload(req.parcel, input, { commandId, labelFormat: this.ctx.config['formatEtykiety'] === 'ZPL' ? 'ZPL' : 'PDF', kompletorNo: req.kompletorNo, orderNumber: req.orderNumber, kontoPobran: typeof this.ctx.config['kontoPobran'] === 'string' ? this.ctx.config['kontoPobran'] : null, additionalParcels: dodatkowe, dodatkoweWymiary, ...(wyslane ? { wymiary: wyslane } : {}), ...(req.waluta ? { walutaPobrania: req.waluta } : {}), ...(req.parcel.profilPaczkiId ? { ubezpieczenieProfilu } : {}) }, req.potwierdzoneOstrzezenia ?? [])
       } catch (e) {
         // komunikaty zlecenia mają tylko kody problemów, bez wartości pól
         return { kind: 'TRWALY', reference, message: `${what}: ${e instanceof Error ? e.message : String(e)}` }
@@ -1193,35 +1220,40 @@ export class AllegroWysylamZapisAdapter extends AllegroWysylamAdapter implements
     return { contentType: ct, base64: r.bytes.toString('base64') }
   }
 
-  /** Numer nadania z przesyłki (`packages[].waybill`); null = Allegro jeszcze go nie nadało. */
+  /** Kolejność paczek z Allegro, także gdy numer jednej z nich jeszcze nie powstał. */
+  async getTrackingNumbers(externalRef: string): Promise<string[]> {
+    return (await this.przesylka(externalRef))?.waybills ?? []
+  }
+
   async getTrackingNumber(externalRef: string): Promise<string | null> {
-    return (await this.przesylka(externalRef))?.waybill ?? null
+    return (await this.getTrackingNumbers(externalRef))[0] || null
   }
 
   /**
    * Szczegóły przesyłki (`GET /shipment-management/shipments/{id}`): numer nadania, przewoźnik i anulowanie. Z odpowiedzi
    * bierzemy tylko te trzy pola (nadawca i odbiorca zostają w tej metodzie). null = Allegro nie zna przesyłki (404).
    */
-  private async przesylka(externalRef: string): Promise<{ waybill: string | null; carrier: string | null; anulowana: boolean; transport: string | null } | null> {
+  private async przesylka(externalRef: string): Promise<{ waybill: string | null; waybills: string[]; carrier: string | null; anulowana: boolean; transport: string | null } | null> {
     if (!UUID_RE.test(externalRef)) throw new AdapterError('zły numer przesyłki Allegro (oczekiwany UUID)', 'TRWALY')
     const r = await this.call<unknown>(`/shipment-management/shipments/${externalRef}`, ZAKRES)
     if (r.status === 404) return null
     if (r.status < 200 || r.status >= 300) throw new AdapterError(`przesyłka Allegro: HTTP ${r.status}`, 'PRZEJSCIOWY')
     const body = obj(r.body)
     const pk = body['packages']
-    let waybill: string | null = null
+    const waybills: string[] = []
     for (const p of Array.isArray(pk) ? pk : []) {
-      const w = tylkoTekst(obj(p)['waybill'])
-      if (w && ALLEGRO_WAYBILL_RE.test(w)) {
-        waybill = w
-        break
-      }
+      const paczka = obj(p)
+      const transport = Array.isArray(paczka['transportingInfo']) ? paczka['transportingInfo'] : []
+      const przewoznik = transport.find((t) => obj(t)['carrierId'] === body['carrier'] && tylkoTekst(obj(t)['carrierWaybill']))
+      const w = tylkoTekst(paczka['waybill']) ?? tylkoTekst(obj(przewoznik)['carrierWaybill']) ?? transport.map((t) => tylkoTekst(obj(t)['carrierWaybill'])).find((n) => n && ALLEGRO_WAYBILL_RE.test(n))
+      waybills.push(w && ALLEGRO_WAYBILL_RE.test(w) ? w : '')
     }
+    const waybill = waybills[0] || null
     const c = tylkoTekst(body['carrier'])
     const carrier = c && ALLEGRO_CARRIER_ID_RE.test(c) ? c : null
     const anulowana = tylkoTekst(body['canceledDate']) !== null
     this.przewoznikPrzesylki.set(externalRef, anulowana ? null : carrier)
-    return { waybill, carrier, anulowana, transport: przewoznicyTransportu(body) }
+    return { waybill, waybills, carrier, anulowana, transport: przewoznicyTransportu(body) }
   }
 
   /**

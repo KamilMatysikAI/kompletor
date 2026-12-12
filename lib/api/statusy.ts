@@ -26,7 +26,7 @@ const STATUS_OPIS: Record<OrderStatus, string> = {
 const PLATNOSC_OPIS: Record<PaymentState, string> = {
   PAID: 'Opłacone.',
   UNPAID: 'Nieopłacone; rezerwacja może wygasnąć wg zasad rezerwacji firmy.',
-  COD: 'Za pobraniem; traktowane jak opłacone, rezerwacja nie wygasa.',
+  COD: 'Za pobraniem, nieopłacone, rezerwacja nie wygasa.',
   PARTIAL: 'Niedopłata; wygasa jak nieopłacone.',
 }
 

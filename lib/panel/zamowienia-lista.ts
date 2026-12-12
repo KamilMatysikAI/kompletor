@@ -338,7 +338,7 @@ export async function warunekListy(db: Db, f: FiltryListy, accs: AccountRef[], s
     const w = warunekPrzewoznika(f.przewoznik)
     if (w) and.push(w)
   }
-  if (f.platnosc) and.push({ paymentState: f.platnosc as PaymentState })
+  if (f.platnosc) and.push({ paymentState: f.platnosc === 'UNPAID' ? { in: ['UNPAID', 'COD'] } : f.platnosc as PaymentState })
   if (f.od) and.push({ createdAtChannel: { gte: fromWarsaw(f.od, 0) } })
   if (f.do) and.push({ createdAtChannel: { lt: new Date(fromWarsaw(f.do, 0).getTime() + DOBA_MS) } })
   switch (f.faktura as FiltrFaktury | undefined) {

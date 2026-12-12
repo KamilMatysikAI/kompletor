@@ -2,6 +2,17 @@
 
 Kompletor tworzy przesyłkę u przewoźnika jednym kliknięciem, zapisuje numer nadania, pobiera etykietę od przewoźnika i drukuje ją na stanowisku. To odpowiednik przycisków gabarytów z BaseLinkera („InPost Gabaryt A”, „Kurier DPD”) i automatu „utworzono przesyłkę: drukuj etykietę”.
 
+## Kilka kartonów w jednym nadaniu
+
+Na karcie zamówienia lub stanowisku pakowania dla kuriera InPost przez ShipX lub BL Paczkę wybierz **Nadaj kilka kartonów**. Dodaj każdy karton osobno. Ten sam rozmiar można wybrać kilka razy. Sprawdź listę, a następnie kliknij **Nadaj razem**. Zwykły przycisk kartonu poza tym trybem nadal tworzy pojedynczą przesyłkę.
+
+- Jedno nadanie ma jedną kwotę pobrania. Dla całego zamówienia jest to należność brutto z dostawą. Podział zamówienia na osobne wysyłki zachowuje dotychczasowe rozliczenie.
+- Pierwszy numer służy do śledzenia zamówienia. Pozostałe numery widać przy kolejnych kartonach. Gdy numeru brakuje, wybierz **Odśwież numery podpaczek**. [BL Paczka](https://api.basecourier.com/output.json) może zwrócić brak osobnego numeru. Nie twórz ponownego nadania.
+- Paczkomaty oraz [Wysyłam z Allegro z Polski](https://developer.allegro.pl/tutorials/jak-zarzadzac-przesylkami-przez-wysylam-z-allegro-LRVjK7K21sY) nie mają tu opcji wspólnego nadania kilku kartonów.
+- W ustawieniach kont przewoźników wpisz rachunek do pobrań oddzielnie dla BL Paczki i Wysyłam z Allegro. Dla ShipX podaj limit pobrania w zł z umowy.
+
+Kompletor przekazuje numer wewnętrzny i numer źródłowy w komentarzu [ShipX](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731061/Tworzenie+przesylki+w+trybie+uproszczonym), w zawartości i polu referencyjnym BL Paczki oraz w tekście etykiety i referencji Allegro. ShipX zachowuje osobną referencję techniczną do odnalezienia przesyłki. Dla Allegro oba pola są skracane do 20 znaków, etykieta ma rozmiar A6, a karton może ważyć maksymalnie 30 kg lub mniej, jeśli wymaga tego usługa.
+
 ## Jak nadawać według wymiarów kartonu
 
 1. W **Ustawienia → Wysyłka i druk → Przewoźnicy → Przyciski paczek** wybierz **Dodaj przycisk paczki**. Wpisz nazwę, np. „25×25×8”, trzy wymiary w cm i pozostaw wagę pustą, aby obliczać wagę gabarytową (długość × szerokość × wysokość / 4000 w kg, zaokrąglenie w górę do pełnego kilograma). Możesz też wpisać wagę w gramach. Wybierz **Wszystkie obsługiwane moduły**, aby używać tego samego kartonu dla trzech umów.

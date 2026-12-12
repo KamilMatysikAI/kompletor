@@ -45,7 +45,7 @@ const POLA_ALLEGRO: Readonly<Record<string, PoleAllegro>> = {
   description: { etykieta: 'Opis przesyłki', formularz: null, gdzie: GDZIE_PROPOZYCJA },
   additionalProperties: { etykieta: 'Dodatkowe dane przesyłki', formularz: null, gdzie: GDZIE_PROPOZYCJA },
   'cashOnDelivery.amount': { etykieta: 'Kwota pobrania', formularz: null, gdzie: 'kwotę pobrania liczy blok „Przesyłka” z płatności zamówienia' },
-  'cashOnDelivery.iban': { etykieta: 'Konto do wypłaty pobrania', formularz: null, gdzie: 'numer konta do pobrań ustawiasz w Allegro (Wysyłam z Allegro)' },
+  'cashOnDelivery.iban': { etykieta: 'Konto do wypłaty pobrania', formularz: null, gdzie: 'sprawdź rachunek w Ustawienia → Wysyłka i druk → Przewoźnicy → Konta przewoźników → Wysyłam z Allegro' },
   'cashOnDelivery.ownerName': { etykieta: 'Właściciel konta pobrania', formularz: null, gdzie: 'numer konta do pobrań ustawiasz w Allegro (Wysyłam z Allegro)' },
 }
 

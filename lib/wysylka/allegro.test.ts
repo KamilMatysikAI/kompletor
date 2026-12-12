@@ -32,12 +32,12 @@ describe('wyliczPrzesylkeAllegro', () => {
     expect([p.sideXCm, p.sideYCm, p.sideZCm]).toEqual([null, null, null])
   })
 
-  it('waga: domyślna z ustawień z ostrzeżeniem, ponad limit 25 kg = BLAD', () => {
+  it('waga: domyślna z ustawień z ostrzeżeniem, ponad limit 30 kg = BLAD', () => {
     expect(kody({ ...baza, weightG: null, weightComplete: false })).toContain('waga_domyslna')
     expect(wyliczPrzesylkeAllegro({ ...baza, weightG: null, weightComplete: false }, ustawieniaPrzesylki({ defaultWeightKg: 3 })).weightKg).toBe(3)
-    expect(kody({ ...baza, weightG: 25_000 })).not.toContain('waga_limit')
-    const ciezka = wyliczPrzesylkeAllegro({ ...baza, weightG: 25_001 }, u)
-    expect(ciezka.problems.find((x) => x.kod === 'waga_limit')).toMatchObject({ poziom: 'BLAD', tekst: expect.stringContaining('do potwierdzenia') })
+    expect(kody({ ...baza, weightG: 30_000 })).not.toContain('waga_limit')
+    const ciezka = wyliczPrzesylkeAllegro({ ...baza, weightG: 30_001 }, u)
+    expect(ciezka.problems.find((x) => x.kod === 'waga_limit')).toMatchObject({ poziom: 'BLAD', tekst: expect.stringContaining('limit to 30 kg') })
   })
 
   it('pobranie: COD = kwota i ostrzeżenie pobranie_konto; nieznana kwota = BLAD bez ostrzeżenia o koncie', () => {
@@ -105,7 +105,7 @@ describe('parseDeliveryOptions', () => {
 describe('buildCreateCommandPayload (dane fikcyjne)', () => {
   const draft = wyliczPrzesylkeAllegro({ ...baza, gabaryt: 'ALLEGRO_B', paymentState: 'COD', paymentMethod: 'CASH_ON_DELIVERY' }, u)
   const sugg = deliveryProposal('o')['suggestedInput']
-  const opcje = { commandId: '3f2b6a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b', labelFormat: 'PDF' as const, referenceNumber: 'KMP-1' }
+  const opcje = { commandId: '3f2b6a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b', labelFormat: 'PDF' as const, referenceNumber: 'KMP-1', kontoPobran: '00000000000000000000000000' }
 
   it('bez potwierdzenia ostrzeżeń = błąd z samymi kodami', () => {
     expect(() => buildCreateCommandPayload(draft, sugg, opcje)).toThrow(/wymiary_domyslne, pobranie_konto/)
@@ -115,7 +115,7 @@ describe('buildCreateCommandPayload (dane fikcyjne)', () => {
     const p = buildCreateCommandPayload(draft, sugg, opcje, ['wymiary_domyslne', 'pobranie_konto'])
     const input = p['input'] as Record<string, unknown>
     expect(p['commandId']).toBe(opcje.commandId)
-    expect(input['packages']).toEqual([{ type: 'PACKAGE', length: { value: 64, unit: 'CENTIMETER' }, width: { value: 38, unit: 'CENTIMETER' }, height: { value: 19, unit: 'CENTIMETER' }, weight: { value: 0.6, unit: 'KILOGRAMS' } }])
+    expect(input['packages']).toEqual([{ type: 'PACKAGE', length: { value: 64, unit: 'CENTIMETER' }, width: { value: 38, unit: 'CENTIMETER' }, height: { value: 19, unit: 'CENTIMETER' }, weight: { value: 0.6, unit: 'KILOGRAMS' }, textOnLabel: 'KMP-1' }])
     expect(input['cashOnDelivery']).toEqual({ amount: '59.90', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: 'PL00000000000000000000000000' })
     expect(input).not.toHaveProperty('deliveryMethodId')
     expect(input).not.toHaveProperty('credentialsId')

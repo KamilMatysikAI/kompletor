@@ -22,7 +22,7 @@ export const POLA_UKRYTE = new Set(['envPrefix', 'baseUrl', 'nadawca', 'sekretyK
  * Pola karty „Wysyłam z Allegro” (konto `allegro`): zamawianie kuriera (ręczne i automat) i limity długości pól odbiorcy;
  * reszta konfiguracji zostaje w regułach.
  */
-export const POLA_WYSYLAM_Z_ALLEGRO = ['zamawianieKuriera', 'zamawianieKurieraAutomat', 'zamawianieKurieraAutomatLimit', 'przewoznikOdbioru', 'limityPolOdbiorcy', 'bezplatneUbezpieczenie'] as const
+export const POLA_WYSYLAM_Z_ALLEGRO = ['zamawianieKuriera', 'zamawianieKurieraAutomat', 'zamawianieKurieraAutomatLimit', 'przewoznikOdbioru', 'limityPolOdbiorcy', 'bezplatneUbezpieczenie', 'kontoPobran'] as const
 
 /**
  * Ustawienia ukryte związane z serwerem konkretnego przewoźnika: przy zmianie modułu reguły na moduł innego

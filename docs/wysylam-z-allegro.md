@@ -37,8 +37,7 @@ nie powstaje.**
   bez nowego zakresu OAuth. Wynik trafia do `PreparedShipment` z `adapterKey = allegro.wysylam.v1`.
   - gabaryt Allegro A/B/C → 8×38×64, 19×38×64, 41×38×64 cm (wartości robocze przyjęte za paczkomatami, zawsze
     z ostrzeżeniem `wymiary_domyslne`, panel dopisuje „(robocze, do potwierdzenia)”); inny gabaryt = błąd `gabaryt`;
-  - waga ze składu albo domyślna (`defaultWeightKg` w konfiguracji **reguły przewoźnika**), limit 25 kg (do
-    potwierdzenia). Pole `defaultWeightKg` w konfiguracji **konta Allegro** działa tylko w `prepareShipment` instancji
+  - waga ze składu albo domyślna (`defaultWeightKg` w konfiguracji **reguły przewoźnika**), maksymalnie 30 kg na karton lub mniej, jeśli wymaga tego usługa. Pole `defaultWeightKg` w konfiguracji **konta Allegro** działa tylko w `prepareShipment` instancji
     adaptera (test i przyszłe nadanie); karta zamówienia go nie czyta, więc wagę domyślną dla podglądu wpisuje się
     w regule przewoźnika;
   - pobranie jak w Base Courier (`kwotaPobrania`), przy kwocie ostrzeżenie `pobranie_konto` (Allegro może wymagać
@@ -196,9 +195,9 @@ W kodzie oznaczone komentarzem „NIEPEWNE” albo „DO POTWIERDZENIA”.
   pomija, komenda przepisuje go z `suggestedInput` bez zmian.
 - Czy `GET shipments/{id}` z nieistniejącym UUID daje 404 przy samym zakresie `shipments:read` (test zakłada 404 albo
   200 = zakres działa, 403 = brak zakresu).
-- Wymiary gabarytów Allegro A/B/C dla naszych metod dostawy i limit wagi (dziś robocze 8/19/41×38×64 cm, 25 kg):
+- Wymiary gabarytów Allegro A/B/C dla naszych metod dostawy i limit wagi (dziś robocze 8/19/41×38×64 cm, do 30 kg):
   potwierdzić z `limits.dimensions` i `limits.weight` z `delivery-proposals`.
 - Czy `allegro:api:orders:read` nadal otwiera któryś z tych zasobów (wpis Allegro z 23.08.2023 nazywa zakresy
   przesyłek alternatywą, obecna specyfikacja wymienia tylko zakresy przesyłek).
-- `cashOnDelivery.ownerName` i `iban`: przewodnik je wymienia, specyfikacja nie; komenda bierze je z `suggestedInput`.
+- `cashOnDelivery.ownerName` i `iban`: przewodnik je wymienia, specyfikacja nie; właściciel pochodzi z propozycji, a IBAN z ustawień konta Wysyłam z Allegro w Kompletorze.
 - Jednostki inne niż `CENTIMETER` i `KILOGRAMS` (parser zna też `MILLIMETER`, `METER`, `GRAMS`; inna = błąd odczytu).

@@ -288,7 +288,8 @@ describe('buildCreateOrderPayload (createOrderV2)', () => {
     expect(zRozdzielonymAdresem({ ...baza, ulica: 'Testowa 2', numerDomu: '1' })).toMatchObject({ ulica: 'Testowa 2', numerDomu: '1' })
     expect(zRozdzielonymAdresem({ ...baza, ulica: null })).toMatchObject({ ulica: null, numerDomu: null })
     expect(zawartoscPrzesylki('abc', 'SD-123')).toBe('ref. abc; zam. SD-123')
-    expect(zawartoscPrzesylki('abc', 'z'.repeat(31))).toBe('ref. abc')
+    const zrodlo = 'a4d227c6-40ce-4a83-b142-116194e1a001'
+    expect(zawartoscPrzesylki('abc', zrodlo, 123)).toBe(`ref. abc; Kompletor #123; zam. ${zrodlo}`)
   })
 
   it('podgląd i adapter tylko do odczytu nie sięgają po treść zlecenia', () => {

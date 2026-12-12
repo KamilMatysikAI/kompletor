@@ -33,7 +33,7 @@ const parcel: PreparedParcel = {
 const recipient: RecipientAddress = { imieNazwisko: 'Odbiorca Poprawiony', firma: null, ulica: 'ul. Nowa 2', numerDomu: null, numerLokalu: null, kodPocztowy: '60-001', miasto: 'Poznań', kraj: 'PL', telefon: '600100200', email: null }
 const req = (o: Partial<ShipmentCreateRequest> = {}): ShipmentCreateRequest => ({ parcel, carrier: 'ALLEGRO', recipient, potwierdzoneOstrzezenia: ['wymiary_domyslne'], orderExternalId: ORDER, ...o })
 
-function make(fake: FakeAllegroZapis, config: Record<string, unknown> = { zapisWlaczony: true }): AllegroWysylamZapisAdapter {
+function make(fake: FakeAllegroZapis, config: Record<string, unknown> = { zapisWlaczony: true, kontoPobran: '00000000000000000000000000' }): AllegroWysylamZapisAdapter {
   const pair = fake.base.issuePair()
   const a = defaultRegistry().create(ALLEGRO_WYSYLAM_ZAPIS_KEY, {
     integration,
@@ -276,7 +276,7 @@ describe('utworzenie przesyłki', () => {
       fake.wys.proposals.set(ORDER, propozycja('CZK'))
       const out = await make(fake).createShipment(req({ parcel: zPobraniem, potwierdzoneOstrzezenia: potw, waluta: 'CZK' }), REF)
       expect(out.kind).toBe('OK')
-      expect(wyslane(fake)['cashOnDelivery']).toEqual({ amount: '1234.50', currency: 'CZK' })
+      expect(wyslane(fake)['cashOnDelivery']).toEqual({ amount: '1234.50', currency: 'CZK', iban: 'PL00000000000000000000000000' })
       expect(wyslane(fake)['insurance']).toEqual({ amount: '1100.00', currency: 'CZK' })
     })
 
@@ -737,5 +737,96 @@ describe('stanAllegro', () => {
     expect(stanAllegro(null)).toEqual({ stan: 'PRZED_NADANIEM', status: null, opis: null })
     expect(stanAllegro([{ occurredAt: 'x' }])).toEqual({ stan: 'NIEZNANY', status: null, opis: null })
     expect(stanAllegro([{ code: 'PENDING', occurredAt: '2026-11-20T09:00:00Z' }, { code: 'IN_TRANSIT', occurredAt: '2026-11-20T09:00:00Z' }]).status).toBe('IN_TRANSIT')
+  })
+})
+
+
+describe('kartony Allegro: konfiguracja i numery', () => {
+  it('PDF A6, opis z numerem Kompletora i źródła', async () => {
+    const fake = fakeNow()
+    const a = make(fake, { zapisWlaczony: true, formatEtykiety: 'PDF' })
+    const out = await a.createShipment(req({ kompletorNo: 123, orderNumber: 'ALLEGRO-98765432109876543210' }), REF)
+    expect(out.kind).toBe('OK')
+    const input = fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input
+    expect(input.labelFormat).toBe('PDF')
+    expect(input.referenceNumber).toBe('K123 / ALLEGRO-98765')
+    expect(input.packages).toEqual([expect.objectContaining({ textOnLabel: input.referenceNumber })])
+    if (out.kind !== 'OK' || !out.externalRef) throw new Error('brak przesyłki')
+    expect((await a.getLabel(out.externalRef, 'PDF')).contentType).toBe('application/pdf')
+  })
+
+  it('rachunek do COD pochodzi wyłącznie z konfiguracji', async () => {
+    const fake = fakeNow()
+    const a = make(fake, { zapisWlaczony: true, kontoPobran: 'PL11 1111 1111 1111 1111 1111 1111' })
+    expect((await a.createShipment(req({ parcel: { ...parcel, codAmount: 59.9 } }), REF)).kind).toBe('OK')
+    expect(fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input.cashOnDelivery).toEqual({ amount: '59.90', currency: 'PLN', ownerName: 'Sprzedawca Fikcyjny', iban: 'PL11111111111111111111111111' })
+  })
+
+  it('COD bez konta w konfiguracji: odmowa przed POST; przedpłata nie wymaga konta', async () => {
+    const fake = fakeNow()
+    const a = make(fake, { zapisWlaczony: true })
+    expect(await a.createShipment(req({ parcel: { ...parcel, codAmount: 59.9 } }), REF)).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('kontoPobran') })
+    expect(fake.createCommands.size).toBe(0)
+    expect((await a.createShipment(req(), REF)).kind).toBe('OK')
+    expect(fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input).not.toHaveProperty('cashOnDelivery')
+  })
+
+  it('wielopaczka nadawana z Polski: zrozumiała odmowa, bez POST i bez dzielenia nadań', async () => {
+    const fake = fakeNow()
+    expect(await make(fake).createShipment(req({ additionalParcels: [{ ...parcel }] }), REF)).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('z Polski') })
+    expect(fake.createCommands.size).toBe(0)
+  })
+
+  it('wspierana wielopaczka DPD z Czech: jeden POST, osobne wymiary, pobranie raz', async () => {
+    const fake = fakeNow()
+    const body = deliveryProposal(ORDER)
+    const input = body.suggestedInput as Record<string, unknown>
+    input.sender = { ...input.sender as object, countryCode: 'CZ', phone: '+420777123456' }
+    input.deliveryMethodId = '1c0e7023-76d8-4fd0-b5bf-de8eb3fec6ac'
+    fake.wys.proposals.set(ORDER, body)
+    const out = await make(fake).createShipment(req({ parcel: { ...parcel, codAmount: 59.9 }, additionalParcels: [{ ...parcel, sideXCm: 15, weightKg: 2, codAmount: null }] }), REF)
+    expect(out.kind).toBe('OK')
+    expect(fake.createCommands.size).toBe(1)
+    const wyslane = fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input
+    expect(wyslane.packages).toHaveLength(2)
+    expect(wyslane.packages).toEqual([expect.objectContaining({ weight: { value: 1, unit: 'KILOGRAMS' } }), expect.objectContaining({ weight: { value: 2, unit: 'KILOGRAMS' } })])
+    expect(wyslane.cashOnDelivery).toMatchObject({ amount: '59.90' })
+    expect((wyslane.packages as Record<string, unknown>[]).every((p) => !('cashOnDelivery' in p))).toBe(true)
+  })
+
+  it('niższy limit wagi metody pozostaje wiążący dla pojedynczej paczki', async () => {
+    const fake = fakeNow()
+    expect(await make(fake).createShipment(req({ parcel: { ...parcel, weightKg: 26 } }), REF)).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('25 kg') })
+    expect(fake.createCommands.size).toBe(0)
+  })
+
+  it.each([
+    [{ ...parcel, weightKg: 26 }, 'wagi'],
+    [{ ...parcel, sideXCm: 100 }, 'wymiarów'],
+  ])('wspierana wielopaczka: waliduje drugi karton przed POST (%s)', async (dodatkowa, pole) => {
+    const fake = fakeNow()
+    const body = deliveryProposal(ORDER)
+    const input = body.suggestedInput as Record<string, unknown>
+    input.sender = { ...input.sender as object, countryCode: 'CZ', phone: '+420777123456' }
+    input.deliveryMethodId = '1c0e7023-76d8-4fd0-b5bf-de8eb3fec6ac'
+    fake.wys.proposals.set(ORDER, body)
+    const out = await make(fake).createShipment(req({ additionalParcels: [dodatkowa] }), REF)
+    expect(out).toMatchObject({ kind: 'TRWALY', message: expect.stringMatching(new RegExp(`Paczka 2.*limit ${pole}`)) })
+    expect(fake.createCommands.size).toBe(0)
+  })
+
+  it('zachowuje kolejność kartonów z packages, także przy pustym numerze i powtórkach', async () => {
+    const fake = fakeNow()
+    const a = make(fake)
+    const out = await a.createShipment(req(), REF)
+    if (out.kind !== 'OK' || !out.externalRef) throw new Error('brak przesyłki')
+    fake.wys.shipments.get(out.externalRef)!.packages = [
+      { waybill: 'AL000111222PL' },
+      { transportingInfo: [{ carrierId: 'INPOST', carrierWaybill: '610000000000000000000001' }, { carrierId: 'ALLEGRO', carrierWaybill: 'AL000111223PL' }] },
+      { transportingInfo: [{ carrierId: 'ALLEGRO', carrierWaybill: '' }] },
+      { waybill: 'AL000111222PL' },
+    ]
+    expect(await a.getTrackingNumbers(out.externalRef)).toEqual(['AL000111222PL', 'AL000111223PL', '', 'AL000111222PL'])
+    expect(await a.getTrackingNumber(out.externalRef)).toBe('AL000111222PL')
   })
 })

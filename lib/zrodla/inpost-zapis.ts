@@ -162,13 +162,17 @@ export class InpostZapis {
     return (await this.getShipment(shipmentId)).trackingNumber
   }
 
+  async getTrackingNumbers(shipmentId: string): Promise<string[]> {
+    return (await this.getShipment(shipmentId)).trackingNumbers
+  }
+
   /**
    * jedna przesyłka: referencja (klucz idempotencji hosta, null = API jej nie zwróciło) i numer nadania
    * (null = jeszcze nienadany). W tym samym odczycie status przesyłki (`status`, np.
    * `confirmed`, `taken_by_courier`; null = brak albo nieczytelny), jeden GET dla potwierdzenia i śledzenia.
    * 404 i inne odmowy = TRWALY, sieć, 429 i 5xx = PRZEJSCIOWY. Bez treści odpowiedzi w błędach.
    */
-  async getShipment(shipmentId: string): Promise<{ reference: string | null; trackingNumber: string | null; status: string | null }> {
+  async getShipment(shipmentId: string): Promise<{ reference: string | null; trackingNumber: string | null; trackingNumbers: string[]; status: string | null }> {
     if (!INPOST_ID_RE.test(shipmentId)) throw new AdapterError('Zły identyfikator przesyłki InPost ShipX', 'TRWALY')
     const path = `/v1/shipments/${shipmentId}`
     let res: Response
@@ -190,10 +194,17 @@ export class InpostZapis {
     const reference = typeof r === 'string' && r.trim() ? r.trim() : null
     const st = isObj(json) ? json['status'] : undefined
     const status = typeof st === 'string' && /^[a-z_]{1,60}$/.test(st) ? st : null
-    const t = isObj(json) ? json['tracking_number'] : undefined
-    if (t === null || t === undefined || t === '') return { reference, trackingNumber: null, status }
-    if (typeof t !== 'string' || !/^[0-9A-Za-z]{6,40}$/.test(t)) throw new AdapterError(`InPost ShipX ${path}: nieczytelny numer nadania`, 'TRWALY')
-    return { reference, trackingNumber: t, status }
+    const numer = (v: unknown): string | null => {
+      if (v === null || v === undefined || v === '') return null
+      if (typeof v !== 'string' || !/^[0-9A-Za-z]{6,40}$/.test(v)) throw new AdapterError(`InPost ShipX ${path}: nieczytelny numer nadania`, 'TRWALY')
+      return v
+    }
+    const glowny = numer(isObj(json) ? json['tracking_number'] : undefined)
+    const paczki = isObj(json) ? json['parcels'] : undefined
+    const trackingNumbers = Array.isArray(paczki) && paczki.length
+      ? paczki.map(p => numer(isObj(p) ? p['tracking_number'] : undefined) ?? '')
+      : glowny ? [glowny] : []
+    return { reference, trackingNumber: glowny ?? trackingNumbers[0] ?? null, trackingNumbers, status }
   }
 
   /** Etykieta jako base64. Pusta treść albo zły rodzaj odpowiedzi = błąd. */

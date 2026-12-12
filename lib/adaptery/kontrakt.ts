@@ -992,6 +992,8 @@ export function missingAddressProblems(d: RecipientAddress): RecipientProblem[] 
 
 export interface ShipmentCreateRequest {
   parcel: PreparedParcel
+  additionalParcels?: PreparedParcel[]
+  kompletorNo?: number
   metodaDostawy?: string | null
   punktOdbioru?: string | null
   /** Przewoźnik zamówienia (np. DPD_EMPIK = salon Empik), zamiast zgadywania po kodach ostrzeżeń. */
@@ -1251,6 +1253,7 @@ export interface ShipmentCreator {
    * od razu, numer po chwili). null = jeszcze nie nadany. Brak metody = numer nadania to `externalRef` (DPD: numer listu).
    */
   getTrackingNumber?(externalRef: string): Promise<string | null>
+  getTrackingNumbers?(externalRef: string): Promise<string[]>
   /**
    * anulowanie utworzonej przesyłki u przewoźnika (Wysyłam z Allegro: komenda anulowania). OK = przesyłka
    * anulowana albo już anulowana; ponowienie z tą samą referencją nie wysyła drugiej komendy. Brak metody = przewoźnik

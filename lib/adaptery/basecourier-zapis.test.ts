@@ -467,6 +467,37 @@ describe('rozstrzygnięcie ręczne: confirmManual', () => {
     await expect(ad.confirmManual!(String(z.id), 'ref-ok')).rejects.toThrow(/odmowa logowania/)
   })
 
+  it('Base Courier przekazuje oba numery w zawartości i referencji przewoźnika', async () => {
+    const a = bcAtrapa()
+    await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: ODBIORCA, kompletorNo: 71, orderNumber: 'SRC-99' }, 'ref-both')
+    expect(utworzenie(a)).toMatchObject({ Cart: [{ Order: { package_content: 'ref. ref-both; Kompletor #71; zam. SRC-99', ref_number: 'Kompletor #71; zam. SRC-99' } }] })
+  })
+
+  it.each(['dpd', 'inpost'])('Base Courier %s tworzy jedno zamówienie z SearchParcel i jednym pobraniem', async (courierCode) => {
+    const a = bcAtrapa()
+    const parcel = { ...paczka(), courierCode, pickupPoint: null, codAmount: 123 }
+    expect(await wlaczony(a).createShipment({ carrier: courierCode === 'inpost' ? 'INPOST_KURIER' : 'DPD', parcel, additionalParcels: [{ ...parcel, weightKg: 2, codAmount: null }], recipient: ODBIORCA }, 'ref-multi')).toMatchObject({ kind: 'OK' })
+    expect(a.calls).toHaveLength(1)
+    expect(utworzenie(a)).toMatchObject({ CourierSearch: { uptake: 123 }, SearchParcel: [{ weight: 2 }] })
+    expect((utworzenie(a)['Cart'] as unknown[])).toHaveLength(1)
+  })
+
+  it('Base Courier paczkomat odmawia wielu paczek przed POST', async () => {
+    const a = bcAtrapa()
+    expect(await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), additionalParcels: [paczka()], recipient: ODBIORCA }, 'r')).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('nie obsługuje wielu paczek') })
+    expect(a.calls).toHaveLength(0)
+  })
+
+  it('Base Courier pobiera numery podpaczki w kolejności lp i zachowuje brakujące miejsca', async () => {
+    const calls: string[] = []
+    const api = new BaseCourierZapis({ baseUrl: BC_SANDBOX, login: BC_LOGIN, apiKey: BC_KEY, wylacznik: true, fetchImpl: async (url) => {
+      calls.push(String(url))
+      return new Response(JSON.stringify({ success: true, data: { Parcels: [{ lp: 3, waybill_no: '12345678903' }, { lp: 1, waybill_no: '12345678901' }, { lp: 2, waybill_no: null }] } }), { status: 200 })
+    } })
+    expect(await api.getTrackingNumbers('123456')).toEqual(['12345678901', '', '12345678903'])
+    expect(calls).toEqual([`${BC_SANDBOX}/getOrderParcels.json`])
+  })
+
   it('„Zawartość” niesie numer zamówienia do pokazania (numer z kanału), nie id wpisu sklepu', async () => {
     const a = bcAtrapa({})
     await wlaczony(a).createShipment({ carrier: 'PACZKOMATY', parcel: paczka(), recipient: ODBIORCA, orderExternalId: '31007', orderNumber: '48213' }, 'ref-nr')

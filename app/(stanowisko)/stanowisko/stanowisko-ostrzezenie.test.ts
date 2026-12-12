@@ -188,7 +188,7 @@ it('po spakowaniu stanowisko czeka na wybór profilu i nadaje na zapamiętanej d
   expect(nadajPoSpakowaniuAkcja).not.toHaveBeenCalled()
   expect(przycisk('Kartonik')?.textContent).toContain('Z historii')
   await act(async () => przycisk('Pudełko na flakon')!.click())
-  expect(utworzPrzesylkeAkcja).toHaveBeenCalledExactlyOnceWith('Z', 'profil_flakon', [], 'stan2', [])
+  expect(utworzPrzesylkeAkcja).toHaveBeenCalledExactlyOnceWith('Z', 'profil_flakon', [], 'stan2', [], undefined)
   expect(kontener.textContent).toContain('Etykieta wysłana do druku: Zebra 2.')
 })
 

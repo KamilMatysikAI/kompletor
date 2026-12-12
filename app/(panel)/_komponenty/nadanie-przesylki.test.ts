@@ -149,6 +149,13 @@ it('pokazuje kartony jako główne przyciski, a zwykłe gabaryty w rozwijanej se
   expect(html).toMatch(/Kart\. paczkomat A.*35×25×8.*<details[^>]*><summary>Inne gabaryty<\/summary>.*Utwórz przesyłkę: InPost A/s)
 })
 
+it('pozwala wybrać kilka kartonów tylko dla obsługiwanej usługi z profilami', () => {
+  const gabaryty = [{ kod: 'profil_a', nazwa: '35×25×8' }]
+  expect(render(stan({ gabaryty, wielopaczka: true }))).toContain('Nadaj kilka kartonów')
+  expect(render(stan({ gabaryty, wielopaczka: false }))).not.toContain('Nadaj kilka kartonów')
+  expect(render(stan({ wielopaczka: true }))).not.toContain('Nadaj kilka kartonów')
+})
+
 it('wyróżnia wyłącznie karton z historii, bez zaznaczenia i zmiany pozostałych przycisków', () => {
   const html = render(stan({
     gabaryty: [{ kod: 'INPOST_A', nazwa: 'InPost A' }, { kod: 'profil_maly', nazwa: 'Mały karton' }, { kod: 'profil_duzy', nazwa: 'Duży karton' }],

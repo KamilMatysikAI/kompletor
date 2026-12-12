@@ -59,7 +59,7 @@ export type TypWarunku = Warunek['typ']
 export const WARUNKI: Record<TypWarunku, { nazwa: string; negacja: boolean; opis: string }> = {
   zrodlo: { nazwa: 'Źródło', negacja: true, opis: 'Kanał sprzedaży albo jedno konto (sklep) zamówienia.' },
   pobranie: { nazwa: 'Pobranie', negacja: false, opis: 'Płatność przy odbiorze: tak albo nie.' },
-  oplacone: { nazwa: 'Opłacone', negacja: false, opis: 'Zamówienie opłacone (pobranie liczy się jak opłacone).' },
+  oplacone: { nazwa: 'Opłacone', negacja: false, opis: 'Zamówienie opłacone (pobranie liczy się jako nieopłacone).' },
   przesylka: { nazwa: 'Przesyłka zawiera frazę', negacja: true, opis: 'Nazwa metody dostawy ze sklepu zawiera jedną z fraz (wielkość liter bez znaczenia).' },
   przewoznik: { nazwa: 'Przewoźnik', negacja: true, opis: 'Przewoźnik wyznaczony dla zamówienia (Ustawienia → Wysyłka i druk → Przewoźnicy).' },
   status: { nazwa: 'Status', negacja: true, opis: 'Bieżący status zamówienia (statusy firmy).' },

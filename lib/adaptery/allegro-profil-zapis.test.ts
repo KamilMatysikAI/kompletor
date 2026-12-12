@@ -22,7 +22,7 @@ function przygotuj(config: Record<string, unknown> = {}) {
   const pair = fake.base.issuePair()
   const adapter = defaultRegistry().create(ALLEGRO_WYSYLAM_ZAPIS_KEY, {
     integration: { organizationId: 'org', kind: 'carrier', id: 'ALLEGRO/test', name: 'Allegro', channel: 'ALLEGRO', channelAccountId: 'test' },
-    rawConfig: { apiUrl: API, authUrl: AUTH, userAgent: UA, zapisWlaczony: true, ...config },
+    rawConfig: { apiUrl: API, authUrl: AUTH, userAgent: UA, zapisWlaczony: true, kontoPobran: '00000000000000000000000000', ...config },
     rawSecrets: { [ALLEGRO_SECRETS.clientId]: FAKE_CLIENT_ID, [ALLEGRO_SECRETS.clientSecret]: FAKE_CLIENT_SECRET, [ALLEGRO_SECRETS.access]: pair.access, [ALLEGRO_SECRETS.refresh]: pair.refresh, [ALLEGRO_SECRETS.expiresAt]: new Date(NOW.getTime() + 600 * 60_000).toISOString() },
     fetch: fake.fetch, now: () => NOW, http: { retry: { attempts: 1, baseDelayMs: 0 }, minIntervalMs: 0, pollDelayMs: 0 }, persistSecrets: async () => {},
   })
@@ -41,7 +41,7 @@ describe('profil Allegro: Packeta z pobraniem zgodnie z KOMP-9', () => {
     expect((await adapter.createShipment(req, REF)).kind).toBe('OK')
     const input = fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input
     expect(input.packages).toEqual([{ type: 'PACKAGE', length: { value: 25, unit: 'CENTIMETER' }, width: { value: 25, unit: 'CENTIMETER' }, height: { value: 8, unit: 'CENTIMETER' }, weight: { value: 0.6, unit: 'KILOGRAMS' } }])
-    expect(input.cashOnDelivery).toEqual({ amount: '59.90', currency: 'CZK' })
+    expect(input.cashOnDelivery).toEqual({ amount: '59.90', currency: 'CZK', iban: 'PL00000000000000000000000000' })
     expect(input).not.toHaveProperty('deliveryMethodId')
   })
   it('obraca profil do limitów pól Allegro bez zmniejszania boków', async () => {
@@ -87,7 +87,7 @@ describe('profil Allegro: tylko potwierdzone darmowe ubezpieczenie', () => {
     expect((await adapter.createShipment(req, REF)).kind).toBe('OK')
     const wyslane = fake.createCommands.get(commandIdUtworzenia(REF, 1))!.input
     expect(wyslane.insurance).toEqual({ amount: '59.90', currency: waluta })
-    expect(wyslane.cashOnDelivery).toEqual({ amount: '59.90', currency: waluta })
+    expect(wyslane.cashOnDelivery).toEqual({ amount: '59.90', currency: waluta, iban: 'PL00000000000000000000000000' })
   })
 
   it.each([undefined, { amount: '100.00', currency: 'CZK' }])('przy braku zgodnej propozycji %j bierze wartość zamówienia z kosztami dostawy', async (propozycja) => {

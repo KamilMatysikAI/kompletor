@@ -32,7 +32,7 @@ import { isObj } from '../pomocniki/json'
  * `getOrders.json` to odczyt listy (z danymi odbiorców): bierzemy z niej tylko id i numer listu.
  * `getPickupDateOptions.json` to odczyt terminów podjazdu kuriera (dni i godziny), bez danych osobowych.
  */
-const ZAPIS = new Set(['createOrderV2.json', 'getWaybill.json', 'cancelOrder.json', 'getOrderDetails.json', 'getOrderDetailsByWaybillNo.json', 'getOrders.json', 'getWaybillTracking.json', 'getPickupDateOptions.json'])
+const ZAPIS = new Set(['createOrderV2.json', 'getWaybill.json', 'cancelOrder.json', 'getOrderDetails.json', 'getOrderDetailsByWaybillNo.json', 'getOrders.json', 'getWaybillTracking.json', 'getPickupDateOptions.json', 'getOrderParcels.json'])
 
 export function assertBaseCourierZapis(endpoint: string): void {
   if (!ZAPIS.has(endpoint)) throw new ReadOnlyViolation(`Base Courier (zapis): endpoint „${endpoint}” poza listą operacji zapisu`)
@@ -466,6 +466,22 @@ export class BaseCourierZapis {
       if (!rekordy.length || (isObj(pag) && pag['next'] !== true)) break
     }
     return undefined
+  }
+
+  async getTrackingNumbers(id: string): Promise<string[]> {
+    if (!BASE_COURIER_ID_RE.test(id)) throw new AdapterError('Zły numer zamówienia Base Courier', 'TRWALY')
+    const data = (await this.odczyt('getOrderParcels.json', { Order: { id: Number(id) } }))['data']
+    const paczki = isObj(data) ? data['Parcels'] : undefined
+    if (!Array.isArray(paczki)) throw new AdapterError('Base Courier getOrderParcels.json: nieczytelna lista paczek', 'PRZEJSCIOWY')
+    const wynik: string[] = []
+    for (const p of paczki) {
+      if (!isObj(p) || typeof p['lp'] !== 'number' || !Number.isInteger(p['lp']) || p['lp'] < 1 || p['lp'] > 99) throw new AdapterError('Base Courier getOrderParcels.json: nieczytelna kolejność paczek', 'TRWALY')
+      const nr = p['waybill_no']
+      if (nr !== null && nr !== undefined && (typeof nr !== 'string' || !NUMER_LISTU_RE.test(nr))) throw new AdapterError('Base Courier getOrderParcels.json: nieczytelny numer listu', 'TRWALY')
+      while (wynik.length < p['lp']) wynik.push('')
+      wynik[p['lp'] - 1] = typeof nr === 'string' ? nr : ''
+    }
+    return wynik
   }
 
   /**

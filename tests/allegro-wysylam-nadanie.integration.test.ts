@@ -212,6 +212,8 @@ describe('nadanie przez Wysyłam z Allegro', () => {
 
   it('pobranie w walucie zamówienia: zamówienie w CZK = kwota z walutą CZK w komendzie; PLN jak dotąd', async () => {
     await regula()
+    const iban = 'PL' + '1'.repeat(26)
+    await testSystemDb().organization.update({ where: { id: ORG_A }, data: { settings: { przewoznicy: { ustawienia: { allegro: { kontoPobran: iban } } } } } })
     const wyslaneCod: unknown[] = []
     for (const waluta of ['CZK', null] as const) {
       const form = waluta ? FORM : '29a8e3c0-7f1b-11ef-9d6f-0d1c5b7a1e02'
@@ -226,9 +228,12 @@ describe('nadanie przez Wysyłam z Allegro', () => {
       const w = await utworz(o.id)
       expect(w, JSON.stringify(w)).toMatchObject({ wynik: 'UTWORZONA' })
       const s = await db.shipment.findFirstOrThrow({ where: { orderId: o.id } })
-      wyslaneCod.push(fake.createCommands.get(commandIdUtworzenia(s.reference, 1))!.input['cashOnDelivery'])
+      const input = fake.createCommands.get(commandIdUtworzenia(s.reference, 1))!.input
+      expect(input.referenceNumber).toBe(`K${o.kompletorNo} / ${form}`.slice(0, 20))
+      expect(input.packages).toMatchObject([{ textOnLabel: input.referenceNumber }])
+      wyslaneCod.push(input.cashOnDelivery)
     }
-    expect(wyslaneCod).toEqual([{ amount: '30.00', currency: 'CZK' }, { amount: '30.00', currency: 'PLN' }])
+    expect(wyslaneCod).toEqual([{ amount: '30.00', currency: 'CZK', iban }, { amount: '30.00', currency: 'PLN', iban }])
   })
 
     it('odrzucenie przez Allegro = BLAD; ponowienie tą samą referencją tworzy dokładnie jedną przesyłkę', async () => {

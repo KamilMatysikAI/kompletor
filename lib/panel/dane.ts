@@ -179,7 +179,7 @@ async function ordersWhere(db: Db, f: OrderFilters, accs: AccountRef[]): Promise
     and.push(a ? { channel: a.channel, channelAccountId: a.channelAccountId } : { id: '__brak__' })
   }
   if (f.carrier && (CARRIERS as readonly string[]).includes(f.carrier)) and.push({ carrier: f.carrier as (typeof CARRIERS)[number] })
-  if (f.payment && (PAYMENTS as readonly string[]).includes(f.payment)) and.push({ paymentState: f.payment as PaymentState })
+  if (f.payment && (PAYMENTS as readonly string[]).includes(f.payment)) and.push({ paymentState: f.payment === 'UNPAID' ? { in: ['UNPAID', 'COD'] } : f.payment as PaymentState })
   if (f.ids) and.push({ id: { in: [...f.ids] } })
   return { AND: and }
 }

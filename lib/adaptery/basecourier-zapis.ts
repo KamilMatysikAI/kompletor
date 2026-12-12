@@ -16,7 +16,7 @@ import { BaseCourierZapis, BASE_COURIER_ID_RE, NUMER_LISTU_RE, type PrinterType,
 import { parseNadawca } from '../wysylka/zlecenie-dpd'
 import { powodKraju, WYJSCIE_ZAGRANICA } from '../wysylka/kraj'
 import { ocenaTelefonu, WYMOG_TELEFONU } from '../wysylka/telefon'
-import { buildCreateOrderPayload, kontoPobranPoprawne, parseUbezpieczenie, rozdzielAdres, zRozdzielonymAdresem, zawartoscMaReferencje, zawartoscPrzesylki, type NadawcaBaseCourier, type OdbiorcaPrzesylki, type PlatnoscBaseCourier } from '../wysylka/zlecenie'
+import { buildCreateOrderPayload, kontoPobranPoprawne, parseUbezpieczenie, opisNumerowZamowienia, rozdzielAdres, zRozdzielonymAdresem, zawartoscMaReferencje, zawartoscPrzesylki, type NadawcaBaseCourier, type OdbiorcaPrzesylki, type PlatnoscBaseCourier } from '../wysylka/zlecenie'
 import { parseOknoPodjazdu, parseTerminyPodjazdu, wybierzPodjazd, type Podjazd } from '../wysylka/podjazd'
 import type { Carrier } from '@prisma/client'
 import { BASE_COURIER_DEFINITION, BASE_COURIER_MANIFEST } from './basecourier'
@@ -237,6 +237,7 @@ class BaseCourierZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
   async createShipment(req: ShipmentCreateRequest, reference: string): Promise<WriteOutcome> {
     if (!this.zapis) return { kind: 'TRWALY', reference, message: WYLACZONY }
     // paczkomat bez kodu punktu też liczy się jako punkt: wtedy komunikat mówi o braku punktu (punktProblem), nie o numerze domu
+    if (req.additionalParcels?.length && (req.carrier === 'PACZKOMATY' || req.carrier === 'DPD_EMPIK' || req.parcel.pickupPoint || ['paczkomaty', 'paczkomaty_eco', 'paczkomaty_allegro_smart', 'orlen'].includes(req.parcel.courierCode ?? ''))) return { kind: 'TRWALY', reference, message: 'Base Courier: ta usługa nie obsługuje wielu paczek w jednej przesyłce' }
     const r = odbiorca(req.recipient, !!req.parcel.pickupPoint || req.carrier === 'PACZKOMATY')
     if ('brak' in r) return { kind: 'TRWALY', reference, message: r.brak.includes('kraj') ? powodKraju('basecourier', req.recipient.kraj, { punkt: false, pobranie: false }) ?? `odbiorca za granicą: ${WYJSCIE_ZAGRANICA}` : `brak danych odbiorcy: ${r.brak.join(', ')}` }
     const n = nadawca(this.config)
@@ -250,7 +251,9 @@ class BaseCourierZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
     try {
       payload = buildCreateOrderPayload(req.parcel, r, req.potwierdzoneOstrzezenia ?? [], {
         nadawca: n,
-        zawartosc: zawartoscPrzesylki(reference, req.orderNumber ?? req.orderExternalId),
+        zawartosc: zawartoscPrzesylki(reference, req.orderNumber ?? req.orderExternalId, req.kompletorNo),
+        numeryZamowienia: opisNumerowZamowienia(req.orderNumber ?? req.orderExternalId, req.kompletorNo),
+        dodatkowePaczki: req.additionalParcels,
         kontoPobran: tylkoTekst(this.config['kontoPobran']),
         platnosc,
         bezPodjazdu: !zPodjazdem,
@@ -315,6 +318,11 @@ class BaseCourierZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
     if (n === undefined) throw new AdapterError(`Base Courier getOrders.json: zamówienia ${d.id} nie ma wśród ostatnich na liście; numer listu sprawdź w panelu Base Courier`, 'TRWALY')
     this.zapamietaj({ ...d, numer: n })
     return n
+  }
+
+  async getTrackingNumbers(externalRef: string): Promise<string[]> {
+    if (!this.zapis) throw new AdapterError(WYLACZONY, 'TRWALY')
+    return this.zapis.getTrackingNumbers(externalRef)
   }
 
   /** Stan przesyłki w Base Courier (sam odczyt historii statusów). */

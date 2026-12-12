@@ -32,6 +32,7 @@ export interface StanNadania {
   powod: string | null
   nieDotyczy: boolean
   gabaryty: { kod: string; nazwa: string }[]
+  wielopaczka?: boolean
   gabarytZHistorii?: string | null
   modul: string | null
   przesylka: WidokPrzesylki | null
@@ -68,7 +69,7 @@ export async function stanNadania(orderId: string): Promise<StanNadania | null> 
   const doPotwierdzenia = aktywna || b.nieDotyczy ? [] : await ostrzezeniaDoPotwierdzenia(ctx.db, id)
   const autoStanowiska = b.regula && !aktywna && !b.powod ? await stanowiskaNadaniaPoPakowaniu(ctx.db, b.regula.id) : []
   const gabarytZHistorii = aktywna || b.nieDotyczy ? null : await podpowiedzGabarytu(ctx.db, id, b.gabaryty)
-  return { powod: b.powod, nieDotyczy: b.nieDotyczy, gabaryty: b.gabaryty, gabarytZHistorii, modul: b.modul, przesylka, moznaPoprawic, mozeRozstrzygnac: ctx.permissions.has('przesylki.rozstrzyganie'), poprzednia: przesylka ? null : await poprzedniaPrzesylka(ctx.db, id), podzialAdresu, doPotwierdzenia, reczna: await stanRecznej(ctx.db, id), autoStanowiska }
+  return { powod: b.powod, nieDotyczy: b.nieDotyczy, gabaryty: b.gabaryty, wielopaczka: b.carrier === 'INPOST_KURIER', gabarytZHistorii, modul: b.modul, przesylka, moznaPoprawic, mozeRozstrzygnac: ctx.permissions.has('przesylki.rozstrzyganie'), poprzednia: przesylka ? null : await poprzedniaPrzesylka(ctx.db, id), podzialAdresu, doPotwierdzenia, reczna: await stanRecznej(ctx.db, id), autoStanowiska }
 }
 
 /**
@@ -158,7 +159,7 @@ function poZapisie(p: PoprawkaDostawy): PoprawkaDostawy {
  */
 // `teksty` to zaznaczone ostrzeżenia z tekstem, który człowiek widział; kod liczy się tylko przy
 // tym samym tekście w świeżym liczeniu. Bez listy (automat stanowiska) same kody, jak dotąd.
-export async function utworzPrzesylkeAkcja(orderId: string, gabaryt: string | null, potwierdzone: string[], stanowisko: string | null, teksty?: { kod: string; tekst: string }[]): Promise<WynikPrzyciskuPrzesylki> {
+export async function utworzPrzesylkeAkcja(orderId: string, gabaryt: string | null, potwierdzone: string[], stanowisko: string | null, teksty?: { kod: string; tekst: string }[], dodatkoweGabaryty?: string[]): Promise<WynikPrzyciskuPrzesylki> {
   const ctx = await requirePermission('pakowanie.stanowisko')
   const id = String(orderId ?? '')
   if (!ID_RE.test(id)) return { blad: 'Nie ma takiego zamówienia.', info: null }
@@ -169,7 +170,7 @@ export async function utworzPrzesylkeAkcja(orderId: string, gabaryt: string | nu
     : undefined
   // magazynier czeka na wynik: przy wyczerpanym limicie tempa przewoźnika zapis chwilę czeka na żeton (bez drugiej paczki).
   // Przewoźnik z długim sprawdzaniem (GLS, Poczta Polska) nadaje w workerze; żądanie czeka na wynik tylko chwilę.
-  const w = await utworzPrzesylke(ctx.db, { orderId: id, gabaryt: g, potwierdzoneOstrzezenia: pot, ...(tek ? { potwierdzoneTeksty: tek } : {}), userId: ctx.user.id }, { interaktywne: true, wTle: { czekajMs: CZEKANIE_NA_NADANIE_MS } })
+  const w = await utworzPrzesylke(ctx.db, { orderId: id, gabaryt: g, dodatkoweGabaryty, potwierdzoneOstrzezenia: pot, ...(tek ? { potwierdzoneTeksty: tek } : {}), userId: ctx.user.id }, { interaktywne: true, wTle: { czekajMs: CZEKANIE_NA_NADANIE_MS } })
   revalidatePath(`/zamowienia/${id}`)
   const wynik = informacjaNadania(w)
   if (w.wynik !== 'UTWORZONA') return wynik

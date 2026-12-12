@@ -34,6 +34,30 @@ async function zamowienie(metoda: string) {
 }
 
 describe('profil paczki i nadanie ShipX według KOMP-9', () => {
+  const kartony = [
+    ['kart_a', 64, 38, 8, 5, 'small'],
+    ['kart_b', 64, 38, 15, 10, 'medium'],
+    ['kart_c', 64, 38, 31, 19, 'large'],
+    ['kart_35_25_8', 35, 25, 8, 2, 'small'],
+    ['kart_45_25_8', 45, 25, 8, 3, 'small'],
+    ['kart_45_35_15', 45, 35, 15, 6, 'medium'],
+  ] as const
+
+  it.each(kartony)('przycisk %s wysyła właściwy gabaryt, wymiary i wagę gabarytową', async (kod, dl, szer, wys, kg, template) => {
+    await zapiszProfilePaczek(db, kartony.map(([id, lengthCm, widthCm, heightCm]) => ({
+      id, nazwa: id, lengthCm, widthCm, heightCm, wagaGabarytowa: true, weightG: 0,
+    })), 'u')
+    const orderId = await zamowienie('Paczkomaty InPost')
+    const shipx = inpostAtrapa()
+    const deps = { fetch: shipx.fetchImpl, env, secrets: { env, envFallback: true } }
+    const gabaryt = `profil_${kod}`
+    expect((await bramkaNadania(db, orderId, deps))?.gabaryty).toContainEqual({ kod: gabaryt, nazwa: kod })
+    expect(await utworzPrzesylke(db, { orderId, gabaryt, userId: 'u' }, deps)).toMatchObject({ wynik: 'UTWORZONA' })
+    expect(shipx.calls.filter(c => c.method === 'POST')).toMatchObject([{ body: { parcels: [{
+      template, dimensions: { length: dl * 10, width: szer * 10, height: wys * 10, unit: 'mm' }, weight: { amount: kg, unit: 'kg' },
+    }] } }])
+  })
+
   it('pokazuje zapisany przycisk i przekazuje wymiary oraz wagę atrapie', async () => {
     const id = await zamowienie('Paczkomaty InPost')
     const shipx = inpostAtrapa()

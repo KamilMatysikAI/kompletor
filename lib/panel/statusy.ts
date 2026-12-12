@@ -53,7 +53,7 @@ export function trybKanalu(tryb: ChannelMode | 'BEZ_STANOW' | 'MIESZANY', aktywn
 export const STAN_PLATNOSCI: Record<PaymentState, { etykieta: string; ton: Ton }> = {
   PAID: { etykieta: 'Opłacone', ton: 'sukces' },
   UNPAID: { etykieta: 'Nieopłacone', ton: 'ostrzezenie' },
-  COD: { etykieta: 'Za pobraniem', ton: 'info' },
+  COD: { etykieta: 'Nieopłacone (pobranie)', ton: 'info' },
   PARTIAL: { etykieta: 'Niedopłata', ton: 'blad' },
 }
 

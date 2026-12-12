@@ -1,4 +1,6 @@
 // Log z rotacją, blokada jednej kopii programu, pętla bez nakładania się obrotów.
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -88,9 +90,19 @@ describe('blokada jednej kopii agenta', () => {
     expect(zalozBlokade(plik, 8, () => 'node').zwolnij).not.toBeNull()
   })
 
-  it('prawdziwe sprawdzenie procesu: ten proces to Node, nieistniejący PID to brak', () => {
-    expect(sprawdzProces(process.pid)).toBe('node')
-    expect(sprawdzProces(2_000_000_000)).toBe('brak')
+  it('prawdziwe sprawdzenie procesu: proces potomny to Node, nieistniejący PID to brak', async () => {
+    const proces = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000)'], { stdio: 'ignore' })
+    try {
+      await once(proces, 'spawn')
+      expect(sprawdzProces(proces.pid!)).toBe('node')
+      expect(sprawdzProces(2_000_000_000)).toBe('brak')
+    } finally {
+      if (proces.pid !== undefined && proces.exitCode === null && proces.signalCode === null) {
+        const zakonczony = once(proces, 'exit')
+        proces.kill('SIGKILL')
+        await zakonczony
+      }
+    }
   })
 
   it('wyjście tasklist: nazwa z CSV albo brak procesu (komunikat w języku systemu)', () => {

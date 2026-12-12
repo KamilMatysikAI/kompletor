@@ -111,7 +111,7 @@ export const CARRIER_LABEL: Record<Carrier, string> = {
 export const PAYMENT_LABEL: Record<PaymentState, string> = {
   PAID: 'opłacone',
   UNPAID: 'nieopłacone',
-  COD: 'za pobraniem',
+  COD: 'nieopłacone (pobranie)',
   PARTIAL: 'niedopłata',
 }
 

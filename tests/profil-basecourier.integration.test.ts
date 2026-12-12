@@ -7,7 +7,7 @@ import { zapiszRekordKlienta } from '@/lib/klienci/zapis'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { bramkaNadania, utworzPrzesylke, wykonajNadanieWTle, ZADANIE_NADANIA } from '@/lib/wysylka/nadanie'
 import { zapiszProfilePaczek } from '@/lib/wysylka/profile-paczki-baza'
-import { BC_KEY, BC_LOGIN, BC_SANDBOX, bcAtrapa } from './basecourier-atrapa'
+import { BC_KEY, BC_LOGIN, BC_SANDBOX, bcAtrapa, bcJson } from './basecourier-atrapa'
 import { zastosujPresetUmow } from '@/lib/wysylka/preset-umow'
 import { ORG_A, testSystemDb, testDb, truncateAll } from './db'
 import { NADAWCA_TESTOWY } from './dpd-atrapa'
@@ -74,6 +74,20 @@ describe('BL Paczka: jeden przycisk kartonu', () => {
     expect((await bramkaNadania(db, id, deps()))?.gabaryty).toContainEqual({ kod: 'profil_mala', nazwa: profil.nazwa })
     expect(await kliknij(id)).toMatchObject({ wynik: 'UTWORZONA' })
     expect(bc.calls.find((c) => c.endpoint === 'createOrderV2.json')?.body).toMatchObject({ CourierSearch: { courier_code: 'inpost', side_x: 8, side_y: 25, side_z: 25, weight: 0.6 } })
+  })
+
+  it('kurier InPost przez BL wysyła dwa kartony w jednym zleceniu i zapisuje oba numery', async () => {
+    const id = await zamowienie('Kurier', null)
+    const { kompletorNo, externalId } = await db.order.findUniqueOrThrow({ where: { id } })
+    const numery = ['68000009100002', '68000009100003']
+    bc.awarie['getOrderParcels.json'] = [bcJson({ success: true, data: { Parcels: numery.map((waybill_no, i) => ({ lp: i + 1, waybill_no })) } })]
+    const z = { orderId: id, gabaryt: 'profil_mala', dodatkoweGabaryty: ['profil_mala'], userId: 'u' }
+    expect(await utworzPrzesylke(db, z, deps())).toMatchObject({ wynik: 'UTWORZONA', przesylka: { parcelTrackingNumbers: numery } })
+    expect(bc.ile('createOrderV2.json')).toBe(1)
+    expect(bc.calls.find(c => c.endpoint === 'createOrderV2.json')?.body).toMatchObject({
+      CourierSearch: { courier_code: 'inpost' }, SearchParcel: [{ weight: 0.6 }],
+      Cart: [{ Order: { ref_number: `Kompletor #${kompletorNo}; zam. ${externalId}` } }],
+    })
   })
 
   it('pobranie z WooCommerce przekazuje kwotę i bezpłatne ubezpieczenie z ustawień konta BL', async () => {

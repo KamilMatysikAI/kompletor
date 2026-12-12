@@ -8,11 +8,17 @@
 import type { PreparedParcel } from '../adaptery/kontrakt'
 import type { AllegroKwota, WymiaryPaczkiCm } from './allegro'
 import { isObj } from '../pomocniki/json'
+import { kontoPobranPoprawne } from './zlecenie'
 
 export interface OpcjeKomendyAllegro {
   /** UUID komendy (klucz idempotencji, np. deriveReference z lib/adaptery/rejestr.ts). */
   commandId: string
   referenceNumber?: string | null
+  kompletorNo?: number
+  orderNumber?: string
+  kontoPobran?: string | null
+  additionalParcels?: readonly PreparedParcel[]
+  dodatkoweWymiary?: readonly WymiaryPaczkiCm[]
   labelFormat: 'PDF' | 'ZPL'
   /** Wymiary po dopasowaniu do limitu metody dostawy (dopasujWymiaryDoLimitu); bez nich idą wymiary gabarytu. */
   wymiary?: WymiaryPaczkiCm
@@ -36,29 +42,37 @@ export function buildCreateCommandPayload(draft: PreparedParcel, suggestedInput:
   if (!UUID_RE.test(opcje.commandId)) throw new Error('commandId musi być UUID')
   if (opcje.labelFormat !== 'PDF' && opcje.labelFormat !== 'ZPL') throw new Error('labelFormat: PDF albo ZPL')
   if (!isObj(suggestedInput) || !isObj(suggestedInput['sender']) || !isObj(suggestedInput['receiver'])) throw new Error('suggestedInput bez nadawcy albo odbiorcy (sender, receiver)')
-  if (draft.sideXCm === null || draft.sideYCm === null || draft.sideZCm === null || draft.weightKg === null || !(draft.weightKg > 0)) throw new Error('Przesyłka bez wymiarów albo wagi')
-  const { deliveryMethodId: _metoda, credentialsId: _konto, packages: _paczki, cashOnDelivery: staryCod, insurance: stareUbezpieczenie, ...reszta } = suggestedInput
-  // kolejność jak w gabarycie: wysokość (A/B/C), szerokość, długość
-  const wym = opcje.wymiary ?? { length: draft.sideZCm, width: draft.sideYCm, height: draft.sideXCm }
-  if (!(wym.length > 0 && wym.width > 0 && wym.height > 0)) throw new Error('Przesyłka z wymiarem zerowym albo nieczytelnym')
+  const { deliveryMethodId: _metoda, credentialsId: _konto, packages: _paczki, cashOnDelivery: staryCod, insurance: stareUbezpieczenie, referenceNumber: _staraReferencja, ...reszta } = suggestedInput
+  const paczki = [draft, ...(opcje.additionalParcels ?? [])]
+  if (paczki.length > 10) throw new Error('Przesyłka może mieć najwyżej 10 paczek')
+  // Wspólny limit GUI z tabeli Allegro: textOnLabel 20, referenceNumber 25 (20 dla DPD_CZ).
+  const opis = [opcje.kompletorNo === undefined ? null : `K${opcje.kompletorNo}`, opcje.orderNumber].filter(Boolean).join(' / ') || opcje.referenceNumber
+  const tekst = opis ? Array.from(opis).slice(0, 20).join('') : null
+  const packages = paczki.map((paczka, i) => {
+    const problemy = paczka.problems.filter((p) => p.poziom === 'BLAD' || !potwierdzoneOstrzezenia.includes(p.kod))
+    if (problemy.length) throw new Error(`Paczka ${i + 1} nie jest gotowa: ${problemy.map((p) => p.kod).join(', ')}`)
+    if (paczka.sideXCm === null || paczka.sideYCm === null || paczka.sideZCm === null || paczka.weightKg === null || !Number.isFinite(paczka.weightKg) || !(paczka.weightKg > 0)) throw new Error(`Paczka ${i + 1} bez wymiarów albo wagi`)
+    if (paczka.weightKg > 30) throw new Error(`Paczka ${i + 1} przekracza limit 30 kg`)
+    const wym = (i === 0 ? opcje.wymiary : opcje.dodatkoweWymiary?.[i - 1]) ?? { length: paczka.sideZCm, width: paczka.sideYCm, height: paczka.sideXCm }
+    if (![wym.length, wym.width, wym.height].every((v) => Number.isFinite(v) && v > 0)) throw new Error(`Paczka ${i + 1} z wymiarem zerowym albo nieczytelnym`)
+    return {
+      type: 'PACKAGE', length: cm(wym.length), width: cm(wym.width), height: cm(wym.height),
+      weight: { value: paczka.weightKg, unit: 'KILOGRAMS' },
+      ...(tekst ? { textOnLabel: tekst } : {}),
+    }
+  })
   const input: Record<string, unknown> = {
     ...reszta,
     ...(opcje.ubezpieczenieProfilu === undefined && 'insurance' in suggestedInput ? { insurance: stareUbezpieczenie } : {}),
     ...(opcje.ubezpieczenieProfilu ? { insurance: { amount: opcje.ubezpieczenieProfilu.amount.toFixed(2), currency: opcje.ubezpieczenieProfilu.currency } } : {}),
-    packages: [
-      {
-        type: 'PACKAGE',
-        length: cm(wym.length),
-        width: cm(wym.width),
-        height: cm(wym.height),
-        weight: { value: draft.weightKg, unit: 'KILOGRAMS' },
-      },
-    ],
+    packages,
     labelFormat: opcje.labelFormat,
-    ...(opcje.referenceNumber ? { referenceNumber: opcje.referenceNumber } : {}),
+    ...(tekst ? { referenceNumber: tekst } : {}),
   }
   if (draft.codAmount !== null) {
-    // właściciel i numer konta wypłaty pobrania (sprzedawca, nie kupujący) z propozycji Allegro, gdy je podała
+    const konto = kontoPobranPoprawne(opcje.kontoPobran)
+    if (!konto) throw new Error('Pobranie wymaga numeru rachunku do zwrotu pobrań (ustawienie „kontoPobran” przewoźnika)')
+    if (!Number.isFinite(draft.codAmount) || draft.codAmount <= 0) throw new Error('Nieczytelna kwota pobrania')
     const cod = isObj(staryCod) ? staryCod : {}
     const waluta = opcje.walutaPobrania ?? 'PLN'
     if (!/^[A-Z]{3}$/.test(waluta)) throw new Error('Nieczytelna waluta zamówienia: pobranie wymaga kodu waluty (np. PLN, CZK)')
@@ -68,7 +82,7 @@ export function buildCreateCommandPayload(draft: PreparedParcel, suggestedInput:
       amount: draft.codAmount.toFixed(2),
       currency: waluta,
       ...(typeof cod['ownerName'] === 'string' ? { ownerName: cod['ownerName'] } : {}),
-      ...(typeof cod['iban'] === 'string' ? { iban: cod['iban'] } : {}),
+      iban: `PL${konto}`,
     }
   }
   return { commandId: opcje.commandId, input }

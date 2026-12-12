@@ -8,9 +8,10 @@ import { InpostZapis } from '../zrodla/inpost-zapis'
 import { INPOST_ID_RE, type InpostReadOnly } from '../zrodla/inpost'
 import { ustawieniaInpost, wyliczPrzesylkeInpost, type UstawieniaInpost } from '../wysylka/inpost'
 import { sprawdzPunkt } from '../wysylka/punkt-inpost'
+import { parseNadawca } from '../wysylka/zlecenie-dpd'
 import { buildShipmentPayload } from '../wysylka/zlecenie-inpost'
 import { powodKraju, WYJSCIE_ZAGRANICA } from '../wysylka/kraj'
-import { zRozdzielonymAdresem, type OdbiorcaPrzesylki } from '../wysylka/zlecenie'
+import { opisNumerowZamowienia, zRozdzielonymAdresem, type OdbiorcaPrzesylki } from '../wysylka/zlecenie'
 import { DOMYSLNY_SENDING_METHOD, INPOST_CONFIG, INPOST_SECRETS, inpostReadOnlyFromContext, testInpostConnection } from './inpost'
 import {
   AdapterError,
@@ -37,7 +38,7 @@ import {
   type StanPrzesylki,
   type WriteOutcome,
 } from './kontrakt'
-import { tylkoTekst } from '../pomocniki/json'
+import { tylkoTekst, wartoscPolaJson } from '../pomocniki/json'
 
 export const INPOST_SHIPX_ZAPIS_KEY = 'inpost.shipx.zapis.v1'
 
@@ -56,6 +57,7 @@ export const INPOST_SHIPX_ZAPIS_MANIFEST: AdapterManifest = {
   rateLimit: { requestsPerMinute: 60, maxConcurrent: 1, minPollIntervalMs: 0, perCapability: { 'shipment.create': { requestsPerMinute: 30 } } },
   config: [
     ...INPOST_CONFIG,
+    { key: 'nadawca', type: 'json', required: false, description: 'obiekt JSON z Organization.settings.nadawca (wstawia host przy tworzeniu adaptera)' },
     { key: 'bezplatneUbezpieczenie', type: 'string', required: false, description: 'Limity bezpłatnej deklaracji wartości dla kartonów według umowy, np. inpost_locker_standard:PLN:100. Puste pole pomija opcjonalną ochronę.' },
     { key: 'zapisWlaczony', type: 'boolean', required: false, description: 'wyłącznik: true = adapter może utworzyć przesyłkę (płatną) i pobrać etykietę; brak = nie może' },
     { key: 'labelType', type: 'string', required: false, description: 'rodzaj etykiety ShipX (np. normal albo A6)', pattern: /^[A-Za-z0-9]{1,10}$/ },
@@ -212,10 +214,12 @@ class InpostShipxZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
   private readonly ustawienia: UstawieniaInpost
   private readonly limityUbezpieczenia: unknown
   private readonly sendingMethod: string
+  private readonly config: Readonly<Record<string, unknown>>
   /** null = wyłącznik nie jest włączony: nie ma czym wysłać żądania zapisu. */
   private readonly zapis: InpostZapis | null
 
   constructor(ctx: AdapterContext) {
+    this.config = ctx.config
     this.api = inpostReadOnlyFromContext(ctx)
     this.organizationId = String(ctx.config['organizationId'])
     this.ustawienia = ustawieniaInpost(ctx.config)
@@ -246,7 +250,14 @@ class InpostShipxZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
     let payload: Record<string, unknown>
     try {
       const ubezpieczenie = req.parcel.profilPaczkiId && req.waluta === 'PLN' ? darmoweUbezpieczenie(req, this.limityUbezpieczenia, req.parcel.courierCode) : null
-      payload = buildShipmentPayload(req.parcel, r, { sendingMethod: this.sendingMethod, ubezpieczenie }, req.potwierdzoneOstrzezenia ?? [])
+      const nadawca = parseNadawca({ nadawca: wartoscPolaJson(this.config['nadawca']) as never })
+      payload = buildShipmentPayload(req.parcel, r, {
+        sendingMethod: this.sendingMethod,
+        ubezpieczenie,
+        nadawca: nadawca.nadawca ?? undefined,
+        komentarz: opisNumerowZamowienia(req.orderNumber ?? req.orderExternalId, req.kompletorNo),
+        dodatkowePaczki: req.additionalParcels,
+      }, req.potwierdzoneOstrzezenia ?? [])
     } catch (e) {
       return { kind: 'TRWALY', reference, message: e instanceof Error ? e.message : String(e) }
     }
@@ -265,6 +276,11 @@ class InpostShipxZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
   async getTrackingNumber(externalRef: string): Promise<string | null> {
     if (!this.zapis) throw new AdapterError(WYLACZONY, 'TRWALY')
     return this.zapis.getTrackingNumber(externalRef)
+  }
+
+  async getTrackingNumbers(externalRef: string): Promise<string[]> {
+    if (!this.zapis) throw new AdapterError(WYLACZONY, 'TRWALY')
+    return this.zapis.getTrackingNumbers(externalRef)
   }
 
   async findByReference(reference: string): Promise<ReferenceLookup> {

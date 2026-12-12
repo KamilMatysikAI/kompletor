@@ -2305,6 +2305,8 @@ model Shipment {
   externalRef          String?
   // Numer nadania (do śledzenia, kanału i maila); ShipX nadaje go po chwili. Nie jest daną osobową.
   trackingNumber       String?
+  parcelProfiles       String[]            @default([])
+  parcelTrackingNumbers String[]           @default([])
   labelFormat          String? // PDF | ZPL
   labelCiphertext      Bytes?
   labelIv              Bytes?

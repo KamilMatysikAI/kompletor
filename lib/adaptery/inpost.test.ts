@@ -16,7 +16,7 @@ import { PII_SENTINELS, runAdapterContract } from './suita-kontraktowa'
 import { executeWrite, mayRetry } from './zapis'
 
 const integration = { organizationId: 'org', kind: 'carrier' as const, id: 'inpost', name: 'InPost ShipX' }
-const BAZA = { baseUrl: INPOST_SANDBOX, organizationId: INPOST_ORG }
+const BAZA = { baseUrl: INPOST_SANDBOX, organizationId: INPOST_ORG, nadawca: { name: 'Firma Testowa', fullName: 'Jan Testowy', address: 'Magazynowa 5/2', city: 'Poznań', postalCode: '60-001', phone: '611000000', email: 'sklep@example.invalid' } }
 
 function adapter(key: string, fetchImpl: ReturnType<typeof inpostAtrapa>['fetchImpl'], config: Record<string, unknown> = {}): ChannelAdapter {
   return defaultRegistry().create(key, { integration, rawConfig: { ...BAZA, ...config }, rawSecrets: { INPOST_TOKEN }, fetch: fetchImpl, http: INPOST_FAST })
@@ -271,6 +271,41 @@ describe('zapis z włączonym wyłącznikiem (atrapa)', () => {
     if (!hasShipmentCreator(ad) || !hasReferenceFinder(ad)) throw new Error('bez shipment.create')
     return ad
   }
+
+  it('nadawca firmy i oba numery zamówień idą do ShipX bez zmiany referencji', async () => {
+    const a = inpostAtrapa()
+    expect(await wlaczony(a).createShipment({ ...REQ, kompletorNo: 71, orderNumber: 'SRC-99' }, 'ref-sender')).toMatchObject({ kind: 'OK' })
+    expect(a.calls[0]!.body).toMatchObject({ reference: 'ref-sender', comments: 'Kompletor #71; zam. SRC-99', sender: { company_name: 'Firma Testowa', first_name: 'Jan', last_name: 'Testowy', phone: '611000000', email: 'sklep@example.invalid', address: { street: 'Magazynowa', building_number: '5/2', city: 'Poznań', post_code: '60-001', country_code: 'PL' } } })
+  })
+
+  it('bez danych nadawcy ShipX zachowuje nadawcę z konta organizacji', async () => {
+    const a = inpostAtrapa()
+    const ad = adapter(INPOST_SHIPX_ZAPIS_KEY, a.fetchImpl, { zapisWlaczony: true, nadawca: {} })
+    if (!hasShipmentCreator(ad)) throw new Error('bez shipment.create')
+    expect(await ad.createShipment(REQ, 'r')).toMatchObject({ kind: 'OK' })
+    expect(a.calls[0]!.body).not.toHaveProperty('sender')
+  })
+
+  it('ShipX kurier tworzy jedną przesyłkę z dwiema paczkami i jednym pobraniem', async () => {
+    const a = inpostAtrapa()
+    const parcel = { ...PARCEL, courierCode: 'inpost_courier_standard', pickupPoint: null, codAmount: 123 }
+    expect(await wlaczony(a).createShipment({ ...REQ, parcel, additionalParcels: [{ ...parcel, weightKg: 2, codAmount: null }] }, 'ref-multi')).toMatchObject({ kind: 'OK' })
+    expect(a.calls).toHaveLength(1)
+    expect(a.calls[0]!.body).toMatchObject({ parcels: [{ weight: { amount: 0.5 } }, { weight: { amount: 2 } }], cod: { amount: 123 } })
+  })
+
+  it('ShipX paczkomat odmawia wielu paczek przed POST', async () => {
+    const a = inpostAtrapa()
+    expect(await wlaczony(a).createShipment({ ...REQ, additionalParcels: [PARCEL] }, 'r')).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('nie obsługuje wielu paczek') })
+    expect(a.calls).toHaveLength(0)
+  })
+
+  it('ShipX odczytuje osobne numery paczek i zachowuje miejsce brakującego numeru', async () => {
+    const a = inpostAtrapa()
+    a.reply(json({ tracking_number: '600000000000000000000001', parcels: [{ tracking_number: '600000000000000000000001' }, { tracking_number: null }, { tracking_number: '600000000000000000000003' }] }))
+    const api = new InpostZapis({ baseUrl: INPOST_SANDBOX, organizationId: INPOST_ORG, token: INPOST_TOKEN, fetchImpl: a.fetchImpl, wylacznik: true })
+    expect(await api.getTrackingNumbers('900001')).toEqual(['600000000000000000000001', '', '600000000000000000000003'])
+  })
 
   it.each([true, false])('profil COD sprawdza obsługę pobrania w punkcie (%s) przed zakupem', async (pobranie) => {
     const a = inpostAtrapa()
