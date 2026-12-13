@@ -53,23 +53,29 @@ describe('strażnik schematu: każda tabela danych pod RLS', () => {
     // konta i sesje panelu — rola aplikacji nie ma tu żadnych praw; polityka „nikt” sprawdzana ostrzej, nie słabiej
     // zaproszenia czyta osoba bez sesji firmy — jak konta i sesje, tylko kod systemowy (lib/auth/zaproszenia.ts)
     // reset hasła mailem czyta osoba bez sesji — jak zaproszenia, tylko kod systemowy (lib/auth/reset-hasla.ts)
-    const NO_APP = new Set(['User', 'Session', 'Invitation', 'PasswordReset'])
+    const NO_APP = new Set(['User', 'Session', 'Invitation', 'PasswordReset', 'Registration'])
+    // r2: konto hostingu firma tylko czyta — polityka wyłącznie SELECT po firmie z sesji
+    const SELECT_ONLY = new Set(['HostingAccount'])
     const weak = pol.filter((x) =>
       NO_APP.has(x.name)
         ? !(x.cmd === 'ALL' && x.qual === 'false' && x.check === 'false')
-        : x.cmd !== 'ALL' || !x.qual?.includes('app.org_id') || !x.check?.includes('app.org_id'),
+        : SELECT_ONLY.has(x.name)
+          ? x.cmd !== 'SELECT' || !x.qual?.includes('app.org_id')
+          : x.cmd !== 'ALL' || !x.qual?.includes('app.org_id') || !x.check?.includes('app.org_id'),
     )
     expect(weak).toEqual([])
-    expect(pol.filter((x) => NO_APP.has(x.name)).map((x) => x.name).sort()).toEqual(['Invitation', 'PasswordReset', 'Session', 'User'])
+    expect(pol.filter((x) => NO_APP.has(x.name)).map((x) => x.name).sort()).toEqual(['Invitation', 'PasswordReset', 'Registration', 'Session', 'User'])
     const grants = await sys.$queryRaw<{ t: string; p: string }[]>`
       SELECT table_name AS t, privilege_type AS p FROM information_schema.role_table_grants
-      WHERE grantee = ${APP_ROLE} AND table_schema = 'public' AND table_name IN ('User', 'Session', 'Invitation', 'PasswordReset')`
+      WHERE grantee = ${APP_ROLE} AND table_schema = 'public' AND table_name IN ('User', 'Session', 'Invitation', 'PasswordReset', 'Registration')`
     expect(grants).toEqual([])
     expect(new Set(pol.map((x) => x.name)).size).toBe(tables.length)
     // dane klienta (szyfrogram) i ustawienia danych klientów — tabele firmowe pod tą samą polityką
     for (const t of ['OrderCustomer', 'CustomerDataSettings']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // notatki wewnętrzne i płatności zapisane z karty zamówienia — tabele firmowe pod tą samą polityką
     for (const t of ['OrderNote', 'OrderPayment']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
+    // linki do płatności online z karty zamówienia i próby płatności u operatora
+    for (const t of ['PaymentLink', 'PaymentLinkAttempt']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // poczta (ustawienia, szablony, wysyłki) — tabele firmowe pod tą samą polityką
     for (const t of ['MailSettings', 'MailTemplate', 'MailDelivery']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // wiadomości do klienta z karty zamówienia i ich szablony
@@ -85,7 +91,7 @@ describe('strażnik schematu: każda tabela danych pod RLS', () => {
     // drzewo kategorii produktów firmy
     expect(tables.find((x) => x.name === 'ProductCategory')).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // cenniki, reguły cen kont i ceny ręczne ofert
-    for (const t of ['PriceList', 'PriceListEntry', 'ChannelPriceRule', 'ChannelOfferPrice']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
+    for (const t of ['PriceList', 'PriceListEntry', 'ChannelPriceRule', 'ChannelOfferPrice', 'ChannelPriceSync']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
   })
 
   it(`rola ${APP_ROLE} nie omija RLS; klient firmy łączy się z izolacją`, async () => {
@@ -523,6 +529,7 @@ describe('strażnik kodu: klient systemowy tylko w kodzie systemowym', () => {
   // Klient bez firmy (omija RLS) wolno tworzyć tylko tutaj. Nowe miejsce = świadoma decyzja i wpis na tę listę.
   const SYSTEM_CLIENT_ALLOWED = new Set([
     'lib/db.ts',
+    'lib/panel/ustawienia-rezerwacji.ts', // sam odczyt imion osób (tabela kont poza rolą aplikacji)
     'worker/index.ts',
     'scripts/org.ts',
     'scripts/sekret.ts',
@@ -540,8 +547,9 @@ describe('strażnik kodu: klient systemowy tylko w kodzie systemowym', () => {
     'lib/panel/kontekst.ts', // odczyt sesji; ekranom oddaje tylko klienta firmy z sesji
     'scripts/uzytkownik.ts', // konta panelu (CLI)
     'scripts/demo-panel.ts', // firma demonstracyjna na lokalnej bazie
+    'scripts/smoke-panel-zawieszone.ts', // przejście po ekranach zawieszonej firmy demo (tylko baza lokalna)
     'app/api/health/route.ts',
-    'lib/panel/uzytkownicy.ts', // Ustawienia → Użytkownicy i zmiana hasła (tabele User/Session), zawsze z firmą sesji
+    'lib/panel/uzytkownicy.ts', // Ustawienia → Zespół i dostęp → Użytkownicy i zmiana hasła (tabele User/Session), zawsze z firmą sesji
     'lib/api/klucze.ts', // odnalezienie klucza API po skrócie (firma jeszcze nieznana); dalej klient firmy klucza
     'lib/druk/tokeny.ts', // odnalezienie stanowiska druku po skrócie tokenu (firma nieznana); dalej klient firmy tokenu
     'lib/instalacja/kreator.ts', // kreator /start (zero kont, kod instalacji), firma i pierwszy właściciel
@@ -549,9 +557,22 @@ describe('strażnik kodu: klient systemowy tylko w kodzie systemowym', () => {
     // w firmie zadania, a strona /nowe-haslo sprawdza link po skrócie tokenu (osoba bez sesji)
     'lib/poczta/zadanie.ts',
     'app/nowe-haslo/page.tsx',
+    // API operatora (praca ponad firmami): klient systemowy tylko do listy firm, osób i konta hostingu
+    // (lib/operator/firmy.ts dostaje go parametrem); liczniki i moduły klientem firmy (prismaForOrg)
+    'lib/operator/trasy.ts',
+    // wpis dziennika podglądów danych klienta przy zawieszonym koncie (klient firmy tylko do odczytu): firma zawsze
+    // z klienta firmy z sesji, autor z członkostwem w tej firmie, tylko stan `suspended`
+    'lib/klienci/dziennik.ts',
+    // rejestracja firmy (tabela Registration z polityką „nikt”, osoba bez sesji): formularz, potwierdzenie
+    // i założenie firmy klientem systemowym (lib/hosting/rejestracja.ts dostaje go parametrem)
+    'app/rejestracja/akcje.ts',
+    'app/rejestracja/potwierdz/page.tsx',
     // link do pobrania treści cyfrowej (osoba bez sesji, firma nieznana): wyłącznie odnalezienie dostarczenia po
     // skrócie tokenu (unikalny indeks), dalej klient firmy z RLS; strona i trasa wołają tylko ten moduł
     'lib/cyfrowe/pobranie.ts',
+    // link do płatności PayU (osoba bez sesji albo powiadomienie PayU, firma nieznana): wyłącznie odnalezienie linku
+    // po skrócie tokenu i próby po extOrderId (unikalne indeksy), dalej klient firmy z RLS
+    'lib/platnosci-online/link.ts',
   ])
   const files: string[] = []
   const walk = (dir: string) => {
@@ -564,7 +585,7 @@ describe('strażnik kodu: klient systemowy tylko w kodzie systemowym', () => {
   for (const d of ['lib', 'app', 'worker', 'scripts', 'seed']) walk(path.join(ROOT, d))
 
   it('createSystemClient / systemPrisma tylko w plikach z listy', () => {
-    const offenders = files.filter((f) => !SYSTEM_CLIENT_ALLOWED.has(f) && /\b(createSystemClient|systemPrisma)\s*\(/.test(readFileSync(path.join(ROOT, f), 'utf8')))
+    const offenders = files.filter((f) => !SYSTEM_CLIENT_ALLOWED.has(f) && /\b(createSystemClient|systemPrisma)\b/.test(stripComments(readFileSync(path.join(ROOT, f), 'utf8'))))
     expect(offenders).toEqual([])
   })
 
@@ -612,5 +633,15 @@ describe('strażnik kodu: klient systemowy tylko w kodzie systemowym', () => {
     expect(SESSION_ESCAPE.test('await tx.$executeRaw`SET LOCAL ROLE NONE`')).toBe(true)
     expect(SESSION_ESCAPE.test('await db.$executeRaw`SET SESSION ROLE NONE`')).toBe(true)
     expect(SESSION_ESCAPE.test(stripComments("await db.$executeRaw`SELECT 'a//b'; SET ROLE NONE`"))).toBe(true)
+  })
+  // r2: klient tylko do odczytu (zawieszona firma) trzyma się na `default_transaction_read_only`
+  // z parametru startowego; sesja mogłaby go sama wyłączyć. Tryb transakcji ustawia wyłącznie lib/db.ts.
+  const READ_ONLY_ESCAPE = /\b(default_transaction_read_only|transaction_read_only|READ\s+WRITE)\b/i
+  it('bez wyłączania trybu tylko do odczytu w sesji (poza lib/db.ts)', () => {
+    const offenders = files.filter((f) => f !== 'lib/db.ts' && READ_ONLY_ESCAPE.test(stripComments(readFileSync(path.join(ROOT, f), 'utf8'))))
+    expect(offenders).toEqual([])
+    expect(READ_ONLY_ESCAPE.test('await db.$executeRaw`SET default_transaction_read_only = off`')).toBe(true)
+    expect(READ_ONLY_ESCAPE.test('await tx.$executeRaw`SET TRANSACTION READ WRITE`')).toBe(true)
+    expect(READ_ONLY_ESCAPE.test('await db.$executeRaw`BEGIN READ  WRITE`')).toBe(true)
   })
 })

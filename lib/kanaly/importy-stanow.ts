@@ -3,8 +3,9 @@
 // przyjętym pliku zapisuje tu wiersz z identyfikatorem importu, a zadanie workera co minutę czyta wynik tych, których
 // termin minął (pierwszy odczyt po minucie, potem co 5 min: zalecenie Mirakla dla STO02, maks. co 15 s).
 // Odrzucone wiersze albo cały import = alert z liczbą (bez treści wierszy); brak wyniku po dobie = alert „bez wyniku”.
-// odmowa dostępu do wyniku (401/403/404) = „wynik niedostępny” (nie „odrzucone”), po 403/404
-// odczyty konta wstrzymane na dobę; alerty tej samej przyczyny łączone: jeden na konto i dzień (odrzucenia: na zestaw ofert).
+// odmowa dostępu do wyniku (401/403/404) = „wynik niedostępny” (nie „odrzucone”), po odmowie dostępu konta
+// odczyty konta wstrzymane na dobę; import, którego sklep już nie zna (`WYGASL`), zamykany sam, bez wstrzymania konta.
+// Alerty tej samej przyczyny łączone: jeden na konto i dzień (odrzucenia: na zestaw ofert).
 // Tylko odczyt kanału (GET). Każdy wiersz osobno: błąd jednego nie zatrzymuje reszty.
 import { createHash } from 'node:crypto'
 import type { Channel, ChannelStockImport, Prisma, PrismaClient, StockImportState } from '@prisma/client'
@@ -32,6 +33,13 @@ export const WSTRZYMANIE_MS = 24 * 3600_000
 export const RETENCJA_MS = 30 * 24 * 3600_000
 
 const accLabel = (a: { channel: Channel; channelAccountId: string }) => `${a.channel}/${a.channelAccountId}`
+/**
+ * Najdłuższy zapamiętany identyfikator importu. Mirakl podaje krótki numer, InPost Buy listę komend w toku (po jednej na
+ * ofertę paczki, ok. 1000 znaków przy 30 ofertach), więc limit z zapasem; dłuższy adapter dzieli sam.
+ */
+export const MAKS_ID_IMPORTU = 2000
+/** Identyfikator importu w alertach i na ekranie: długi (lista komend) skrócony, pełny zostaje w bazie. */
+export const idImportuKrotko = (r: string) => (r.length > 48 ? `${r.slice(0, 44)}…` : r)
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 500)
 
 /**
@@ -44,7 +52,7 @@ export async function zapiszPrzyjetyImport(
   imp: { externalRef: string; reference: string; wierszy: number },
   now: Date,
 ): Promise<void> {
-  const externalRef = imp.externalRef.slice(0, 200)
+  const externalRef = imp.externalRef.slice(0, MAKS_ID_IMPORTU)
   const exists = await db.channelStockImport.findFirst({ where: { channel: acc.channel, channelAccountId: acc.channelAccountId, externalRef }, select: { id: true } })
   if (exists) return
   // createdAt z zegara wywołującego (ctx.now), nie z now bazy: od niego liczą się limit doby bez wyniku
@@ -89,7 +97,8 @@ const UWAGA_NA_ODCZYT = 'Konto przełączone na wersję tylko do odczytu: wyniku
 export async function przebiegImportowStanow(db: PrismaClient, ctx: HostCtx): Promise<ImportyStats> {
   const now = ctx.now ?? new Date()
   const s: ImportyStats = { sprawdzone: 0, gotowe: 0, odrzucone: 0, nieudane: 0, bezWyniku: 0, nieodczytane: 0, wToku: 0, bledy: [] }
-  // retencja: indeks na createdAt (migracja 20261109112210); zadanie tylko dla firm z kontem Empik (`requires`)
+  // retencja: indeks na createdAt (migracja 20261109112210); zadanie tylko dla firm z aktywnym kontem, którego adapter
+  // podaje wynik importu stanów (`requires: 'import-stanow'`, lib/worker/petla.ts)
   await db.channelStockImport.deleteMany({ where: { state: { not: 'W_TOKU' }, createdAt: { lt: new Date(now.getTime() - RETENCJA_MS) } } })
   const rows = await db.channelStockImport.findMany({ where: { state: 'W_TOKU', nextCheckAt: { lte: now } }, orderBy: { nextCheckAt: 'asc' }, take: PACZKA })
   if (!rows.length) return s
@@ -125,7 +134,7 @@ export async function przebiegImportowStanow(db: PrismaClient, ctx: HostCtx): Pr
       }
       await sprawdzJeden(db, row, c, now, s, pauzy)
     } catch (e) {
-      s.bledy.push(`${accLabel(row)} ${row.externalRef}: ${msg(e)}`)
+      s.bledy.push(`${accLabel(row)} ${idImportuKrotko(row.externalRef)}: ${msg(e)}`)
     }
   }
   return s
@@ -152,7 +161,7 @@ async function sprawdzJeden(db: PrismaClient, row: ChannelStockImport, c: Czytni
         db,
         ALERT_IMPORT_BEZ_WYNIKU,
         label,
-        `Sklep ${label}: brak wyniku importu stanów po dobie (np. ${row.externalRef}, ${row.wierszy} ofert). Nie wiadomo, czy stany weszły; sprawdź import w panelu sklepu albo kliknij „Wypchnij teraz” na ekranie konta. Kolejne takie importy tego konta dziś nie dają już alertu.`,
+        `Sklep ${label}: brak wyniku importu stanów po dobie (np. ${idImportuKrotko(row.externalRef)}, ${row.wierszy} ofert). Nie wiadomo, czy stany weszły; sprawdź import w panelu sklepu albo kliknij „Wypchnij teraz” na ekranie konta. Kolejne takie importy tego konta dziś nie dają już alertu.`,
         `import-stanow:${label}:bez-wyniku:${dzien}`,
       )
       return
@@ -161,11 +170,11 @@ async function sprawdzJeden(db: PrismaClient, row: ChannelStockImport, c: Czytni
     s.wToku++
   }
   /** wynik niedostępny = „nie wiemy”, nie „odrzucone”. Alert (gdy jest treść) raz dziennie na konto. */
-  const nieodczytany = async (lastError: string, uwaga: string, tresc: string | null, wstrzymajDo: Date | null) => {
+  const nieodczytany = async (lastError: string, uwaga: string, tresc: string | null, wstrzymajDo: Date | null, przyczyna = 'odczyt-niedostepny') => {
     await finish({ state: 'NIEODCZYTANY', doneAt: now, lastError: lastError.slice(0, 500), uwaga, ...(wstrzymajDo ? { odczytWstrzymanyDo: wstrzymajDo } : {}) })
     s.nieodczytane++
     if (wstrzymajDo) pauzy.set(label, wstrzymajDo)
-    if (tresc) await alert(db, ALERT_IMPORT_BEZ_WYNIKU, label, tresc, `import-stanow:${label}:odczyt-niedostepny:${dzien}`)
+    if (tresc) await alert(db, ALERT_IMPORT_BEZ_WYNIKU, label, tresc, `import-stanow:${label}:${przyczyna}:${dzien}`)
   }
   if (typeof c === 'string') return czekaj(c, UWAGA_PONOWIENIE)
   const pauza = pauzy.get(label)
@@ -186,7 +195,7 @@ async function sprawdzJeden(db: PrismaClient, row: ChannelStockImport, c: Czytni
       return nieodczytany(
         msg(e),
         'Nie udało się odczytać wyniku ze sklepu. Nie wiadomo, czy stany weszły: sprawdź import w panelu sklepu.',
-        `Sklep ${label}: nie udało się odczytać wyniku importu stanów (np. ${row.externalRef}). Nie wiadomo, czy stany weszły; sprawdź importy w panelu sklepu. Kolejne takie importy tego konta dziś nie dają już alertu.`,
+        `Sklep ${label}: nie udało się odczytać wyniku importu stanów (np. ${idImportuKrotko(row.externalRef)}). Nie wiadomo, czy stany weszły; sprawdź importy w panelu sklepu. Kolejne takie importy tego konta dziś nie dają już alertu.`,
         null,
       )
     }
@@ -202,11 +211,22 @@ async function sprawdzJeden(db: PrismaClient, row: ChannelStockImport, c: Czytni
         null,
       )
     }
+    if (st.powod === 'WYGASL') {
+      // sklep nie zna już tego jednego importu (wynik przechowywany krótko); dostęp konta w porządku, więc bez
+      // wstrzymania odczytów pozostałych importów. Stany z tego importu idą jeszcze raz (`finish` kasuje skróty rejestru).
+      return nieodczytany(
+        st.message,
+        'Sklep nie przechowuje już wyniku tego importu. Nie wiadomo, czy stany weszły; Kompletor wyśle je jeszcze raz.',
+        `Sklep ${label}: wynik importu stanów nie jest już dostępny w sklepie (np. ${idImportuKrotko(row.externalRef)}). Kompletor wyśle te stany jeszcze raz; jeśli to się powtarza, zadania workera mogą mieć opóźnienie. Kolejne takie importy tego konta dziś nie dają już alertu.`,
+        null,
+        'wygasl',
+      )
+    }
     const doKiedy = new Date(now.getTime() + WSTRZYMANIE_MS)
     return nieodczytany(
       st.message,
       'Sklep nie udostępnia wyniku importu temu kontu. Nie wiadomo, czy stany weszły: sprawdź import w panelu sklepu.',
-      `Sklep ${label}: konto nie ma dostępu do wyniku importu stanów (${st.message}). Stany mogły wejść, ale Kompletor tego nie sprawdzi; odczyty wyniku tego konta wstrzymane do ${godzina(doKiedy)}. Sprawdź importy w panelu sklepu albo poproś sklep o dostęp do wyniku importu (Empik: STO02).`,
+      `Sklep ${label}: konto nie ma dostępu do wyniku importu stanów (${st.message}). Stany mogły wejść, ale Kompletor tego nie sprawdzi; odczyty wyniku tego konta wstrzymane do ${godzina(doKiedy)}. Sprawdź importy w panelu sklepu albo poproś sklep o dostęp do odczytu wyniku importu stanów.`,
       doKiedy,
     )
   }
@@ -218,7 +238,7 @@ async function sprawdzJeden(db: PrismaClient, row: ChannelStockImport, c: Czytni
       db,
       ALERT_IMPORT_ODRZUCONE,
       label,
-      `Sklep ${label}: ${st.message.slice(0, 300)} (${row.externalRef}, ${row.wierszy} ofert). Stany tych ofert w sklepie się nie zmieniły. Kolejne odrzucone pliki tego konta dziś nie dają już alertu (lista na ekranie konta).`,
+      `Sklep ${label}: ${st.message.slice(0, 300)} (${idImportuKrotko(row.externalRef)}, ${row.wierszy} ofert). Stany tych ofert w sklepie się nie zmieniły. Kolejne odrzucone pliki tego konta dziś nie dają już alertu (lista na ekranie konta).`,
       `import-stanow:${label}:nieudany:${dzien}`,
     )
     return
@@ -236,7 +256,7 @@ async function sprawdzJeden(db: PrismaClient, row: ChannelStockImport, c: Czytni
     db,
     ALERT_IMPORT_ODRZUCONE,
     label,
-    `Sklep ${label}: sklep odrzucił ${st.odrzucone} z ${st.przyjete !== null ? st.przyjete + st.odrzucone : row.wierszy} wierszy importu stanów (${row.externalRef}). Stany tych ofert w sklepie się nie zmieniły.${kody} Szczegóły: raport błędów importu w panelu sklepu. Kolejne importy odrzucone z tymi samymi ofertami dziś nie dają już alertu.`,
+    `Sklep ${label}: sklep odrzucił ${st.odrzucone} z ${st.przyjete !== null ? st.przyjete + st.odrzucone : row.wierszy} wierszy importu stanów (${idImportuKrotko(row.externalRef)}). Stany tych ofert w sklepie się nie zmieniły.${kody} Szczegóły: raport błędów importu w panelu sklepu. Kolejne importy odrzucone z tymi samymi ofertami dziś nie dają już alertu.`,
     `import-stanow:${label}:odrzucone:${skrotKodow(st.kodyOdrzuconych)}:${dzien}`,
   )
 }
@@ -274,7 +294,7 @@ export async function ostatnieImporty(db: PrismaClient, acc: { channel: Channel;
   const rows = await db.channelStockImport.findMany({ where: { channel: acc.channel, channelAccountId: acc.channelAccountId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take })
   return rows.map((r) => ({
     kiedy: r.createdAt,
-    identyfikator: r.externalRef,
+    identyfikator: idImportuKrotko(r.externalRef),
     wierszy: r.wierszy,
     state: r.state,
     stan: STAN[r.state],

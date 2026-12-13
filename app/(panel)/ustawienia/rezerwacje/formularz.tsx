@@ -2,7 +2,7 @@
 // Formularz zasad rezerwacji: przełącznik sezonu, dni robocze dla obu trybów i przykład słowami,
 // który zmienia się razem z wpisywanymi liczbami. Walidacja wyłącznie po stronie serwera (updatePolicy).
 // PasekZapisu zamiast przycisku „Zapisz zasady”, wynik jako toast, błąd pod polem, którego dotyczy.
-import { useActionState, useEffect, useMemo, useState, type ChangeEvent } from 'react'
+import { useActionState, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import Link from 'next/link'
 import { PasekZapisu, ToastPoAkcji } from '@/app/ui'
 import {
@@ -10,6 +10,7 @@ import {
   FIELD_LABEL,
   HOURS_KEY,
   REMINDER_DAYS_KEY,
+  WARNING_DAYS_KEY,
   failedOnlineExample,
   inProgressFloorNote,
   failedOnlineReminderExample,
@@ -18,12 +19,15 @@ import {
   modeLabel,
   outOfStockExample,
   unpaidExample,
+  unpaidWarningExample,
   PRESALE_KEY,
   type PolicyDaysKey,
   type PolicyFormState,
   type PolicyFormValues,
 } from '@/lib/panel/ustawienia-rezerwacji-opis'
 import { zapiszZasady } from './akcje'
+import { TerminyZlozonych } from './terminy-zlozonych'
+import { skraca } from '@/lib/panel/skrocenie-terminow-opis'
 
 const SHORT_LABEL: Record<PolicyDaysKey, string> = {
   normalReminderBusinessDays: 'Przypomnienie o płatności po',
@@ -33,6 +37,7 @@ const SHORT_LABEL: Record<PolicyDaysKey, string> = {
   allOutOfStockWaitBusinessDays: 'Czekamy na dostawę',
   failedOnlinePaymentHoldHours: 'Trzymaj towar przez',
   failedOnlinePaymentReminderDays: 'Zapytaj o płatność po',
+  unpaidWarningBusinessDays: 'Ostrzeż biuro na',
 }
 
 const num = (s: string) => (s.trim() === '' ? Number.NaN : Number(s.replace(',', '.')))
@@ -41,6 +46,13 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
   const [state, action, pending] = useActionState(zapiszZasady, initial)
   const [v, setV] = useState<PolicyFormValues>(state.values)
   useEffect(() => setV(state.values), [state])
+  // po zapisie krótszych terminów podgląd nieopłaconych już złożonych otwiera się sam
+  const poprzednie = useRef(state.current)
+  const [otworz, setOtworz] = useState(0)
+  useEffect(() => {
+    if (state.savedAt && skraca(poprzednie.current, state.current)) setOtworz((n) => n + 1)
+    poprzednie.current = state.current
+  }, [state])
   const set = (k: PolicyDaysKey) => (e: ChangeEvent<HTMLInputElement>) => setV((p) => ({ ...p, [k]: e.target.value }))
   const current = state.current.seasonMode
   const changesMode = v.seasonMode !== current
@@ -51,7 +63,7 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
   )
 
   const field = (k: PolicyDaysKey) => {
-    const bad = state.field === k || (state.field === 'order' && k !== 'allOutOfStockWaitBusinessDays' && k !== HOURS_KEY && k !== REMINDER_DAYS_KEY)
+    const bad = state.field === k || (state.field === 'order' && k !== 'allOutOfStockWaitBusinessDays' && k !== HOURS_KEY && k !== REMINDER_DAYS_KEY && k !== WARNING_DAYS_KEY)
     const godziny = k === HOURS_KEY
     const kalendarzowe = k === REMINDER_DAYS_KEY
     const jednostka = godziny ? 'godzin' : kalendarzowe ? 'dni' : 'dni roboczych'
@@ -88,6 +100,7 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
   const example = (text: string | null, max = 30) => <p className="pol-ex small">{text ? `Przykład: ${text}.` : `Przykład pojawi się po wpisaniu liczb od 0 do ${max}.`}</p>
 
   return (
+    <>
     <form action={action} noValidate aria-label="Zasady rezerwacji" onReset={() => setV(state.values)}>
       <input type="hidden" name="wersja" value={state.version} />
       {/* błąd przypisany do pola pokazujemy pod polem; inny (np. cudzy zapis w międzyczasie) jako toast */}
@@ -104,7 +117,8 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
         </label>
         <p className="small" style={{ marginBottom: 0 }}>
           Przełączenie dotyczy <b>zamówień, które system przyjmie po zapisaniu zmiany</b>, także przywróconych po anulowaniu. Terminy liczymy
-          od daty złożenia zamówienia w kanale, a przy przywróconym od chwili przywrócenia. Zamówienia już przyjęte zachowują swoje terminy.
+          od daty złożenia zamówienia w kanale, a przy przywróconym od chwili przywrócenia. Zamówienia już przyjęte zachowują swoje terminy,
+          chyba że skrócisz je niżej w „Nieopłacone już złożone”: po przełączeniu na krótsze terminy lista otworzy się sama.
           Sezon włącza się i wyłącza wyłącznie tym przełącznikiem, nie ma dat automatycznych.
         </p>
         {changesMode && (
@@ -142,6 +156,16 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
         </div>
         <div className="pol-fields">{field('allOutOfStockWaitBusinessDays')}</div>
         <div id="ex-brak">{example(outOfStockExample(num(v.allOutOfStockWaitBusinessDays)))}</div>
+      </fieldset>
+
+      <fieldset className="card" aria-describedby="ex-ostrzezenie">
+        <legend className="sr">Ostrzeżenie przed anulowaniem nieopłaconego</legend>
+        <div className="card-head">
+          <h2 aria-hidden="true">Ostrzeżenie przed anulowaniem</h2>
+          <span className="muted small">Wpłata przelewem tradycyjnym nie przychodzi sama ze sklepu: ile dni roboczych przed terminem anulowania pokazać nieopłacone biuru (0 = bez ostrzeżenia)</span>
+        </div>
+        <div className="pol-fields">{field(WARNING_DAYS_KEY)}</div>
+        <div id="ex-ostrzezenie">{example(unpaidWarningExample(num(v[WARNING_DAYS_KEY])))}</div>
       </fieldset>
 
       <fieldset className="card" aria-describedby="ex-online">
@@ -210,5 +234,7 @@ export function FormularzZasad({ initial, bezDanychPrzelewu = null }: { initial:
 
       <PasekZapisu zapisz="Zapisz zasady" oczekuje={pending} />
     </form>
+    <TerminyZlozonych otworz={otworz} />
+    </>
   )
 }

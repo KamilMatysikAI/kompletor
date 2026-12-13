@@ -14,7 +14,7 @@ import { anulujAutoryzacje, funkcjeZFormularza, rozpocznijAutoryzacje, sprawdzAu
 import { appModeOf } from '@/lib/organizacje'
 import { DOMYSLNE_FUNKCJE_ALLEGRO } from '@/lib/zrodla/allegro-zakresy'
 import { firmaMaBlWPanelu, firmaMaWfirme, firmaPrzechodziZBlWPanelu } from '@/lib/kanaly/firma'
-import { blokadaInstancji, type TrybDocelowy, ustawWystawianieOfertKonta, ustawZapisKonta, zmienTrybKonta } from '@/lib/kanaly/tryb'
+import { blokadaInstancji, type TrybDocelowy, ustawCenyKonta, ustawWystawianieOfertKonta, ustawZapisKonta, zmienTrybKonta } from '@/lib/kanaly/tryb'
 import { anulujWooAuth, czyZakresWoo, rozpocznijWooAuth } from '@/lib/kanaly/woo-autoryzacja'
 import { dodajKonto, KontoError, kodKonta, type KontoRef, parseKodKonta, SekretyNieZapisaneError, uzyjPolaMeta, wylaczKonto, zapiszSekrety, zmienKonto } from '@/lib/kanaly/konta'
 import { przypiszOferte, utworzProduktZOferty } from '@/lib/kanaly/oferty'
@@ -372,4 +372,18 @@ export async function uzyjPola(form: FormData): Promise<void> {
     back(ref, { blad: msgOf(e) })
   }
   back(ref, { zapisano: w === 'ZMIENIONO' ? 'pole-meta' : 'pole-meta-bez-zmian' })
+}
+
+/** „Wysyłaj ceny z Kompletora” na koncie kanału (lib/ceny/zapis.ts); te same uprawnienia co wystawianie ofert. */
+export async function ustawCeny(form: FormData): Promise<void> {
+  const ctx = await requirePermission('kanaly.tryb')
+  if (!ctx.permissions.has('ustawienia')) notFound()
+  const ref = refOf(form)
+  const wlacz = form.get('ceny') === 'tak'
+  try {
+    await ustawCenyKonta(ctx.db, ref, wlacz, { actorId: ctx.user.id, registry, env: process.env, firmaZBl: await firmaPrzechodziZBlWPanelu(ctx.db) })
+  } catch (e) {
+    back(ref, { blad: msgOf(e) })
+  }
+  back(ref, { zapisano: wlacz ? 'ceny-wlaczone' : 'ceny-wylaczone' })
 }

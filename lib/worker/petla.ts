@@ -2,7 +2,10 @@
 // zadanie dowolnej firmy przez FOR UPDATE SKIP LOCKED), a handler dostaje klienta TEJ firmy (RLS). Awaria jednej
 // firmy — błąd handlera, zła konfiguracja, brak klucza — kończy się błędem jej zadania (Job.lastError), a
 // harmonogram i zadania pozostałych firm idą dalej (try/catch per firma i per zadanie).
-import type { Prisma, PrismaClient } from '@prisma/client'
+import type { Channel, Prisma, PrismaClient } from '@prisma/client'
+import { DEFAULT_CHANNEL_ADAPTER } from '../adaptery'
+import { defaultRegistry } from '../adaptery/domyslne'
+import type { AdapterRegistry } from '../adaptery/rejestr'
 import { blConfigured } from '../cien/harmonogram'
 import { OrgClientCache, orgClientLimitsOf, type ClientOpts, type OrgClientLimits } from '../db'
 import { envSecretsAllowed, listActiveOrganizations, type OrgRef } from '../organizacje'
@@ -28,6 +31,18 @@ export interface WorkerDeps {
   env: Env
   workerId: string
   log?: (s: string) => void
+  /** rejestr adapterów do warunków harmonogramu zależnych od zdolności konta (domyślnie rejestr aplikacji). */
+  registry?: AdapterRegistry
+}
+
+let rejestrDomyslny: AdapterRegistry | null = null
+
+/**
+ * Czy wśród kont firmy jest konto, którego adapter deklaruje `stock.import.status` (wynik importu stanów czytany po
+ * przyjęciu). Decyduje manifest z rejestru (klucz adaptera konta, pusty = domyślny dla kanału), nie nazwa kanału.
+ */
+export function kontoZWynikiemImportu(konta: readonly { channel: Channel; adapterKey: string | null }[], registry: AdapterRegistry): boolean {
+  return konta.some((k) => registry.get(k.adapterKey || DEFAULT_CHANNEL_ADAPTER[k.channel])?.manifest.capabilities.includes('stock.import.status') ?? false)
 }
 
 export interface ScheduleEntry {
@@ -36,7 +51,9 @@ export interface ScheduleEntry {
   /** Payload zadania okresowego (np. import katalogu bez sprzedaży: `{ salesDays: 0 }`). */
   payload?: Prisma.InputJsonValue
   /** Zadanie tylko dla firmy z tą integracją (np. porównanie z BL); bez niej nie powstaje wiersz `Job`. */
-  requires?: 'baselinker' | 'empik' | 'feed' // „empik” = firma z aktywnym kontem Empik; „feed” = firma z adresem feedu produktowego
+  // „empik” = firma z aktywnym kontem Empik; „feed” = firma z adresem feedu produktowego; „import-stanow” = firma z aktywnym
+  // kontem kanału, którego adapter (manifest w rejestrze) deklaruje `stock.import.status` (`kontoZWynikiemImportu`)
+  requires?: 'baselinker' | 'empik' | 'feed' | 'import-stanow'
   /**
    * Chwila ostatniego udanego przebiegu zapisana w bazie firmy (`null` = brak). Z nią pierwszy okres po starcie procesu
    * liczy się od tego przebiegu, nie od startu: seria wdrożeń nie robi serii pełnych przebiegów.
@@ -131,6 +148,17 @@ export async function planSchedule(
         // przyjmowanie zamówień Empiku tylko dla firm z aktywnym kontem Empik
         if (h.requires === 'empik') {
           const ok = await cachedBlConfigured(blCache, `${org.id}:empik`, nowMs, async () => (await deps.orgs.get(org.id).channelConfig.count({ where: { channel: 'EMPIK', active: true } })) > 0)
+          if (!ok) {
+            lastPlanned.set(key, nowMs)
+            continue
+          }
+        }
+        // wynik importów stanów tylko dla firm z aktywnym kontem, którego adapter podaje ten wynik (zdolność, nie kanał)
+        if (h.requires === 'import-stanow') {
+          const registry = deps.registry ?? (rejestrDomyslny ??= defaultRegistry())
+          const ok = await cachedBlConfigured(blCache, `${org.id}:import-stanow`, nowMs, async () =>
+            kontoZWynikiemImportu(await deps.orgs.get(org.id).channelConfig.findMany({ where: { active: true }, select: { channel: true, adapterKey: true } }), registry),
+          )
           if (!ok) {
             lastPlanned.set(key, nowMs)
             continue

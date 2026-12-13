@@ -32,7 +32,7 @@ describe('przedsprzedaż: znacznik na braku', () => {
     await expectInvariants(db)
   })
 
-  it('c: zestaw ze składnikiem w przedsprzedaży → presale tylko na braku tego składnika', async () => {
+  it('c: zestaw, którego brakuje tylko przez składnik w przedsprzedaży → składnik ze stanu też czeka jako przedsprzedaż', async () => {
     const a = await product(db, 'A', 0)
     const b = await product(db, 'B', 5)
     await db.product.update({ where: { id: a }, data: { presale: true } })
@@ -45,7 +45,64 @@ describe('przedsprzedaż: znacznik na braku', () => {
     const sh = await db.shortage.findMany({ where: { orderId: r.orderId! } })
     const poProdukcie = new Map(sh.map((s) => [s.productId, s]))
     expect(poProdukcie.get(a)).toMatchObject({ qtyBase: 1, presale: true })
-    expect(poProdukcie.get(b)).toMatchObject({ qtyBase: 2, presale: false })
+    expect(poProdukcie.get(b)).toMatchObject({ qtyBase: 2, presale: true })
+    // produkt B nie wchodzi w przedsprzedaż
+    expect(await db.product.findUniqueOrThrow({ where: { id: b } })).toMatchObject({ presale: false })
+    await expectInvariants(db)
+  })
+
+  it('c2: zestaw, w którym brakuje też zwykłego składnika → zwykły składnik zostaje zwykłym brakiem', async () => {
+    const a = await product(db, 'A', 0)
+    const b = await product(db, 'B', 5)
+    const c = await product(db, 'C', 0)
+    await db.product.update({ where: { id: a }, data: { presale: true } })
+    const z = await bundle(db, 'Z', [
+      { id: a, qty: 1 },
+      { id: b, qty: 1 },
+      { id: c, qty: 1 },
+    ])
+    const r = await ingestOrder(db, order([{ productId: z, qty: 1 }]), { now: T0 })
+    const sh = await db.shortage.findMany({ where: { orderId: r.orderId! } })
+    const poProdukcie = new Map(sh.map((s) => [s.productId, s.presale]))
+    expect(poProdukcie.get(a)).toBe(true)
+    expect(poProdukcie.get(b)).toBe(false)
+    expect(poProdukcie.get(c)).toBe(false)
+    await expectInvariants(db)
+  })
+
+  it('c3: część zestawów zarezerwowana, składnik ze stanu pokrywał całość przed rezerwacją → reszta czeka jako przedsprzedaż', async () => {
+    // B ma dokładnie tyle, ile trzeba na 3 zestawy; po rezerwacji 1 zestawu zostają 2, czyli mniej niż 3.
+    // O znaczniku decyduje stan sprzed rezerwacji, więc B nie jest zwykłym brakiem.
+    const a = await product(db, 'A', 1)
+    const b = await product(db, 'B', 3)
+    await db.product.update({ where: { id: a }, data: { presale: true } })
+    const z = await bundle(db, 'Z', [
+      { id: a, qty: 1 },
+      { id: b, qty: 1 },
+    ])
+    const r = await ingestOrder(db, order([{ productId: z, qty: 3 }]), { now: T0 })
+    expect(r).toMatchObject({ reservedUnits: 1, shortUnits: 2 })
+    const sh = await db.shortage.findMany({ where: { orderId: r.orderId! } })
+    const poProdukcie = new Map(sh.map((s) => [s.productId, s]))
+    expect(poProdukcie.get(a)).toMatchObject({ qtyBase: 2, presale: true })
+    expect(poProdukcie.get(b)).toMatchObject({ qtyBase: 2, presale: true })
+    await expectInvariants(db)
+  })
+
+  it('c4: część zestawów zarezerwowana, zwykły składnik nie pokrywa całości → zwykły brak', async () => {
+    const a = await product(db, 'A', 1)
+    const b = await product(db, 'B', 2)
+    await db.product.update({ where: { id: a }, data: { presale: true } })
+    const z = await bundle(db, 'Z', [
+      { id: a, qty: 1 },
+      { id: b, qty: 1 },
+    ])
+    const r = await ingestOrder(db, order([{ productId: z, qty: 3 }]), { now: T0 })
+    expect(r).toMatchObject({ reservedUnits: 1, shortUnits: 2 })
+    const sh = await db.shortage.findMany({ where: { orderId: r.orderId! } })
+    const poProdukcie = new Map(sh.map((s) => [s.productId, s.presale]))
+    expect(poProdukcie.get(a)).toBe(true)
+    expect(poProdukcie.get(b)).toBe(false)
     await expectInvariants(db)
   })
 })

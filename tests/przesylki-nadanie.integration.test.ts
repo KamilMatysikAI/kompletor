@@ -14,7 +14,7 @@ import { usunDaneKlientow } from '@/lib/klienci/retencja'
 import { zapiszRekordKlienta } from '@/lib/klienci/zapis'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { etykietaZamowienia } from '@/lib/wysylka/etykieta-przewoznika'
-import { bramkaDodatkowej, bramkaNadania, moznaPoprawicAdres, ROZSTRZYGNIECIE_AUDIT, rozstrzygnijRecznie, sprawdzPrzesylke, TWORZENIE_ZAWIESZONE_MS, utworzDodatkowa, utworzPrzesylke, widokPrzesylki, type DepsNadania } from '@/lib/wysylka/nadanie'
+import { bramkaDodatkowej, bramkaNadania, KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ, moznaPoprawicAdres, ROZSTRZYGNIECIE_AUDIT, rozstrzygnijRecznie, sprawdzPrzesylke, TWORZENIE_ZAWIESZONE_MS, utworzDodatkowa, utworzPrzesylke, widokPrzesylki, type DepsNadania } from '@/lib/wysylka/nadanie'
 import { NUMER_NADANIA_GOTOWY } from '@/lib/wysylka/zdarzenia'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
 import { DPD_DEMO, DPD_FID, DPD_LOGIN, DPD_PASSWORD, DPD_WAYBILL, dpdAtrapa, json, NADAWCA_TESTOWY, type DpdReply } from './dpd-atrapa'
@@ -825,6 +825,30 @@ describe('drobne z', () => {
     expect(await przesylkaZamowienia(db, s.id, id)).toBe(true)
     expect(await przesylkaZamowienia(db, s.id, inne)).toBe(false)
     expect(await przesylkaZamowienia(dbB, s.id, id)).toBe(false)
+  })
+})
+
+// konto firmy zawieszone przez dostawcę hostingu = nic do przewoźnika, komunikat z krokiem
+// „po odwieszeniu kliknij ponownie”, ta sama referencja po odwieszeniu (bez drugiej paczki).
+describe('konto firmy zawieszone (hosting)', () => {
+  const stanKonta = (stan: 'suspended' | 'active') =>
+    sys.hostingAccount.upsert({ where: { organizationId: ORG_A }, create: { organizationId: ORG_A, stan }, update: { stan } })
+
+  it('zawieszona: BLAD z komunikatem o ponowieniu po odwieszeniu, zero żądań; po odwieszeniu ten sam wiersz, jedna paczka', async () => {
+    await firma()
+    const id = await zamowienie()
+    await stanKonta('suspended')
+    const w = await utworz(id)
+    expect(w).toMatchObject({ wynik: 'BLAD', powod: KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ })
+    expect(KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ).toMatch(/Po odwieszeniu konta kliknij „Utwórz przesyłkę” ponownie/)
+    expect(atrapa.calls).toEqual([])
+    const s = await db.shipment.findFirstOrThrow({ where: { orderId: id } })
+    expect(s).toMatchObject({ state: 'BLAD', failureKind: 'PRZEJSCIOWY', lastError: KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ })
+    await stanKonta('active')
+    expect(await utworz(id)).toMatchObject({ wynik: 'UTWORZONA' })
+    expect(numery()).toBe(1)
+    expect(await db.shipment.count({ where: { orderId: id } })).toBe(1)
+    expect((await db.shipment.findFirstOrThrow({ where: { orderId: id } })).reference).toBe(s.reference)
   })
 })
 

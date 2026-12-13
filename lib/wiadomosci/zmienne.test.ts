@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { opisWiadomosci } from '../karta/historia'
-import { klientDoWiadomosci, WARTOSCI_PRZYKLADOWE, wartoscTelefonu } from './dane'
+import { klientDoWiadomosci, LUKA_ADRESU_LINKU, rachunekDoWiadomosci, WARTOSCI_PRZYKLADOWE, wartoscTelefonu, zmienneLinku } from './dane'
 import { doPodmiany, POPRZEDNIE_STARTOWE, STARTOWE } from './szablony'
 import { sprawdzTresc } from './wysylka'
-import { akapity, maskujTelefon, sprawdzSzablonWiadomosci, wypelnijSzablon, ZNACZNIK_LUKI } from './zmienne'
+import { akapity, BRAK_LINKU_PLATNOSCI, maskujTelefon, sprawdzSzablonWiadomosci, wypelnijSzablon, ZNACZNIK_LUKI } from './zmienne'
 
 const S = (temat: string, tresc: string, nazwa = 'Test') => ({ nazwa, temat, tresc })
 
@@ -139,9 +139,11 @@ describe('szablony startowe: telefon i braki', () => {
 
 describe('podmiana niezmienionych szablonów startowych', () => {
   it('poprzednia wersja startowa = podmiana na bieżącą; bieżąca, zmieniona albo bez klucza = bez zmian', () => {
+    // startowe z wcześniejszymi wersjami; nowy startowy (np. „prosba-o-doplate”) poprzednich wersji jeszcze nie ma
+    expect(POPRZEDNIE_STARTOWE['bledny-telefon']!.length).toBeGreaterThan(0)
+    expect(POPRZEDNIE_STARTOWE['brak-towaru']!.length).toBeGreaterThan(0)
     for (const s of STARTOWE) {
-      const stare = POPRZEDNIE_STARTOWE[s.key]!
-      expect(stare.length).toBeGreaterThan(0)
+      const stare = POPRZEDNIE_STARTOWE[s.key] ?? []
       for (const p of stare) {
         expect(doPodmiany(s.key, p.temat, p.tresc)).toBe(s)
         expect(doPodmiany(s.key, p.temat, `${p.tresc} `)).toBeNull()
@@ -200,5 +202,63 @@ describe('pomocnicze', () => {
       'Wiadomość do klienta (e-mail, szablon „Błędny numer telefonu”): „Zamówienie X”; wysłana (j***@example.test)',
     )
     expect(opisWiadomosci({ kanal: 'EMAIL', szablon: null, temat: null, stan: 'FAILED', adresat: null, usunieta: true })).toMatch(/własna treść.*usunięty.*nie wyszła/)
+  })
+})
+
+describe('link do płatności w wiadomości do klienta (A-572)', () => {
+  const prosba = STARTOWE.find((x) => x.key === 'prosba-o-doplate')!
+  const bezLinku = { ...WARTOSCI_PRZYKLADOWE, ...zmienneLinku(null) }
+  it('startowy „Prośba o dopłatę” jest, przechodzi sprawdzenie, klucze startowych są unikalne', () => {
+    expect(prosba.nazwa).toBe('Prośba o dopłatę')
+    expect(sprawdzSzablonWiadomosci({ nazwa: prosba.nazwa, temat: prosba.temat, tresc: prosba.tresc })).toEqual([])
+    expect(new Set(STARTOWE.map((x) => x.key)).size).toBe(STARTOWE.length)
+  })
+  it('z linkiem: kwota, powód, adres i przelew jako druga droga; bez luk', () => {
+    const w = wypelnijSzablon(prosba, WARTOSCI_PRZYKLADOWE)
+    expect(w.braki).toEqual([])
+    expect(w.temat).toBe('Zamówienie SKL 10001: prośba o dopłatę')
+    expect(w.tresc).toContain('prosimy o dopłatę 15,90\u00a0zł do zamówienia SKL 10001 ze sklepu Sklep Żółwik.\nPowód: Dopłata za ponowną wysyłkę')
+    expect(w.tresc).toContain('przez PayU pod tym adresem:\nhttps://kompletor.example.com/zaplac/PRZYKLADOWYtoken')
+    expect(w.tresc).toContain('Numer rachunku: 12 3456 7890 1234 5678 9012 3456\nKwota: 15,90\u00a0zł\nTytuł przelewu: Zamówienie SKL 10001')
+    expect(w.tresc).not.toMatch(/\{\{|\}\}|—/)
+    expect(sprawdzTresc(w.temat, w.tresc).ok).toBe(true)
+  })
+  it('bez rachunku firmy: bez akapitu o przelewie, link zostaje', () => {
+    const w = wypelnijSzablon(prosba, { ...WARTOSCI_PRZYKLADOWE, rachunekFirmy: null })
+    expect(w.braki).toEqual([])
+    expect(w.tresc).not.toContain('przelewem')
+    expect(w.tresc).toContain('/zaplac/')
+  })
+  it('bez linku: wysyłka wstrzymana czytelnym powodem tym samym mechanizmem co luki', () => {
+    const w = wypelnijSzablon(prosba, bezLinku)
+    expect(w.braki).toEqual([BRAK_LINKU_PLATNOSCI])
+    expect(w.tresc).toContain(`${ZNACZNIK_LUKI} Najpierw utwórz link do płatności na karcie zamówienia]`)
+    expect(w.tresc).toContain('prosimy o dopłatę do zamówienia SKL 10001')
+    expect(sprawdzTresc(w.temat, w.tresc).ok).toBe(false)
+  })
+  it('szablon firmy z linkiem w sekcji {{#linkPlatnosci}}: bez linku sekcja znika i nic nie blokuje', () => {
+    const t = S('Zamówienie {{numerZamowienia}}', 'Dzień dobry.{{#linkPlatnosci}}\n\nZapłać tutaj: {{linkPlatnosci}}{{/linkPlatnosci}}{{^linkPlatnosci}}\n\nNumer konta: {{rachunekFirmy}}{{/linkPlatnosci}}')
+    const bez = wypelnijSzablon(t, bezLinku)
+    expect(bez.braki).toEqual([])
+    expect(bez.tresc).toBe('Dzień dobry.\n\nNumer konta: 12 3456 7890 1234 5678 9012 3456')
+    expect(wypelnijSzablon(t, WARTOSCI_PRZYKLADOWE).tresc).toContain('Zapłać tutaj: https://kompletor.example.com/zaplac/')
+  })
+  it('link nie w temacie (adres z tokenem płatności, temat widać w historii)', () => {
+    expect(sprawdzSzablonWiadomosci(S('Zapłać {{linkPlatnosci}}', 'x'))).toEqual(['Temat: zmienna {{linkPlatnosci}} tylko w treści (temat widać w historii zamówienia)'])
+    expect(sprawdzSzablonWiadomosci(S('Dopłata {{kwotaLinku}}: {{tytulLinku}}', '{{rachunekFirmy}}'))).toEqual([])
+  })
+  it('zmienneLinku: kwota w walucie linku, tytuł; aktywny link bez adresu do odtworzenia = luka z drogą naprawy', () => {
+    expect(zmienneLinku({ adres: 'https://x.example.com/zaplac/t', kwotaGr: 4990, waluta: 'PLN', tytul: ' Dopłata ' })).toEqual({ linkPlatnosci: 'https://x.example.com/zaplac/t', kwotaLinku: '49,90\u00a0zł', tytulLinku: 'Dopłata' })
+    expect(zmienneLinku({ adres: 'https://x.example.com/zaplac/t', kwotaGr: 1000, waluta: 'EUR', tytul: 'x' }).kwotaLinku).toBe('10,00\u00a0EUR')
+    const bezAdresu = zmienneLinku({ adres: null, kwotaGr: 1000, waluta: 'PLN', tytul: 'x' })
+    expect(bezAdresu.linkPlatnosci).toEqual({ luka: LUKA_ADRESU_LINKU })
+    const w = wypelnijSzablon(prosba, { ...WARTOSCI_PRZYKLADOWE, ...bezAdresu })
+    expect(w.braki).toEqual([LUKA_ADRESU_LINKU])
+    expect(sprawdzTresc(w.temat, w.tresc).ok).toBe(false)
+  })
+  it('rachunek firmy: grupy po 4, zły kształt albo brak = pusta zmienna', () => {
+    expect(rachunekDoWiadomosci('12345678901234567890123456')).toBe('12 3456 7890 1234 5678 9012 3456')
+    expect(rachunekDoWiadomosci('123')).toBeNull()
+    expect(rachunekDoWiadomosci(null)).toBeNull()
   })
 })

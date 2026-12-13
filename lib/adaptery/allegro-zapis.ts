@@ -24,6 +24,11 @@
 // (także dopisany przez Wysyłam z Allegro) = OK bez drugiego wpisu. Brak odpowiedzi przy zapisie = świeży odczyt, nigdy
 // ślepe ponowienie.
 //
+// Ceny (osobny wyłącznik `cenyWlaczone` obok `zapisWlaczony`): `PUT /sale/offer-price-change-commands/{commandId}`
+// z `FIXED_PRICE` (cena „Kup teraz” w walucie oferty, rynek bazowy oferty), komendy po cenie, do 1000 ofert, commandId
+// z referencji; wynik z `GET …/{commandId}` i `…/tasks` jak przy stanach. Źródło: developer.allegro.pl/swagger.yaml
+// (priceModificationCommandUsingPUT, OfferPriceChangeCommand, PriceModificationFixedPrice), zakres sale:offers:write.
+//
 // Zakresy aplikacji (jedno źródło: lib/zrodla/allegro-zakresy.ts): „Stany ofert” (`sale:offers:write`),
 // „Status i numer nadania” (`orders:write`). HTTP 403 = komunikat z nazwą funkcji do dodania w autoryzacji konta.
 // Bez danych klientów: w wynikach, alertach i logach tylko numery formularzy, ofert, statusy i numery nadania.
@@ -46,8 +51,11 @@ import {
   type OrderMessageResult,
   type OrderMessageSender,
   type OrderStatusWriter,
+  type PriceWriteItem,
+  type PriceWriter,
   type ReferenceFinder,
   type ReferenceLookup,
+  type RodzajZmianyPublikacji,
   type StatusWriteGuard,
   type StockWriteItem,
   type StockWriter,
@@ -58,8 +66,14 @@ import {
   POLE_WYSTAWIANIA_OFERT,
   WYSTAWIANIE_WYLACZONE,
   wystawianieOfertWlaczone,
+  CENY_WYLACZONE,
+  cenyWlaczone,
+  kwotaZGroszy,
+  POLE_CEN,
+  wynikPozycji,
+  zlePozycjeCen,
 } from './kontrakt'
-import { konczyPrzyZerze, POLE_LIMITU_WZNOWIEN, POLE_LIMITU_ZAKONCZEN, POLE_STANU_ZEROWEGO, POLE_WZNAWIANIA } from './stan-zerowy'
+import { konczyPrzyZerze, LIMIT_ZAKONCZEN_WYCZERPANY, POLE_LIMITU_WZNOWIEN, POLE_LIMITU_ZAKONCZEN, POLE_STANU_ZEROWEGO, POLE_WZNAWIANIA } from './stan-zerowy'
 import { obiekt, obiektZJson, tekst } from '../pomocniki/json'
 
 export const ALLEGRO_ZAPIS_KEY = 'allegro.zapis.v1'
@@ -118,10 +132,11 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
   adapterKey: ALLEGRO_ZAPIS_KEY,
   version: '1.0.0',
   displayName: 'Allegro (REST, z zapisem stanów, statusów i numerów nadania za wyłącznikiem)',
-  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'returns.read', 'offers.prepare', 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish', 'order.message'],
+  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'returns.read', 'offers.prepare', 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish', 'order.message', 'price.write'],
+  // ceny: komenda do 1000 ofert, najwyżej jedna naraz (limit Allegro 9000 zmian ofert na minutę)
   // wystawianie ofert z osobnym limitem (jedna oferta naraz), żeby masowe wystawienie nie zjadło limitu stanów;
   // wiadomości: Allegro przyjmuje 1 wiadomość na sekundę na użytkownika, więc kubełek bez zapasu na szczyt (pojemność 1)
-  rateLimit: { ...ALLEGRO_MANIFEST.rateLimit, perCapability: { 'offers.publish': { requestsPerMinute: 60, maxConcurrent: 1 }, 'order.message': { requestsPerMinute: 60, maxConcurrent: 1, pojemnosc: 1 } } },
+  rateLimit: { ...ALLEGRO_MANIFEST.rateLimit, perCapability: { 'offers.publish': { requestsPerMinute: 60, maxConcurrent: 1 }, 'order.message': { requestsPerMinute: 60, maxConcurrent: 1, pojemnosc: 1 }, 'price.write': { requestsPerMinute: 6, maxConcurrent: 1 } } },
   config: [
     ...ALLEGRO_MANIFEST.config,
     { key: 'zapisWlaczony', type: 'boolean', required: false, description: 'wyłącznik: tak = Kompletor wysyła do Allegro stany ofert, status realizacji i numery nadania; brak = nic nie wysyła' },
@@ -134,6 +149,7 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
     },
     // wystawianie ofert (osobny wyłącznik) i warunki konta wymagane przez Allegro przy nowej ofercie
     POLE_WYSTAWIANIA_OFERT,
+    POLE_CEN,
     // stan 0 = zakończenie oferty (Allegro nie przyjmuje ilości 0 na aktywnej ofercie), dobowy bezpiecznik
     POLE_STANU_ZEROWEGO,
     POLE_LIMITU_ZAKONCZEN,
@@ -163,13 +179,21 @@ export const OFFERS_PER_COMMAND = 1000
 /** Odpytań wyniku komendy stanów po jej wysłaniu (domyślnie co 2 s, `ctx.http.pollDelayMs`). */
 export const STOCK_POLLS = 4
 const QUANTITY_PATH = '/sale/offer-quantity-change-commands'
+/** komendy cen ofert (FIXED_PRICE), ten sam zakres co stany. */
+const PRICE_PATH = '/sale/offer-price-change-commands'
+/** Najwięcej komend cen w jednym wywołaniu `pushPrices` (każda różna cena to osobna komenda i osobne żądania). */
+export const MAKS_KOMEND_CEN = 100
 /** komendy publikacji ofert (END / ACTIVATE), ten sam zakres co stany (`allegro:api:sale:offers:write`). */
 const PUBLICATION_PATH = '/sale/offer-publication-commands'
 /** Numerów ofert w jednym odczycie statusu publikacji (`GET /sale/offers?offer.id=…`): adres zapytania musi zmieścić się w limicie 500 znaków klienta HTTP. */
 export const STATUS_IDS_PER_QUERY = 15
 /** Odstęp między naszym zakończeniem a `endedAt` z Allegro, po którym uznajemy, że ofertę zakończył później ktoś inny. */
 export const ZAKONCZENIE_TOLERANCJA_MS = 10 * 60_000
-export const LIMIT_ZAKONCZEN_WYCZERPANY = 'dobowy limit zakończeń ofert konta wyczerpany: oferta zostaje aktywna ze starą liczbą sztuk (ustawienie konta „limitZakonczenDoba”)'
+export { LIMIT_ZAKONCZEN_WYCZERPANY }
+/** Kod błędu zadania komendy stanów, gdy numeru oferty nie ma na koncie (np. `… (OFFER_NOT_FOUND)`). */
+export const OFFER_NOT_FOUND_RE = /\bOFFER_NOT_FOUND\b/
+export const OFERTY_NIE_MA =
+  'Allegro: tej oferty nie ma na koncie (OFFER_NOT_FOUND). Jeśli produkt ma inną ofertę, powiąż ją na karcie produktu; jeśli nie, odłącz to powiązanie (karta produktu, „Odłącz”), a stan przestanie tu wracać'
 
 /** `publication.endedBy`: Allegro zakończyło ofertę, bo sprzedało ostatnią sztukę (jedyny powód automatycznego wznowienia). */
 export const ENDED_BY_BRAK_STANU = 'EMPTY_STOCK'
@@ -279,10 +303,24 @@ interface StockCommand {
   offers: string[]
 }
 
-/** Paczka stanów → komendy: po ilości, oferty posortowane, do 1000 w komendzie; `commandId` z referencji (deterministyczny). */
+/**
+ * tożsamość próby pozycji w identyfikatorze komendy: numer oferty, chwila wyliczenia joba (`probaAt`, stała w ponowieniach
+ * tej samej próby, nowa przy każdej nowej zmianie stanu) i chwila zlecenia „Wznów teraz”. Ta sama treść wysłana drugi raz
+ * po czasie (np. stan 0, uzupełnienie, znowu 0) dostaje więc NOWĄ komendę, a nie wynik starej.
+ */
+export function solPozycji(it: Pick<StockWriteItem, 'offerExternalId' | 'probaAt' | 'wznowRecznieAt'>): string {
+  return `${it.offerExternalId}@${it.probaAt ?? ''}@${it.wznowRecznieAt ?? ''}`
+}
+
+/**
+ * Paczka stanów → komendy: po ilości, oferty posortowane, do 1000 w komendzie; `commandId` z referencji, ilości, numeru
+ * części i tożsamości prób ofert tej części (deterministyczny w ponowieniach tej samej próby, nowy dla nowej próby).
+ */
 export function stockCommands(items: readonly StockWriteItem[], reference: string): StockCommand[] {
   const byQty = new Map<number, Set<string>>()
+  const sol = new Map<string, string>()
   for (const it of items) {
+    if (!sol.has(it.offerExternalId)) sol.set(it.offerExternalId, solPozycji(it))
     const s = byQty.get(it.qty) ?? new Set<string>()
     s.add(it.offerExternalId)
     byQty.set(it.qty, s)
@@ -290,15 +328,44 @@ export function stockCommands(items: readonly StockWriteItem[], reference: strin
   const out: StockCommand[] = []
   for (const qty of [...byQty.keys()].sort((a, b) => a - b)) {
     const offers = [...byQty.get(qty)!].sort()
-    for (let i = 0; i * OFFERS_PER_COMMAND < offers.length; i++)
-      out.push({ commandId: deriveReference([reference, 'allegro-stany', qty, i]), qty, offers: offers.slice(i * OFFERS_PER_COMMAND, (i + 1) * OFFERS_PER_COMMAND) })
+    for (let i = 0; i * OFFERS_PER_COMMAND < offers.length; i++) {
+      const czesc = offers.slice(i * OFFERS_PER_COMMAND, (i + 1) * OFFERS_PER_COMMAND)
+      out.push({ commandId: deriveReference([reference, 'allegro-stany', qty, i, ...czesc.map((id) => sol.get(id)!)]), qty, offers: czesc })
+    }
   }
   return out
 }
 
-type CommandState = { kind: 'DONE'; failed: Map<string, string> } | { kind: 'PENDING' } | { kind: 'MISSING' }
+interface PriceCommand {
+  commandId: string
+  gr: number
+  currency: string
+  offers: string[]
+}
 
-export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder, OrderMessageSender {
+/** Ceny → komendy: po cenie i walucie, oferty posortowane, do 1000 w komendzie; `commandId` z referencji (deterministyczny). */
+export function priceCommands(items: readonly PriceWriteItem[], reference: string): PriceCommand[] {
+  const by = new Map<string, Set<string>>()
+  for (const it of items) {
+    const k = `${it.currency}|${it.priceGrossGr}`
+    const s = by.get(k) ?? new Set<string>()
+    s.add(it.offerExternalId)
+    by.set(k, s)
+  }
+  const out: PriceCommand[] = []
+  for (const k of [...by.keys()].sort()) {
+    const [currency, gr] = k.split('|') as [string, string]
+    const offers = [...by.get(k)!].sort()
+    for (let i = 0; i * OFFERS_PER_COMMAND < offers.length; i++)
+      out.push({ commandId: deriveReference([reference, 'allegro-ceny', currency, Number(gr), i]), gr: Number(gr), currency, offers: offers.slice(i * OFFERS_PER_COMMAND, (i + 1) * OFFERS_PER_COMMAND) })
+  }
+  return out
+}
+
+/** `seen` = oferty z zadań komendy (tylko przy odczycie z `zadania: true`). */
+type CommandState = { kind: 'DONE'; failed: Map<string, string>; seen?: Set<string> } | { kind: 'PENDING' } | { kind: 'MISSING' }
+
+export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, PriceWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder, OrderMessageSender {
   private writerInstance: AllegroWriter | null = null
   /** Komendy stanów wysłane pod referencją (odszukanie po referencji tego samego przebiegu). */
   // pamięć jednego przebiegu (instancji adaptera). Wyjątek poza adapterem (`executeWrite` →
@@ -368,6 +435,10 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
    *     (429, 5xx) albo błędzie konta; pominięte i nieudane = wynik przejściowy; werdykt „nie wznawiać” zapamiętany przy
    *     tym samym `endedAt` (`bezWznowieniaEndedAt`) = bez odczytu;
    *   - dobowy limit wznowień konta (`opcje.wznowienZostalo`): ponad limit WZNOWIENIE_LIMIT.
+   * „Wznów teraz” (`wznowRecznie`, zlecenie z ekranu konta): zakończona oferta ze stanem dodatnim → ilość, potem ACTIVATE
+   * (WZNOWIONA_RECZNIE), bez względu na to, kto ją zakończył, bez odczytu szczegółu i poza dobowym limitem automatycznych
+   * wznowień (ręczne mają własny limit przy zleceniu); oferta aktywna, szkic, brak na liście albo stan 0 →
+   * WZNOWIENIE_RECZNE_ZBEDNE i zwykła droga pozycji.
    * Reszta ofert idzie komendą ilości jak dawniej. Odmowa Allegro przy END/ACTIVATE = TRWALY z treścią i `odstaw`.
    */
   async pushStock(items: StockWriteItem[], reference: string, opcje: OpcjePaczkiStanow = {}): Promise<WriteOutcome> {
@@ -381,6 +452,12 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
     const doZakonczenia: StockWriteItem[] = []
     const doWznowienia: StockWriteItem[] = []
     const doAutoWznowienia: StockWriteItem[] = []
+    // „Wznów teraz”: zakończona oferta ze stanem dodatnim, niezależnie od tego, kto ją zakończył
+    const doRecznego: StockWriteItem[] = []
+    // chwila zakończenia oferty z odczytu statusu: część identyfikatora komendy ACTIVATE (nowe zakończenie = nowa komenda)
+    const endedAtOf = new Map<string, string>()
+    // „Wznów teraz” przy stanie 0: bez wznowienia (Allegro nie aktywuje oferty bez przedmiotów), zlecenie do skasowania
+    for (const it of good) if (it.wznowRecznie && it.qty === 0) publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'WZNOWIENIE_RECZNE_ZBEDNE' })
     // sama ilość teraz, wznowienie przy ponowieniu: błąd pozycji (zwykle przejściowy) dopisany po komendzie ilości, tylko
     // gdy ilość przeszła (nieudana ilość ma już własny błąd)
     const poIlosci = new Map<string, FailedWriteItem>()
@@ -391,7 +468,8 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
     const nasza = (it: StockWriteItem) => konczy && !!it.zakonczonaPrzezNasAt
     // pozycja, której bez statusu nie da się zapisać (stan 0 albo znacznik); pozostałe sprawdzane są tylko z powodu flagi
     const wymagaStatusu = (it: StockWriteItem) => konczy && (it.qty === 0 || nasza(it))
-    const sprawdz = good.filter((it) => wymagaStatusu(it) || (it.qty > 0 && !!it.wznawiajPoBrakuStanu))
+    const reczne = (it: StockWriteItem) => it.qty > 0 && !!it.wznowRecznie
+    const sprawdz = good.filter((it) => wymagaStatusu(it) || (it.qty > 0 && !!it.wznawiajPoBrakuStanu) || reczne(it))
     if (sprawdz.length) {
       doIlosci = good.filter((it) => !sprawdz.includes(it))
       let stany: Map<string, StanPublikacji> | null = null
@@ -410,11 +488,13 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
       }
       // kto zakończył: tylko oferty ENDED z flagą wznawiania, których nie wznawiamy jako własnych, i bez endedBy z listy
       const zapamietane = new Set<string>()
+      if (stany) for (const [id, s] of stany) if (s.endedAt) endedAtOf.set(id, s.endedAt)
       if (stany) {
         const doSzczegolu: StockWriteItem[] = []
         for (const it of sprawdz) {
           const s = stany.get(it.offerExternalId)
-          if (!(it.qty > 0 && !!it.wznawiajPoBrakuStanu && s?.status === 'ENDED' && s.endedBy === null && !(nasza(it) && !zakonczonaPozniej(s.endedAt, it.zakonczonaPrzezNasAt)))) continue
+          // „Wznów teraz” nie pyta, kto zakończył (wznawia każdą zakończoną)
+          if (reczne(it) || !(it.qty > 0 && !!it.wznawiajPoBrakuStanu && s?.status === 'ENDED' && s.endedBy === null && !(nasza(it) && !zakonczonaPozniej(s.endedAt, it.zakonczonaPrzezNasAt)))) continue
           // werdykt „nie wznawiać” dla tego samego zakończenia już jest (i jest w dzienniku): bez pytania Allegro
           if (toSamoZakonczenie(s.endedAt, it.bezWznowieniaEndedAt)) zapamietane.add(it.offerExternalId)
           else doSzczegolu.push(it)
@@ -452,8 +532,24 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
           const s = stany.get(it.offerExternalId)
           // oferty nie ma na liście konta: zapis ilości jak dawniej (Allegro odpowie w wyniku komendy)
           if (!s) {
+            if (reczne(it)) publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'WZNOWIENIE_RECZNE_ZBEDNE' })
             doIlosci.push(it)
             continue
+          }
+          if (reczne(it)) {
+            // „Wznów teraz”: zakończona = ilość, potem ACTIVATE, niezależnie od powodu zakończenia i znacznika; inna (aktywna,
+            // szkic) = zlecenie zbędne, a pozycja idzie dalej zwykłą drogą (szkicu nie publikujemy nigdy)
+            if (s.status === 'ENDED') {
+              // ta sama osłona co przy automatycznym: zamówienie, które ofertę zakończyło, musi być już w stanie; bez chwili
+              // zakończenia z listy wystarczy dowolny udany odczyt zamówień (bez żadnego = czekamy, jak automat)
+              if (s.endedAt ? odczytPoZakonczeniu(s.endedAt, it.odczytZamowienAt) : !!it.odczytZamowienAt) doRecznego.push(it)
+              else {
+                if (!nasza(it)) doIlosci.push(it)
+                odloz(it, { kind: 'PRZEJSCIOWY', message: WZNOWIENIE_PO_ODCZYCIE_ZAMOWIEN })
+              }
+              continue
+            }
+            publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'WZNOWIENIE_RECZNE_ZBEDNE' })
           }
           const aktywna = s.status === 'ACTIVE' || s.status === 'ACTIVATING'
           if (it.qty === 0) {
@@ -486,7 +582,11 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
               publikacja.push({ offerExternalId: it.offerExternalId, zmiana: s.endedBy && s.endedBy !== ENDED_BY_BRAK_STANU ? 'ZAKONCZONA_POZA' : 'ZAKONCZONA_NIEZNANE', ...(s.endedAt ? { endedAt: s.endedAt } : {}) })
               if (!nasza(it)) doIlosci.push(it)
             }
-          } else publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'ZAKONCZONA_POZA' })
+          } else {
+            // bez flagi wznawiania trafia tu tylko nasza oferta zakończona później przez kogoś innego: werdykt z `endedAt`
+            // (host zapisuje go tylko z datą), żeby panel nie obiecywał wznowienia; zapisu ilości nie ma, jak dotąd
+            publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'ZAKONCZONA_POZA', ...(s.endedAt ? { endedAt: s.endedAt } : {}) })
+          }
         }
     }
     // dobowy limit automatycznych wznowień konta: ponad limit sama ilość, bez wznowienia (kolejność po numerze oferty)
@@ -498,27 +598,33 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
         publikacja.push({ offerExternalId: it.offerExternalId, zmiana: 'WZNOWIENIE_LIMIT' })
       }
     }
-    const qtyFailed = await this.pushQuantities([...doIlosci, ...doWznowienia, ...doAutoWznowienia], reference)
+    const qtyFailed = await this.pushQuantities([...doIlosci, ...doWznowienia, ...doAutoWznowienia, ...doRecznego], reference)
     failed.push(...qtyFailed)
     const bezIlosci = new Set(qtyFailed.map((f) => f.offerExternalId))
     for (const [id, f] of poIlosci) if (!bezIlosci.has(id)) failed.push(f)
     const auto = new Set(doAutoWznowienia.map((it) => it.offerExternalId))
+    const recznie = new Set(doRecznego.map((it) => it.offerExternalId))
     const publikuj = async (action: 'END' | 'ACTIVATE', lista: StockWriteItem[]) => {
       if (!lista.length) return
-      const r = await this.publicationCommand(action, lista.map((it) => it.offerExternalId), reference)
-      const zmiana = (id: string) => (action === 'END' ? 'ZAKONCZONA' : auto.has(id) ? 'WZNOWIONA_AUTO' : 'WZNOWIONA')
+      const r = await this.publicationCommand(action, lista, reference, endedAtOf)
+      const zmiana = (id: string): RodzajZmianyPublikacji => (action === 'END' ? 'ZAKONCZONA' : recznie.has(id) ? 'WZNOWIONA_RECZNIE' : auto.has(id) ? 'WZNOWIONA_AUTO' : 'WZNOWIONA')
       for (const id of r.ok) publikacja.push({ offerExternalId: id, zmiana: zmiana(id) })
       // komenda w toku: wpis od razu (oferta, która za chwilę będzie zakończona albo wznowiona, ma ślad w dzienniku i znacznik);
-      // wynik i tak przy ponowieniu. Zwykłe wznowienie (WZNOWIONA) bez wpisu w toku: znacznik zostaje do potwierdzenia
-      for (const f of r.failed)
-        if (f.wToku && (action === 'END' || auto.has(f.offerExternalId))) publikacja.push({ offerExternalId: f.offerExternalId, zmiana: zmiana(f.offerExternalId) })
+      // wynik i tak przy ponowieniu. Allegro zwykle kończy komendę po oknie odpytywania, więc bez tego wpisu wznowienie
+      // oferty zakończonej przez Kompletor nie zostawiało śladu: przy ponowieniu oferta jest już aktywna (AKTYWNA, bez wpisu).
+      // Przy wznowieniu `wToku` mówi hostowi: wpis „polecenie przyjęte, wynik za chwilę”, znacznik i zlecenie do potwierdzenia
+      for (const f of r.failed) if (f.wToku) publikacja.push({ offerExternalId: f.offerExternalId, zmiana: zmiana(f.offerExternalId), ...(action === 'ACTIVATE' ? { wToku: true } : {}) })
+      // odmowa wznowienia (zwykłego i automatycznego) na stałe: wpis w dzienniku z powodem (alert stanu wysyła rdzeń przez
+      // `odstaw`); odmowę „Wznów teraz” host rozpoznaje sam po zleceniu
+      if (action === 'ACTIVATE')
+        for (const f of r.failed) if (f.kind === 'TRWALY' && !recznie.has(f.offerExternalId)) publikacja.push({ offerExternalId: f.offerExternalId, zmiana: 'WZNOWIENIE_ODMOWA', powod: f.message.slice(0, 200) })
       failed.push(...r.failed.map(({ wToku: _w, ...f }) => f))
     }
     await publikuj('END', doZakonczenia)
     // ilość przed ACTIVATE (Allegro nie aktywuje oferty bez przedmiotów); nieudana ilość = bez wznowienia w tym przebiegu
     await publikuj(
       'ACTIVATE',
-      [...doWznowienia, ...doAutoWznowienia].filter((it) => !bezIlosci.has(it.offerExternalId)),
+      [...doWznowienia, ...doAutoWznowienia, ...doRecznego].filter((it) => !bezIlosci.has(it.offerExternalId)),
     )
     const sentCmds = this.sent.get(reference) ?? []
     const ref = sentCmds.length ? `QTY:${sentCmds.length}` : undefined
@@ -596,12 +702,97 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
         }
         if (st.kind === 'PENDING') next.push(c)
         else if (st.kind === 'MISSING') for (const id of c.offers) failed.push({ offerExternalId: id, kind: 'PRZEJSCIOWY', message: 'Allegro nie zna komendy stanów: do ponowienia' })
-        else for (const [id, m] of st.failed) if (c.offers.includes(id)) failed.push({ offerExternalId: id, kind: 'TRWALY', message: `Allegro odrzuciło stan oferty${m ? `: ${m}` : ''}` })
+        else
+          for (const [id, m] of st.failed)
+            if (!c.offers.includes(id)) continue
+            // oferty nie ma na koncie (usunięta, numer z innego konta): powtórka nic nie zmieni, więc od razu odstawiona
+            // z alertem i z tym, co zrobić (inaczej job wracał co 30 dni z samym kodem błędu)
+            else if (m && OFFER_NOT_FOUND_RE.test(m)) failed.push({ offerExternalId: id, kind: 'TRWALY', message: OFERTY_NIE_MA, odstaw: true })
+            else failed.push({ offerExternalId: id, kind: 'TRWALY', message: `Allegro odrzuciło stan oferty${m ? `: ${m}` : ''}` })
       }
       left = next
     }
     for (const c of left) for (const id of c.offers) failed.push({ offerExternalId: id, kind: 'PRZEJSCIOWY', message: 'Allegro jeszcze przetwarza komendę stanów: wynik przy ponowieniu' })
     return failed
+  }
+
+  // ─── Ceny ────────────────────────────────────────────────────────────────
+
+  /**
+   * Cena regularna ofert (`FIXED_PRICE`). Wymaga `zapisWlaczony` i `cenyWlaczone`; pozycja z ceną ≤ 0, złą walutą albo
+   * złym numerem oferty odpada przed żądaniem. Ta sama treść pod tą samą referencją = ten sam commandId (powtórka nie
+   * zakłada drugiej komendy, a cena jest bezwzględna). Oferty odrzucone przez Allegro wracają w `failedItems`.
+   */
+  async pushPrices(items: PriceWriteItem[], reference: string): Promise<WriteOutcome> {
+    if (!this.enabled) return this.off(reference)
+    if (!cenyWlaczone(this.ctx.config)) return { kind: 'TRWALY', reference, message: CENY_WYLACZONE }
+    if (!items.length) return { kind: 'OK', reference }
+    const failed = zlePozycjeCen(items, OFFER_RE)
+    const zle = new Set(failed.map((f) => f.offerExternalId))
+    const wszystkie = priceCommands(items.filter((it) => !zle.has(it.offerExternalId)), reference)
+    // limit żądań na wywołanie: najwyżej MAKS_KOMEND_CEN komend (każda to PUT i odczyty wyniku); reszta bez żądania
+    // wraca jako przejściowa i idzie w następnym przebiegu (plan wysyłki tnie paczkę wcześniej, to druga bramka)
+    const cmds = wszystkie.slice(0, MAKS_KOMEND_CEN)
+    for (const c of wszystkie.slice(MAKS_KOMEND_CEN)) for (const id of c.offers) failed.push({ offerExternalId: id, kind: 'PRZEJSCIOWY', message: `ponad ${MAKS_KOMEND_CEN} komend cen w jednym przebiegu: nie wysłano, pójdzie w następnym` })
+    const refPozycji: Record<string, string> = {}
+    for (const c of cmds) for (const id of c.offers) refPozycji[id] = `ALLEGRO-CENY:${c.commandId}`
+    const pending: PriceCommand[] = []
+    for (const c of cmds) {
+      const what = `ceny Allegro (komenda ${c.commandId.slice(0, 8)}, ${c.offers.length} ofert)`
+      let r: AllegroWriteResult
+      try {
+        r = await this.write('PUT', `${PRICE_PATH}/${c.commandId}`, {
+          modification: { type: 'FIXED_PRICE', price: { amount: kwotaZGroszy(c.gr), currency: c.currency } },
+          offerCriteria: [{ type: 'CONTAINS_OFFERS', offers: c.offers.map((id) => ({ id })) }],
+        })
+      } catch (e) {
+        const o = asOutcome(e, reference, what)
+        if (o.kind !== 'OK') for (const id of c.offers) failed.push({ offerExternalId: id, kind: o.kind, message: o.message })
+        continue
+      }
+      // 409 = komenda o tym commandId już istnieje: ponowienie TEJ SAMEJ próby (commandId z referencji próby, nowa
+      // próba ma nową referencję), więc jej wynik jest wynikiem tej próby
+      if ((r.status >= 200 && r.status < 300) || r.status === 409) {
+        pending.push(c)
+        continue
+      }
+      // powtórny PUT istniejącej komendy może wrócić 400/422 zamiast 409 (jak przy stanach): komenda, którą Allegro zna,
+      // to ta sama próba, więc czytamy jej wynik zamiast oznaczać oferty jako odrzucone
+      if (r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 403 && r.status !== 429) {
+        let znana = false
+        try {
+          znana = (await this.commandState(c.commandId, c.offers.length, PRICE_PATH)).kind !== 'MISSING'
+        } catch {
+          znana = false
+        }
+        if (znana) {
+          pending.push(c)
+          continue
+        }
+      }
+      const o = allegroWriteFailure(r, reference, what, FUNKCJA_STANY)
+      if (o.kind !== 'OK') for (const id of c.offers) failed.push({ offerExternalId: id, kind: o.kind, message: o.message, ...(o.kind === 'TRWALY' ? { odstaw: true } : {}) })
+    }
+    let left = pending
+    for (let i = 0; i < STOCK_POLLS && left.length; i++) {
+      await sleep(this.pollDelayMs)
+      const next: PriceCommand[] = []
+      for (const c of left) {
+        let st: CommandState
+        try {
+          st = await this.commandState(c.commandId, c.offers.length, PRICE_PATH)
+        } catch {
+          next.push(c)
+          continue
+        }
+        if (st.kind === 'PENDING') next.push(c)
+        else if (st.kind === 'MISSING') for (const id of c.offers) failed.push({ offerExternalId: id, kind: 'PRZEJSCIOWY', message: 'Allegro nie zna komendy cen: do ponowienia' })
+        else for (const [id, m] of st.failed) if (c.offers.includes(id)) failed.push({ offerExternalId: id, kind: 'TRWALY', message: `Allegro odrzuciło cenę oferty${m ? `: ${m}` : ''}`, odstaw: true })
+      }
+      left = next
+    }
+    for (const c of left) for (const id of c.offers) failed.push({ offerExternalId: id, kind: 'PRZEJSCIOWY', message: 'Allegro jeszcze przetwarza komendę cen: wynik przy kolejnym przebiegu' })
+    return wynikPozycji(reference, items.length, failed, { refPozycji })
   }
 
   /**
@@ -641,18 +832,30 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
 
   /**
    * komenda publikacji (`PUT /sale/offer-publication-commands/{commandId}`, END albo ACTIVATE) z wynikiem
-   * z `GET …/{commandId}` i `…/tasks`. `commandId` z referencji i akcji: powtórka nie zakłada drugiej komendy.
+   * z `GET …/{commandId}` i `…/tasks`. `commandId` z referencji, akcji, numeru części i tożsamości prób ofert tej części
+   * (`solPozycji`, a przy ACTIVATE także `endedAt` oferty): ponowienie tej samej próby nie zakłada drugiej komendy, nowa
+   * próba (nowy job, nowe zlecenie „Wznów teraz”, nowe zakończenie) dostaje nową. Oferta, której nie ma w zadaniach
+   * skończonej komendy, to wynik przejściowy (ponowienie), nigdy sukces.
    * Odmowa Allegro (zadanie FAIL, 4xx) = TRWALY z treścią i `odstaw` (bez pętli ponowień); 429/5xx, brak odpowiedzi,
    * komenda w toku = PRZEJSCIOWY (`wToku` = Allegro przyjęło, wynik jeszcze nieznany).
    */
-  private async publicationCommand(action: 'END' | 'ACTIVATE', offers: string[], reference: string): Promise<{ ok: string[]; failed: (FailedWriteItem & { wToku?: boolean })[] }> {
+  private async publicationCommand(
+    action: 'END' | 'ACTIVATE',
+    lista: readonly StockWriteItem[],
+    reference: string,
+    endedAtOf: ReadonlyMap<string, string> = new Map(),
+  ): Promise<{ ok: string[]; failed: (FailedWriteItem & { wToku?: boolean })[] }> {
     const co = action === 'END' ? 'zakończyło' : 'wznowiło'
     const ok: string[] = []
     const failed: (FailedWriteItem & { wToku?: boolean })[] = []
-    const sorted = [...new Set(offers)].sort()
+    const sol = new Map<string, string>()
+    for (const it of lista) if (!sol.has(it.offerExternalId)) sol.set(it.offerExternalId, `${solPozycji(it)}@${action === 'ACTIVATE' ? (endedAtOf.get(it.offerExternalId) ?? '') : ''}`)
+    const sorted = [...sol.keys()].sort()
     const cmds: StockCommand[] = []
-    for (let i = 0; i * OFFERS_PER_COMMAND < sorted.length; i++)
-      cmds.push({ commandId: deriveReference([reference, 'allegro-publikacja', action, i]), qty: 0, offers: sorted.slice(i * OFFERS_PER_COMMAND, (i + 1) * OFFERS_PER_COMMAND) })
+    for (let i = 0; i * OFFERS_PER_COMMAND < sorted.length; i++) {
+      const czesc = sorted.slice(i * OFFERS_PER_COMMAND, (i + 1) * OFFERS_PER_COMMAND)
+      cmds.push({ commandId: deriveReference([reference, 'allegro-publikacja', action, i, ...czesc.map((id) => sol.get(id)!)]), qty: 0, offers: czesc })
+    }
     const pending: StockCommand[] = []
     for (const c of cmds) {
       const what = `Allegro nie ${co} oferty (komenda ${c.commandId.slice(0, 8)}, ${c.offers.length} ofert)`
@@ -671,6 +874,20 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
         pending.push(c)
         continue
       }
+      // powtórny PUT tego samego commandId (ponowienie tej samej paczki) może wrócić 400/422 zamiast 409, jak w komendzie
+      // ilości: komenda, którą Allegro zna, już się wykonuje, więc czytamy jej wynik zamiast odstawiać oferty
+      if (r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 403 && r.status !== 429) {
+        let znana = false
+        try {
+          znana = (await this.commandState(c.commandId, c.offers.length, PUBLICATION_PATH, { zadania: true })).kind !== 'MISSING'
+        } catch {
+          znana = false
+        }
+        if (znana) {
+          pending.push(c)
+          continue
+        }
+      }
       const o = allegroWriteFailure(r, reference, what, FUNKCJA_STANY)
       if (o.kind !== 'OK') for (const id of c.offers) failed.push({ offerExternalId: id, kind: o.kind, message: o.message, ...(o.kind === 'TRWALY' ? { odstaw: true } : {}) })
     }
@@ -681,7 +898,7 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
       for (const c of left) {
         let st: CommandState
         try {
-          st = await this.commandState(c.commandId, c.offers.length, PUBLICATION_PATH)
+          st = await this.commandState(c.commandId, c.offers.length, PUBLICATION_PATH, { zadania: true })
         } catch {
           next.push(c)
           continue
@@ -691,7 +908,10 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
         else
           for (const id of c.offers) {
             const m = st.failed.get(id)
-            if (m === undefined) ok.push(id)
+            // oferty nie ma w zadaniach skończonej komendy: to nie jest wynik dla niej (np. inna lista ofert pod tym
+            // identyfikatorem), więc ponowienie, nigdy sukces
+            if (m === undefined && !st.seen?.has(id)) failed.push({ offerExternalId: id, kind: 'PRZEJSCIOWY', message: `Allegro nie podało wyniku oferty w komendzie publikacji (${action}): do ponowienia` })
+            else if (m === undefined) ok.push(id)
             else failed.push({ offerExternalId: id, kind: 'TRWALY', message: `Allegro nie ${co} oferty${m ? `: ${m}` : ''}`, odstaw: true })
           }
       }
@@ -705,7 +925,7 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
    * Wynik komendy (stanów albo publikacji): skończona (z ofertami z błędem), w toku albo nieznana Allegro (404). `expected` = liczba ofert
    * w komendzie: `taskCount.total` mniejsze (także 0 tuż po PUT, zanim Allegro policzy zadania) = w toku.
    */
-  private async commandState(commandId: string, expected: number, base: string = QUANTITY_PATH): Promise<CommandState> {
+  private async commandState(commandId: string, expected: number, base: string = QUANTITY_PATH, o: { zadania?: boolean } = {}): Promise<CommandState> {
     const r = await this.write('GET', `${base}/${commandId}`, undefined)
     if (r.status === 404) return { kind: 'MISSING' }
     if (r.status < 200 || r.status >= 300 || !r.body) throw new AdapterError(`wynik komendy Allegro: HTTP ${r.status}`, r.status === 429 || r.status >= 500 ? 'PRZEJSCIOWY' : 'TRWALY')
@@ -715,7 +935,9 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
     const failedN = num(tc['failed']) ?? 0
     if (total === null || total < expected || total === 0 || success + failedN < total) return { kind: 'PENDING' }
     const failed = new Map<string, string>()
-    if (failedN > 0) {
+    // `zadania`: lista zadań czytana zawsze (także bez błędów), żeby wiedzieć, których ofert komenda dotyczyła
+    const seen = o.zadania ? new Set<string>() : undefined
+    if (failedN > 0 || seen) {
       for (let offset = 0; offset < total; offset += 1000) {
         const t = await this.write('GET', `${base}/${commandId}/tasks`, undefined, { limit: '1000', offset: String(offset) })
         if (t.status < 200 || t.status >= 300 || !t.body) throw new AdapterError(`zadania komendy Allegro: HTTP ${t.status}`, 'PRZEJSCIOWY')
@@ -724,6 +946,7 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
           const task = obiekt(x)
           const status = tekst(task['status'])
           const id = tekst(obiekt(task['offer'])['id'])
+          if (id) seen?.add(id)
           // komunikat Allegro o ofercie (bez danych klientów), skrócony; kod błędu z `errors[]`, gdy jest
           const kodBledu = tekst(obiekt(Array.isArray(task['errors']) ? task['errors'][0] : null)['code'])
           if (id && status && status !== 'SUCCESS' && status !== 'NEW') failed.set(id, [tekst(task['message']) ?? kodBledu ?? status, kodBledu && tekst(task['message']) ? `(${kodBledu})` : ''].filter(Boolean).join(' ').slice(0, 200))
@@ -731,7 +954,7 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
         if (tasks.length < 1000) break
       }
     }
-    return { kind: 'DONE', failed }
+    return { kind: 'DONE', failed, ...(seen ? { seen } : {}) }
   }
 
   /** Odszukanie po referencji: komendy stanów tej referencji istnieją w Allegro (wysłane w tym przebiegu). */

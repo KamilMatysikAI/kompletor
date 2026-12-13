@@ -8,7 +8,7 @@ const registry = defaultRegistry()
 describe('platformy', () => {
   it('jeden kafel na platformę, w stałej kolejności, domyślnie wersja z zapisem', () => {
     const p = platformy(registry)
-    expect(p.map((x) => x.klucz)).toEqual(['woo', 'shoper', 'prestashop', 'idosell', 'allegro', 'empik'])
+    expect(p.map((x) => x.klucz)).toEqual(['woo', 'shoper', 'prestashop', 'idosell', 'allegro', 'empik', 'inpost-buy'])
     for (const x of p) {
       expect(registry.get(x.adapterKey)?.manifest.channel).toBe(x.channel)
       if (x.wersje.some((w) => !w.readOnly)) expect(registry.get(x.adapterKey)!.manifest.readOnly).toBe(false)

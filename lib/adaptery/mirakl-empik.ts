@@ -53,6 +53,8 @@ import {
   type OrderStatusWriter,
   type StockImportStatus,
   type StockImportStatusReader,
+  type PriceImportStatus,
+  type PriceImportStatusReader,
   type StockWriteItem,
   type StockWriter,
   type TrackingInfo,
@@ -61,6 +63,15 @@ import {
   POLE_WYSTAWIANIA_OFERT,
   WYSTAWIANIE_WYLACZONE,
   wystawianieOfertWlaczone,
+  CENY_WYLACZONE,
+  cenyWlaczone,
+  type FailedWriteItem,
+  kwotaZGroszy,
+  POLE_CEN,
+  type PriceWriteItem,
+  type PriceWriter,
+  wynikPozycji,
+  zlePozycjeCen,
 } from './kontrakt'
 import { obiektZJson, tekst as str } from '../pomocniki/json'
 
@@ -134,10 +145,10 @@ export const MIRAKL_EMPIK_ZAPIS_MANIFEST: AdapterManifest = {
   version: '1.1.0',
   displayName: 'Empik Marketplace (Mirakl, z zapisem za wyłącznikiem)',
   // `stock.import.status` = wynik importu stanów (STO02/STO03), czytany przez host po przyjęciu pliku
-  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'offers.prepare', 'stock.write', 'stock.import.status', 'order.status.write', 'order.accept', 'order.tracking.write', 'offers.publish'],
+  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'offers.prepare', 'stock.write', 'stock.import.status', 'order.status.write', 'order.accept', 'order.tracking.write', 'offers.publish', 'price.write'],
   // import stanów STO01 najwyżej raz na minutę (Mirakl, ten sam limit co CHANNEL_LIMITS.EMPIK w rdzeniu);
   // pozostałe zdolności bez osobnego limitu (OR11 pilnuje `minPollIntervalMs`, limit godzinowy bez publicznych liczb)
-  rateLimit: { ...MIRAKL_EMPIK_MANIFEST.rateLimit, perCapability: { 'stock.write': { requestsPerMinute: 1 }, 'offers.publish': { requestsPerMinute: 2, maxConcurrent: 1 } } },
+  rateLimit: { ...MIRAKL_EMPIK_MANIFEST.rateLimit, perCapability: { 'stock.write': { requestsPerMinute: 1 }, 'price.write': { requestsPerMinute: 1, maxConcurrent: 1 }, 'offers.publish': { requestsPerMinute: 2, maxConcurrent: 1 } } },
   config: [
     ...CONFIG,
     { key: 'zapisWlaczony', type: 'boolean', required: false, description: 'wyłącznik: tak = Kompletor przyjmuje zamówienia, wysyła stany, numery nadania i „wysłane” do Empiku; brak = nic nie wysyła' },
@@ -150,6 +161,7 @@ export const MIRAKL_EMPIK_ZAPIS_MANIFEST: AdapterManifest = {
     },
     { key: 'magazynEmpik', type: 'string', required: false, description: 'kod magazynu w Empiku dla stanów (puste = stan całej oferty)', pattern: /^[A-Za-z0-9_-]{1,40}$/ },
     POLE_WYSTAWIANIA_OFERT, // osobny wyłącznik wystawiania ofert i wniosków o produkt
+    POLE_CEN, // osobny wyłącznik cen (PRI01)
   ],
   readOnly: false,
 }
@@ -553,6 +565,55 @@ export function cenaOfertyEmpik(raw: Record<string, unknown>): { priceGross?: nu
   return {}
 }
 
+/**
+ * Czy cenę oferty Empik wolno zmienić importem PRI01; null = wolno, inaczej powód odmowy. PRI01 zastępuje WSZYSTKIE
+ * ceny oferty (cena kanałowa, progi ilościowe, rabat, cena zaplanowana) tym, co jest w pliku, a Kompletor wysyła jedną
+ * cenę bez rabatu. Odmowa domyślna: zgoda tylko, gdy świeży odczyt OF21 ma komplet pól i pokazuje dokładnie jedną cenę
+ * bez rabatu (także zaplanowanego), bez progów, bez kanału i kontekstu, w walucie ceny. Nazwy pól wg OF21
+ * (developer.mirakl.com, offers/of21): `all_prices[]` z `channel_code`, `context`, `unit_origin_price`,
+ * `unit_discount_price`, `discount_start_date`, `discount_end_date`, `volume_prices[]` (`quantity_threshold`,
+ * `unit_discount_price`, `unit_origin_price`); `discount` oferty; `currency_iso_code`.
+ */
+export function powodOdmowyCenyEmpik(raw: Record<string, unknown>, waluta: string): string | null {
+  const pusty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0) || (typeof v === 'object' && !Array.isArray(v) && Object.values(v as object).every((x) => x === null || x === undefined || x === '' || (Array.isArray(x) && x.length === 0)))
+  const kwota = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null)
+  const cur = str(raw['currency_iso_code'])
+  if (!cur) return 'Empik nie podał waluty oferty: nie wysłano'
+  if (cur.toUpperCase() !== waluta) return `oferta w Empiku ma inną walutę (${cur}): nie wysłano`
+  if (!pusty(raw['discount'])) return 'oferta w Empiku ma rabat: Kompletor takiej ceny nie zmienia'
+  const all = raw['all_prices']
+  if (!Array.isArray(all)) return 'Empik nie podał listy cen oferty: nie wysłano'
+  if (all.length !== 1) return all.length ? 'oferta w Empiku ma kilka cen (kanały, grupy klientów albo ceny zaplanowane): Kompletor takiej ceny nie zmienia' : 'Empik nie podał listy cen oferty: nie wysłano'
+  const p = all[0]
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return 'nieznany kształt ceny oferty w Empiku: nie wysłano'
+  const o = p as Record<string, unknown>
+  const origin = kwota(o['unit_origin_price'])
+  if (origin === null) return 'Empik nie podał ceny oferty: nie wysłano'
+  if (!pusty(o['channel_code']) || !pusty(o['context'])) return 'cena oferty w Empiku dotyczy kanału, grupy klientów albo okresu: Kompletor takiej ceny nie zmienia'
+  const bezRabatu = (x: Record<string, unknown>, cena: number | null) => {
+    const d = x['unit_discount_price']
+    return pusty(d) || (cena !== null && kwota(d) === cena)
+  }
+  if (!bezRabatu(o, origin) || !pusty(o['discount_start_date']) || !pusty(o['discount_end_date'])) return 'oferta w Empiku ma rabat (trwający albo zaplanowany): Kompletor takiej ceny nie zmienia'
+  const progi = o['volume_prices']
+  if (progi === undefined || progi === null) return 'Empik nie podał progów cenowych oferty: nie wysłano'
+  if (!Array.isArray(progi) || progi.length > 1) return 'oferta w Empiku ma progi ilościowe: Kompletor takiej ceny nie zmienia'
+  if (progi.length === 1) {
+    const v = progi[0]
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return 'nieznany kształt progu ceny w Empiku: nie wysłano'
+    const vo = v as Record<string, unknown>
+    const prog = typeof vo['quantity_threshold'] === 'number' ? vo['quantity_threshold'] : Number.NaN
+    if (!(prog <= 1)) return 'oferta w Empiku ma progi ilościowe: Kompletor takiej ceny nie zmienia'
+    if (!bezRabatu(vo, kwota(vo['unit_origin_price']) ?? origin)) return 'oferta w Empiku ma rabat w progu ceny: Kompletor takiej ceny nie zmienia'
+  }
+  return null
+}
+
+/** Czy cenę oferty Empik wolno zmienić importem PRI01 (skrót `powodOdmowyCenyEmpik` dla waluty PLN). */
+export function cenaProstaEmpik(raw: Record<string, unknown>, waluta = 'PLN'): boolean {
+  return powodOdmowyCenyEmpik(raw, waluta) === null
+}
+
 // ─── Zapis za wyłącznikiem ───────────────────────────────────────
 // Mirakl nie przyjmuje klucza idempotencji, więc każdy zapis jest tak zbudowany, żeby ponowienie było bezpieczne:
 // stany to wartości bezwzględne (powtórka = ten sam stan), numer nadania nadpisuje poprzedni, a OR21/OR24 przy
@@ -564,6 +625,8 @@ export const ZAPIS_WYLACZONY = 'zapis wyłączony na tym koncie'
 export const CZESCIOWA_AKCEPTACJA_WYLACZONA = 'częściowa akceptacja wyłączona w Empiku'
 
 /** Stany po wysyłce: OR24 na takim zamówieniu = już zrobione. */
+// odmowa Empiku z powodu stanu zamówienia bez kodu błędu (HTTP 400, odczyt produkcji 09.12.2026)
+const ZLY_STAN_TEKST_RE = /current status is '[A-Z_]+'/i
 const PO_WYSYLCE = new Set(['SHIPPED', 'TO_COLLECT', 'RECEIVED', 'CLOSED', 'INCIDENT_OPEN', 'INCIDENT_CLOSED', 'WAITING_REFUND', 'WAITING_REFUND_PAYMENT', 'REFUNDED'])
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 const TRACKING_RE = /^[A-Za-z0-9_-]{4,64}$/
@@ -665,7 +728,48 @@ export function kodyZRaportuBledow(csvText: string): { wiersze: number; kody: st
 
 const intOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null)
 
-class MiraklEmpikZapisAdapter extends MiraklEmpikAdapter implements StockWriter, StockImportStatusReader, OrderStatusWriter, OrderAcceptor, TrackingWriter {
+/**
+ * Raport błędów importu cen (PRI03, CSV): wg dokumentacji pierwsza kolumna to numer linii pliku, druga powód. Gdy raport
+ * ma nagłówek z kolumną `offer-sku` (jak raport stanów), wiersz wraca do oferty po kodzie. Separator `;` albo `,`.
+ */
+export function bledyRaportuCen(csvText: string): { linie: Map<number, string>; kody: Map<string, string> } {
+  const rows = csvText.split(/\r?\n/).filter((r) => r.trim())
+  const linie = new Map<number, string>()
+  const kody = new Map<string, string>()
+  if (!rows.length) return { linie, kody }
+  const sep = rows[0]!.includes(';') ? ';' : ','
+  // separator w cudzysłowie (treść błędu ze średnikiem) nie przesuwa kolumn
+  const cells = (r: string) => {
+    const out: string[] = []
+    let cur = ''
+    let q = false
+    for (let i = 0; i < r.length; i++) {
+      const ch = r[i]!
+      if (q && ch === '"' && r[i + 1] === '"') {
+        cur += '"'
+        i++
+      } else if (ch === '"') q = !q
+      else if (!q && ch === sep) {
+        out.push(cur.trim())
+        cur = ''
+      } else cur += ch
+    }
+    out.push(cur.trim())
+    return out
+  }
+  const head = cells(rows[0]!).map((h) => h.toLowerCase())
+  const colSku = head.indexOf('offer-sku')
+  const maNaglowek = colSku >= 0 || !/^\d+$/.test(head[0] ?? '')
+  for (const r of maNaglowek ? rows.slice(1) : rows) {
+    const c = cells(r)
+    const powod = (c[c.length - 1] ?? '').slice(0, 200)
+    if (colSku >= 0 && c[colSku]) kody.set(c[colSku]!, powod)
+    else if (/^\d+$/.test(c[0] ?? '')) linie.set(Number(c[0]), (c[1] ?? powod).slice(0, 200))
+  }
+  return { linie, kody }
+}
+
+class MiraklEmpikZapisAdapter extends MiraklEmpikAdapter implements StockWriter, PriceWriter, PriceImportStatusReader, StockImportStatusReader, OrderStatusWriter, OrderAcceptor, TrackingWriter {
   private writerInstance: MiraklWriter | null = null
   /** product_sku (nasza oferta) → shop_sku (offer-sku w STO01), z OF21; budowane przy pierwszym zapisie stanu. */
   private shopSkus: Map<string, string | null> | null = null
@@ -720,6 +824,15 @@ class MiraklEmpikZapisAdapter extends MiraklEmpikAdapter implements StockWriter,
     if (!Array.isArray(r?.orders)) throw new AdapterError('Mirakl OR11: brak listy orders', 'PRZEJSCIOWY')
     const raw = (r.orders as unknown[]).find((o) => o && typeof o === 'object' && str((o as Record<string, unknown>)['order_id']) === externalId) as Record<string, unknown> | undefined
     return raw ? (str(raw['order_state']) ?? '?') : null
+  }
+
+  /**
+   * Odmowa OR21/OR24 z powodu stanu zamówienia: kod ORDER_INVALID_STATE, HTTP 409 albo (produkcyjny Empik, odczyt 09.12.2026)
+   * HTTP 400 bez kodu z treścią „… Current status is 'SHIPPED'”. Treść tylko kieruje do odczytu stanu (OR11);
+   * o wyniku rozstrzyga stan z odczytu, więc inna 400 (walidacja) zostaje błędem, a stan anulowany odmową.
+   */
+  private static zlyStan(r: MiraklWriteResult): boolean {
+    return r.errorCode === 'ORDER_INVALID_STATE' || r.status === 409 || (r.status === 400 && ZLY_STAN_TEKST_RE.test(r.errorMessage ?? ''))
   }
 
   /** „Zły stan zamówienia” z OR21/OR24: odczyt stanu rozstrzyga, czy kanał jest już dalej (OK), czy to odmowa. */
@@ -800,6 +913,75 @@ class MiraklEmpikZapisAdapter extends MiraklEmpikAdapter implements StockWriter,
     return MiraklEmpikZapisAdapter.failure(r, reference, r.status === 403 || r.status === 404 ? 'import stanów Empik (STO01) niedostępny na tym koncie' : 'import stanów Empik (STO01)', true)
   }
 
+  /**
+   * PRI01: import cen (CSV „offer-sku”;„price”), asynchroniczny, najwyżej raz na minutę. Wymaga `zapisWlaczony`
+   * i `cenyWlaczone`. Przed plikiem świeży odczyt OF21 wszystkich ofert: oferta z rabatem, kilkoma cenami albo progami
+   * ilościowymi (PRI01 by je skasował), w innej walucie albo bez jednoznacznego shop_sku odpada przed żądaniem.
+   * Cena jest bezwzględna, więc powtórka po braku odpowiedzi daje ten sam wynik. Odrzucone wiersze widać w Empiku
+   * (raport importu cen); kolejne „Pobierz oferty” pokaże, czy cena weszła.
+   */
+  async pushPrices(items: PriceWriteItem[], reference: string): Promise<WriteOutcome> {
+    if (!this.enabled) return this.off(reference)
+    if (!cenyWlaczone(this.ctx.config)) return { kind: 'TRWALY', reference, message: CENY_WYLACZONE }
+    if (!items.length) return { kind: 'OK', reference }
+    const failed: FailedWriteItem[] = zlePozycjeCen(items, /^[A-Za-z0-9_.\/-]{1,100}$/)
+    const zle = new Set(failed.map((f) => f.offerExternalId))
+    const swieze = new Map<string, { raw: Record<string, unknown>; ile: number }>()
+    try {
+      let offset = 0
+      for (let page = 0; page < 1000; page++) {
+        const r: { offers?: unknown; total_count?: unknown } = await this.api.get('/offers', { max: this.max, offset })
+        if (!Array.isArray(r.offers)) throw new AdapterError('Mirakl OF21: brak listy offers', 'PRZEJSCIOWY')
+        for (const raw of r.offers as Record<string, unknown>[]) {
+          const id = str(raw?.['product_sku'])
+          if (id) swieze.set(id, { raw, ile: (swieze.get(id)?.ile ?? 0) + 1 })
+        }
+        offset += r.offers.length
+        const total = typeof r.total_count === 'number' ? r.total_count : null
+        if (!r.offers.length || (total !== null ? offset >= total : r.offers.length < this.max)) break
+      }
+    } catch (e) {
+      const ae = toAdapterError(e)
+      return { kind: ae instanceof AdapterError ? ae.kind : 'PRZEJSCIOWY', reference, message: `odczyt ofert Empik przed zapisem cen: ${ae instanceof Error ? ae.message : String(ae)}` }
+    }
+    const lines: string[] = []
+    const wyslane: string[] = []
+    const linie = new Map<string, string>()
+    for (const it of items) {
+      if (zle.has(it.offerExternalId)) continue
+      const s = swieze.get(it.offerExternalId)
+      const odmowa = (message: string) => failed.push({ offerExternalId: it.offerExternalId, kind: 'TRWALY', message, odstaw: true })
+      const sku = s && s.ile === 1 ? str(s.raw['shop_sku']) : null
+      const powod = s && sku ? powodOdmowyCenyEmpik(s.raw, it.currency) : null
+      if (!s || !sku) odmowa('brak jednej oferty w Empiku: nie wysłano')
+      else if (powod) odmowa(powod)
+      else {
+        lines.push([csv(sku), csv(kwotaZGroszy(it.priceGrossGr))].join(';'))
+        wyslane.push(it.offerExternalId)
+        // linia pliku (nagłówek = 1) i offer-sku: po nich wynik importu (PRI02/PRI03) wraca do oferty
+        linie.set(it.offerExternalId, `${lines.length + 1}#${sku}`)
+      }
+    }
+    if (!lines.length) return wynikPozycji(reference, items.length, failed)
+    const form = new FormData()
+    const body = ['"offer-sku";"price"', ...lines].join('\n') + '\n'
+    form.append('file', new Blob([body], { type: 'text/csv' }), `ceny-${reference.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 60)}.csv`)
+    const r = await this.send('POST', '/offers/pricing/imports', form)
+    if (!r) {
+      for (const id of wyslane) failed.push({ offerExternalId: id, kind: 'PRZEJSCIOWY', message: 'import cen Empik (PRI01): brak odpowiedzi' })
+      return wynikPozycji(reference, items.length, failed)
+    }
+    if (r.status === 201 || r.status === 200) {
+      const id = r.body?.['import_id'] ?? r.body?.['importId']
+      if (typeof id !== 'string' && typeof id !== 'number') return wynikPozycji(reference, items.length, failed)
+      const refPozycji = Object.fromEntries(wyslane.map((o) => [o, `PRI01:${id}#${linie.get(o)}`]))
+      return wynikPozycji(reference, items.length, failed, { externalRef: `PRI01:${id}`, refPozycji })
+    }
+    const o = MiraklEmpikZapisAdapter.failure(r, reference, r.status === 403 || r.status === 404 ? 'import cen Empik (PRI01) niedostępny na tym koncie' : 'import cen Empik (PRI01)', true)
+    if (o.kind !== 'OK') for (const id of wyslane) failed.push({ offerExternalId: id, kind: o.kind, message: o.message, ...(o.kind === 'TRWALY' ? { odstaw: true } : {}) })
+    return wynikPozycji(reference, items.length, failed)
+  }
+
   private get cacheKey(): string {
     // firma i konto w kluczu: dwie firmy z tym samym kontem Empiku (np. test) nie dzielą mapy
     return `${this.ctx.integration.organizationId}|${this.ctx.integration.id}|${miraklAccountKey(String(this.ctx.config['baseUrl']), this.ctx.secrets['MIRAKL_API_KEY']!)}`
@@ -857,6 +1039,45 @@ class MiraklEmpikZapisAdapter extends MiraklEmpikAdapter implements StockWriter,
     return { state: 'GOTOWE', przyjete, odrzucone: odrzucone ?? 0, kodyOdrzuconych: kody }
   }
 
+  // PRI02 (+ PRI03 przy odrzuconych wierszach): tylko GET, bez wyłącznika zapisu. developer.mirakl.com offers/pri02:
+  // `GET /api/offers/pricing/imports?import_id=…` → `data[]` z `status` (WAITING, RUNNING, COMPLETE, FAILED),
+  // `lines_in_error`, `has_error_report`; offers/pri03: `GET /api/offers/pricing/imports/{id}/error_report` (CSV: numer
+  // linii pliku, powód). Host czyta wynik w kolejnym przebiegu (kilka importów konta naraz, z limitem), nie w pętli.
+  async getPriceImportStatus(importRef: string): Promise<PriceImportStatus> {
+    const m = /^PRI01:([A-Za-z0-9_-]{1,64})$/.exec(importRef)
+    if (!m) throw new AdapterError(`zły identyfikator importu cen Empik „${importRef.slice(0, 80)}”`, 'TRWALY')
+    const id = m[1]!
+    let r: Record<string, unknown>
+    try {
+      r = await this.api.get('/offers/pricing/imports', { import_id: id })
+    } catch (e) {
+      if (e instanceof SourceError && !e.retryable && (e.httpStatus === 401 || e.httpStatus === 403 || e.httpStatus === 404)) return { state: 'NIEDOSTEPNY', message: `Mirakl PRI02: HTTP ${e.httpStatus}` }
+      throw toAdapterError(e)
+    }
+    const data = Array.isArray(r?.['data']) ? (r['data'] as unknown[]) : null
+    if (!data) throw new AdapterError('Mirakl PRI02: brak listy data', 'PRZEJSCIOWY')
+    const rec = data.map((x) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : {})).find((x) => String(x['import_id'] ?? '') === id)
+    if (!rec) return { state: 'NIEDOSTEPNY', message: 'Empik nie zna tego importu cen' }
+    const status = str(rec['status'])?.toUpperCase() ?? ''
+    if (status === 'FAILED') return { state: 'NIEUDANE', message: `Empik nie przetworzył pliku cen${str(rec['reason_status']) ? ` (${str(rec['reason_status'])})` : ''}` }
+    if (status === 'WAITING' || status === 'RUNNING') return { state: 'W_TOKU' }
+    // status spoza dokumentacji albo wynik bez liczby błędnych linii i flagi raportu: nie wiemy, czy ceny weszły
+    if (status !== 'COMPLETE') return { state: 'NIEDOSTEPNY', message: `nieznany status importu cen „${status.slice(0, 40)}”` }
+    const odrzucone = intOrNull(rec['lines_in_error'])
+    const maRaport = rec['has_error_report']
+    if (odrzucone === null || typeof maRaport !== 'boolean') return { state: 'NIEDOSTEPNY', message: 'nieznany kształt wyniku importu' }
+    if (odrzucone === 0 && !maRaport) return { state: 'GOTOWE', odrzucone: 0, linie: new Map(), kody: new Map() }
+    try {
+      const rap = bledyRaportuCen(await this.api.getText(`/offers/pricing/imports/${id}/error_report`))
+      const dopasowane = rap.linie.size + rap.kody.size
+      // raport, z którego nie wróciły wszystkie odrzucone wiersze (inny układ kolumn) = reszta niepotwierdzona
+      return { state: 'GOTOWE', odrzucone: Math.max(odrzucone, dopasowane), linie: rap.linie, kody: rap.kody, ...(odrzucone > dopasowane ?{ raportNiedostepny: true } : {}) }
+    } catch {
+      // raport niedostępny: wiadomo tylko, że część wierszy odpadła; host traktuje cały import jako niepotwierdzony
+      return { state: 'GOTOWE', odrzucone, linie: new Map(), kody: new Map(), raportNiedostepny: true }
+    }
+  }
+
   // OR21: decyzja dla wszystkich pozycji. Zamówienie już poza WAITING_ACCEPTANCE = OK (rozstrzygnięte wcześniej).
   async acceptOrder(orderExternalId: string, decisions: readonly OrderAcceptDecision[], reference: string): Promise<WriteOutcome> {
     if (!this.enabled) return this.off(reference)
@@ -868,7 +1089,7 @@ class MiraklEmpikZapisAdapter extends MiraklEmpikAdapter implements StockWriter,
     if (!r) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: brak odpowiedzi (powtórka bezpieczna: sprawdza stan zamówienia)` }
     if (r.status >= 200 && r.status < 300) return { kind: 'OK', reference }
     if (r.errorCode === 'ORDER_PARTIAL_ACCEPTANCE_DISABLED') return { kind: 'TRWALY', reference, message: `${CZESCIOWA_AKCEPTACJA_WYLACZONA}: ${what}` }
-    if (r.errorCode === 'ORDER_INVALID_STATE' || r.status === 409) {
+    if (MiraklEmpikZapisAdapter.zlyStan(r)) {
       const out = await this.afterInvalidState(orderExternalId, reference, what, (s) => s !== 'WAITING_ACCEPTANCE' && s !== 'STAGING')
       // stan kanału zostaje w wyniku (anulowane w Empiku to nie „przyjęte”)
       return out.kind === 'OK' ? { kind: 'OK', reference, externalRef: `${ACCEPT_ALREADY_DECIDED}:${out.externalRef ?? '?'}` } : out
@@ -886,7 +1107,7 @@ class MiraklEmpikZapisAdapter extends MiraklEmpikAdapter implements StockWriter,
     const r = await this.send('PUT', `/orders/${orderExternalId}/ship`, null)
     if (!r) return { kind: 'PRZEJSCIOWY', reference, message: `${what}: brak odpowiedzi (powtórka bezpieczna: sprawdza stan zamówienia)` }
     if (r.status >= 200 && r.status < 300) return { kind: 'OK', reference }
-    if (r.errorCode === 'ORDER_INVALID_STATE' || r.status === 409) return this.afterInvalidState(orderExternalId, reference, what, (s) => PO_WYSYLCE.has(s))
+    if (MiraklEmpikZapisAdapter.zlyStan(r)) return this.afterInvalidState(orderExternalId, reference, what, (s) => PO_WYSYLCE.has(s))
     return MiraklEmpikZapisAdapter.failure(r, reference, what)
   }
 

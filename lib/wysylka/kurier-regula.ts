@@ -105,6 +105,36 @@ export const AUTOMAT_NAZWA = 'automat Kompletora'
 export const OPOZNIENIE_AUTOMATU_MIN = 5
 /** Najwięcej żądań automatu na dzień odbioru: pierwsze i jedno ponowienie na inny przedział po pewnej odmowie. */
 export const MAX_PROB_AUTOMATU = 2
+/**
+ * Najwięcej prób automatu na dzień odbioru odłożonych przez limit zapytań osłony integracji (nic nie wyszło do
+ * przewoźnika); nie liczą się do MAX_PROB_AUTOMATU. Po tylu automat staje z alertem.
+ */
+export const MAX_ODLOZEN_AUTOMATU = 5
+
+/**
+ * Odmowa osłony integracji przy zamówieniu podjazdu (lib/integracje/oslona.ts): żądanie nie wyszło do przewoźnika.
+ * LIMIT = limit tempa albo zajęta równoległość (chwilowe, automat ponawia); WYLACZONA = integracja wyłączona po błędach;
+ * ZAWIESZONA = konto firmy zawieszone przez dostawcę Kompletora; INNA = inne odłożenie osłony (trwalsze, automat staje).
+ */
+export type OdmowaOslony = 'LIMIT' | 'WYLACZONA' | 'ZAWIESZONA' | 'INNA'
+const PREFIKS_OSLONY = 'OSLONA_'
+const RODZAJE_OSLONY: readonly OdmowaOslony[] = ['LIMIT', 'WYLACZONA', 'ZAWIESZONA', 'INNA']
+
+/**
+ * `failureKind` wiersza BLAD po odmowie osłony (bez nowej kolumny): `OSLONA_<rodzaj>`, przy limicie z chwilą, od której
+ * wolno ponowić (`OSLONA_LIMIT@<ms epoki>`). Zapis i odczyt tylko tymi dwiema funkcjami, nigdy po tekście komunikatu.
+ */
+export function failureKindOslony(rodzaj: OdmowaOslony, ponowOdMs: number | null): string {
+  return rodzaj === 'LIMIT' && ponowOdMs !== null ? `${PREFIKS_OSLONY}LIMIT@${Math.round(ponowOdMs)}` : `${PREFIKS_OSLONY}${rodzaj}`
+}
+
+export function odmowaOslonyZ(failureKind: string | null | undefined): { rodzaj: OdmowaOslony; ponowOdMs: number | null } | null {
+  if (!failureKind || !failureKind.startsWith(PREFIKS_OSLONY)) return null
+  const [rodzaj, ms] = failureKind.slice(PREFIKS_OSLONY.length).split('@') as [string, string | undefined]
+  if (!RODZAJE_OSLONY.includes(rodzaj as OdmowaOslony)) return null
+  const n = ms === undefined ? NaN : Number(ms)
+  return { rodzaj: rodzaj as OdmowaOslony, ponowOdMs: Number.isFinite(n) ? n : null }
+}
 
 /** Po tylu minutach od odbioru status „czeka na kuriera” ze śledzenia uznajemy za wiarygodny (przewoźnik zdążył skanować). */
 export const ZAPAS_SLEDZENIA_MIN = 120
@@ -202,6 +232,13 @@ export interface ProbaDnia {
   automat: boolean
   /** Odmowa jest pewną odmową godzin podjazdu (`czyOdmowaGodzin` z powodu odmowy); tylko po niej automat ponawia. */
   odmowaGodzin: boolean
+  /**
+   * Odmowa osłony integracji (`odmowaOslonyZ` z `failureKind`): nic nie wyszło do przewoźnika. Brak = zwykły wynik
+   * przewoźnika. Taki wiersz nie jest odmową przewoźnika: nie wyklucza przedziału i nie liczy się do MAX_PROB_AUTOMATU.
+   */
+  odmowaOslony?: OdmowaOslony | null
+  /** Przy odmowie LIMIT: ile milisekund od chwili oceny zostało do ponowienia (≤ 0 albo brak = wolno teraz). */
+  ponowZaMs?: number | null
 }
 
 /**
@@ -236,12 +273,19 @@ export type DecyzjaAutomatu =
   | { decyzja: 'STOP'; powod: string; alert: boolean }
 
 const AKTYWNE = ['TWORZENIE', 'ZAMOWIONY', 'NIEJEDNOZNACZNY']
+const POWOD_OSLONY: Readonly<Record<Exclude<OdmowaOslony, 'LIMIT'>, string>> = {
+  WYLACZONA: 'zamówienie kuriera wstrzymane w Kompletorze, bo integracja przewoźnika jest wyłączona po błędach; nic nie wysłano do przewoźnika: włącz integrację ponownie w szczegółach konta przewoźnika i zamów kuriera ręcznie',
+  ZAWIESZONA: 'zamówienie kuriera wstrzymane, bo konto firmy w Kompletorze jest zawieszone; nic nie wysłano do przewoźnika: zamów kuriera u przewoźnika bezpośrednio',
+  INNA: 'zamówienie kuriera wstrzymane w Kompletorze, zanim cokolwiek wyszło do przewoźnika; nic nie wysłano: sprawdź powód przy pasku kuriera i zamów kuriera ręcznie',
+}
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
 
 /**
  * Czy automat ma teraz zamówić podjazd. Kolejność bramek: harmonogram → dzień roboczy → JAKIEKOLWIEK zlecenie na ten
  * dzień poza pewną odmową (ręczne albo automatu, w toku, przyjęte, niewiadoma, ręczne „nie przyjął”) → odmowa inna niż
- * pewna odmowa godzin (ręczna albo automatu) = STOP z alertem → paczki
+ * pewna odmowa godzin (ręczna albo automatu) = STOP z alertem; odmowa osłony integracji (nic nie wyszło do przewoźnika):
+ * trwalsza (wyłączona integracja, zawieszone konto) = STOP z alertem o tym, co się stało, limit zapytań = ponowienie po
+ * `ponowZaMs` do MAX_ODLOZEN_AUTOMATU prób automatu, potem STOP z alertem → paczki
  * (nieustalone = STOP z alertem; trwa wcześniejszy odbiór = czeka; same niepewne = STOP z alertem) →
  * opóźnienie → limit prób automatu → przedział. Automat nigdy nie zamawia drugiego podjazdu.
  */
@@ -253,7 +297,13 @@ export function ocenAutomatu(w: WejscieAutomatu): DecyzjaAutomatu {
   if (aktywna?.stan === 'TWORZENIE') return { decyzja: 'STOP', powod: 'zamówienie podjazdu na ten dzień jest w toku', alert: false }
   if (aktywna) return { decyzja: 'STOP', powod: 'nie wiadomo, czy przewoźnik przyjął zamówienie na ten dzień, więc automat nie ponawia; sprawdź u przewoźnika i zaznacz wynik', alert: false }
   if (w.proby.some((p) => p.stan === 'BLAD' && p.recznie)) return { decyzja: 'STOP', powod: 'zamówienie na ten dzień zaznaczono ręcznie jako nieprzyjęte, więc automat nie zamawia (kolejne zamówienie tylko ręcznie)', alert: false }
-  if (w.proby.some((p) => p.stan === 'BLAD' && !p.odmowaGodzin))
+  const oslony = w.proby.filter((p) => p.stan === 'BLAD' && p.odmowaOslony)
+  const trwala = oslony.find((p) => p.odmowaOslony !== 'LIMIT')
+  if (trwala) return { decyzja: 'STOP', powod: POWOD_OSLONY[trwala.odmowaOslony as Exclude<OdmowaOslony, 'LIMIT'>], alert: true }
+  const limitAutomatu = oslony.filter((p) => p.automat)
+  if (limitAutomatu.length >= MAX_ODLOZEN_AUTOMATU)
+    return { decyzja: 'STOP', powod: `zamówienie kuriera wstrzymane przez limit zapytań do przewoźnika w Kompletorze (${limitAutomatu.length} prób automatu), nic nie wysłano do przewoźnika: zamów kuriera ręcznie (Pakowanie, przycisk przy pasku kuriera)`, alert: true }
+  if (w.proby.some((p) => p.stan === 'BLAD' && !p.odmowaOslony && !p.odmowaGodzin))
     return { decyzja: 'STOP', powod: 'przewoźnik odrzucił zamówienie na ten dzień z powodu innego niż godziny podjazdu, więc automat nie ponawia: sprawdź powód przy pasku kuriera i zamów kuriera ręcznie, jeśli trzeba', alert: true }
   if (!w.paczki) return { decyzja: 'STOP', powod: 'nie udało się ustalić, które paczki czekają na kuriera: zamów kuriera ręcznie, jeśli trzeba', alert: true }
   if (w.paczki.czekaNaOdbior) return { decyzja: 'CZEKA', powod: `czeka na odbiór ${w.paczki.czekaNaOdbior === w.dzis ? 'z dziś' : `z ${w.paczki.czekaNaOdbior.slice(8, 10)}.${w.paczki.czekaNaOdbior.slice(5, 7)}`}: kolejny podjazd zamówi dla paczek, które zostaną po nim (po kliknięciu „Przyjechał” albo po końcu okna podjazdu)` }
@@ -262,9 +312,12 @@ export function ocenAutomatu(w: WejscieAutomatu): DecyzjaAutomatu {
   if (w.paczki.liczba < 1) return { decyzja: 'CZEKA', powod: 'zamówi podjazd po pierwszej paczce z numerem nadania' }
   if (!(w.paczki.wagaKg > 0)) return { decyzja: 'STOP', powod: 'paczki czekające na kuriera nie mają wagi: zamów kuriera ręcznie i wpisz wagę', alert: true }
   if (w.paczki.minutOdNajstarszej !== null && w.paczki.minutOdNajstarszej < OPOZNIENIE_AUTOMATU_MIN) return { decyzja: 'CZEKA', powod: `zamówi podjazd kilka minut po pierwszej paczce` }
-  const automatu = w.proby.filter((p) => p.automat)
+  const czekaLimit = Math.max(0, ...limitAutomatu.map((p) => p.ponowZaMs ?? 0))
+  if (czekaLimit > 0) return { decyzja: 'CZEKA', powod: `limit zapytań do przewoźnika w Kompletorze (nic nie wysłano), automat ponowi za ok. ${Math.max(1, Math.ceil(czekaLimit / 60_000))} min` }
+  // wiersze odmowy osłony nie są odmową przewoźnika: nie liczą się do prób i nie wykluczają przedziału
+  const automatu = w.proby.filter((p) => p.automat && !p.odmowaOslony)
   if (automatu.length >= MAX_PROB_AUTOMATU) return { decyzja: 'STOP', powod: `przewoźnik ${automatu.length} razy odmówił, więc automat już nie ponawia: zamów kuriera ręcznie albo zadzwoń do przewoźnika`, alert: false }
-  const pominiete = w.proby.filter((p) => p.stan === 'BLAD')
+  const pominiete = w.proby.filter((p) => p.stan === 'BLAD' && !p.odmowaOslony)
   const p = wybierzPrzedzial({ kandydaci: w.kandydaci, regula: w.regula, dzisiaj: w.dzien === w.dzis, terazMin: w.terazMin, godzinaOdbioruMin: w.godzinaOdbioruMin, pominiete })
   if (!p) {
     const powod =

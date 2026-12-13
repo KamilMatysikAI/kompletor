@@ -14,6 +14,7 @@ import {
   policyChanges,
   readableError,
   unpaidExample,
+  unpaidWarningExample,
 } from './ustawienia-rezerwacji-opis'
 
 const fd = (o: Record<string, string>) => ({ get: (k: string) => o[k] ?? null })
@@ -48,7 +49,7 @@ describe('zasady rezerwacji: formularz', () => {
     const { values, patch } = parsePolicyForm(
       fd({ seasonMode: 'tak', normalReminderBusinessDays: ' 2 ', normalReleaseBusinessDays: '40', seasonReminderBusinessDays: '', seasonReleaseBusinessDays: 'abc', allOutOfStockWaitBusinessDays: '1,5' }),
     )
-    expect(values).toEqual({ seasonMode: true, normalReminderBusinessDays: '2', normalReleaseBusinessDays: '40', seasonReminderBusinessDays: '', seasonReleaseBusinessDays: 'abc', allOutOfStockWaitBusinessDays: '1,5', failedOnlinePaymentHoldHours: '', failedOnlinePaymentReminderDays: '', presaleSplitMode: '' })
+    expect(values).toEqual({ seasonMode: true, normalReminderBusinessDays: '2', normalReleaseBusinessDays: '40', seasonReminderBusinessDays: '', seasonReleaseBusinessDays: 'abc', allOutOfStockWaitBusinessDays: '1,5', failedOnlinePaymentHoldHours: '', failedOnlinePaymentReminderDays: '', unpaidWarningBusinessDays: '', presaleSplitMode: '' })
     expect(patch.seasonMode).toBe(true)
     expect(patch.normalReminderBusinessDays).toBe(2)
     expect(patch.normalReleaseBusinessDays).toBe(40)
@@ -151,5 +152,22 @@ describe('nieudana płatność online: pytanie o płatność po N dniach', () =>
       field: 'failedOnlinePaymentReminderDays',
     })
     expect(policyChanges({ failedOnlinePaymentReminderDays: 1 }, { failedOnlinePaymentReminderDays: 2 })).toEqual([{ label: 'Nieudana płatność online, pytanie o płatność', from: 'po 1 dniu', to: 'po 2 dniach' }])
+  })
+})
+
+describe('ostrzeżenie przed anulowaniem nieopłaconego', () => {
+  it('brak pola w formularzu = bez zmiany; wpisane pole idzie do zapisu', () => {
+    const bez = parsePolicyForm(fd({ seasonMode: 'nie' }))
+    expect('unpaidWarningBusinessDays' in bez.patch).toBe(false)
+    const z = parsePolicyForm(fd({ unpaidWarningBusinessDays: '0' }))
+    expect(z.patch.unpaidWarningBusinessDays).toBe(0)
+  })
+
+  it('historia zmian, błąd walidacji i przykład słowami', () => {
+    expect(policyChanges({ unpaidWarningBusinessDays: 1 }, { unpaidWarningBusinessDays: 0 })[0]?.label).toBe('Ostrzeżenie przed anulowaniem nieopłaconego')
+    expect(readableError(new Error('Nieprawidłowa wartość unpaidWarningBusinessDays: -1 (0–30 dni roboczych)')).field).toBe('unpaidWarningBusinessDays')
+    expect(unpaidWarningExample(0)).toMatch(/^bez ostrzeżenia/)
+    expect(unpaidWarningExample(1)).toMatch(/1 dnia roboczego/)
+    expect(unpaidWarningExample(-1)).toBeNull()
   })
 })

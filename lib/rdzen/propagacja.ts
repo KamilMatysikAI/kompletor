@@ -28,6 +28,10 @@ export interface PushItem {
    * stanu dopiero, gdy ten odczyt zaczął się po jej zakończeniu (lib/adaptery/allegro-zapis.ts).
    */
   odczytZamowienAt?: string
+  /** tożsamość próby (ISO `computedAt` joba): stała w ponowieniach, nowa przy nowym celu (identyfikator komendy w kanale). */
+  probaAt?: string
+  /** ile prób tego joba już było (przed tą): host kanału ogranicza nim ponowienia „w toku”. */
+  proby?: number
 }
 
 export interface PushResult {
@@ -66,7 +70,7 @@ export const PARKED_MS = 30 * 24 * 3600_000
 export const TRWALY_MAX = 8
 
 /** Kanały, które same zdejmują stan przy zamówieniu: wzrost dopiero po odczycie zamówień (6.2). */
-export const SELF_DECREMENTING: Channel[] = ['WOO', 'ALLEGRO', 'EMPIK', 'SHOPER', 'PRESTASHOP', 'IDOSELL']
+export const SELF_DECREMENTING: Channel[] = ['WOO', 'ALLEGRO', 'EMPIK', 'SHOPER', 'PRESTASHOP', 'IDOSELL', 'INPOST_BUY']
 
 /** Limity API platform (nie firmy): paczka i odstęp, liczone per konto kanału. */
 export const CHANNEL_LIMITS: Partial<Record<Channel, { batch: number; minIntervalMs: number }>> = {
@@ -76,6 +80,8 @@ export const CHANNEL_LIMITS: Partial<Record<Channel, { batch: number; minInterva
   SHOPER: { batch: 25, minIntervalMs: 0 },
   PRESTASHOP: { batch: 50, minIntervalMs: 0 },
   IDOSELL: { batch: 100, minIntervalMs: 0 }, // PUT products/stocks, paczki po 100 rozmiarów
+  // PATCH offers/stocks: specyfikacja nie podaje najwyższej liczby pozycji; 30 = limit strony odczytu ofert
+  INPOST_BUY: { batch: 30, minIntervalMs: 0 },
 }
 
 const BACKOFF_MS = [30_000, 60_000, 120_000, 300_000]
@@ -134,6 +140,41 @@ export async function forcePushForOrder(
   if (offers.length)
     await tx.outboxEvent.createMany({ data: offers.map((o) => ({ kind: 'FORCE_PUSH' as const, productId: viaComponent.get(o.productId) ?? o.productId, offerId: o.id, createdAt: now })) })
   return offers.length
+}
+
+/**
+ * Przedsprzedaż bez limitu ma stały cel na kanale (dostępne + zapas), więc zamówienie z brakiem z przedsprzedaży
+ * nie zmienia celu, a wysyłka pomija job jako „ten sam cel < 1 h”. Kanał, który sam odlicza stan (Woo, Allegro, Empik),
+ * zdjął jednak sprzedane sztuki i bez ponownej wysyłki zszedłby do 0 aż do nocnej synchronizacji. Każda pozycja
+ * zamówienia z takiego kanału, której produkt (albo składnik zestawu) ma przedsprzedaż bez limitu, dostaje FORCE_PUSH
+ * swojej oferty na tym koncie, niezależnie od tego, czy skończyła się rezerwacją, brakiem, czy jednym i drugim:
+ * wymuszony job wysyła to, co i tak jest naszym celem, więc powtórka nic nie psuje (idempotentne).
+ * Tryb puli z limitem i produkty bez przedsprzedaży bez zmian (tam cel maleje razem z kanałem).
+ * Wołane przy przyjęciu, przy każdej przyjętej rewizji otwartego zamówienia i przy przywróceniu; `lineIds` zawęża do pozycji.
+ */
+export async function forcePushPresaleUnlimited(
+  tx: Tx,
+  order: { id: string; channel: Channel; channelAccountId: string },
+  now: Date,
+  lineIds?: string[],
+): Promise<number> {
+  if (!SELF_DECREMENTING.includes(order.channel)) return 0
+  if (lineIds && !lineIds.length) return 0
+  const lines = await tx.orderLine.findMany({
+    where: { orderId: order.id, removed: false, offerId: { not: null }, productId: { not: null }, ...(lineIds ? { id: { in: lineIds } } : {}) },
+    select: { id: true, productId: true },
+  })
+  if (!lines.length) return 0
+  const bezLimitu = await tx.product.findMany({
+    where: {
+      id: { in: [...new Set(lines.map((l) => l.productId!))] },
+      OR: [{ presale: true, presaleUnlimited: true }, { bundleComponents: { some: { component: { presale: true, presaleUnlimited: true } } } }],
+    },
+    select: { id: true },
+  })
+  if (!bezLimitu.length) return 0
+  const ids = new Set(bezLimitu.map((p) => p.id))
+  return forcePushForOrder(tx, order, now, lines.filter((l) => ids.has(l.productId!)).map((l) => l.id))
 }
 
 // ─── stock-fanout ────────────────────────────────────────────────────────────
@@ -415,7 +456,16 @@ export async function runStockPush(
     const odczyt = lastPoll.get(o.channelAccountId)
     toSend.push({
       job,
-      item: { offerId: o.id, externalId: o.externalId, channelAccountId: o.channelAccountId, targetQty: job.targetQty, ...(job.force ? { force: true } : {}), ...(odczyt ? { odczytZamowienAt: odczyt.toISOString() } : {}) },
+      item: {
+        offerId: o.id,
+        externalId: o.externalId,
+        channelAccountId: o.channelAccountId,
+        targetQty: job.targetQty,
+        ...(job.force ? { force: true } : {}),
+        ...(odczyt ? { odczytZamowienAt: odczyt.toISOString() } : {}),
+        probaAt: job.computedAt.toISOString(),
+        proby: job.attempts,
+      },
       shadow: mode !== 'PRACA',
     })
   }

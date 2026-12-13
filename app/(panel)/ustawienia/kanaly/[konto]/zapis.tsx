@@ -9,9 +9,9 @@ import { POWOD_ETAPU_POZA_SKLEPEM, STATUS_MAP_KEYS } from '@/lib/adaptery/kontra
 import { int, STATUS_LABEL, when } from '@/lib/panel/format'
 import { mozna, type Warunek } from '@/lib/kanaly/tryb'
 import { Przycisk, PrzyciskPotwierdz } from '@/app/ui'
-import { ustawWystawianie, ustawZapis } from '../akcje'
+import { ustawCeny, ustawWystawianie, ustawZapis } from '../akcje'
 import { Warunki } from './warunki'
-import { przelaczNaOdczyt, przelaczNaZapis, wypchnijTerazKonto, wyslijStanyPonownieKonto, zapiszMapeStatusowKonta, zapiszPelnyZapisKonta } from './zapis-akcje'
+import { przelaczNaOdczyt, przelaczNaZapis, wypchnijTerazKonto, wyslijStanyPonownieKonto, wznowTerazOferte, zapiszMapeStatusowKonta, zapiszPelnyZapisKonta } from './zapis-akcje'
 import { PELNY_ZAPIS_MAX_GODZ, PELNY_ZAPIS_MIN_GODZ } from '@/lib/kanaly/rejestr-synchronizacji'
 
 const TRYB = (m: 'CIEN' | 'PRACA') => (m === 'PRACA' ? 'aktywny' : 'podgląd')
@@ -110,6 +110,43 @@ function PrzelacznikWystawiania({ kod, wlaczony, uprawnienie, aktywne }: { kod: 
   )
 }
 
+/**
+ * osobny przełącznik „Wysyłaj ceny z Kompletora”: cena regularna ofert wg źródła ceny konta (Produkty → Ceny
+ * w kanałach). Promocji nie zmienia. Niezależny od stanów i wystawiania; wyłączenie zapisu do sklepu gasi też ten.
+ */
+function PrzelacznikCen({ kod, wlaczony, uprawnienie, aktywne }: { kod: string; wlaczony: boolean; uprawnienie: boolean; aktywne: boolean }) {
+  const brakUprawnienia = uprawnienie ? undefined : 'Nie masz uprawnienia do zmiany trybu kanału'
+  return (
+    <div className="kn-przelacznik" id="ceny">
+      <p>
+        <b>Wysyłaj ceny z Kompletora: {wlaczony ? 'włączone' : 'wyłączone'}.</b>{' '}
+        {wlaczony
+          ? 'Cena regularna ofert różniąca się od cennika konta idzie do kanału po odczycie cen z wFirmy, po „Pobierz oferty” i przyciskiem „Wyślij ceny teraz”.'
+          : 'Kompletor tylko pokazuje różnice cen (Produkty → Ceny w kanałach), niczego nie zmienia w kanale.'}{' '}
+        Cen promocyjnych nie zmieniamy; zmiana ponad próg czeka na potwierdzenie. <Link href="/produkty/ceny">Podgląd wysyłki cen</Link>
+      </p>
+      <form action={ustawCeny}>
+        <input type="hidden" name="konto" value={kod} />
+        <input type="hidden" name="ceny" value={wlaczony ? 'nie' : 'tak'} />
+        {wlaczony ? (
+          <PrzyciskPotwierdz tytul="Wyłączyć wysyłkę cen?" pytanie="Kompletor przestanie zmieniać ceny w tym kanale. Ceny już wysłane zostają." tak="Wyłącz wysyłkę cen" powodWylaczenia={brakUprawnienia}>
+            Wyłącz wysyłkę cen
+          </PrzyciskPotwierdz>
+        ) : (
+          <PrzyciskPotwierdz
+            tytul="Włączyć wysyłkę cen?"
+            pytanie="Ceny regularne ofert z różnicą wobec cennika konta pójdą do kanału przy najbliższym przebiegu. Przed włączeniem sprawdź listę w Produkty → Ceny w kanałach → „Podgląd wysyłki cen”."
+            tak="Włącz wysyłkę cen"
+            powodWylaczenia={brakUprawnienia ?? (aktywne ? undefined : 'Konto jest wyłączone')}
+          >
+            Włącz wysyłkę cen
+          </PrzyciskPotwierdz>
+        )}
+      </form>
+    </div>
+  )
+}
+
 export function ZapisDoSklepu({ kod, e, now, aktywne, warunki, uprawnienie }: { kod: string; e: EkranZapisu; now: Date; aktywne: boolean; warunki: readonly Warunek[]; uprawnienie: boolean }) {
   const m = e.manifest
   const czytaTylko = !m || m.readOnly
@@ -153,6 +190,7 @@ export function ZapisDoSklepu({ kod, e, now, aktywne, warunki, uprawnienie }: { 
       </p>
       <PrzelacznikZapisu kod={kod} wlaczony={e.zapisWlaczony} warunki={warunki} uprawnienie={uprawnienie} />
       {e.wystawianieOfert !== null && <PrzelacznikWystawiania kod={kod} wlaczony={e.wystawianieOfert} uprawnienie={uprawnienie} aktywne={aktywne} />}
+      {e.cenyWlaczone !== null && <PrzelacznikCen kod={kod} wlaczony={e.cenyWlaczone} uprawnienie={uprawnienie} aktywne={aktywne} />}
       <dl className="dl">
         <Wiersz nazwa="Stany ofert" tryb={e.tryby.stany} powod={e.powody.stany} />
         <Wiersz nazwa="Statusy zamówień" tryb={e.tryby.statusy} powod={e.powody.statusy} />
@@ -256,12 +294,90 @@ export function ZapisDoSklepu({ kod, e, now, aktywne, warunki, uprawnienie }: { 
       )}
       {e.stanZerowy && (
         <>
-          <h4 id="stan-zero">Stan 0: zakończone oferty</h4>
-          <p className="small">
-            Teraz zakończonych przez Kompletor: <b>{int(e.stanZerowy.zakonczoneTeraz)}</b> · zakończone w 24 h: <b>{int(e.stanZerowy.zakonczone24h)}</b> z limitu <b>{int(e.stanZerowy.limit)}</b>
-          </p>
+          <h4 id="stan-zero">Stan 0: zakończenia i wznowienia ofert</h4>
+          {e.stanZerowy.konczy && (
+            <>
+              <p className="small">
+                Teraz zakończonych przez Kompletor: <b>{int(e.stanZerowy.zakonczoneTeraz)}</b> · zakończone w 24 h: <b>{int(e.stanZerowy.zakonczone24h)}</b> z limitu <b>{int(e.stanZerowy.limit)}</b>
+              </p>
+              <p className="muted small">
+                Przy stanie 0 Kompletor kończy ofertę (sklep nie przyjmuje liczby 0 na aktywnej ofercie), a gdy towar wróci, wznawia ją z nową liczbą sztuk. Po przekroczeniu limitu na dobę przestaje kończyć oferty i wysyła alert.
+              </p>
+            </>
+          )}
+          {e.stanZerowy.wznawianie && (
+            <>
+              <p className="small">
+                Automatyczne wznawianie ofert zakończonych przez sklep z braku stanu: <b>{e.stanZerowy.wznawianie.wlaczone ? 'włączone' : 'wyłączone'}</b>
+                {e.stanZerowy.wznawianie.pokazLicznik && (
+                  <>
+                    {' '}
+                    · wznowione w 24 h: <b>{int(e.stanZerowy.wznawianie.wznowione24h)}</b> z limitu <b>{int(e.stanZerowy.wznawianie.limit)}</b>
+                  </>
+                )}
+              </p>
+              {e.stanZerowy.wznawianie.wlasneZdanie && (
+                <p className="small">
+                  {e.stanZerowy.wznawianie.wlasneZdanie}
+                  {!e.stanZerowy.wznawianie.wlaczone && e.stanZerowy.wznawianie.ofertyTak > 0 && ' Oferty wznawiane zawsze zużywają ten sam dobowy limit wznowień.'}
+                </p>
+              )}
+              <p className="muted small">
+                Gdy sklep sam zakończy ofertę po sprzedaży ostatniej sztuki, Kompletor wznawia ją, kiedy stan wróci powyżej 0. Ofert zakończonych ręcznie nie wznawia nigdy. Pojedyncza oferta może mieć własne ustawienie: karta produktu → „Powiązania” → „Wznawianie po powrocie stanu”.
+                {e.stanZerowy.wznawianie.podgladTekst !== null && ` Po włączeniu wróci najwyżej ${e.stanZerowy.wznawianie.podgladTekst} (z nich tylko te, które sklep zakończył z braku stanu; powód zna dopiero sklep).`}
+              </p>
+              <p className="small">
+                Wznawianie dla całego konta włączasz w karcie <a href="#ustawienia">„Ustawienia i klucze”</a> → „Zaawansowane” → „Wznawiaj oferty zakończone z braku stanu”.
+              </p>
+              {e.stanZerowy.wznawianie.zakonczoneZeStanemWszystkich > 0 && (
+                <details>
+                  <summary className="small">Zakończone w sklepie, choć mają stan ({int(e.stanZerowy.wznawianie.zakonczoneZeStanemWszystkich)})</summary>
+                  <p className="muted small">
+                    Według ostatniego pobrania ofert (bez szkiców). Ofert zakończonych ręcznie Kompletor sam nie wznawia; możesz to zrobić przyciskiem „Wznów teraz” (dowolny powód zakończenia, najwyżej {int(e.stanZerowy.wznawianie.limit)} na dobę, w ostatnich 24 h: {int(e.stanZerowy.wznawianie.reczne24h)}).
+                    {e.stanZerowy.wznawianie.zakonczoneZeStanemWszystkich > e.stanZerowy.wznawianie.zakonczoneZeStanem.length &&
+                      ` Pokazano ${int(e.stanZerowy.wznawianie.zakonczoneZeStanem.length)} z ${int(e.stanZerowy.wznawianie.zakonczoneZeStanemWszystkich)}, od największego stanu.`}
+                  </p>
+                  <ul className="small">
+                    {e.stanZerowy.wznawianie.zakonczoneZeStanem.map((o) => (
+                      <li key={o.id}>
+                        <span className="mono">{o.externalId}</span> {o.nazwa ?? ''} · wysłany stan {int(o.stan)} · {o.opis}
+                        {o.productId && (
+                          <>
+                            {' '}
+                            · <a href={`/produkty/${o.productId}#powiazania`}>produkt</a>
+                          </>
+                        )}
+                        {o.zlecone ? (
+                          <>
+                            {' '}
+                            · <span className="chip amber">wznowienie zlecone</span>
+                          </>
+                        ) : (
+                          uprawnienie && (
+                            <form action={wznowTerazOferte} style={{ display: 'inline' }}>
+                              <input type="hidden" name="konto" value={kod} />
+                              <input type="hidden" name="oferta" value={o.id} />{' '}
+                              <PrzyciskPotwierdz
+                                rozmiar="sm"
+                                tytul={`Wznowić ofertę ${o.externalId}?`}
+                                pytanie={`Kompletor sam nie wznawia ofert zakończonych ręcznie. Tym kliknięciem wznowisz ją mimo to: przy najbliższym zapisie stanów (do minuty) wyśle do sklepu aktualny stan i wznowi ofertę. Od tej chwili traktuje ją jak każdą aktywną ofertę (przy stanie 0 zakończy, po powrocie stanu wznowi). Wpis trafi do dziennika konta.`}
+                                tak="Wznów teraz"
+                                powodWylaczenia={e.stanZerowy?.wznawianie?.reczneBlokada ?? (aktywne ? undefined : 'Konto jest wyłączone')}
+                              >
+                                Wznów teraz
+                              </PrzyciskPotwierdz>
+                            </form>
+                          )
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
           <p className="muted small">
-            Przy stanie 0 Kompletor kończy ofertę (sklep nie przyjmuje liczby 0 na aktywnej ofercie), a gdy towar wróci, wznawia ją z nową liczbą sztuk. Ofert zakończonych ręcznie albo przez sklep nie wznawia. Po przekroczeniu limitu na dobę przestaje kończyć oferty i wysyła alert. Zachowanie i limit zmienisz w karcie <a href="#ustawienia">„Ustawienia i klucze”</a> → „Zaawansowane”.
+            Zachowanie przy stanie 0 i limity zmienisz w karcie <a href="#ustawienia">„Ustawienia i klucze”</a> → „Zaawansowane”.
           </p>
           {e.stanZerowy.wpisy.length > 0 && (
             <details>

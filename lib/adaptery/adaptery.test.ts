@@ -400,10 +400,10 @@ describe('mirakl: mapowanie zamówienia', () => {
 // ─── Rejestr, konfiguracja, sekrety ──────────────────────────────────────────
 
 describe('rejestr adapterów', () => {
-  it('domyślny rejestr: woo, empik, allegro, basecourier, allegro.wysylam, shoper, prestashop, inpost.shipx, dpd.services, ksef.fa3, allegro.zapis i allegro.wysylam.zapis, basecourier.zapis, orlenpaczka, pocztapolska.enadawca, idosell.admin i idosell.admin.zapis; poprawne manifesty, zapis tylko w kluczach .zapis.', () => {
+  it('domyślny rejestr: woo, empik, allegro, basecourier, allegro.wysylam, shoper, prestashop, inpost.shipx, dpd.services, ksef.fa3, allegro.zapis i allegro.wysylam.zapis, basecourier.zapis, orlenpaczka, pocztapolska.enadawca, idosell.admin i idosell.admin.zapis, inpost.buy i inpost.buy.zapis; poprawne manifesty, zapis tylko w kluczach .zapis.', () => {
     const r = defaultRegistry()
     // pełna lista (dodatkowy, przypadkowy adapter w rejestrze ma wywrócić test)
-    expect(r.list().map((m) => m.adapterKey).sort()).toEqual(['allegro.v1', 'allegro.wysylam.v1', 'allegro.wysylam.zapis.v1', 'allegro.zapis.v1', 'basecourier.v1', 'basecourier.zapis.v1', 'dpd.services.v1', 'dpd.services.zapis.v1', 'gls.ade.v1', 'gls.ade.zapis.v1', 'idosell.admin.v1', 'idosell.admin.zapis.v1', 'inpost.shipx.v1', 'inpost.shipx.zapis.v1', 'ksef.fa3.v1', 'mirakl.empik.v1', 'mirakl.empik.zapis.v1', 'orlenpaczka.v1', 'orlenpaczka.zapis.v1', 'pocztapolska.enadawca.v1', 'pocztapolska.enadawca.zapis.v1', 'prestashop.ws.v1', 'prestashop.ws.zapis.v1', 'shoper.rest.v1', 'shoper.rest.zapis.v1', 'woo.rest.v1', 'woo.rest.zapis.v1'])
+    expect(r.list().map((m) => m.adapterKey).sort()).toEqual(['allegro.v1', 'allegro.wysylam.v1', 'allegro.wysylam.zapis.v1', 'allegro.zapis.v1', 'basecourier.v1', 'basecourier.zapis.v1', 'dpd.services.v1', 'dpd.services.zapis.v1', 'gls.ade.v1', 'gls.ade.zapis.v1', 'idosell.admin.v1', 'idosell.admin.zapis.v1', 'inpost.buy.v1', 'inpost.buy.zapis.v1', 'inpost.shipx.v1', 'inpost.shipx.zapis.v1', 'ksef.fa3.v1', 'mirakl.empik.v1', 'mirakl.empik.zapis.v1', 'orlenpaczka.v1', 'orlenpaczka.zapis.v1', 'pocztapolska.enadawca.v1', 'pocztapolska.enadawca.zapis.v1', 'prestashop.ws.v1', 'prestashop.ws.zapis.v1', 'shoper.rest.v1', 'shoper.rest.zapis.v1', 'woo.rest.v1', 'woo.rest.zapis.v1'])
     for (const m of r.list()) {
       expect(manifestProblems(m)).toEqual([])
       // /083: zapis tylko w kluczu „….zapis.v1” (za wyłącznikiem konta), nigdy jako domyślny adapter kanału
@@ -421,7 +421,8 @@ describe('rejestr adapterów', () => {
     // offers.publish (wystawienie oferty) tylko w wersji z zapisem; offers.prepare (sam odczyt) w obu
     // shipment.pickup (zamówienie kuriera) tylko w wersji z zapisem
     // order.message (wiadomość do kupującego) tylko w wersji z zapisem
-    const tylkoZapis = new Set(['stock.write', 'order.status.write', 'order.accept', 'order.tracking.write', 'shipment.create', 'shipment.cancel', 'invoice.issue', 'invoice.correct', 'stock.import.status', 'reference.find', 'shipment.track', 'offers.publish', 'shipment.pickup', 'order.message'])
+    // price.write (cena regularna oferty) tylko w wersji z zapisem
+    const tylkoZapis = new Set(['stock.write', 'order.status.write', 'order.accept', 'order.tracking.write', 'shipment.create', 'shipment.cancel', 'invoice.issue', 'invoice.correct', 'stock.import.status', 'reference.find', 'shipment.track', 'offers.publish', 'shipment.pickup', 'order.message', 'price.write'])
     const zapisowe = r.list().filter((m) => /\.zapis\.v\d+$/.test(m.adapterKey))
     expect(zapisowe.length).toBeGreaterThan(0)
     for (const m of zapisowe) {

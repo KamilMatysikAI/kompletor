@@ -5,6 +5,7 @@ import { organizationIdOf } from '@/lib/db'
 import { CARRIER_LABEL } from '@/lib/panel/format'
 import { RECZNA_KEY } from '@/lib/wysylka/nadanie'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
+import { bramkaOnline } from '@/lib/karta/bramka-online'
 import { bezPaczki, faktyPrzejscia } from '@/lib/rdzen/przejscia'
 import { pozostaloDoZwrotu } from '@/lib/rdzen/zwroty'
 import { blokadaPakowaniaFakturaBl, PRZED_SPAKOWANIEM } from '@/lib/rdzen/faktura-bl'
@@ -29,6 +30,7 @@ export const zamowienieEkranu = (o: Wiersz): ZamowienieEkranu => ({
   pendingAction: o.pendingAction,
   paymentState: o.paymentState,
   kartaNieaktualna: !!flagsOf(o).kartaNieaktualna,
+  bramkaOnline: bramkaOnline(o),
 })
 
 export async function faktyEkranu(db: Db, o: Pick<Wiersz, 'id' | 'packageNo'> & { status?: Wiersz['status'] }): Promise<FaktyEkranu> {

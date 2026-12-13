@@ -7,7 +7,7 @@ import { API, AUTH, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeAllegroZapis, MESSAG
 import { AllegroWriter, assertAllegroWritePath } from '../zrodla/allegro-zapis'
 import { ReadOnlyViolation } from '../zrodla/http'
 import { ALLEGRO_SECRETS as S } from './allegro'
-import { ALLEGRO_ZAPIS_KEY, AllegroZapisAdapter, FUNKCJA_STANY, FUNKCJA_WIADOMOSCI, FUNKCJA_ZAMOWIENIA, MAKS_WIADOMOSCI_ALLEGRO, OFFERS_PER_COMMAND, stockCommands, WIADOMOSCI_WYLACZONE, ZAPIS_WYLACZONY } from './allegro-zapis'
+import { ALLEGRO_ZAPIS_KEY, AllegroZapisAdapter, FUNKCJA_STANY, FUNKCJA_WIADOMOSCI, FUNKCJA_ZAMOWIENIA, MAKS_WIADOMOSCI_ALLEGRO, OFERTY_NIE_MA, OFFERS_PER_COMMAND, stockCommands, WIADOMOSCI_WYLACZONE, ZAPIS_WYLACZONY } from './allegro-zapis'
 import { defaultRegistry } from './domyslne'
 import { hasOrderMessageSender, hasOrderStatusWriter, hasStockWriter, hasTrackingWriter } from './kontrakt'
 import { deriveReference } from './rejestr'
@@ -134,7 +134,8 @@ describe('stany (komendy offer-quantity-change-commands)', () => {
       [3, ['10', '11']],
     ])
     expect([...fake.qtyCommands.keys()].sort()).toEqual(cmds.map((c) => c.commandId).sort())
-    expect(cmds[0]!.commandId).toBe(deriveReference(['ref-a', 'allegro-stany', 0, 0]))
+    // identyfikator: referencja, ilość, numer części i tożsamość próby każdej oferty części (bez `probaAt` sama oferta)
+    expect(cmds[0]!.commandId).toBe(deriveReference(['ref-a', 'allegro-stany', 0, 0, '12@@']))
     expect(fake.stock.get('10')).toBe(3)
     expect(fake.stock.get('12')).toBe(0)
     // powtórka: Allegro odpowiada 409, adapter czyta wynik istniejącej komendy
@@ -167,6 +168,29 @@ describe('stany (komendy offer-quantity-change-commands)', () => {
       ['11', 'TRWALY'],
     ])
     expect(fake.stock.get('10')).toBe(2)
+  })
+
+  it('oferty nie ma na koncie (OFFER_NOT_FOUND): TRWALY od razu odstawiony z tym, co zrobić; inna odmowa bez odstawienia', async () => {
+    const fake = fakeNow()
+    fake.missingOffers.add('12')
+    fake.rejectOffers.add('11')
+    const out = await make(fake).pushStock(
+      [
+        { offerExternalId: '10', qty: 3 },
+        { offerExternalId: '11', qty: 3 },
+        { offerExternalId: '12', qty: 3 },
+      ],
+      'ref-nf',
+    )
+    expect(out.kind).toBe('TRWALY')
+    if (out.kind === 'OK') throw new Error()
+    expect(out.failedItems?.map((f) => [f.offerExternalId, f.kind, f.odstaw ?? false, f.message])).toEqual([
+      ['11', 'TRWALY', false, 'Allegro odrzuciło stan oferty: Oferta zakończona'],
+      ['12', 'TRWALY', true, OFERTY_NIE_MA],
+    ])
+    expect(OFERTY_NIE_MA).toContain('Odłącz')
+    expect(fake.stock.get('10')).toBe(3)
+    expect(fake.stock.has('12')).toBe(false)
   })
 
   it('komenda w toku po odpytywaniu: oferty PRZEJSCIOWY (do ponowienia), nie OK', async () => {

@@ -29,6 +29,7 @@ export const DOZWOLONE = [
   SLUG_BRAKI,
   'instalacja',
   'konfiguracja',
+  'okres-probny', // hosting: rejestracja firmy przez formularz, okres próbny, co po nim
   'integracje', // limity zapytań i automatyczne wyłączanie zepsutej integracji („Włącz ponownie”)
   'produkty', // także „Zdjęcia z feedu” (feed produktowy Google Merchant, przycisk na liście produktów)
   'oferty', // zakładka „Publikacja” (podgląd ofert, „Wystaw”), „Przygotuj oferty” z raportem, włączenie wystawiania
@@ -42,6 +43,7 @@ export const DOZWOLONE = [
   'statusy', // statusy własne firmy (nazwa, kolor, grupa, etap, status w sklepie)
   'automatyczne-akcje', // reguły „kiedy → jeśli → zrób”, grupy, przyciski, bezpieczniki; szablony przepływów, automaty przy przeprowadzce
   'karta-zamowienia', // co biuro robi z karty zamówienia; układ (Wysyłka, Dane do faktury, Szczegóły), odczyt i „Edytuj”
+  'link-do-platnosci', // PayU: link z karty (do dopłaty, cała kwota, ponowna wysyłka), maile z przyciskiem, status w sklepie po wpłacie
   'zwroty-i-reklamacje', // przyjęcie, statusy, na stan albo uszkodzone, korekta, zwroty Allegro
   'pakowanie', // kolejka, lista zbierania, koszyki, stanowisko; „Przyjechał kurier” = „Wysłane”
   'przesylki', // utworzenie przesyłki, numer nadania, etykieta, poprawka adresu; lista przesyłek, protokół odbioru, druk wielu etykiet, wyszukiwarka punktów; GLS przez ADE (opis w integracje/gls.md)

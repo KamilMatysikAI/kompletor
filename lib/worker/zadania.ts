@@ -26,6 +26,7 @@ import { accountsToPush, isNightSyncDue, runFanout, runNightlyFullSync, runRecov
 import { allocationGuard, processAllocateEvents } from '../rdzen/przydzial'
 import { przebiegDosylekPrzedsprzedazy } from '../rdzen/przedsprzedaz-split'
 import { runReservationExpiry } from '../rdzen/zamowienia'
+import { ostrzezNieoplaconePrzedAnulowaniem } from '../panel/ostrzezenie-nieoplacone'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import { defaultRegistry } from '../adaptery/domyslne'
@@ -44,6 +45,7 @@ import { alertOfficeItems, buildDailyReport, renderDailyReport, REPORT_CHECK, re
 import { dayToClose, runDaySalesCheck, SALES_CHECK, warsawDay } from '../cien/sprzedaz-dnia'
 import { addDays, toWarsaw } from '../rdzen/kalendarz'
 import { WfirmaReadOnly } from '../zrodla/wfirma'
+import { stanHostinguFirmy, tylkoOdczyt } from '../hosting/konto'
 import { WfirmaZapis } from '../zrodla/wfirma-zapis'
 import { FakturyWfirmaZapis } from '../wfirma/adapter-zapis'
 import { KorektyWfirmaZapis } from '../wfirma/korekta-zapis'
@@ -65,6 +67,7 @@ import { zadaniePlanuAkcji } from '../akcje/silnik'
 import { przetworzCzas, przetworzZdarzenia, ZADANIE_AUTOMATOW, ZADANIE_AUTOMATOW_CZAS } from '../automaty/silnik'
 import { sprzatajDruk } from '../druk/zlecenia'
 import { sprzatajTokeny } from '../cyfrowe/dostarczenia'
+import { wygasLinki } from '../platnosci-online/link'
 import { WFIRMA_GOOD_JOB, zadanieOdczytuTowaru } from '../produkty/wfirma-towar'
 import { zadanieTowarUzupelniony } from '../karta/towar-uzupelniony'
 import { TOWAR_UZUPELNIONY_JOB } from '../rdzen/towar-uzupelniony'
@@ -75,6 +78,7 @@ import { zaleznosciPrzebieguOfert } from '../oferty/publikacja-serwer'
 import { FEED_JOB, feedNalezny, przebiegFeedow } from '../produkty/zdjecia-feed'
 import { zadaniePowiadomienZulip } from '../powiadomienia/zadanie'
 import { KANAL_OFERTY_JOB, KANAL_TEST_JOB, wykonajPobranieOfert, wykonajTestPolaczenia } from '../kanaly/zadania'
+import { CENY_ZAPIS_JOB, firmaWysylaCeny, wyslijCeny, zlecWysylkeCen } from '../ceny/zapis'
 import { PRZEPROWADZKA_JOB, wykonajPrzeprowadzkeZPanelu } from '../przeprowadzka/z-panelu'
 import { PRZEWOZNIK_TEST_JOB, wykonajTestKonta } from '../wysylka/konta'
 import { KLIENT_ZAPIS_JOB } from '../klienci/kolejka'
@@ -155,6 +159,31 @@ function lustroWylaczone(env: Env): boolean {
 
 /** Firmy, dla których worker już zalogował brak kluczy wFirmy (jeden ślad na proces, nie co 2 min). */
 const lustroBezKluczy = new Set<string>()
+/** Firmy, których konta hostingu nie udało się odczytać (log tylko przy pierwszym błędzie). */
+const kontoNieodczytane = new Set<string>()
+const dokumentyZawieszone = new Set<string>()
+
+/**
+ * r2: czy wystawianie dokumentów (wFirma, KSeF) albo inny zapis do usługi zewnętrznej z tła (`co`, np. automatyczne
+ * zamawianie kuriera) jest wstrzymany zawieszeniem konta hostingu firmy. Błąd odczytu = bez blokady (jak osłona
+ * integracji: rozliczenia nie zatrzymują pracy), ślad w logu. Ślad wstrzymania raz na proces, firmę i rodzaj zapisu.
+ */
+async function dokumentyWstrzymane(db: PrismaClient, organizationId: string, co = 'faktury i korekty'): Promise<boolean> {
+  let stop = false
+  try {
+    stop = tylkoOdczyt(await stanHostinguFirmy(db))
+    kontoNieodczytane.delete(organizationId)
+  } catch (e) {
+    // jeden ślad na firmę i proces (trwały błąd odczytu nie zasypuje logu co przebieg)
+    if (!kontoNieodczytane.has(organizationId)) console.error(`[dokumenty] firma ${organizationId}: nie odczytano konta hostingu: ${e instanceof Error ? e.message : String(e)}`)
+    kontoNieodczytane.add(organizationId)
+  }
+  const klucz = `${organizationId}:${co}`
+  if (stop && !dokumentyZawieszone.has(klucz)) console.log(`[dokumenty] firma ${organizationId}: konto zawieszone — ${co} wstrzymane do odwieszenia`)
+  if (stop) dokumentyZawieszone.add(klucz)
+  else dokumentyZawieszone.delete(klucz)
+  return stop
+}
 
 /**
  * Jeden przebieg lustra stanów wFirmy: sam odczyt (`faktury`/`korekty` = null), budżet i dzierżawa kolejki.
@@ -208,6 +237,15 @@ export async function doWyslaniaPoFakturze(db: PrismaClient, now = new Date(), o
     }
   }
   return przeniesione
+}
+
+/** Zlecenie wysyłki cen po odczycie (tylko firma z kontem z wyłącznikiem cen); błąd zlecenia nie psuje odczytu. */
+async function zlecCenyPoOdczycie(db: PrismaClient, zrodlo: string): Promise<void> {
+  try {
+    if (await firmaWysylaCeny(db)) await zlecWysylkeCen(db)
+  } catch (e) {
+    console.error(`[${zrodlo}] zlecenie wysyłki cen: ${e instanceof Error ? e.message : String(e)}`)
+  }
 }
 
 /** zamówienie, któremu rdzeń odmówił „Do wysłania”, wraca do kolejnych przebiegów po tym czasie. */
@@ -350,6 +388,13 @@ export const handlers: Record<string, Handler> = {
   },
   [KANAL_OFERTY_JOB]: async (db, payload, ctx) => {
     await wykonajPobranieOfert(db, payload, { registry, secrets: ctx.secrets })
+    await zlecCenyPoOdczycie(db, KANAL_OFERTY_JOB)
+  },
+  // wysyłka cen regularnych do kanałów (lib/ceny/zapis.ts): tylko konta z „Wysyłaj ceny z Kompletora”, bez nich zero
+  // żądań; zlecana po pełnym odczycie wFirmy, po „Pobierz oferty” i przyciskiem „Wyślij ceny teraz”
+  [CENY_ZAPIS_JOB]: async (db, _payload, ctx) => {
+    const r = await wyslijCeny(db, { registry, secrets: ctx.secrets })
+    if (r.wstrzymane || r.konta.length) console.log(`[${CENY_ZAPIS_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(r)}`)
   },
   // przeprowadzka z BaseLinkera z panelu (tryb próbny albo import; BL tylko get*, wynik w ImportRun)
   [PRZEPROWADZKA_JOB]: async (db, payload, ctx) => {
@@ -447,12 +492,25 @@ export const handlers: Record<string, Handler> = {
     } catch (e) {
       console.error(`[rdzen-wygasanie] samozamykanie alertów o fakturze BL: ${e instanceof Error ? e.message : String(e)}`)
     }
+    // ostrzeżenie dla biura: nieopłacone, które automat wkrótce anuluje (raz dziennie rano); błąd tylko w logu
+    try {
+      await ostrzezNieoplaconePrzedAnulowaniem(db, new Date())
+    } catch (e) {
+      console.error(`[rdzen-wygasanie] ostrzeżenie o nieopłaconych przed anulowaniem: ${e instanceof Error ? e.message : String(e)}`)
+    }
     // treść cyfrowa: szyfrogram tokenu znika z linków wygasłych i unieważnionych (nikt ich już nie wyśle), więc kopia
     // bazy nie niesie działających tokenów dłużej niż trzeba. Jedno zapytanie; błąd tylko w logu, jak krok wyżej
     try {
       await sprzatajTokeny(db, new Date())
     } catch (e) {
       console.error(`[rdzen-wygasanie] sprzątanie tokenów linków do pobrania: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    // linki do płatności PayU po terminie (A-572): status WYGASL, zdarzenie w historii, szyfrogram tokenu skasowany.
+    // Idempotentne (warunek AKTYWNY + termin w zapisie); strona /zaplac i tak liczy termin sama. Błąd tylko w logu
+    try {
+      await wygasLinki(db, new Date())
+    } catch (e) {
+      console.error(`[rdzen-wygasanie] wygaszanie linków do płatności: ${e instanceof Error ? e.message : String(e)}`)
     }
   },
   'rdzen-przydzial': async (db) => {
@@ -506,6 +564,9 @@ export const handlers: Record<string, Handler> = {
   // zamawianie kuriera przez automat (konto przewoźnika „Zamawiaj kuriera automatycznie”): najwyżej jedno żądanie na
   // przewoźnika i przebieg, ochrona przed drugim zleceniem na dzień w lib/wysylka/zamowienie-kuriera.ts
   [KURIER_AUTOMAT_JOB]: async (db, _payload, ctx) => {
+    // zawieszona albo zamknięta firma: automat nie zamawia podjazdu u przewoźnika (zapis do usługi zewnętrznej);
+    // po odwieszeniu następny przebieg zamawia jak dotąd. Firma bez konta hostingu bez zmian.
+    if (await dokumentyWstrzymane(db, ctx.organizationId, 'automatyczne zamawianie kuriera')) return
     await zamowKurieraAutomatycznie(db, { registry, secrets: ctx.secrets, env: ctx.secrets.env })
   },
   // dokończenie ścieżek zamówień; każde zamówienie osobno, błąd jednego = alert i odroczenie, nie przerwa
@@ -529,7 +590,9 @@ export const handlers: Record<string, Handler> = {
   [LUSTRO_WFIRMY_JOB]: async (db, _payload, ctx) => {
     if (lustroWylaczone(ctx.secrets.env)) return
     const dok = await ustawieniaDokumentowFirmy(db)
-    const fakturyWlaczone = dok.program === 'wfirma' && dok.fakturyWlaczone
+    // r2: zawieszona albo zamknięta firma = bez faktur, korekt i WZ w wFirmie (dokumenty czekają
+    // w kolejce i idą po odwieszeniu); lustro stanów (sam odczyt) działa dalej
+    const fakturyWlaczone = dok.program === 'wfirma' && dok.fakturyWlaczone && !(await dokumentyWstrzymane(db, ctx.organizationId))
     const wf = await resolveSecrets(db, WFIRMA_KEYS, ctx.secrets)
     if (!WFIRMA_KEYS.every((k) => wf[k])) {
       // firma bez wFirmy: cichy koniec co 2 min, jeden ślad w logu na proces workera
@@ -552,6 +615,7 @@ export const handlers: Record<string, Handler> = {
     // korekty faktur przy zwrotach — ten sam klient zapisu i wyłącznik co faktury (pierwsza korekta = osobne GO)
     const korekty = zapis && korektyWlaczone((await db.organization.findFirst({ select: { settings: true } }))?.settings ?? null) ? new KorektyWfirmaZapis(new WfirmaReadOnly(keys), db, { zapis }) : null
     const r = await runLustroWfirmy(db, reader, { faktury, korekty }) // bez `now`: zegar rzeczywisty, requestSentAt każdej strony osobno
+    if (r.fullReadDone) await zlecCenyPoOdczycie(db, LUSTRO_WFIRMY_JOB)
     console.log(`[${LUSTRO_WFIRMY_JOB}] firma ${ctx.organizationId}: ${JSON.stringify({ ...r, ...(reader ? { odczyt: reader.stats } : {}), faktury: !!faktury })}`)
     if (faktury) {
       try {
@@ -586,6 +650,8 @@ export const handlers: Record<string, Handler> = {
   // faktury i korekty do KSeF dla firm z programem „KSeF bezpośrednio” (bramka w lib/ksef/api/bramka.ts);
   // dokument po dokumencie, błąd jednego zostaje przy nim (lastError, lista faktur), ślad w logu tylko przy ruchu
   [KSEF_WYSYLKA_JOB]: async (db, _payload, ctx) => {
+    // zawieszona albo zamknięta firma nie wysyła do KSeF; dokumenty czekają na odwieszenie
+    if (await dokumentyWstrzymane(db, ctx.organizationId)) return
     // twardy limit czasu tylko tego zadania: KSeF „w toku” bez końca nie zawiesza workera
     const r = await przebiegKsefZLimitem(db, { secrets: ctx.secrets, env: ctx.secrets.env })
     if (r.wyslane + r.przyjete + r.bledy + r.porzucone + r.uzupelnione + r.ponowione + r.doRecznego || r.przerwany || r.logowanieNieudane) console.log(`[${KSEF_WYSYLKA_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(r)}`)

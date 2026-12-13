@@ -70,9 +70,13 @@ export function formaPlatnosci(metoda: string | null | undefined, stan: PaymentS
 /**
  * ile klient zapłacił przed wystawieniem faktury, z danych zamówienia w Kompletorze. `CALOSC` = opłacone
  * w całości (kwotą zapłaconą na fakturze jest jej brutto), liczba = grosze (faktura bierze najwyżej swoje brutto).
- * Reguła jak „Zapłacono” na karcie zamówienia (`rozliczenie`, lib/karta/platnosci.ts): opłacone poza pobraniem = kwota
- * sprzed pierwszej edycji z karty (`flags.kwotaZaplacona`) albo, bez edycji, całość; do tego dopłaty i wpłaty minus
- * zwroty różnicy zapisane z karty. Pobranie = 0 (klient płaci kurierowi). Niedopłata (PARTIAL) = tylko wpłaty zapisane
+ * Reguła jak „Zapłacono” na karcie zamówienia (`rozliczenie`, lib/karta/platnosci.ts): opłacone poza pobraniem = podstawa
+ * z `flags.kwotaZaplacona` albo, bez niej, całość; do tego dopłaty i wpłaty minus zwroty różnicy zapisane z karty.
+ * `kwotaZaplacona` zapisują dwie drogi: wpłata z kanału po edycji z karty (kwota z kanału, sprzed edycji) i ręczne
+ * „Oznacz jako opłacone” przy wpisach na karcie (kwota zamówienia minus saldo wpisów, `markPaid`), więc
+ * wtedy faktura dostaje liczbę groszy zamiast `CALOSC`. Wpłata z kanału bez edycji jej nie zapisuje: dopłata z karty
+ * sprzed takiego opłacenia liczy się ponad całość (karta ostrzega przy „Zwrot różnicy”).
+ * Pobranie = 0 (klient płaci kurierowi). Niedopłata (PARTIAL) = tylko wpłaty zapisane
  * w Kompletorze: kwoty częściowej wpłaty z kanału Kompletor dziś nie przechowuje, więc jej nie zgadujemy (faktura
  * zostaje „do zapłaty” w całości, jak przed zmianą). Druga paczka (podział, „dośle później”) opłaconego zamówienia:
  * w całości (pieniądze zostały na zamówieniu głównym, podział jest tylko dla opłaconych albo pobrań).

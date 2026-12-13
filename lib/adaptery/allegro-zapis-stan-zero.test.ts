@@ -7,6 +7,7 @@ import { ALLEGRO_SECRETS as S } from './allegro'
 import { ALLEGRO_ZAPIS_KEY, ALLEGRO_ZAPIS_MANIFEST, AllegroZapisAdapter, LIMIT_ZAKONCZEN_WYCZERPANY, ODCZYTY_SZCZEGOLU_LIMIT, odczytPoZakonczeniu, WZNOWIENIE_PO_ODCZYCIE_ZAMOWIEN, ZAPIS_WYLACZONY, zakonczonaPozniej } from './allegro-zapis'
 import { defaultRegistry } from './domyslne'
 import type { WriteOutcome } from './kontrakt'
+import { deriveReference } from './rejestr'
 import { KLUCZ_LIMIT_WZNOWIEN, KLUCZ_LIMIT_ZAKONCZEN, KLUCZ_STAN_ZEROWY, KLUCZ_WZNAWIANIE, konczyPrzyZerze, limitWznowien, limitZakonczen, STAN_ZEROWY_WYSLIJ_ZERO, wznawiaPoBrakuStanu, wznawianieOferty } from './stan-zerowy'
 
 const NOW = new Date('2026-11-06T10:00:00.000Z')
@@ -69,14 +70,27 @@ describe('stan 0: zakończenie i wznowienie oferty', () => {
     expect(fake.requests).toContain('GET /sale/offers')
   })
 
-  it('powtórka tej samej paczki: ta sama komenda END (409), bez drugiej komendy', async () => {
+  it('ponowienie TEJ SAMEJ próby (ten sam job): ta sama komenda END (409), wynik pierwszej, bez drugiej komendy', async () => {
     const fake = fakeNow()
     fake.putOffer('20', 'ACTIVE', 241)
     const a = make(fake)
-    await a.pushStock([{ offerExternalId: '20', qty: 0 }], 'z-1b')
+    await a.pushStock([{ offerExternalId: '20', qty: 0, probaAt: iso(-5) }], 'z-1b')
     fake.putOffer('20', 'ACTIVE', 241) // np. Allegro jeszcze nie pokazało zakończenia
-    expect((await a.pushStock([{ offerExternalId: '20', qty: 0 }], 'z-1b')).kind).toBe('OK')
+    expect((await a.pushStock([{ offerExternalId: '20', qty: 0, probaAt: iso(-5) }], 'z-1b')).kind).toBe('OK')
     expect(fake.pubCommands.size).toBe(1)
+  })
+
+  it('NOWA próba po czasie (stan 0, uzupełnienie i wznowienie, znowu 0): nowa komenda END, oferta naprawdę zakończona', async () => {
+    const fake = fakeNow()
+    fake.putOffer('20', 'ACTIVE', 241)
+    const a = make(fake)
+    expect(pub(await a.pushStock([{ offerExternalId: '20', qty: 0, probaAt: iso(-60) }], 'z-1c'))).toEqual([['20', 'ZAKONCZONA']])
+    // towar wrócił, oferta znów aktywna z liczbą sztuk; potem znowu wyprzedana w innym kanale: ta sama treść paczki
+    fake.putOffer('20', 'ACTIVE', 5)
+    const out = await a.pushStock([{ offerExternalId: '20', qty: 0, probaAt: iso(-1) }], 'z-1c')
+    expect(pub(out)).toEqual([['20', 'ZAKONCZONA']])
+    expect(fake.pubActions('END')).toEqual(['20', '20'])
+    expect(fake.publicationOf('20')).toBe('ENDED')
   })
 
   it('stan 0 na ofercie już zakończonej: bez żadnego zapisu, OK', async () => {
@@ -160,7 +174,8 @@ describe('stan 0: zakończenie i wznowienie oferty', () => {
       ['20', true, 'Allegro nie zakończyło oferty: Odmowa zmiany publikacji (atrapa)'],
       ['21', true, 'Allegro nie wznowiło oferty: Odmowa zmiany publikacji (atrapa)'],
     ])
-    expect(out.publikacja ?? []).toEqual([])
+    // odmowa wznowienia ma wpis z powodem (odmowa zakończenia: tylko alert stanu, jak dawniej)
+    expect(out.publikacja).toEqual([{ offerExternalId: '21', zmiana: 'WZNOWIENIE_ODMOWA', powod: 'Allegro nie wznowiło oferty: Odmowa zmiany publikacji (atrapa)' }])
   })
 
   it('ustawienie WYSLIJ_ZERO: jak dawniej ilość 0; Allegro odrzuca na aktywnej (INVALID_OFFER_QUANTITY), bez odczytu statusu', async () => {
@@ -388,7 +403,7 @@ describe('automatyczne wznawianie ofert zakończonych z braku stanu', () => {
     expect(out.kind).toBe('TRWALY')
     if (out.kind === 'OK') throw new Error()
     expect(out.failedItems).toEqual([{ offerExternalId: '62', kind: 'TRWALY', message: 'Allegro nie wznowiło oferty: Odmowa zmiany publikacji (atrapa)', odstaw: true }])
-    expect(out.publikacja ?? []).toEqual([])
+    expect(pub(out)).toEqual([['62', 'WZNOWIENIE_ODMOWA']])
   })
 
   it('nieudana ilość: bez ACTIVATE w tym przebiegu', async () => {
@@ -600,5 +615,236 @@ describe('osłony automatycznego wznawiania', () => {
     expect(limitWznowien({ [KLUCZ_LIMIT_WZNOWIEN]: '7' })).toBe(7)
     expect(limitWznowien({ [KLUCZ_LIMIT_WZNOWIEN]: 0 })).toBe(0)
     expect(limitWznowien({ [KLUCZ_LIMIT_WZNOWIEN]: 'dużo' })).toBe(100)
+  })
+})
+
+describe('wpis przy wznowieniu w toku i „Wznów teraz”', () => {
+  const R = { wznowRecznie: true, odczytZamowienAt: iso(0) }
+
+  it('wznowienie oferty zakończonej przez Kompletor w toku: WZNOWIONA z wToku (wpis od razu), ponowienie AKTYWNA', async () => {
+    const fake = fakeNow()
+    fake.aktywacjaZOpoznieniem = true
+    fake.pendingPollsPublikacji = 10
+    fake.putOffer('90', 'ENDED', 0, iso(-30))
+    const a = make(fake)
+    const out = await a.pushStock([{ offerExternalId: '90', qty: 3, zakonczonaPrzezNasAt: iso(-29) }], 'n-1')
+    expect(out.kind).toBe('PRZEJSCIOWY')
+    expect(out.publikacja).toEqual([{ offerExternalId: '90', zmiana: 'WZNOWIONA', wToku: true }])
+    const znowu = await a.pushStock([{ offerExternalId: '90', qty: 3, zakonczonaPrzezNasAt: iso(-29) }], 'n-1')
+    expect(pub(znowu)).toEqual([['90', 'AKTYWNA']])
+    expect(fake.pubActions('ACTIVATE')).toEqual(['90'])
+  })
+
+  it('„Wznów teraz” na ofercie zakończonej ręcznie (USER): ilość, potem ACTIVATE, bez odczytu szczegółu, WZNOWIONA_RECZNIE', async () => {
+    const fake = fakeNow()
+    fake.putOffer('91', 'ENDED', 5, iso(-600), { endedBy: 'USER' })
+    const out = await make(fake).pushStock([{ offerExternalId: '91', qty: 5, ...R }], 'r-1')
+    expect(out.kind).toBe('OK')
+    expect(pub(out)).toEqual([['91', 'WZNOWIONA_RECZNIE']])
+    expect(fake.publicationOf('91')).toBe('ACTIVE')
+    expect(fake.stock.get('91')).toBe(5)
+    expect(fake.requests.filter((r) => r.includes('/sale/product-offers/'))).toEqual([])
+  })
+
+  it('„Wznów teraz” nie liczy się do dobowego limitu automatycznych wznowień', async () => {
+    const fake = fakeNow()
+    fake.putOffer('92', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    const out = await make(fake).pushStock([{ offerExternalId: '92', qty: 2, ...R }], 'r-2', { wznowienZostalo: 0 })
+    expect(pub(out)).toEqual([['92', 'WZNOWIONA_RECZNIE']])
+    expect(fake.publicationOf('92')).toBe('ACTIVE')
+  })
+
+  it('„Wznów teraz” na ofercie aktywnej, szkicu, spoza listy i przy stanie 0: WZNOWIENIE_RECZNE_ZBEDNE, bez ACTIVATE', async () => {
+    const fake = fakeNow()
+    fake.putOffer('93', 'ACTIVE', 1)
+    fake.putOffer('94', 'INACTIVE', 1)
+    fake.putOffer('95', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    const out = await make(fake).pushStock(
+      [
+        { offerExternalId: '93', qty: 4, ...R },
+        { offerExternalId: '94', qty: 4, ...R },
+        { offerExternalId: '96', qty: 4, ...R },
+        { offerExternalId: '95', qty: 0, ...R },
+      ],
+      'r-3',
+    )
+    expect(pub(out).filter(([, z]) => z === 'WZNOWIENIE_RECZNE_ZBEDNE').map(([id]) => id).sort()).toEqual(['93', '94', '95', '96'])
+    expect(fake.pubActions('ACTIVATE')).toEqual([])
+    expect(fake.publicationOf('94')).toBe('INACTIVE')
+  })
+
+  it('„Wznów teraz” przed odczytem zamówień po zakończeniu: ilość bez ACTIVATE, PRZEJSCIOWY (zlecenie czeka)', async () => {
+    const fake = fakeNow()
+    fake.putOffer('97', 'ENDED', 0, iso(-5), { endedBy: 'EMPTY_STOCK' })
+    const out = await make(fake).pushStock([{ offerExternalId: '97', qty: 2, wznowRecznie: true, odczytZamowienAt: iso(-10) }], 'r-4')
+    expect(out.kind).toBe('PRZEJSCIOWY')
+    expect(out.publikacja).toBeUndefined()
+    expect(fake.pubActions('ACTIVATE')).toEqual([])
+    expect(fake.stock.get('97')).toBe(2)
+  })
+
+  it('„Wznów teraz” w toku: WZNOWIONA_RECZNIE z wToku; odmowa Allegro: TRWALY z odstaw', async () => {
+    const fake = fakeNow()
+    fake.aktywacjaZOpoznieniem = true
+    fake.pendingPollsPublikacji = 10
+    fake.putOffer('98', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    const out = await make(fake).pushStock([{ offerExternalId: '98', qty: 1, ...R }], 'r-5')
+    expect(out.publikacja).toEqual([{ offerExternalId: '98', zmiana: 'WZNOWIONA_RECZNIE', wToku: true }])
+    const f2 = fakeNow()
+    f2.putOffer('99', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    f2.rejectOffers.add('99')
+    const odm = await make(f2).pushStock([{ offerExternalId: '99', qty: 1, ...R }], 'r-6')
+    expect(odm.kind).toBe('TRWALY')
+    if (odm.kind === 'OK') throw new Error()
+    expect(odm.failedItems?.[0]).toMatchObject({ offerExternalId: '99', kind: 'TRWALY' })
+  })
+})
+
+describe('poprawki r1: odmowa po czasie, brak chwili zakończenia, kształt odpowiedzi Allegro', () => {
+  it('„Wznów teraz” bez `endedAt` na liście: bez żadnego odczytu zamówień PRZEJSCIOWY (bez ACTIVATE), z odczytem wznawia', async () => {
+    const fake = fakeNow()
+    fake.putOffer('70', 'ENDED', 0, undefined, { endedBy: 'USER' })
+    const bez = await make(fake).pushStock([{ offerExternalId: '70', qty: 2, wznowRecznie: true }], 'b-1')
+    expect(bez.kind).toBe('PRZEJSCIOWY')
+    expect(fake.pubActions('ACTIVATE')).toEqual([])
+    const z = await make(fake).pushStock([{ offerExternalId: '70', qty: 2, wznowRecznie: true, odczytZamowienAt: iso(-60) }], 'b-2')
+    expect(pub(z)).toEqual([['70', 'WZNOWIONA_RECZNIE']])
+  })
+
+  it('zwykłe i automatyczne wznowienie: odmowa Allegro daje WZNOWIENIE_ODMOWA z powodem; „Wznów teraz” bez niej (host rozpoznaje sam)', async () => {
+    const fake = fakeNow()
+    fake.putOffer('71', 'ENDED', 0, iso(-30))
+    fake.putOffer('72', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    fake.rejectPublication.add('71').add('72')
+    const out = await make(fake).pushStock(
+      [
+        { offerExternalId: '71', qty: 3, zakonczonaPrzezNasAt: iso(-29) },
+        { offerExternalId: '72', qty: 3, wznowRecznie: true, odczytZamowienAt: iso(0) },
+      ],
+      'o-1',
+    )
+    expect(out.kind).toBe('TRWALY')
+    const odm = (out.publikacja ?? []).filter((z) => z.zmiana === 'WZNOWIENIE_ODMOWA')
+    expect(odm.map((z) => z.offerExternalId)).toEqual(['71'])
+    expect(odm[0]?.powod).toContain('Odmowa zmiany publikacji')
+  })
+
+  it('kształt Allegro: GET komendy z `taskCount.total = 0` tuż po PUT = w toku, potem wynik; powtórny PUT 422 = odczyt wyniku, nie odmowa', async () => {
+    const fake = fakeNow()
+    fake.pubZeroTotalReads = 2
+    fake.pendingPollsPublikacji = 0
+    fake.putOffer('73', 'ENDED', 0, iso(-30))
+    const out = await make(fake).pushStock([{ offerExternalId: '73', qty: 1, zakonczonaPrzezNasAt: iso(-29) }], 'k-1')
+    expect(pub(out)).toEqual([['73', 'WZNOWIONA']])
+    const f2 = fakeNow()
+    f2.aktywacjaZOpoznieniem = true
+    f2.pendingPollsPublikacji = 10
+    f2.repeatPutStatusPublikacji = 422
+    f2.putOffer('74', 'ENDED', 0, iso(-30))
+    const a = make(f2)
+    const w = await a.pushStock([{ offerExternalId: '74', qty: 1, zakonczonaPrzezNasAt: iso(-29) }], 'k-2')
+    expect(w.publikacja).toEqual([{ offerExternalId: '74', zmiana: 'WZNOWIONA', wToku: true }])
+    f2.dokonczPublikacje()
+    // ten sam commandId (ta sama referencja): Allegro odpowiada 422, komendę zna, więc wynik zamiast odstawienia
+    f2.putOffer('74', 'ENDED', 1, iso(-30))
+    const p = await a.pushStock([{ offerExternalId: '74', qty: 1, zakonczonaPrzezNasAt: iso(-29) }], 'k-2')
+    expect(p.kind).toBe('OK')
+    expect(pub(p)).toEqual([['74', 'WZNOWIONA']])
+  })
+})
+
+describe('W4: identyfikator komendy z tożsamości próby, nie z samej treści paczki', () => {
+  const R = { wznowRecznie: true, odczytZamowienAt: iso(0) }
+
+  it('A: „Wznów teraz” po odmowie i poprawce oferty: drugie kliknięcie wysyła NOWĄ komendę i wznawia', async () => {
+    const fake = fakeNow()
+    fake.putOffer('41', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    fake.rejectPublication.add('41')
+    const a = make(fake)
+    // job odstawiony po odmowie zostaje ten sam (ta sama `probaAt`), nowe jest tylko zlecenie
+    const odm = await a.pushStock([{ offerExternalId: '41', qty: 4, probaAt: iso(-30), wznowRecznieAt: iso(-20), ...R }], 'a-1')
+    expect(odm.kind).toBe('TRWALY')
+    fake.rejectPublication.delete('41') // sprzedawca poprawił ofertę w Allegro
+    const out = await a.pushStock([{ offerExternalId: '41', qty: 4, probaAt: iso(-30), wznowRecznieAt: iso(-1), ...R }], 'a-1')
+    expect(out.kind).toBe('OK')
+    expect(pub(out)).toEqual([['41', 'WZNOWIONA_RECZNIE']])
+    expect(fake.pubActions('ACTIVATE')).toEqual(['41', '41'])
+    expect(fake.publicationOf('41')).toBe('ACTIVE')
+  })
+
+  it('B: wznowiona, zakończona ręcznie, ponowne „Wznów teraz” przy tym samym stanie: nowa komenda, nie stary sukces', async () => {
+    const fake = fakeNow()
+    fake.putOffer('42', 'ENDED', 0, iso(-600), { endedBy: 'USER' })
+    const a = make(fake)
+    expect(pub(await a.pushStock([{ offerExternalId: '42', qty: 4, wznowRecznieAt: iso(-30), ...R }], 'b-1'))).toEqual([['42', 'WZNOWIONA_RECZNIE']])
+    fake.putOffer('42', 'ENDED', 4, iso(-10), { endedBy: 'USER' })
+    const out = await a.pushStock([{ offerExternalId: '42', qty: 4, wznowRecznieAt: iso(-1), ...R }], 'b-1')
+    expect(pub(out)).toEqual([['42', 'WZNOWIONA_RECZNIE']])
+    expect(fake.pubActions('ACTIVATE')).toEqual(['42', '42'])
+    expect(fake.publicationOf('42')).toBe('ACTIVE')
+  })
+
+  it('B (automat): nowe zakończenie z braku stanu (nowszy endedAt) przy tej samej treści paczki = nowa komenda ACTIVATE', async () => {
+    const fake = fakeNow()
+    const W = { wznawiajPoBrakuStanu: true, odczytZamowienAt: iso(0) }
+    fake.putOffer('43', 'ENDED', 0, iso(-600), { endedBy: 'EMPTY_STOCK' })
+    const a = make(fake)
+    expect(pub(await a.pushStock([{ offerExternalId: '43', qty: 2, ...W }], 'b-2'))).toEqual([['43', 'WZNOWIONA_AUTO']])
+    fake.putOffer('43', 'ENDED', 2, iso(-5), { endedBy: 'EMPTY_STOCK' }) // liczba sztuk z poprzedniej ilości zostaje na ofercie
+    const out = await a.pushStock([{ offerExternalId: '43', qty: 2, ...W }], 'b-2')
+    expect(pub(out)).toEqual([['43', 'WZNOWIONA_AUTO']])
+    expect(fake.pubActions('ACTIVATE')).toEqual(['43', '43'])
+    expect(fake.publicationOf('43')).toBe('ACTIVE')
+  })
+
+  it('C: ta sama paczka, inna lista ofert w ACTIVATE: osobna komenda; oferta spoza zadań skończonej komendy nigdy nie jest sukcesem', async () => {
+    const fake = fakeNow()
+    fake.putOffer('44', 'ENDED', 0, iso(-30), { endedBy: 'EMPTY_STOCK' })
+    fake.putOffer('45', 'ENDED', 0, iso(-30))
+    const a = make(fake)
+    // przebieg 1: 44 czeka na odczyt zamówień po zakończeniu (bez ACTIVATE), 45 (nasza) idzie w ACTIVATE
+    const p1 = [
+      { offerExternalId: '44', qty: 2, wznawiajPoBrakuStanu: true, odczytZamowienAt: iso(-60) },
+      { offerExternalId: '45', qty: 3, zakonczonaPrzezNasAt: iso(-29) },
+    ]
+    await a.pushStock(p1, 'c-1')
+    expect(fake.publicationOf('45')).toBe('ACTIVE')
+    expect(fake.publicationOf('44')).toBe('ENDED')
+    // przebieg 2: ta sama treść paczki, 44 przechodzi osłonę: ACTIVATE [44] to inna komenda niż ACTIVATE [45]
+    const p2 = [
+      { offerExternalId: '44', qty: 2, wznawiajPoBrakuStanu: true, odczytZamowienAt: iso(0) },
+      { offerExternalId: '45', qty: 3, zakonczonaPrzezNasAt: iso(-29) },
+    ]
+    const out = await a.pushStock(p2, 'c-1')
+    expect(pub(out)).toEqual(expect.arrayContaining([['44', 'WZNOWIONA_AUTO']]))
+    expect(fake.publicationOf('44')).toBe('ACTIVE')
+    expect(fake.pubCommands.size).toBe(2)
+    // skończona komenda pod identyfikatorem, w której zadaniach oferty nie ma: PRZEJSCIOWY, bez wpisu „wznowiona”
+    const f2 = fakeNow()
+    f2.putOffer('46', 'ENDED', 0, iso(-30))
+    f2.pubCommands.set(deriveReference(['c-2', 'allegro-publikacja', 'ACTIVATE', 0, `46@@@${iso(-30)}`]), { action: 'ACTIVATE', offers: ['47'], polls: 0, failed: new Map() })
+    const obca = await make(f2).pushStock([{ offerExternalId: '46', qty: 1, zakonczonaPrzezNasAt: iso(-29) }], 'c-2')
+    expect(obca.kind).toBe('PRZEJSCIOWY')
+    if (obca.kind === 'OK') throw new Error()
+    expect(obca.failedItems?.[0]?.message).toContain('nie podało wyniku oferty')
+    expect(pub(obca)).toEqual([])
+    expect(f2.publicationOf('46')).toBe('ENDED')
+  })
+
+  it('ilość 5, 3, 5, 3 jako osobne próby (te same treści paczek): cztery różne komendy, Allegro ma zawsze ostatnią wartość', async () => {
+    const fake = fakeNow()
+    fake.putOffer('48', 'ACTIVE', 1)
+    const a = make(fake, { zapisWlaczony: true, [KLUCZ_STAN_ZEROWY]: STAN_ZEROWY_WYSLIJ_ZERO })
+    const kolejne: [number, number][] = [
+      [5, -40],
+      [3, -30],
+      [5, -20],
+      [3, -10],
+    ]
+    for (const [qty, m] of kolejne) {
+      expect((await a.pushStock([{ offerExternalId: '48', qty, probaAt: iso(m) }], `q-${qty}`)).kind).toBe('OK')
+      expect(fake.stock.get('48')).toBe(qty)
+    }
+    expect(fake.qtyCommands.size).toBe(4)
   })
 })

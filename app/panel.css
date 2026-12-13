@@ -818,6 +818,11 @@ body.diff .prow.diff-row { box-shadow: 0 0 0 4px var(--red-ink); }
 .plist tr.orow:hover td { background: var(--kolor-powierzchnia-hover); }
 .plist tr.orow td { vertical-align: middle; }
 b.zero { color: var(--red-ink); }
+/* lista produktów, kolumna „Brakuje” (sztuki do nadrobienia): liczba jak „Dostępne 0” na czerwono; pusta komórka
+   (nic nie brakuje) nie zajmuje miejsca w karcie wiersza na telefonie */
+.plist a.brakuje { color: var(--red-ink); }
+@media (max-width: 760px) { .tbl.cards.plist td.brakuje-0 { display: none; } }
+@media (max-width: 1024px) { .plist a.brakuje { display: inline-flex; align-items: center; min-height: 44px; } }
 .today-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: var(--s3); }
 .today-sum .big { font: 700 28px/1.1 var(--f-display); font-variant-numeric: tabular-nums; }
 .bars.bars4 { grid-template-columns: max-content minmax(0, 1fr) 4ch max-content; }
@@ -835,12 +840,20 @@ tr.removed td { color: var(--ink-2); text-decoration: line-through; }
 .login-form .input { min-height: 44px; font-size: 16px; }
 .login-submit { min-height: 48px; font-size: 16px; margin-top: var(--s2); }
 .login-foot { margin-top: var(--s4); text-align: center; }
+/* drugi link pod kartą logowania („Załóż konto” przy otwartej rejestracji): tuż pod pierwszym, odstęp z marginesu akapitu */
+.login-foot + .login-foot { margin-top: 0; }
 /* strona linku do pobrania (app/pobierz): lista plików w karcie logowania, na telefonie przycisk pod nazwą */
 .pobierz-lista { list-style: none; margin: var(--s4) 0; padding: 0; display: flex; flex-direction: column; gap: var(--s3); }
 .pobierz-plik { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; padding: var(--s3); border: 1px solid var(--line); border-radius: 8px; }
 .pobierz-nazwa { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .pobierz-przycisk { flex: 0 0 auto; }
 @media (max-width: 480px) { .pobierz-przycisk { flex: 1 1 100%; } }
+/* strona linku do płatności (app/zaplac): dane płatności w karcie logowania, kwota wyróżniona */
+.zaplac-dane { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s2) var(--s4); margin: var(--s4) 0; padding: var(--s3); border: 1px solid var(--line); border-radius: 8px; }
+.zaplac-dane dt { color: var(--ink-2); }
+.zaplac-dane dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.zaplac-kwota { font: 700 22px/1.2 var(--f-display); font-variant-numeric: tabular-nums; }
+.zaplac-kontakt { margin-top: var(--s3); }
 @media (max-width: 1100px) { .filters-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .filters-grid .field:first-of-type { grid-column: 1 / -1; } }
 @media (max-width: 760px) {
   .filters-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1004,6 +1017,10 @@ fieldset.card { margin-inline: 0; min-width: 0; }
 .pol-ch li { overflow-wrap: anywhere; }
 @media (max-width: 760px) { .pol-actions .btn { width: 100%; } }
 .pol-buf th.right { text-align: right; }
+.pol-ok { margin: var(--s3) 0 0; padding: 8px 10px; border-radius: 8px; background: var(--leaf-tint); color: var(--leaf-dark); }
+.pol-zl th.right { text-align: right; }
+.pol-zl .pol-zl-chk { width: 44px; }
+.pol-zl .pol-zl-chk input { width: 20px; height: 20px; }
 
 /* Dodaj produkt, produkty bez stanu */
 .np-head-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
@@ -1086,7 +1103,8 @@ details.agent summary { cursor: pointer; font-weight: 600; min-height: 32px; dis
 .kz-dodaj-szukaj > :first-child { flex: 1 1 16rem; }
 .kz-dodaj-form { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
 .kz-wiersz { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: flex-end; }
-.kz-wiersz .btn, .kz-dodaj .btn, .kz-zmien .btn { min-height: 44px; }
+/* rząd akcji karty: zwykły przycisk (formularz, nieaktywny z powodem) tej samej wysokości co rozwijane obok */
+.kz-wiersz .btn, .kz-dodaj .btn, .kz-zmien .btn, .kz-poz-akcje .btn { min-height: 44px; }
 .kz-wiersz input { min-height: 44px; }
 /* sekcja „Przesyłka”: gabaryt i „Policz” w jednym wierszu tej samej wysokości (do 760 px jeden pod drugim, pełna
    szerokość); odstęp do „Utwórz przesyłkę” jako padding, żeby nie znikał przy łączeniu marginesów; utworzenie w równej siatce;
@@ -1290,6 +1308,9 @@ output.input { display: flex; align-items: center; }
 .ui-wiersz-formularza .ui-pole, .ui-wiersz-formularza .field { margin: 0; }
 .pw-przelicznik { width: 150px; }
 .pw-akcje { display: flex; flex-direction: column; gap: var(--odstep-2); align-items: flex-start; }
+/* karta produktu → Powiązania: wznawianie oferty, lista bez etykiety (nagłówek kolumny) i krótki dopisek pod nią */
+.pw-wzn { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.pw-wzn select.input { width: auto; min-width: 7.5rem; }
 .pw-akcje > details > summary { display: inline-flex; list-style: none; cursor: pointer; }
 .pw-akcje > details > summary::-webkit-details-marker { display: none; }
 .pw-akcje > details[open] > summary { margin-bottom: var(--odstep-2); }
@@ -1310,7 +1331,7 @@ output.input { display: flex; align-items: center; }
   .ui-wiersz-formularza > * { flex: 1 1 100%; }
 }
 
-/* Ustawienia → Użytkownicy (tabela + okno szczegółów), Druk, wspólne */
+/* Ustawienia → Zespół i dostęp → Użytkownicy (tabela + okno szczegółów), Druk, wspólne */
 .zawijaj { overflow-wrap: anywhere; }
 .osoba-kto { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--odstep-2, 8px); min-width: 0; }
 .osoba-kto > .small { flex-basis: 100%; }
@@ -1437,3 +1458,12 @@ html:has(.asystent-okno) .ui-toasty:not(.ui-toasty-bledy) { right: calc(var(--od
 .kat-nazwa { display: inline-block; padding-inline-start: calc(var(--kat-poziom, 0) * 20px); }
 .kat-akcje form.inline { display: contents; }
 @media (max-width: 760px) { .kat-nazwa { padding-inline-start: calc(var(--kat-poziom, 0) * 10px); } }
+
+/* rejestracja firmy: szersze pudełko niż logowanie, zgody z polem wyboru obok tekstu, pole-pułapka poza ekranem */
+.login-box.rejestracja-box { max-width: 480px; }
+.rejestracja-zgody { display: flex; flex-direction: column; gap: var(--s3); margin-top: var(--s2); }
+.rejestracja-zgoda label { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.45; cursor: pointer; }
+.rejestracja-zgoda input[type='checkbox'] { width: 20px; height: 20px; margin: 1px 0 0; flex: none; accent-color: var(--kolor-akcent); }
+.rejestracja-zgoda .ui-blad { margin: 4px 0 0 30px; }
+.rejestracja-pulapka { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
+.rejestracja-uwagi p { margin: 0 0 4px; line-height: 1.45; }

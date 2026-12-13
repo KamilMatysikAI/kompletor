@@ -98,3 +98,18 @@
   .ps-ustaw-form .field { flex: 1 1 100%; min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .ps-kafle a:hover { transform: none; } }
+
+/* blok „Nieopłacone, anulują się w ciągu …”: rama i odstępy jak karta „Sytuacje do obsługi” (.card), tabela .tbl.cards
+   jak „Kanały” (na wąskim ekranie wiersz = karta); przycisk akcji wyrównany do prawej na szerokim ekranie. */
+.pn-blok { margin: 0 0 var(--odstep-4); }
+.pn-opis { margin: 0 0 var(--odstep-3); max-width: 820px; }
+.pn-blok .pn-opis:last-child { margin: var(--odstep-3) 0 0; }
+.pn-tabela td { vertical-align: middle; }
+.pn-tabela th.right { text-align: right; }
+.pn-akcja { text-align: right; white-space: nowrap; }
+.pn-akcja form { display: inline; }
+@media (max-width: 760px) {
+  .pn-akcja { text-align: left; }
+  .tbl.cards td.pn-akcja { display: block; }
+  .tbl.cards td.pn-akcja::before { content: none; }
+}

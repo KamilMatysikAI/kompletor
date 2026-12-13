@@ -2,7 +2,7 @@
 // w bazie, a w logu jest sama nazwa albo kod błędu. Baza zastąpiona atrapą (bez Postgresa).
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../db', () => ({ organizationIdOf: () => 'org-test' }))
+vi.mock('../db', () => ({ organizationIdOf: () => 'org-test', klientTylkoDoOdczytu: () => false }))
 
 import { POPRZEDNIE_STARTOWE, STARTOWE, szablonyWiadomosci } from './szablony'
 

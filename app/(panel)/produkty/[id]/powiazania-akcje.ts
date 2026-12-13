@@ -6,6 +6,10 @@ import { revalidatePath } from 'next/cache'
 import { kodKonta, parseKodKonta } from '@/lib/kanaly/konta'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { odlaczOferte, PowiazaniaError, powiazZOferta, przepnijOferte, wskazTowarWfirmy } from '@/lib/produkty/powiazania'
+import { defaultRegistry } from '@/lib/adaptery/domyslne'
+import { ustawWznawianieOfertyProduktu, WznawianieError } from '@/lib/kanaly/wznawianie-ofert'
+
+const registry = defaultRegistry()
 
 export interface StanPowiazan {
   ok: boolean
@@ -52,6 +56,24 @@ export async function odlaczAkcja(_prev: StanPowiazan, form: FormData): Promise<
 export async function przepnijAkcja(_prev: StanPowiazan, form: FormData): Promise<StanPowiazan> {
   const ctx = await requirePermission('produkty.dodawanie')
   return wykonaj(ctx, form, async (productId) => (await przepnijOferte(ctx.db, { productId, offerId: form.get('powiazanie'), cel: form.get('cel'), sztuk: form.get('sztuk'), actorId: ctx.user.id })).info)
+}
+
+/**
+ * „Wznawiaj automatycznie, gdy wróci stan” przy ofercie (jak konto / tak / nie). Zmienia ustawienie w Kompletorze; przy
+ * włączeniu oferta zakończona przez kanał z braku stanu wraca przy najbliższym zapisie stanów (lib/kanaly/wznawianie-ofert.ts).
+ */
+export async function wznawianieAkcja(_prev: StanPowiazan, form: FormData): Promise<StanPowiazan> {
+  const ctx = await requirePermission('produkty.dodawanie')
+  return wykonaj(ctx, form, async (productId) => {
+    try {
+      const w = await ustawWznawianieOfertyProduktu(ctx.db, registry, { productId, offerId: form.get('powiazanie'), wartosc: form.get('wznawianie'), actorId: ctx.user.id })
+      if (w.zmieniono) revalidatePath('/ustawienia/kanaly', 'layout')
+      return w.info
+    } catch (e) {
+      if (e instanceof WznawianieError) throw new PowiazaniaError(e.message)
+      throw e
+    }
+  })
 }
 
 export async function wskazTowarAkcja(_prev: StanPowiazan, form: FormData): Promise<StanPowiazan> {

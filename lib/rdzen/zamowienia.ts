@@ -11,13 +11,15 @@ import { addBusinessDays } from './kalendarz'
 import { failedOnlineRemindAt, getPolicy, onlineConfirmingExpiresAt, stockReleaseAtFor, termsFor, type Policy, type Terms } from './polityka'
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
 import { ALERT_LINK_NIEPRZYWROCONY, przywrocLinki, uniewaznij } from '../cyfrowe/dostarczenia'
+import { anulujLinkiZamowieniaTx, POWOD_ANULOWANIA_ZAMOWIENIA, POWOD_POBRANIA } from '../platnosci-online/anulowanie'
 import { fakturaZBl } from './faktura-bl'
 import { BEZ_CELU_SCIEZKI, zamknijSciezkeTx } from './sciezka-cel'
-import { forcePushForOrder } from './propagacja'
+import { forcePushForOrder, forcePushPresaleUnlimited } from './propagacja'
 import { loadCarrierRules } from './przewoznicy'
 import { alertyPrzedsprzedazyPoTerminie } from './przydzial'
 import { normalizujWalute } from './waluta'
 import { zmienWaluteZamowienia } from './zmiana-waluty'
+import { decyzjaAnulowaniaPrzywroconego, POWOD_ANULOWANE_W_SKLEPIE_PO_PRZYWROCENIU, ZDARZENIE_ANULOWANIE_POMINIETE } from './otwarcie-przywroconego'
 import {
   ALERT_PLATNOSC_PO_ANULOWANIU,
   ALERT_ZWROT_WPLATY,
@@ -794,6 +796,8 @@ async function createOrder(tx: Tx, input: IncomingOrder, now: Date, wh: string):
     short += r.shortUnits
   }
   if (short > 0) await tx.order.update({ where: { id: order.id }, data: { flags: mergeFlags(order, { brakuje: true }) } })
+  // kanał sam zdjął sprzedane sztuki; cel przedsprzedaży bez limitu stoi, więc wysyłka wymuszona
+  if (!input.cancelled) await forcePushPresaleUnlimited(tx, order, now)
   // termin zwolnienia minął już przy przyjęciu (0 godzin albo zamówienie odczytane późno): zwolnienie od razu, a wynik
   // i zdarzenie przyjęcia pokazują stan po zwolnieniu (0 zarezerwowanych, 0 braków)
   const odRazu = !!stockReleaseAt && stockReleaseAt <= now && status === 'NOWE' && input.paymentState === 'UNPAID'
@@ -944,11 +948,42 @@ async function updateOrder(
   if (order.status !== 'ANULOWANE' && input.channelStatusRank != null && order.channelStatusRank != null && input.channelStatusRank < order.channelStatusRank) {
     await tx.order.update({ where: { id: order.id }, data: { ...base, ...setClarify(order, 'cofnięty status w kanale') } as never })
     await tx.orderEvent.create({ data: { orderId: order.id, kind: 'COFNIETY_STATUS', actorId: `system:${input.source}`, data: { z: order.channelStatusRank, na: input.channelStatusRank } } })
+    await forcePushPresaleUnlimited(tx, order, now) // kanał mógł oddać sobie sztuki (np. Woo przy powrocie do pending)
     return { orderId: order.id, outcome: 'ZMIANA', reservedUnits: 0, shortUnits: 0, status: 'DO_WYJASNIENIA' }
   }
   if (input.channelStatusRank != null) (base as Record<string, unknown>).channelStatusRank = input.channelStatusRank
 
+  // przywrócone z karty z alertem „zmień status w sklepie”: sklep pokazuje zamówienie jako otwarte i opłacone, więc
+  // alert jest załatwiony. Otwarte, ale nieopłacone (np. oczekujące) nic nie zamyka: późniejsze automatyczne anulowanie
+  // takiego zamówienia w sklepie nie może cicho anulować opłaconego u nas. Znacznik w flagach (ustawiany razem z
+  // alertem) = bez zapytania o alerty przy każdym odczycie.
+  if (input.cancelled === false && isPaid(input.paymentState) && order.status !== 'ANULOWANE' && flagsOf(order).otworzRecznie) {
+    await tx.alert.updateMany({ where: { kind: 'KANAL_OTWORZ_RECZNIE', ref: order.id, closedAt: null }, data: { closedAt: now, dedupeKey: null } })
+    const { otworzRecznie: _z, ...reszta } = flagsOf(order)
+    const flags = { ...reszta, ...(input.externalRevision ? { sklepOtwartyRewizja: input.externalRevision } : {}) }
+    await tx.order.update({ where: { id: order.id }, data: { flags: flags as Prisma.InputJsonValue } })
+    order = { ...order, flags: flags as Prisma.JsonObject }
+  }
+
   if (input.cancelled) {
+    // zamówienie przywrócone przez obsługę po wpłacie: sklep może jeszcze zwracać anulowanie sprzed naszego otwarcia
+    // (reguła w lib/rdzen/otwarcie-przywroconego.ts: stan zlecenia otwarcia i rewizja kanału po zapisie)
+    if (order.status !== 'ANULOWANE') {
+      const d = await decyzjaAnulowaniaPrzywroconego(tx, order.id, input.externalRevision, flagsOf(order).sklepOtwartyRewizja)
+      if (d.kind === 'POMIN') {
+        await tx.order.update({ where: { id: order.id }, data: base })
+        const juz = await tx.orderEvent.findFirst({ where: { orderId: order.id, kind: ZDARZENIE_ANULOWANIE_POMINIETE }, select: { id: true } })
+        if (!juz) await tx.orderEvent.create({ data: { orderId: order.id, kind: ZDARZENIE_ANULOWANIE_POMINIETE, actorId: `system:${input.source}`, data: { powod: d.powod, rewizja: input.externalRevision ?? null } } })
+        return { orderId: order.id, outcome: 'ZMIANA', reservedUnits: 0, shortUnits: 0, status: order.status }
+      }
+      if (d.kind === 'WYJASNIJ') {
+        const nowy = !clarifyReasons(flagsOf(order)).includes(POWOD_ANULOWANE_W_SKLEPIE_PO_PRZYWROCENIU)
+        const data = nowy ? { ...base, ...setClarify(order, POWOD_ANULOWANE_W_SKLEPIE_PO_PRZYWROCENIU) } : base
+        await tx.order.update({ where: { id: order.id }, data: data as never })
+        if (nowy) await tx.orderEvent.create({ data: { orderId: order.id, kind: 'ANULOWANE_W_KANALE_PO_PRZYWROCENIU', actorId: `system:${input.source}`, data: { rewizja: input.externalRevision ?? null } } })
+        return { orderId: order.id, outcome: 'ZMIANA', reservedUnits: 0, shortUnits: 0, status: nowy ? 'DO_WYJASNIENIA' : order.status }
+      }
+    }
     await tx.order.update({ where: { id: order.id }, data: base })
     const st = await cancelInTx(tx, book, { ...order, ...base }, 'CANCELLED', `system:${input.source}`, now)
     await book.flush(tx, now)
@@ -1121,6 +1156,9 @@ async function updateOrder(
     await tx.order.update({ where: { id: order.id }, data: { flags: mergeFlags(fresh, { brakuje: true }) } })
   }
   await refreshShortageWait(tx, order.id, now) // edycja może zabrać ostatnią rezerwację albo zamknąć braki
+  // przedsprzedaż bez limitu: kanał odlicza stan w różnych chwilach (Woo dopiero przy on-hold, processing albo wpłacie,
+  // nie przy pending), więc każda przyjęta rewizja otwartego zamówienia wymusza ponowną wysyłkę celu
+  if (status !== 'ANULOWANE') await forcePushPresaleUnlimited(tx, order, now)
   await book.flush(tx, now)
   return { orderId: order.id, outcome: 'ZMIANA', reservedUnits: reserved, shortUnits: short, status }
 }
@@ -1325,6 +1363,8 @@ async function reactivateInTx(
     reserved += r.reservedUnits
     short += r.shortUnits
   }
+  // przywrócone w kanale: kanał znowu zdjął sztuki, a cel przedsprzedaży bez limitu stoi
+  await forcePushPresaleUnlimited(tx, order, now)
   const paid = isPaid(input.paymentState)
   const natural: OrderStatus = paid ? 'DO_REALIZACJI' : 'NOWE'
   const policy = await getPolicy(tx)
@@ -1644,6 +1684,8 @@ async function applyPaymentInTx(
   // wpłata (z kanału albo z karty, także pobranie): potwierdzanie płatności bramką skończone
   const flagi = { niedoplata: false, niedoplataPoTerminie: undefined, potwierdzanieOnlineOd: undefined, ...(bezPowodu ? withReasons(zostaje) : {}) }
   await tx.order.update({ where: { id: order.id }, data: { ...upd, flags: mergeFlags(current, flagi) } as never })
+  // przełączenie na pobranie: klient płaci kurierowi, aktywny link do płatności online przestaje działać (jak /zaplac)
+  if (payment === 'COD') await anulujLinkiZamowieniaTx(tx, order.id, actorId, POWOD_POBRANIA, now)
   if (anulowanieBezWplaty) await tx.orderEvent.create({ data: { orderId, kind: 'ANULOWANIE_ODLOZONE_ZDJETE', actorId, data: { powod: 'wpłata klienta' } } })
   await tx.orderEvent.create({ data: { orderId, kind: eventKind, actorId, data: { payment } } })
   if (wyjasnione) await tx.orderEvent.create({ data: { orderId, kind: 'WYJASNIONE', actorId, data: { status: upd.status, powod: 'pełna wpłata po niedopłacie' } } })
@@ -1694,15 +1736,41 @@ export async function przywrocRezerwacjeZwolnionego(db: Db, orderId: string, ctx
   })
 }
 
-/** Płatność z bramki / panelu (T2). „Płatność i anulowanie wygrywają z przeterminowaniem” (5.3). */
-export async function markPaid(db: Db, orderId: string, payment: 'PAID' | 'COD' = 'PAID', ctx: Ctx = {}): Promise<OrderStatus> {
-  const now = ctx.now ?? new Date()
-  const wh = ctx.warehouseId ?? DEFAULT_WAREHOUSE
+/**
+ * Płatność z bramki / panelu (T2). „Płatność i anulowanie wygrywają z przeterminowaniem” (5.3).
+ * `poPrzywroceniu`: wołane w tej samej transakcji, pod blokadą zamówienia, tylko gdy płatność faktycznie przywróciła
+ * zamówienie anulowane za brak wpłaty (gałąź `EXPIRED_UNPAID` w `applyPaymentInTx`). Wołający dokłada tam swoje skutki
+ * przywrócenia (np. zlecenie otwarcia w sklepie), żeby odczyt z kanału po zdjęciu blokady widział je od razu.
+ * `przedPrzywroceniem`: wołane pod tą samą blokadą przed przyjęciem płatności, tylko gdy zamówienie pod blokadą jest
+ * anulowane za brak wpłaty; wyjątek z niego cofa całą transakcję (np. osłona karty: faktura już wystawiona).
+ * `przedPlatnoscia`: wołane pod blokadą przy każdym nieopłaconym zamówieniu, przed podstawą pełnej wpłaty i przed
+ * zmianą płatności, ze świeżym wierszem zamówienia; wyjątek cofa transakcję. Wołający sprawdza tu warunki zależne od
+ * stanu pod blokadą i dopisuje wpis wpłaty (bramka online). Zwraca `'wplata-wpisana'`, gdy dopisał prawdziwą wpłatę:
+ * wtedy podstawa wpłat spoza wpisów to część ze sklepu (`wplataKanalu` przy PARTIAL) albo 0, jak przy wpłacie PayU
+ * z linku, a nie „pełna wpłata minus wpisy”, więc nadwyżka zostaje „Do zwrotu”.
+ */
+export async function markPaid(
+  db: Db,
+  orderId: string,
+  payment: 'PAID' | 'COD' = 'PAID',
+  ctx: Ctx & { poPrzywroceniu?: (tx: Tx) => Promise<unknown>; przedPrzywroceniem?: (tx: Tx) => Promise<unknown>; przedPlatnoscia?: (tx: Tx, order: Order) => Promise<'wplata-wpisana' | void> } = {},
+): Promise<OrderStatus> {
+  const { poPrzywroceniu, przedPrzywroceniem, przedPlatnoscia, ...rest } = ctx
+  const now = rest.now ?? new Date()
+  const wh = rest.warehouseId ?? DEFAULT_WAREHOUSE
   return runTx(db, async (tx) => {
     const order = await lockOrderById(tx, orderId)
     if (isPaid(order.paymentState)) return order.status
-    if (payment === 'PAID') await podstawaPelnejWplaty(tx, order)
-    return platnoscPodBlokada(tx, orderId, payment, { ...ctx, now, warehouseId: wh })
+    const wpisana = przedPlatnoscia ? await przedPlatnoscia(tx, order) : undefined
+    if (payment === 'PAID') {
+      if (wpisana === 'wplata-wpisana') await podstawaZKanalu(tx, order)
+      else await podstawaPelnejWplaty(tx, order)
+    }
+    const przywracane = order.status === 'ANULOWANE' && order.cancelReason === 'EXPIRED_UNPAID'
+    if (przywracane && przedPrzywroceniem) await przedPrzywroceniem(tx)
+    const st = await platnoscPodBlokada(tx, orderId, payment, { ...rest, now, warehouseId: wh })
+    if (przywracane && st !== 'ANULOWANE' && poPrzywroceniu) await poPrzywroceniu(tx)
+    return st
   })
 }
 
@@ -1719,6 +1787,13 @@ export function kwotaZaplaconaPrzyPelnejWplacie(
 ): string {
   const ruch = wpisy.reduce((s, w) => s + (w.kind === 'ZWROT' ? -1 : 1) * grosze(w.amount), 0)
   return (Math.max(0, grosze(totalGross) - ruch) / 100).toFixed(2)
+}
+
+/** Podstawa wpłat spoza wpisów przy opłaceniu prawdziwą wpłatą z wpisu: część ze sklepu (PARTIAL) albo 0. */
+async function podstawaZKanalu(tx: Tx, order: Order): Promise<void> {
+  const f = flagsOf(order)
+  const podstawaGr = order.paymentState === 'PARTIAL' && f.wplataKanalu !== undefined ? grosze(f.wplataKanalu) : 0
+  await tx.order.update({ where: { id: order.id }, data: { flags: mergeFlags(order, { kwotaZaplacona: (podstawaGr / 100).toFixed(2) }) } })
 }
 
 async function podstawaPelnejWplaty(tx: Tx, order: Order): Promise<void> {
@@ -1828,6 +1903,8 @@ export async function cancelInTx(
   // linki do pobrania treści cyfrowej gasną razem z anulowaniem (także wysłane); anulowanie odłożone ich nie gasi,
   // robi to dopiero faktyczne anulowanie po rozstrzygnięciu faktury (lib/rdzen/rozchod.ts)
   await uniewaznij(tx, order.id, now)
+  // linki do płatności online (PayU) też: strona /zaplac odrzuca link anulowanego zamówienia, karta ma mówić to samo
+  await anulujLinkiZamowieniaTx(tx, order.id, actorId, POWOD_ANULOWANIA_ZAMOWIENIA, now)
   // klient coś wpłacił (częściowo w kanale albo wpłata na karcie): pieniądze do zwrotu, alert z kwotą
   const doZwrotu = await alertZwrotuWplaty(tx, fresh, now)
   const zGlownym = opts.zGlownym ? { zGlownym: opts.zGlownym, powod: 'anulowano razem z zamówieniem głównym' } : {}
@@ -1867,7 +1944,7 @@ async function produktyDoBlokady(tx: Tx, orderId: string): Promise<string[]> {
  * głównego i PRZED blokadą stanów (kolejność jak przy wydzielaniu dosyłki: główne → dosyłka → Stock). Zwraca
  * produkty dosyłek do dołożenia do blokady Stock. Nowa dosyłka nie powstanie w międzyczasie (wydzielenie blokuje główne).
  */
-async function zablokujDosylki(tx: Tx, order: Pick<Order, 'id' | 'parentOrderId'>): Promise<string[]> {
+export async function zablokujDosylki(tx: Tx, order: Pick<Order, 'id' | 'parentOrderId'>): Promise<string[]> {
   if (order.parentOrderId) return []
   const produkty: string[] = []
   // także wysłane i odebrane: cofnięcie ich statusu w równoległej transakcji nie może wprowadzić dosyłki do obróbki
@@ -1884,7 +1961,7 @@ async function zablokujDosylki(tx: Tx, order: Pick<Order, 'id' | 'parentOrderId'
  * pula przedsprzedaży przeliczona przez `releaseOrder`), dosyłka już w obróbce do „Do wyjaśnienia” z powodem.
  * Wysłane, odebrane, anulowane i reklamacje bez zmian; paczki z ręcznego podziału bez zmian.
  */
-async function dosylkiPoAnulowaniuGlownego(tx: Tx, book: StockBook, glowneId: string, actorId: string, now: Date): Promise<void> {
+export async function dosylkiPoAnulowaniuGlownego(tx: Tx, book: StockBook, glowneId: string, actorId: string, now: Date): Promise<void> {
   for (const { id } of await dosylkiGlownego(tx, glowneId)) {
     // blokada dosyłki zwykle już trzymana (`zablokujDosylki` przed blokadą stanów); tu tylko siatka bezpieczeństwa
     const d = await lockOrderById(tx, id)

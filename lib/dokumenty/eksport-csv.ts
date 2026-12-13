@@ -13,7 +13,7 @@
 // kwoty z chwili wystawienia bez podziału na stawki i uwagę. Dane nabywcy tylko w pliku: żadnych logów serwera z ich
 // treścią, jeden wpis w dzienniku podglądów (liczba dokumentów i identyfikatory zamówień, bez danych osobowych).
 import type { Prisma, PrismaClient } from '@prisma/client'
-import { PODGLAD_AUDIT } from '../klienci/odczyt'
+import { zapiszWpisPodgladu } from '../klienci/dziennik'
 import { sumaStawki } from '../ksef/fa3/builder'
 import { KOLEJNOSC_STAWEK } from '../ksef/fa3/typy'
 import { STATUS_WYSTAWIONA_POZA_KSEF, STATUSY_KSEF_WYSTAWIONE } from '../rdzen/dokument-sprzedazy'
@@ -144,7 +144,7 @@ export async function eksportFakturCsv(db: PrismaClient, f: FiltryFaktur, o: { a
   }
   if (lista.length) {
     const zamowienia = [...new Set(lista.map((d) => d.orderId))]
-    await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'faktury-csv', actorId: o.actorId, after: { cel: CEL_FAKTURY_CSV, zakres: 'PELNY', dokumenty: lista.length, zamowienia } } })
+    await zapiszWpisPodgladu(db, { entityId: 'faktury-csv', actorId: o.actorId, after: { cel: CEL_FAKTURY_CSV, zakres: 'PELNY', dokumenty: lista.length, zamowienia } })
   }
   return { csv: naglowek + linie.map((l) => `${l}\r\n`).join(''), dokumenty: lista.length, obciete }
 }

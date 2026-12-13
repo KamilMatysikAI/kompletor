@@ -24,6 +24,7 @@ import type { ProblemFa3 } from './fa3/typy'
 import { walidujFa3, type WynikWalidacji } from './fa3/xsd'
 import { parseKonfiguracjaKsef, programFaktur } from './konfiguracja'
 import { linieKsef } from './linie'
+import { zrodloPonownejWysylki } from '../zamowienia/ponowna-wysylka-widok'
 import { nabywcaKsef, odbiorcaDoCelu } from '../klienci/wejscia'
 import type { NabywcaFa3, WejscieFa3 } from './fa3/typy'
 
@@ -83,9 +84,10 @@ export function idSzkicu(organizationId: string, orderId: string, packageNo: num
  * Dlaczego zamówienie nie dostaje szkicu KSeF; null = dotyczy. Zamówienie bez wysyłki (`BEZ_WYSYLKI`, np. sam
  * e-book) fakturę dostaje: to sprzedaż usługi, tylko bez wiersza „Wysyłka”.
  */
-export function powodNieDotyczy(z: { status: OrderStatus; carrier: Carrier | null; liczbaPozycji: number }): string | null {
+export function powodNieDotyczy(z: { status: OrderStatus; carrier: Carrier | null; liczbaPozycji: number; flags?: unknown }): string | null {
   if (z.status === 'ANULOWANE') return 'Zamówienie anulowane.'
-  if (z.liczbaPozycji === 0) return 'Zamówienie nie ma pozycji.'
+  // ponowna wysyłka (A-572 cz. 2c) nie ma pozycji towarowych: faktura ma samą pozycję dostawy (`zlozPozycjeDokumentu`)
+  if (z.liczbaPozycji === 0 && !zrodloPonownejWysylki({ flags: z.flags ?? null })) return 'Zamówienie nie ma pozycji.'
   return null
 }
 
@@ -152,7 +154,7 @@ type OrderRow = Prisma.OrderGetPayload<{ include: { lines: true } }>
 /** Ten sam klucz oferty co `pozycjeZamowienia` (lib/wfirma/podglad.ts). */
 const kluczOferty = (channel: string, konto: string, oferta: string) => `${channel}|${konto}|${oferta}`
 
-export async function slowniki(db: Db, orders: OrderRow[]): Promise<{ products: Map<string, ProductRow>; offers: Map<string, number> }> {
+export async function slowniki(db: Pick<Db, 'channelOffer' | 'product'>, orders: OrderRow[]): Promise<{ products: Map<string, ProductRow>; offers: Map<string, number> }> {
   const lines = orders.flatMap((o) => o.lines)
   const offers = new Map(
     (await db.channelOffer.findMany({ where: { externalId: { in: lines.flatMap((l) => (l.offerId ? [l.offerId] : [])) } }, select: { channel: true, channelAccountId: true, externalId: true, qtyBasePerOffer: true } })).map((x) => [
@@ -200,7 +202,7 @@ async function przygotuj(db: Db, settings: Prisma.JsonValue, o: OrderRow, sl: Aw
   const gdzie = { orderId: o.id, packageNo: o.packageNo, returnId: '' }
   // zamówienie w obcej walucie (kwoty nie są w złotych) — bez szkicu, faktura ręcznie (lib/rdzen/waluta.ts)
   const powod =
-    powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.filter((l) => !l.removed).length }) ??
+    powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.filter((l) => !l.removed).length, flags: o.flags }) ??
     (waluta === undefined ? (await blokadaFakturyWaluta(db, o))?.powod : obcaWaluta(waluta) ? powodFakturyRecznej(waluta) : null) ??
     null
   if (powod) {
@@ -383,12 +385,12 @@ export async function podgladKsef(db: Db, orderId: string): Promise<PodgladKsef 
   organizationIdOf(db)
   const org = await db.organization.findFirst({ select: { settings: true } })
   if (programFaktur(org?.settings) !== 'ksef') return null
-  const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, status: true, carrier: true, packageNo: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true, lines: { where: { removed: false }, select: { id: true } } } })
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, status: true, carrier: true, packageNo: true, channel: true, channelAccountId: true, externalId: true, parentOrderId: true, flags: true, lines: { where: { removed: false }, select: { id: true } } } })
   if (!o) return null
   // ten sam powód co `przygotuj`, więc zamówienie w obcej walucie nie pokazuje „Przygotuj”
   const r = await db.ksefInvoiceDraft.findFirst({ where: { orderId, packageNo: o.packageNo, returnId: '' } })
   // faktura z numerem (wystawiona przed bezpiecznikiem) zostaje widoczna; powód waluty tylko bez numeru
-  const nieDotyczy = powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.length }) ?? (r?.numer ? null : (await blokadaFakturyWaluta(db, o))?.powod ?? null)
+  const nieDotyczy = powodNieDotyczy({ status: o.status, carrier: o.carrier, liczbaPozycji: o.lines.length, flags: o.flags }) ?? (r?.numer ? null : (await blokadaFakturyWaluta(db, o))?.powod ?? null)
   const problemy = r && Array.isArray(r.problems) ? (r.problems as unknown as ProblemFa3[]).filter((p) => p && typeof p.tekst === 'string') : []
   const wal = r?.walidacja && typeof r.walidacja === 'object' && !Array.isArray(r.walidacja) ? (r.walidacja as Record<string, unknown>) : {}
   return {

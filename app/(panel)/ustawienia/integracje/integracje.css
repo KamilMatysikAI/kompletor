@@ -24,3 +24,8 @@
   .integracja-stany { grid-column: 2 / -1; grid-row: 2; justify-content: flex-start; }
   .integracja > .btn { grid-column: 3; grid-row: 1; }
 }
+
+/* Płatności online (PayU): kroki „Skąd wziąć klucze” */
+.payu-kroki { margin: 0; padding-left: 1.25rem; }
+.payu-kroki li + li { margin-top: var(--s2); }
+.payu-kroki .mono { overflow-wrap: anywhere; }

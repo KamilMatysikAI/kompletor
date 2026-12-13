@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { allowedHostsZEnv, parseName, parseZulipSite, powiadomieniaZEnv, publicUrlZEnv, routesOf, wysylkaZEnv } from './adres'
-import { DEFAULT_ROUTES, groupOf, kindLabel } from './grupy'
+import { DEFAULT_ROUTES, groupOf, kindLabel, sciezkaZamowieniaAlertu } from './grupy'
 import { alertMessage, safeRef } from './tresc'
 import { sendZulipMessage } from './zulip'
 
@@ -145,6 +145,12 @@ describe('treść wiadomości bez danych klientów', () => {
     expect(m).toContain('14:05')
     expect(m).toContain('https://panel.firma.test/pulpit')
     expect(alertMessage({ kind: 'X', ref: 'a', createdAt: at }, 'F', null)).not.toContain('http')
+    // płatność PayU do sprawdzenia (A-572): etykieta i odnośnik prosto do karty zamówienia (ref = id zamówienia)
+    const p = alertMessage({ kind: 'PLATNOSC_ONLINE', ref: 'cmzam0001', createdAt: at }, 'Firma Testowa', 'https://panel.firma.test')
+    expect(p).toContain('Płatność online (PayU) do sprawdzenia')
+    expect(p).toContain('[Otwórz zamówienie](https://panel.firma.test/zamowienia/cmzam0001)')
+    expect(sciezkaZamowieniaAlertu('PLATNOSC_ONLINE', 'zle/../id')).toBeNull()
+    expect(sciezkaZamowieniaAlertu('FAKTURA_BLAD', 'cmzam0001')).toBeNull()
     expect(safeRef('jan.kowalski@przyklad.test')).toBe('(ukryty)')
     expect(safeRef('ALLEGRO_SD/71045')).toBe('ALLEGRO_SD/71045')
     expect(safeRef('a`b\nc')).toBe('a b c')

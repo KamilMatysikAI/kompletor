@@ -47,12 +47,13 @@ enum Channel {
   ALLEGRO
   EMPIK
   EASYTOOLS
-  BL_INNE // InPost Buy, TikTok i inne źródła obsługiwane jeszcze przez BL
+  BL_INNE // TikTok i inne źródła obsługiwane jeszcze przez BL
   RECZNE
   AI // dostawca AI jako zwykła integracja (adapterKey np. „ai.anthropic.v1”, model i limity w config); nie kanał sprzedaży
   SHOPER
   PRESTASHOP
   IDOSELL
+  INPOST_BUY // marketplace InPost Buy (adapter inpost.buy.v1)
 }
 
 enum ChannelMode {
@@ -354,6 +355,10 @@ model ChannelOffer {
   // niż brak stanu albo nie podał powodu. Dopóki oferta nie zakończy się ponownie (inne `endedAt`), Kompletor nie pyta
   // kanału drugi raz. Poza wyzwalaczem rejestru (nie zmienia treści zapisu stanu).
   autoResumeSkipEndedAt DateTime?
+  // „Wznów teraz” z ekranu konta: chwila zlecenia ręcznego wznowienia. Worker przy najbliższym zapisie stanu
+  // wznawia ofertę zakończoną w kanale niezależnie od powodu zakończenia i kasuje pole, gdy sprawa jest rozstrzygnięta
+  // (wznowiona, zbędna albo odmowa kanału). Poza wyzwalaczem rejestru (zlecenie idzie wymuszonym jobem stanu).
+  manualResumeAt        DateTime?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 
@@ -708,6 +713,7 @@ model Order {
   notes             OrderNote[]
   messages          OrderMessage[]
   payments          OrderPayment[]
+  paymentLinks      PaymentLink[]
   channelWrites     ChannelWrite[]
   packBasket        PackBasket?
   automationRuns    AutomationRun[]
@@ -1105,6 +1111,9 @@ model ReservationPolicy {
   // Przedsprzedaż: WAIT_ALL = zamówienie czeka w całości na towar, SPLIT = wysyłka dostępnych pozycji i dosyłka
   // (etap 2). Tekst, nie enum; nadpisanie na zamówieniu w Order.flags.przedsprzedazTryb.
   presaleSplitMode                String       @default("WAIT_ALL")
+  // Ostrzeżenie dla biura (pulpit, powiadomienie rano): nieopłacone „Nowe”, którym termin anulowania wypada w ciągu
+  // tylu dni roboczych; 0 = bez ostrzeżenia (lib/panel/nieoplacone-wymaga.ts).
+  unpaidWarningBusinessDays       Int          @default(1)
   updatedAt                       DateTime     @updatedAt
 }
 
@@ -1248,6 +1257,8 @@ model Organization {
   customerDataSettings   CustomerDataSettings?
   orderNotes             OrderNote[]
   orderPayments          OrderPayment[]
+  paymentLinks           PaymentLink[]
+  paymentLinkAttempts    PaymentLinkAttempt[]
   mailSettings           MailSettings?
   mailTemplates          MailTemplate[]
   orderMessageTemplates  OrderMessageTemplate[]
@@ -1261,8 +1272,12 @@ model Organization {
   priceListEntries       PriceListEntry[]
   channelPriceRules      ChannelPriceRule[]
   channelOfferPrices     ChannelOfferPrice[]
+  documentAcceptances    DocumentAcceptance[]
+  hostingAccount         HostingAccount? // konto hostingu (brak = bez limitów i bez zmian zachowania)
+  registration           Registration? // rejestracja przez formularz; brak = firma od operatora albo self-host
   digitalAssets          DigitalAsset[]
   digitalDeliveries      DigitalDelivery[]
+  channelPriceSyncs      ChannelPriceSync[]
 }
 
 // Reguły „metoda dostawy z kanału → przewoźnik i moduł wysyłki” (spec 7.2), pierwsza pasująca wygrywa.
@@ -1892,26 +1907,28 @@ model ReturnLine {
 // Stan kolejki wywołań wFirmy firmy (jeden klucz API = jedna kolejka): wstrzymanie po limicie, termin pełnego
 // odczytu (wstrzymywany przez faktury najwyżej 30 min), test filtra find, raport innych magazynów.
 model WfirmaQueueState {
-  organizationId        String       @id @default(dbgenerated("current_setting('app.org_id'::text)"))
-  organization          Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  pausedUntil           DateTime?
-  pauseReason           String?
-  fullReadDueSince      DateTime? // pełny odczyt czeka od tej chwili (null = nie zlecony)
-  fullReadPage          Int          @default(0) // następna strona pełnego odczytu (1…)
-  fullReadSentAt        DateTime? // requestSentAt pierwszej strony bieżącego przebiegu
-  lastFullReadAt        DateTime?
-  findCheckOkAt         DateTime? // test kontrolny find (filtr id_external działa)
-  findCheckFailedAt     DateTime?
+  organizationId          String       @id @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization            Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  pausedUntil             DateTime?
+  pauseReason             String?
+  fullReadDueSince        DateTime? // pełny odczyt czeka od tej chwili (null = nie zlecony)
+  fullReadPage            Int          @default(0) // następna strona pełnego odczytu (1…)
+  fullReadSentAt          DateTime? // requestSentAt pierwszej strony bieżącego przebiegu
+  lastFullReadAt          DateTime?
+  findCheckOkAt           DateTime? // test kontrolny find (filtr id_external działa)
+  findCheckFailedAt       DateTime?
   // weryfikacja: osobny test kontrolny find dla korekt (inny endpoint wFirmy niż faktury)
-  findCheckCorrOkAt     DateTime?
-  findCheckCorrFailedAt DateTime?
-  otherWhReportAt       DateTime? // ostatni dzienny raport stanów na pozostałych magazynach (8.1)
-  runLockId             String? // dzierżawa przebiegu kolejki
-  runLockUntil          DateTime?
-  lastNightSyncAt       DateTime? // nocna pełna synchronizacja kanałów firmy
-  fullReadPriceErrorAt  DateTime? // bieżący pełny odczyt miał błąd zapisu cen: cenniki nie dostaną daty odczytu
-  wfirmaPriceGroups     String[]     @default([]) // nazwy grup cen widziane w odczycie wFirmy (podpowiedź przy cenniku)
-  updatedAt             DateTime     @updatedAt
+  findCheckCorrOkAt       DateTime?
+  findCheckCorrFailedAt   DateTime?
+  otherWhReportAt         DateTime? // ostatni dzienny raport stanów na pozostałych magazynach (8.1)
+  runLockId               String? // dzierżawa przebiegu kolejki
+  runLockUntil            DateTime?
+  lastNightSyncAt         DateTime? // nocna pełna synchronizacja kanałów firmy
+  fullReadPriceErrorAt    DateTime? // bieżący pełny odczyt miał błąd zapisu cen: cenniki nie dostaną daty odczytu
+  wfirmaPriceGroups       String[]     @default([]) // nazwy grup cen widziane w odczycie wFirmy (podpowiedź przy cenniku)
+  // ostatnia strona pełnego odczytu przesunęła kursor, a ceny i data odczytu cenników jeszcze niezapisane: wysyłka cen stoi
+  fullReadPricesPendingAt DateTime?
+  updatedAt               DateTime     @updatedAt
 }
 
 // faktura z BL (getInvoices, tylko odczyt) do rozchodu w cieniu (spec 9.1). Same numery i daty — dane
@@ -2084,8 +2101,11 @@ model Invitation {
   permissions       String[]     @default([])
   /// odebrane z zestawu roli; osoba dostaje je przy przyjęciu zaproszenia razem z `permissions`
   deniedPermissions String[]     @default([])
-  invitedById       String
-  invitedBy         User         @relation(fields: [invitedById], references: [id], onDelete: Cascade)
+  /// null = zaproszenie od operatora instalacji (pierwszy właściciel firmy założonej przez API operatora)
+  invitedById       String?
+  invitedBy         User?        @relation(fields: [invitedById], references: [id], onDelete: Cascade)
+  /// zaproszenie wystawione przez API operatora: bez zapraszającego w firmie, tylko na rolę właściciela
+  odOperatora       Boolean      @default(false)
   tokenHash         String       @unique
   expiresAt         DateTime
   acceptedAt        DateTime?
@@ -2647,6 +2667,10 @@ model ChannelOfferRead {
   vatRate          String?
   imageUrls        String[]     @default([])
   active           Boolean      @default(true)
+  // status oferty w kanale, gdy kanał go podaje (Allegro `publication.status`: ACTIVE, ACTIVATING, INACTIVE = szkic,
+  // ENDED = zakończona); NULL = kanał nie podaje albo odczyt sprzed migracji 20261209110000. `active` = false obejmuje
+  // też szkice, więc „zakończona” rozpoznajemy po tym polu (lib/kanaly/wznawianie-ofert.ts).
+  channelStatus    String?
   // POWIAZANA | BEZ_SKU | WIELOZNACZNE | BEZ_PRODUKTU | BLAD (lib/kanaly/oferty.ts)
   state            String
   note             String?
@@ -2774,6 +2798,80 @@ model OrderPayment {
 
   @@index([orderId, paidAt])
   @@index([organizationId, kind, exportedAt])
+}
+
+enum PaymentLinkReason {
+  DOPLATA // brakująca kwota przy opłaconym zamówieniu (domówienie, zmiana pozycji)
+  CALOSC // kwota do zapłaty przy nieopłaconym zamówieniu (po odjęciu wpłat)
+  WYSYLKA // ponowna wysyłka: koszt doliczony do zamówienia
+}
+
+enum PaymentLinkStatus {
+  AKTYWNY
+  OPLACONY
+  ANULOWANY
+  WYGASL
+}
+
+// Link do płatności online z karty zamówienia (lib/platnosci-online/link.ts). Klient dostaje stały adres
+// /zaplac/<token>; każde kliknięcie „Zapłać” zakłada nową próbę u operatora (PaymentLinkAttempt), więc adres z maila
+// nie wygasa razem z płatnością operatora. Token 32 bajty: do wyszukania tylko skrót SHA-256 (`tokenHash`), a do
+// ponownego pokazania na karcie i w mailu szyfrogram kluczem głównym sekretów (AAD = firma + „platnosc:<tokenHash>”,
+// jak DigitalDelivery), czyszczony, gdy link przestaje być aktywny. Najwyżej jeden AKTYWNY link na zamówienie: indeks
+// częściowy "PaymentLink_aktywny_na_zamowienie" tylko w migracji 20261210090000_link_platnosci_payu.
+model PaymentLink {
+  organizationId String            @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String            @id @default(cuid())
+  orderId        String
+  amount         Decimal           @db.Decimal(12, 2)
+  currency       String            @default("PLN")
+  title          String
+  reason         PaymentLinkReason
+  tokenHash      String            @unique
+  sealedToken    Bytes?
+  sealedIv       Bytes?
+  sealedTag      Bytes?
+  keyVersion     Int?
+  status         PaymentLinkStatus @default(AKTYWNY)
+  expiresAt      DateTime
+  actorId        String // kto utworzył: user:<id> albo system:<moduł>
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  // pierwsze i ostatnie wejście klienta na stronę linku (karta: „czy klient otwierał”)
+  openedAt       DateTime?
+  lastOpenedAt   DateTime?
+  paidAt         DateTime?
+  closedAt       DateTime? // anulowanie albo wygaśnięcie
+  closedById     String?
+
+  order    Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  attempts PaymentLinkAttempt[]
+
+  @@index([orderId, createdAt])
+  @@index([organizationId, status, expiresAt])
+}
+
+// Jedna próba płatności u operatora (PayU) z linku: `extOrderId` = nasz identyfikator wysłany do operatora (po nim
+// powiadomienie wskazuje firmę), `payuOrderId` = identyfikator zamówienia u operatora. `settledAt` = wpłata zapisana
+// na zamówieniu (OrderPayment); drugi raz ta sama próba nie rozlicza się (idempotencja powiadomień).
+model PaymentLinkAttempt {
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String       @id @default(cuid())
+  linkId         String
+  extOrderId     String       @unique
+  // unikalny w obrębie firmy; zapis tylko z odpowiedzi PayU przy utworzeniu albo po potwierdzonym COMPLETED
+  payuOrderId    String?
+  status         String       @default("NOWA") // NOWA | BLAD | status operatora (PENDING, COMPLETED, CANCELED, …)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  settledAt      DateTime?
+
+  link PaymentLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, payuOrderId])
+  @@index([linkId, createdAt])
 }
 
 // ═══: poczta do klientów i biura ══════════════════════════════════
@@ -3271,6 +3369,78 @@ model ChannelOfferPrice {
   setAt          DateTime     @default(now())
 }
 
+// ═══ Konto hostingu firmy (API operatora) ═════════════════════════
+
+// Stan konta firmy na instalacji prowadzonej dla wielu firm (lib/hosting/konto.ts). Brak wiersza = firma bez hostingu
+// (każdy self-host): żadnych limitów i żadnej zmiany zachowania. Zapis wyłącznie przez API operatora (klient
+// systemowy, lib/operator/firmy.ts); rola aplikacji ma tylko SELECT własnego wiersza (RLS), więc panel firmy nie zmieni
+// sobie stanu. Limity null = bez limitu.
+model HostingAccount {
+  organizationId       String       @id @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  stan                 String // trial | active | past_due | suspended | closed
+  pakiet               String?
+  limitZamowienMiesiac Int?
+  limitUzytkownikow    Int?
+  limitKontKanalow     Int?
+  koniecProby          DateTime?
+  terminPlatnosci      DateTime?
+  komunikat            String?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+}
+
+/// Akceptacja dokumentów hostingu (regulamin, umowa powierzenia) przez właściciela firmy: jaki dokument, która wersja,
+/// kiedy i kto. Wiersze tylko dopisywane; nowa wersja dokumentu = nowy wiersz. Self-host nie zapisuje tu nic.
+model DocumentAcceptance {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  dokument       String // regulamin | umowa-powierzenia
+  wersja         String
+  userId         String
+  /// e-mail i imię osoby w chwili akceptacji (konto może później zmienić dane)
+  email          String
+  imie           String
+  acceptedAt     DateTime     @default(now())
+  /// adres IP przy akceptacji (rejestracja przez formularz i ekran akceptacji w panelu); null = wpisy sprzed tej kolumny
+  ip             String?
+
+  @@unique([organizationId, dokument, wersja])
+  @@index([organizationId, acceptedAt])
+}
+
+/// Rejestracja firmy przez publiczny formularz (tylko hosting z `REJESTRACJA_OTWARTA=1`, lib/hosting/rejestracja.ts).
+/// Firma powstaje dopiero po kliknięciu linku z maila. Tabela systemowa z polityką „nikt” (jak PasswordReset): czyta
+/// i zapisuje tylko kod systemowy. Hasło wyłącznie jako skrót argon2, token wyłącznie jako SHA-256.
+model Registration {
+  id             String        @id @default(cuid())
+  email          String // małymi literami
+  nip            String // 10 cyfr
+  nazwa          String
+  /// link = próba z linkiem; konto / nip = sam mail odmowny (wiersz od razu cofnięty, liczy się do limitu adresu)
+  rodzaj         String        @default("link")
+  zgodaMarketing Boolean       @default(false)
+  /// chwila zaznaczenia zgody na maile o nowościach (null = bez zgody)
+  zgodaMarketingAt DateTime?
+  /// wersje dokumentów widziane przy zgodzie: [{ dokument, wersja }]
+  dokumenty      Json
+  ip             String
+  tokenHash      String        @unique
+  expiresAt      DateTime
+  /// cofnięta: próba odmowna (od razu) albo inny link tego adresu lub NIP-u potwierdzony wcześniej
+  revokedAt      DateTime?
+  confirmedAt    DateTime?
+  organizationId String?       @unique
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  createdAt      DateTime      @default(now())
+
+  @@index([email, createdAt])
+  @@index([nip, createdAt])
+  @@index([expiresAt])
+  @@index([createdAt])
+}
+
 // ─── Treść cyfrowa produktów bez stanu (lib/cyfrowe/) ────────────────────────────────────────────────────────
 
 enum DigitalAssetKind {
@@ -3337,4 +3507,40 @@ model DigitalDelivery {
 
   @@index([organizationId, orderId])
   @@index([organizationId, sentAt])
+}
+
+// Rejestr wysłanych cen regularnych oferty konta kanału (lib/ceny/zapis.ts). Ta sama cena nie wraca do kanału częściej
+// niż siatka konta; ta sama cena z trwałym błędem nie wraca wcale (do zmiany ceny); zmiana ponad próg firmy czeka na
+// potwierdzenie (`confirmedGr` = potwierdzona kwota). Bez danych klientów: numery ofert i kwoty.
+model ChannelPriceSync {
+  organizationId   String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  channel          Channel
+  channelAccountId String
+  offerExternalId  String
+  /// ostatnia cena przyjęta przez kanał (grosze, brutto) i jej waluta
+  sentGr           Int?
+  currency         String?
+  sentAt           DateTime?
+  reference        String?
+  /// kolejne trwałe błędy (OK zeruje); `failedGr` = cena, przy której wystąpił ostatni
+  failures         Int          @default(0)
+  lastError        String?
+  failedGr         Int?
+  failedAt         DateTime?
+  /// potwierdzona na ekranie kwota zmiany ponad próg (ważna tylko dla tej kwoty)
+  confirmedGr      Int?
+  confirmedBy      String?
+  confirmedAt      DateTime?
+  /// identyfikator zapisu w kanale (komenda Allegro, import i linia pliku Empiku); `importCheckedAt` = wynik importu odczytany
+  externalRef      String?
+  importCheckedAt  DateTime?
+  /// ślad próby zapisany PRZED żądaniem (cena i czas; `reference` = referencja próby); czyszczony po wyniku
+  pendingGr        Int?
+  pendingAt        DateTime?
+  /// ile razy z rzędu kanał po wysłaniu dalej pokazywał inną cenę (zmiana ceny zeruje)
+  unconfirmed      Int          @default(0)
+  updatedAt        DateTime     @updatedAt
+
+  @@id([organizationId, channel, channelAccountId, offerExternalId])
 }

@@ -445,7 +445,10 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
         f !== 'app/api/mcp/route.ts' &&
         f !== 'app/api/kanaly/woo/klucze/route.ts' &&
         f !== 'app/api/pobierz/[token]/[assetId]/route.ts' &&
+        f !== 'app/api/zaplac/[token]/route.ts' && // link do płatności z maila, test niżej
+        f !== 'app/api/platnosci/payu/notify/route.ts' && // powiadomienia PayU (podpis), test niżej
         !f.startsWith('app/api/v1/') &&
+        !f.startsWith('app/api/operator/') && // token operatora, test niżej
         !f.startsWith('app/api/druk/'),
     )
     const bad = routes.filter((f) => !/requireSession|requirePermission/.test(readFileSync(path.join(ROOT, f), 'utf8')))
@@ -453,8 +456,22 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
     const pages = appFiles.filter((f) => /page\.tsx$/.test(f) && !f.startsWith('app/(panel)/'))
     // /zaproszenie publiczne z założenia (proxy.ts), GET niczego nie przyjmuje
     // /nie-pamietam-hasla i /nowe-haslo publiczne z założenia (reset hasła mailem, proxy.ts), GET niczego nie zmienia
+    // /rejestracja i /rejestracja/potwierdz publiczne tylko w hostingu z otwartą rejestracją (inaczej 404), GET niczego nie zakłada;
     // /pobierz/[token] publiczne z założenia (link do pobrania treści cyfrowej z maila), GET niczego nie zmienia
-    expect(pages.sort()).toEqual(['app/(stanowisko)/stanowisko/page.tsx', 'app/logowanie/page.tsx', 'app/nie-pamietam-hasla/page.tsx', 'app/nowe-haslo/page.tsx', 'app/page.tsx', 'app/pobierz/[token]/page.tsx', 'app/start/page.tsx', 'app/zaproszenie/page.tsx'])
+    // /zaplac/[token] publiczne z założenia (link do płatności z maila); GET zapisuje tylko chwilę otwarcia linku
+    expect(pages.sort()).toEqual([
+      'app/(stanowisko)/stanowisko/page.tsx',
+      'app/logowanie/page.tsx',
+      'app/nie-pamietam-hasla/page.tsx',
+      'app/nowe-haslo/page.tsx',
+      'app/page.tsx',
+      'app/pobierz/[token]/page.tsx',
+      'app/rejestracja/page.tsx',
+      'app/rejestracja/potwierdz/page.tsx',
+      'app/start/page.tsx',
+      'app/zaplac/[token]/page.tsx',
+      'app/zaproszenie/page.tsx',
+    ])
   })
 
   it('link do pobrania: strona i trasa pliku bez sesji idą wyłącznie przez lib/cyfrowe/pobranie.ts (token przed bazą)', () => {
@@ -477,6 +494,23 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
     expect(naglowki).toMatch(/naglowekZalacznika\(/)
     expect(naglowki).toMatch(/'X-Content-Type-Options': 'nosniff'/)
     expect(naglowki).toMatch(/'Accept-Ranges': 'none'/)
+  })
+
+  it('link do płatności: strona, „Zapłać” i powiadomienia PayU bez sesji idą wyłącznie przez lib/platnosci-online/link.ts', () => {
+    const routes = appFiles.filter((f) => (f.startsWith('app/api/zaplac/') || f.startsWith('app/api/platnosci/')) && /route\.ts$/.test(f)).sort()
+    expect(routes).toEqual(['app/api/platnosci/payu/notify/route.ts', 'app/api/zaplac/[token]/route.ts'])
+    for (const f of [...routes, 'app/zaplac/[token]/page.tsx']) {
+      const src = readFileSync(path.join(ROOT, f), 'utf8')
+      // bez własnego klienta bazy i bez sesji: odnalezienie po skrócie tokenu albo po próbie tylko w module linku
+      expect(src, f).not.toMatch(/@\/lib\/db|systemPrisma|createSystemClient|createOrgClient|prismaForOrg|requireSession|cookies\(/)
+      expect(src, f).toMatch(/@\/lib\/platnosci-online\/link/)
+    }
+    // „Zapłać” tylko POST (GET z maila niczego nie zakłada), powiadomienia tylko POST
+    for (const f of routes) {
+      const src = readFileSync(path.join(ROOT, f), 'utf8')
+      expect([...src.matchAll(/export (?:async )?function (\w+)/g)].map((m) => m[1]).sort(), f).toEqual(['GET', 'POST'])
+      expect(src, f).toMatch(/status: 405/)
+    }
   })
 
   it('jedyna trasa /api/kanaly bez sesji to klucze ze sklepu Woo; bramką jest przyjmijKluczeWoo (podpis przed bazą)', () => {
@@ -535,6 +569,21 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
     expect(http).not.toMatch(/@\/lib\/db|createOrgClient|prismaForOrg|systemPrisma/)
   })
 
+  it('każda trasa /api/operator przechodzi przez bramkę operatora (trasaOperatora/trasaFirmy), bez sesji i bez własnego klienta bazy', () => {
+    const routes = appFiles.filter((f) => f.startsWith('app/api/operator/'))
+    expect(routes.length).toBeGreaterThanOrEqual(6)
+    const bad = routes.filter((f) => {
+      const src = readFileSync(path.join(ROOT, f), 'utf8')
+      if (!/route\.ts$/.test(f)) return true
+      const handlers = [...src.matchAll(/export async function (GET|POST|PUT|PATCH|DELETE)\([^)]*\)[^{]*\{\s*\n([\s\S]*?)\n\}/g)]
+      return !handlers.length || handlers.some(([, , body]) => !/return trasa(Operatora|Firmy)\(req,/.test(body ?? '')) || /@\/lib\/db|createOrgClient|prismaForOrg|systemPrisma|requireSession|requirePermission|cookies\(/.test(src)
+    })
+    expect(bad).toEqual([])
+    // bramka: requireOperator przed czymkolwiek innym
+    const trasy = readFileSync(path.join(ROOT, 'lib/operator/trasy.ts'), 'utf8')
+    expect((trasy.match(/const ctx = requireOperator\(req, deps\)\n\s*if \(ctx instanceof Response\) return ctx/g) ?? []).length).toBe(2)
+  })
+
   it('każda trasa /api/druk zaczyna od tokenu stanowiska, bez sesji panelu i bez własnego klienta bazy', () => {
     const routes = appFiles.filter((f) => f.startsWith('app/api/druk/') && /route\.ts$/.test(f))
     expect(routes.sort()).toEqual(['app/api/druk/pliki/[id]/route.ts', 'app/api/druk/stan/route.ts', 'app/api/druk/zlecenia/[id]/wynik/route.ts', 'app/api/druk/zlecenia/route.ts'])
@@ -561,7 +610,8 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
 
   it('każda akcja serwera (poza logowaniem) zaczyna od requireSession/requirePermission', () => {
     // app/start/akcje.ts: kreator pierwszego uruchomienia, z definicji bez sesji (bramka: kod instalacji)
-    const files = appFiles.filter((f) => /\.tsx?$/.test(f) && f !== 'app/akcje.ts' && f !== 'app/start/akcje.ts' && /^\s*(\/\/.*\n\s*)*['"]use server['"]/.test(readFileSync(path.join(ROOT, f), 'utf8')))
+    // app/rejestracja/akcje.ts: publiczna rejestracja firmy, bez sesji z założenia (bramka: hosting + REJESTRACJA_OTWARTA, test w hosting-rejestracja)
+    const files = appFiles.filter((f) => /\.tsx?$/.test(f) && f !== 'app/akcje.ts' && f !== 'app/start/akcje.ts' && f !== 'app/rejestracja/akcje.ts' && /^\s*(\/\/.*\n\s*)*['"]use server['"]/.test(readFileSync(path.join(ROOT, f), 'utf8')))
     expect(files).toContain('app/(stanowisko)/stanowisko/akcje.ts')
     expect(files).toContain('app/(panel)/rozjazdy/akcje.ts')
     // „Przyjechał”, godziny odbiorów, strefa produktu
@@ -580,6 +630,11 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
       if (/export (const|function) /.test(src.replace(/export async function/g, ''))) bad.push(`${f}: eksport poza akcją async`)
     }
     expect(bad).toEqual([])
+    // wyjątek rejestracji tylko dla dwóch akcji, obie za bramką: nowa akcja w tym pliku nie stanie się publiczna po cichu
+    const rej = readFileSync(path.join(ROOT, 'app/rejestracja/akcje.ts'), 'utf8')
+    expect([...rej.matchAll(/export async function (\w+)/g)].map((m) => m[1]).sort()).toEqual(['potwierdz', 'zarejestruj'])
+    const lib = readFileSync(path.join(ROOT, 'lib/hosting/rejestracja.ts'), 'utf8')
+    for (const fn of ['wyslijFormularz', 'potwierdzRejestracje']) expect(lib, fn).toMatch(new RegExp(`export async function ${fn}\\([\\s\\S]*?\\{[\\s\\S]{0,700}?if \\(!rejestracjaOtwarta\\(env\\)\\)`))
   })
 
   // CSRF jedną regułą w proxy.ts (lib/auth/csrf.ts). Każda trasa zmieniająca stan przechodzi przez regułę
@@ -625,6 +680,11 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
       'app/api/druk/zlecenia/[id]/wynik/route.ts',
       'app/api/kanaly/woo/klucze/route.ts',
       'app/api/mcp/route.ts',
+      'app/api/operator/v1/firmy/[firma]/hosting/route.ts',
+      'app/api/operator/v1/firmy/[firma]/moduly/[klucz]/route.ts',
+      'app/api/operator/v1/firmy/[firma]/zaproszenie/route.ts',
+      'app/api/operator/v1/firmy/route.ts',
+      'app/api/platnosci/payu/notify/route.ts',
       'app/api/v1/obsluga/zamowienia-klienta/route.ts',
       'app/api/v1/obsluga/zamowienie/route.ts',
       'app/api/v1/zamowienia/route.ts',
@@ -699,6 +759,18 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
     expect(go('/pobierz').status).toBe(307)
     expect(go('/pobierz/abc/def').status).toBe(307)
     expect(go('/api/pobierz/abc').status).toBe(401)
+    // link do płatności: strona i „Zapłać” bez sesji, z tymi samymi nagłówkami; powiadomienia PayU bez sesji
+    for (const p of ['/zaplac/abc', '/api/zaplac/abc']) {
+      const r = go(p)
+      expect(r.headers.get('x-middleware-next'), p).toBe('1')
+      expect(r.headers.get('referrer-policy'), p).toBe('no-referrer')
+      expect(r.headers.get('cache-control'), p).toBe('no-store')
+    }
+    expect(go('/api/platnosci/payu/notify').headers.get('x-middleware-next')).toBe('1')
+    expect(go('/zaplac').status).toBe(307)
+    expect(go('/zaplac/abc/def').status).toBe(307)
+    expect(go('/api/zaplac/abc/def').status).toBe(401)
+    expect(go('/api/platnosci/payu').status).toBe(401)
     expect(go('/pulpit', 'kompletor_sesja=cos').headers.get('x-middleware-next')).toBe('1') // dalej sprawdza requireSession
   })
 })

@@ -1,7 +1,7 @@
 // Reguły firmy na osi statusów przesyłki (czyste funkcje): co robi stan drogi paczki po „Wysłane”.
 import { describe, expect, it } from 'vitest'
 import { STANY_DROGI, type StanDrogi } from './stany-przesylki'
-import { ALERT_PROBLEM_PRZESYLKI, ALERT_ZWROT_PRZESYLKI, KODY_ZAPOWIEDZI_ZWROTU, skutkiDrogi, trescAlertuDrogi, wszystkieDoreczone, wznowicRegulyPaczki, zamowienieOdebrane } from './reguly-drogi'
+import { ALERT_PROBLEM_PRZESYLKI, ALERT_ZWROT_PRZESYLKI, KODY_ZAPOWIEDZI_ZWROTU, PODPOWIEDZ_PONOWNEJ_WYSYLKI, skutkiDrogi, trescAlertuDrogi, wszystkieDoreczone, wznowicRegulyPaczki, zamowienieOdebrane } from './reguly-drogi'
 import { groupOf } from '../powiadomienia/grupy'
 import { zdarzeniaZDziennika } from '../automaty/silnik'
 import { opisZdarzenia } from '../karta/historia'
@@ -77,6 +77,14 @@ describe('treść alertu', () => {
     expect(pewny).not.toContain('może jeszcze')
     expect(pewny).toContain('wraca do nadawcy')
     expect(trescAlertuDrogi('PROBLEM', { nr: 'SD 1001', numerNadania: 'NR1', kod: 'ISSUE' })).toContain('problem')
+  })
+
+  it('pewny zwrot z gotowymi płatnościami online: zdanie o „Ponowna wysyłka”; bez nich, przy zapowiedzi i problemie bez zdania', () => {
+    expect(trescAlertuDrogi('ZWROT', { nr: 'SD 1001', numerNadania: 'NR1', kod: 'returned_to_sender', ponownaWysylka: true })).toContain(PODPOWIEDZ_PONOWNEJ_WYSYLKI)
+    expect(PODPOWIEDZ_PONOWNEJ_WYSYLKI).toContain('„Link do płatności” → „Ponowna wysyłka”')
+    expect(trescAlertuDrogi('ZWROT', { nr: 'SD 1001', numerNadania: 'NR1', kod: 'returned_to_sender' })).not.toContain('Ponowna wysyłka')
+    expect(trescAlertuDrogi('ZWROT', { nr: 'SD 1001', numerNadania: 'NR1', kod: 'pickup_time_expired', ponownaWysylka: true })).not.toContain('Ponowna wysyłka')
+    expect(trescAlertuDrogi('PROBLEM', { nr: 'SD 1001', numerNadania: 'NR1', kod: 'ISSUE', ponownaWysylka: true })).not.toContain('Ponowna wysyłka')
   })
 
   it('rodzaje alertów w grupach powiadomień', () => {

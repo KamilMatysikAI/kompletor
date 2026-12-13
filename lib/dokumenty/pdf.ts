@@ -4,7 +4,7 @@
 // Program wFirma (`invoices/download`) i „KSeF bezpośrednio” (nasz generator: faktura przyjęta w KSeF albo wystawiona
 // poza KSeF dla osoby prywatnej); inny program dopisze się tu przez zdolność `pdf` dostawcy.
 import type { PrismaClient } from '@prisma/client'
-import { PODGLAD_AUDIT } from '../klienci/odczyt'
+import { zapiszWpisPodgladu } from '../klienci/dziennik'
 import { WFIRMA_KEYS } from '../konfiguracja'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import type { FetchLike } from '../zrodla/http'
@@ -82,7 +82,7 @@ export async function pdfFakturyZamowienia(db: PrismaClient, orderId: string, de
   } catch (e) {
     throw new BladPdfFaktury(`Nie udało się pobrać PDF z wFirmy: ${e instanceof Error ? e.message.slice(0, 200) : 'błąd'}`, 502)
   }
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: orderId, actorId: deps.actorId, after: { cel: CEL_PDF_FAKTURY, zakres: 'PELNY', docId: f.wfirmaDocId } } })
+  await zapiszWpisPodgladu(db, { entityId: orderId, actorId: deps.actorId, after: { cel: CEL_PDF_FAKTURY, zakres: 'PELNY', docId: f.wfirmaDocId } })
   return { nazwaPliku: nazwa(f.number, f.wfirmaDocId), contentType: pdf.contentType, bytes: new Uint8Array(Buffer.from(pdf.base64, 'base64')), numer: f.number }
 }
 

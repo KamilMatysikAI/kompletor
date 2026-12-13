@@ -11,7 +11,8 @@ import { szukajProduktuKarta } from './akcje-szukaj'
 
 const zl = (v: number) => `${v.toFixed(2).replace('.', ',')} zł`
 
-export function DodajPozycje({ orderId }: { orderId: string }) {
+// `linkPlatnosci`: firma ma włączone linki do płatności PayU i zamówienie może dostać link (tekst pod formularzem).
+export function DodajPozycje({ orderId, linkPlatnosci = false }: { orderId: string; linkPlatnosci?: boolean }) {
   const [fraza, setFraza] = useState('')
   const [wyniki, setWyniki] = useState<ProduktKatalogu[] | null>(null)
   const [blad, setBlad] = useState<string | null>(null)
@@ -130,7 +131,8 @@ export function DodajPozycje({ orderId }: { orderId: string }) {
             onChange={(e) => setCena(e.target.value)}
           />
           <p className="small muted kz-bez-marginesu">
-            Pozycja dostaje rezerwację od razu (czego nie ma na stanie, to „brakuje”), kwota zamówienia rośnie o cenę razy ilość. Gdy zamówienie jest już opłacone, różnicę pokaże „Płatność” jako „Do dopłaty”: dopłatę ustalasz z klientem poza kartą. W kanale zamówienie zostaje bez zmian.
+            Pozycja dostaje rezerwację od razu (czego nie ma na stanie, to „brakuje”), kwota zamówienia rośnie o cenę razy ilość. Gdy zamówienie jest już opłacone, różnicę pokaże „Płatność” jako „Do dopłaty”:{' '}
+            {linkPlatnosci ? 'klientowi wyślesz link do płatności z sekcji „Płatność” (przycisk „Link do płatności”).' : 'dopłatę ustalasz z klientem poza kartą.'} W kanale zamówienie zostaje bez zmian.
           </p>
           <div>
             <Przycisk type="submit" wariant="glowny">

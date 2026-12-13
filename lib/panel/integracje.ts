@@ -1,5 +1,5 @@
 // (R13 z przeglądu TwojOMS): ekran „Integracje” — wszystkie połączenia firmy na jednej liście w grupach
-// Sprzedaż / Wysyłka / Dokumenty sprzedaży / Poczta / Agenci AI, przy każdej pozycji stan i jeden przycisk do obecnej
+// Sprzedaż / Wysyłka / Dokumenty sprzedaży / Płatności online / Poczta / Agenci AI, przy każdej pozycji stan i jeden przycisk do obecnej
 // podstrony. Tylko odczyt z bazy (konta, ostatnie odczyty, testy połączeń zapisane wcześniej), bez wywołań zewnętrznych
 // przy wejściu na ekran. Nazwy BaseLinkera i wFirmy tylko u firmy, która je ma (firma demo widzi same „Niepodłączony”).
 // Budowa listy (`pozycjeIntegracji`) jest czysta (test jednostkowy), odczyt (`daneIntegracji`) osobno.
@@ -9,6 +9,7 @@ import { dostawcaAiFirmy, zrodloKluczaAi } from '@/lib/ai'
 import { listApiKeys } from '@/lib/api/zarzadzanie'
 import { MCP_SCOPES } from '@/lib/api/zakresy'
 import { organizationIdOf } from '@/lib/db'
+import { czytajUstawieniaPayu } from '@/lib/platnosci-online/konfiguracja'
 import { programFaktur, parseUstawieniaDokumentow } from '@/lib/dokumenty/ustawienia'
 import { firmaMaBlWPanelu, firmaMaWfirme } from '@/lib/kanaly/firma'
 import { listaKont, type KontoWiersz } from '@/lib/kanaly/dane'
@@ -23,7 +24,7 @@ import { SLOWNIK } from './slownik'
 import type { Ton } from './statusy'
 
 /** Klucz pliku logo (`app/(panel)/ustawienia/integracje/loga/<klucz>.svg`); marki bez pliku = ikona rodzaju. */
-export type LogoIntegracji = 'woocommerce' | 'allegro' | 'prestashop' | 'dpd' | 'claude' | 'sklep' | 'paczka' | 'dokument' | 'koperta' | 'klucz'
+export type LogoIntegracji = 'woocommerce' | 'allegro' | 'prestashop' | 'dpd' | 'claude' | 'sklep' | 'paczka' | 'dokument' | 'koperta' | 'klucz' | 'platnosc'
 
 export interface StanIntegracji {
   ton: Ton
@@ -40,7 +41,7 @@ export interface PozycjaIntegracji {
 }
 
 export interface GrupaIntegracji {
-  klucz: 'sprzedaz' | 'wysylka' | 'dokumenty' | 'poczta' | 'ai'
+  klucz: 'sprzedaz' | 'wysylka' | 'dokumenty' | 'platnosci' | 'poczta' | 'ai'
   tytul: string
   pozycje: PozycjaIntegracji[]
 }
@@ -61,6 +62,8 @@ export interface DaneIntegracji {
     srodowiskoKsef: string
   }
   poczta: { wlaczona: boolean; host: string; nadawca: string; ostatniBlad: Date | null }
+  /** linki do płatności PayU z karty zamówienia (A-572); klucze tylko jako „komplet / brak” */
+  payu: { wlaczone: boolean; kompletne: boolean; sandbox: boolean; posId: string }
   ai: { model: string; zrodloKlucza: 'firma' | 'platforma' | 'env' | null; packshot: boolean }
   klucze: { agentow: number; innych: number; ostatnieUzycieAgenta: Date | null }
 }
@@ -207,6 +210,24 @@ export function pozycjeIntegracji(d: DaneIntegracji, now = new Date()): GrupaInt
     akcja: { etykieta: pc.host ? 'Zarządzaj' : 'Podłącz', href: '/ustawienia/poczta' },
   }
 
+  const py = d.payu
+  const payu: PozycjaIntegracji = {
+    klucz: 'payu',
+    nazwa: 'Płatności online (PayU)',
+    logo: 'platnosc',
+    szczegol: py.posId ? `Link do płatności z karty zamówienia, punkt płatności ${py.posId}${py.sandbox ? ' (środowisko testowe)' : ''}` : 'Link do płatności z karty zamówienia: klient dopłaca przez PayU',
+    stany: py.wlaczone && py.kompletne
+      ? [{ ton: 'sukces', tekst: 'Linki włączone' }]
+      : py.wlaczone
+        ? [{ ton: 'ostrzezenie', tekst: 'Linki włączone, brak kompletu kluczy' }]
+        : py.kompletne
+        ? [{ ton: 'neutralny', tekst: 'Klucze zapisane, linki wyłączone' }]
+        : py.posId
+          ? [{ ton: 'ostrzezenie', tekst: 'Brak kompletu kluczy' }]
+          : [{ ton: 'neutralny', tekst: SLOWNIK.niepodlaczony }],
+    akcja: { etykieta: py.posId || py.kompletne ? 'Zarządzaj' : 'Podłącz', href: '/ustawienia/integracje/platnosci-online' },
+  }
+
   const ai: PozycjaIntegracji[] = [
     {
       klucz: 'ai:dostawca',
@@ -240,6 +261,7 @@ export function pozycjeIntegracji(d: DaneIntegracji, now = new Date()): GrupaInt
     { klucz: 'sprzedaz', tytul: 'Sprzedaż', pozycje: sprzedaz },
     { klucz: 'wysylka', tytul: 'Wysyłka', pozycje: d.przewoznicy.map((k) => przewoznik(k, now)) },
     { klucz: 'dokumenty', tytul: 'Dokumenty sprzedaży', pozycje: dokumenty },
+    { klucz: 'platnosci', tytul: 'Płatności online', pozycje: [payu] },
     { klucz: 'poczta', tytul: 'Poczta', pozycje: [poczta] },
     { klucz: 'ai', tytul: 'Agenci AI', pozycje: ai },
   ]
@@ -249,7 +271,7 @@ export function pozycjeIntegracji(d: DaneIntegracji, now = new Date()): GrupaInt
 export async function daneIntegracji(db: PrismaClient, registry: AdapterRegistry, env: Record<string, string | undefined> = process.env): Promise<DaneIntegracji> {
   organizationIdOf(db)
   const src = { env, envFallback: appModeOf(env) === 'self-host' }
-  const [kanaly, maBl, przewoznicy, maWfirme, org, ksefToken, mail, aiFirmy, klucze] = await Promise.all([
+  const [kanaly, maBl, przewoznicy, maWfirme, org, ksefToken, mail, aiFirmy, klucze, payu] = await Promise.all([
     listaKont(db, registry),
     firmaMaBlWPanelu(db, env),
     kontaPrzewoznikow(db, registry, zrodloKluczyPanelu(env)),
@@ -259,6 +281,7 @@ export async function daneIntegracji(db: PrismaClient, registry: AdapterRegistry
     db.mailSettings.findFirst({ select: { enabled: true, host: true, fromEmail: true, lastErrorAt: true } }),
     dostawcaAiFirmy(db),
     listApiKeys(db),
+    czytajUstawieniaPayu(db),
   ])
   const settings = org?.settings ?? null
   const program = programFaktur(settings, { maWfirme })
@@ -279,6 +302,7 @@ export async function daneIntegracji(db: PrismaClient, registry: AdapterRegistry
       srodowiskoKsef: ETYKIETA_SRODOWISKA[parseKonfiguracjaKsef(settings).srodowisko],
     },
     poczta: { wlaczona: mail?.enabled ?? false, host: mail?.host ?? '', nadawca: mail?.fromEmail ?? '', ostatniBlad: mail?.lastErrorAt ?? null },
+    payu: { wlaczone: payu.wlaczone, kompletne: payu.kompletne, sandbox: payu.sandbox, posId: payu.posId },
     ai: { model: aiFirmy.model, zrodloKlucza: await zrodloKluczaAi(db, aiFirmy.accountId, src), packshot: aiFirmy.packshot },
     klucze: { agentow: agenci.length, innych: aktywne.length - agenci.length, ostatnieUzycieAgenta: ostatnie },
   }

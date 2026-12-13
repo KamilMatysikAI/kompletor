@@ -8,6 +8,7 @@
 import type { Carrier, OrderStatus, PaymentState } from '@prisma/client'
 import { bezPaczki, type FaktyPrzejscia, powodOdmowy } from '@/lib/rdzen/przejscia'
 import { canTransition } from '@/lib/rdzen/statusy'
+import { POWOD_BRAMKI_CO_DALEJ, type StanBramkiOnline } from '@/lib/karta/bramka-online'
 
 export const AKCJE_PRACY = [
   'oplacone',
@@ -36,6 +37,11 @@ export interface ZamowienieEkranu {
   paymentState: PaymentState
   /** Flaga „karta nieaktualna” (3.7): zamówienie zmieniło się po wydruku karty. Tylko informacja: spakowania nie wstrzymuje. */
   kartaNieaktualna: boolean
+  /**
+   * Bramka online w sklepie nieudana albo potwierdza płatność (`bramkaOnline`): „Oznacz jako opłacone”
+   * nie jest przyciskiem głównym i jest nieaktywne z powodem; wpłatę zapisuje się formularzem w sekcji „Płatność”.
+   */
+  bramkaOnline?: StanBramkiOnline | null
 }
 
 export interface FaktyEkranu extends FaktyPrzejscia {
@@ -106,7 +112,7 @@ export function celAkcji(akcja: AkcjaPracy, o: Pick<ZamowienieEkranu, 'carrier'>
 /** Ten sam warunek co `packOrderInTx` (lib/rdzen/rozchod.ts), bez zmiany rozchodu. */
 function powodSpakowania(o: ZamowienieEkranu, f: FaktyEkranu): string | null {
   if (f.fakturaBl) return `Zamówienie ma fakturę ${f.fakturaBl} z BaseLinkera: kończy je BaseLinker. Pakowanie w Kompletorze tylko po „Pakuj mimo faktury z BaseLinkera”.`
-  if (!f.aktywne && !(f.otwarteBraki === 0 && f.uslugi > 0)) return f.otwarteBraki ? 'Nic do spakowania: towar czeka na dostawę.' : 'Nic do spakowania: brak zarezerwowanych pozycji.'
+  if (!f.aktywne && !(f.otwarteBraki === 0 && (f.uslugi > 0 || f.ponownaWysylka))) return f.otwarteBraki ? 'Nic do spakowania: towar czeka na dostawę.' : 'Nic do spakowania: brak zarezerwowanych pozycji.'
   return null
 }
 
@@ -155,8 +161,9 @@ export function dostepnePrzejscia(o: ZamowienieEkranu, f: FaktyEkranu, uprawnien
   switch (o.status) {
     case 'NOWE': {
       if (canTransition('NOWE', 'DO_REALIZACJI')) {
-        const powod = !uprawnienia.has('zamowienia.oznacz_oplacone') ? 'Ręczne opłacenie wymaga osobnego uprawnienia (Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).' : null
-        dodaj({ akcja: 'oplacone', etykieta: 'Oznacz jako opłacone', powod: null, glowny: true }, powod)
+        const powod = !uprawnienia.has('zamowienia.oznacz_oplacone') ? 'Ręczne opłacenie wymaga osobnego uprawnienia (Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia).' : o.bramkaOnline ? POWOD_BRAMKI_CO_DALEJ : null
+        // bramka online: bez wyróżnienia i nieaktywne (wpłata tylko formularzem karty); przelew i bez metody jak dotąd
+        dodaj({ akcja: 'oplacone', etykieta: 'Oznacz jako opłacone', powod: null, ...(o.bramkaOnline ? {} : { glowny: true as const }) }, powod)
       }
       anuluj()
       break

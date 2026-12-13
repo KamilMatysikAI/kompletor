@@ -12,9 +12,10 @@
 // status firmy może nadpisać status w kanale (`config.statusyFirmy`: klucz statusu firmy → status kanału).
 // Bez wpisu idzie wartość z mapy enumu jak dotąd. Wiersz z nadpisaniem ma klucz `F:<klucz statusu firmy>`; anulowanie
 // nieopłaconego po terminie (osłona płatności) nadpisania nie bierze.
-import type { Carrier, Channel, ChannelMode, OrderStatus, Prisma, PrismaClient } from '@prisma/client'
+import type { Carrier, Channel, ChannelMode, ChannelWriteState, OrderStatus, Prisma, PrismaClient } from '@prisma/client'
 import { parseMapaStatusowFirmy, wybierzStatusFirmy, type StatusFirmyT } from '@/lib/panel/statusy'
 import { statusyFirmy } from '@/lib/panel/statusy-firmy-dane'
+import { accountDisplayName } from '@/lib/panel/format'
 import { organizationIdOf } from '../db'
 import { BEZ_STANU_Z_PUNKTU_CIECIA } from './zamkniete-przy-przejsciu'
 import { createAccountAdapter, loadChannelAccounts, type ChannelAccountSettings } from '../adaptery/konta'
@@ -35,6 +36,7 @@ import {
   type StatusMapKey,
   type WriteOutcome,
   WYSTAWIANIE_OFERT_KLUCZ,
+  CENY_KLUCZ,
   wystawianieOfertWlaczone,
 } from '../adaptery/kontrakt'
 import { WIADOMOSCI_KLUCZ } from '../adaptery/allegro-zapis'
@@ -44,16 +46,19 @@ import { ODLOZENIE_WYLACZONEGO_MS } from '../integracje/oslona'
 import type { SecretSource } from '../sekrety'
 import type { FetchLike } from '../zrodla/http'
 import { type AdapterStanow, type ChannelAccount, fullSyncChannel, type PushItem, type PushStats, runStockPush } from '../rdzen/propagacja'
-import { alert } from '../rdzen/stan'
+import { advisoryLock, alert, orderLockKey, runTx, type Tx } from '../rdzen/stan'
 import { ostatnieImporty, type WierszImportu, zamknijOtwarteImporty, zapiszPrzyjetyImport } from './importy-stanow'
 import { automatyWysylki } from '../wysylka/automaty'
-import { dziennikStanuZerowego, kontoKonczyPrzyZerze, kontoObslugujeWznawianie, pozycjeDlaAdaptera, type WpisDziennika, zapiszPublikacje } from './stan-zerowy-host'
-import { limitZakonczen } from '../adaptery/stan-zerowy'
+import { AKCJA_WZNOWIENIA_ZLECONEGO, dziennikStanuZerowego, ENCJA_DZIENNIKA, kontoKonczyPrzyZerze, kontoObslugujeWznawianie, WAZNOSC_ZLECENIA_MS, wznowieniaDoby, pozycjeDlaAdaptera, type WpisDziennika, zapiszPublikacje, zlecenieWazne, zleceniaReczneDoby } from './stan-zerowy-host'
+import { limitWznowien, limitZakonczen, wznawiaPoBrakuStanu } from '../adaptery/stan-zerowy'
+import { ofert, ofertyZWlasnymWznawianiem, type OfertaZakonczonaZeStanem, wymusJobyStanu, zakonczoneZeStanem, zdanieWlasnychUstawien } from './wznawianie-ofert'
 import { linkSledzenia } from '../wysylka/link-sledzenia'
 import { przewoznikDoKanalu } from '../wysylka/zdarzenia'
 import { KLUCZ_PELNY_ZAPIS, PELNY_ZAPIS_MAX_GODZ, PELNY_ZAPIS_MIN_GODZ, pelnyZapisCoGodz, planujZapis, uniewaznijKonto, zapiszWyniki } from './rejestr-synchronizacji'
 import { obiekt } from '../pomocniki/json'
 import { numerGlowny } from '../rdzen/waluta'
+// zdarzenie przywrócenia z karty: po nim plan dokłada brakujące zlecenie otwarcia (przerwa między przyciskiem a zleceniem)
+import { KLUCZ_OTWARCIA_PRZYWROCONEGO, ZDARZENIE_PRZYWROCENIA } from '../rdzen/otwarcie-przywroconego'
 
 /**
  * Zdarzenie „numer nadania gotowy” (uzgodnione, log zadań 06.11): wiersz AuditLog z `entity` = ta nazwa,
@@ -79,6 +84,7 @@ const PRZEBIEG_MS = 4 * 60_000
 const NUMER_NADANIA_RE = /^[A-Za-z0-9-]{4,64}$/
 
 export const ETYKIETY_KLUCZY: Record<StatusMapKey, string> = {
+  OPLACONE: 'Opłacone linkiem do płatności',
   DO_REALIZACJI: 'Do realizacji',
   ZBIERANIE: 'Zbieranie',
   SPAKOWANE: 'Spakowane',
@@ -121,12 +127,80 @@ export function kanonicznaMapa<T extends Record<string, string | undefined>>(map
   return Object.fromEntries(Object.entries(mapa).map(([k, v]) => [k, typeof v === 'string' ? kanonicznyStatusKanalu(v, manifest) : v])) as T
 }
 
-/** Mapa konta: własna (`config.statusy`, także pusta = nic nie wysyłamy) albo domyślna z manifestu (preset). */
+/**
+ * Mapa konta: własna (`config.statusy`, także pusta = nic nie wysyłamy) albo domyślna z manifestu (preset).
+ * Klucz `OPLACONE` (A-572) doszedł po mapach zapisanych z panelu: niepusta mapa zapisana bez tego klucza bierze go
+ * z presetu, a zapis formularza z pustym polem zostawia `OPLACONE: ''` (świadomie wyłączone, preset już nie wraca).
+ * Pusta mapa dalej znaczy „nic nie wysyłamy”.
+ */
 export function mapaStatusow(config: Record<string, unknown>, manifest: AdapterManifest | null | undefined): { mapa: StatusMap; wlasna: boolean } {
+  const preset = manifest?.channelBehavior?.defaultStatusMap ?? {}
   // mapa zapisana z panelu przed poprawką ma wartości małymi literami („shipped”): pisownia ze słownika kanału
-  if (config['statusy'] !== undefined) return { mapa: kanonicznaMapa(parseMapaStatusow(config['statusy']), manifest), wlasna: true }
-  return { mapa: { ...(manifest?.channelBehavior?.defaultStatusMap ?? {}) }, wlasna: false }
+  if (config['statusy'] !== undefined) {
+    const mapa = kanonicznaMapa(parseMapaStatusow(config['statusy']), manifest)
+    if (Object.keys(mapa).length && !(KLUCZ_OPLACONE in obiekt(config['statusy'])) && preset.OPLACONE) mapa.OPLACONE = preset.OPLACONE
+    return { mapa, wlasna: true }
+  }
+  return { mapa: { ...preset }, wlasna: false }
 }
+
+/** Klucz mapy i wiersza zapisu „opłacone”: wpłata linkiem do płatności online zapisana w Kompletorze (A-572). */
+export const KLUCZ_OPLACONE = 'OPLACONE' satisfies StatusMapKey
+/**
+ * Autor zdarzenia `OPLACONE` po wpłacie linkiem do płatności online (`system:payu`, jak `AKTOR_PAYU` w
+ * lib/platnosci-online/link.ts; tu bez importu, bo link.ts przez rdzeń wraca do tego pliku). Tylko ta wpłata idzie do
+ * sklepu: zamówienie po nieudanej płatności czeka w sklepie jako „oczekuje na płatność” i sklep sam je anuluje.
+ * „Oznacz jako opłacone” (`user:…`) i wpłata odczytana ze sklepu (`system:<kanał>`) bez zmian względem stanu sprzed A-572.
+ */
+export const AKTOR_WPLATY_ONLINE = 'system:payu'
+/** Ścieżka zamówienia od wpłaty do wysyłki, po kolei (status „Do wyjaśnienia” liczy się etapem sprzed wyjaśnienia). */
+const SCIEZKA_DO_WYSYLKI: readonly OrderStatus[] = ['NOWE', 'DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE', 'SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU']
+/**
+ * Etapy, przy których „opłacone” jeszcze idzie do sklepu: prefiks ścieżki do pierwszego etapu, który ma własny status
+ * w sklepie (wpis w mapie konta albo nadpisanie statusu firmy z tego etapu w `config.statusyFirmy`), bez tego etapu.
+ * Od pierwszego zmapowanego etapu sklep dostał już status nowszy, a spóźniony albo ponowiony wiersz „opłacone” by go
+ * cofnął. `etapyFirmy` = etapy rdzenia statusów firmy, które konto nadpisuje w sklepie.
+ */
+export function etapyDlaOplaconego(mapa: StatusMap, etapyFirmy: ReadonlySet<OrderStatus> = new Set()): OrderStatus[] {
+  const out: OrderStatus[] = []
+  for (const s of SCIEZKA_DO_WYSYLKI) {
+    if (mapa[s as StatusMapKey] || etapyFirmy.has(s)) break
+    out.push(s)
+  }
+  return out
+}
+
+/**
+ * Etapy ścieżki, na których TO zamówienie dostaje w sklepie status firmy nadpisany w koncie: status firmy wybrany jak
+ * przy zapisie (`wybierzStatusFirmy`: przewoźnik zamówienia, tylko aktywne definicje, przypisany wprost tylko na
+ * bieżącym etapie), z etapu, który idzie do sklepu, i z wpisem w `mapaFirmy`. Wpis dla innego przewoźnika albo
+ * nieaktywnej definicji nie odcina „opłacone” (status przypisany na wcześniejszym etapie łapie kontrola wierszy zapisu).
+ */
+export function etapyFirmyZamowienia(
+  mapaFirmy: Record<string, string>,
+  defs: readonly StatusFirmyT[],
+  o: { status: OrderStatus; statusBeforeClarify: OrderStatus | null; carrier: Carrier | null; companyStatus: string | null },
+): Set<OrderStatus> {
+  const out = new Set<OrderStatus>()
+  if (!defs.length || !Object.keys(mapaFirmy).length) return out
+  const biezacy = o.status === 'DO_WYJASNIENIA' ? (o.statusBeforeClarify ?? 'NOWE') : o.status
+  for (const s of SCIEZKA_DO_WYSYLKI) {
+    const d = wybierzStatusFirmy(defs, { status: s, carrier: o.carrier, companyStatus: s === biezacy ? o.companyStatus : null })
+    if (d && etapDoSklepu(d.baseStatus) && mapaFirmy[d.key]) out.add(s)
+  }
+  return out
+}
+
+/** Czy „opłacone” może jeszcze wyjść dla zamówienia w tym stanie (etap z `etapyDlaOplaconego`, „Do wyjaśnienia” = etap sprzed). */
+export function oplaconeWEtapie(o: { status: OrderStatus; statusBeforeClarify: OrderStatus | null }, etapy: readonly OrderStatus[]): boolean {
+  const etap = o.status === 'DO_WYJASNIENIA' ? (o.statusBeforeClarify ?? 'NOWE') : o.status
+  return etapy.includes(etap)
+}
+
+/** Zapis statusu nowszego etapu, który poszedł albo czeka na wysłanie: „opłacone” po nim cofnęłoby status w sklepie. */
+const STANY_ZAPISU_W_SKLEPIE: readonly ChannelWriteState[] = ['OCZEKUJE', 'WYSYLANIE', 'WYSLANE', 'NIEJEDNOZNACZNY']
+/** Wiersz pominięty (`WYSLANE` z wynikiem „pominięte: …”) nic nie wysłał do sklepu (jak lib/karta/pobranie.ts). */
+const BEZ_POMINIETYCH = { OR: [{ result: null }, { NOT: { result: { startsWith: 'pominięte' } } }] } satisfies Prisma.ChannelWriteWhereInput
 
 /** Czy konto ma włączony zapis (wyłącznik w konfiguracji). */
 export const zapisWlaczony = (config: Record<string, unknown>) => config['zapisWlaczony'] === true
@@ -156,6 +230,9 @@ export interface HostCtx {
 /** początek powodu blokady konta wyłączonego po błędach (wiersze zapisu czekają, nie przechodzą w błąd). */
 export const POWOD_WYLACZONE_PO_BLEDACH = 'integracja wyłączona po błędach: popraw połączenie i kliknij „Włącz ponownie” w szczegółach konta'
 
+const POWOD_TYLKO_CZYTA = 'ten rodzaj konta tylko czyta ze sklepu (wybierz wersję z zapisem)'
+const POWOD_BEZ_ZDOLNOSCI = 'sklep tego nie przyjmuje: Kompletor nie ma tu nic do wysłania'
+
 /** Powód, dla którego konto nie zapisze danego rodzaju (null = zapisze). Teksty dla człowieka, bez żargonu. */
 export function powodBlokady(
   acc: Pick<ChannelAccountSettings, 'active' | 'config' | 'wylaczonePoBledach'>,
@@ -166,7 +243,9 @@ export function powodBlokady(
   if (!acc.active) return 'konto wyłączone'
   if (acc.wylaczonePoBledach) return `${POWOD_WYLACZONE_PO_BLEDACH} (${acc.wylaczonePoBledach})`
   if (!manifest) return 'ten rodzaj konta nie ma jeszcze adaptera'
-  if (!manifest.capabilities.includes(zdolnosc) || manifest.readOnly) return 'ten rodzaj konta tylko czyta ze sklepu (wybierz wersję z zapisem)'
+  if (manifest.readOnly) return POWOD_TYLKO_CZYTA
+  // wersja z zapisem bez tej zdolności: kanał tego zapisu nie przyjmuje (np. InPost Buy bez numeru nadania i statusu)
+  if (!manifest.capabilities.includes(zdolnosc)) return POWOD_BEZ_ZDOLNOSCI
   if (mode !== 'PRACA') return 'konto w trybie podglądu: liczymy, co byśmy wysłali, ale nic nie wychodzi'
   if (!zapisWlaczony(acc.config)) return 'zapis do sklepu wyłączony w ustawieniach konta'
   return null
@@ -268,11 +347,29 @@ export async function adapterStanowKonta(db: PrismaClient, acc: ChannelAccount, 
         }
       }
       if (konczy || wznawianie) await zapiszPublikacje(db, acc, items, out, poz, now)
-      const results = wynikiPerOferta(items, out)
+      const results = ograniczWznowieniaWToku(items, out, wynikiPerOferta(items, out))
       await zapiszWyniki(db, acc, plan, results, { now, reference })
       return [...skipped, ...results]
     },
   }
+}
+
+/** Po tylu próbach z wynikiem „wznowienie w toku” (własne albo automatyczne) job jest odstawiony z alertem (ok. 50 min). */
+export const WZNOWIENIE_W_TOKU_MAX = 12
+
+/**
+ * Wznowienie własne albo automatyczne, które kanał przyjął, ale nie potwierdza („w toku”), wracało jako przejściowe bez
+ * końca. Od WZNOWIENIE_W_TOKU_MAX próby: TRWALY z `odstaw` (rdzeń odstawia job i wysyła alert konta). „Wznów teraz” ma
+ * własny termin zlecenia, więc nie podlega temu limitowi.
+ */
+export function ograniczWznowieniaWToku(items: PushItem[], out: WriteOutcome, results: ReturnType<typeof wynikiPerOferta>): ReturnType<typeof wynikiPerOferta> {
+  const wToku = new Set((out.publikacja ?? []).filter((z) => z.wToku && (z.zmiana === 'WZNOWIONA' || z.zmiana === 'WZNOWIONA_AUTO')).map((z) => z.offerExternalId))
+  if (!wToku.size) return results
+  return results.map((r, k) => {
+    const it = items[k]!
+    if (r.ok || r.kind !== 'PRZEJSCIOWY' || r.odlozone || !wToku.has(it.externalId) || (it.proby ?? 0) + 1 < WZNOWIENIE_W_TOKU_MAX) return r
+    return { offerId: r.offerId, ok: false, kind: 'TRWALY' as const, odstaw: true, error: `sklep przyjął wznowienie oferty, ale po ${WZNOWIENIE_W_TOKU_MAX} próbach go nie potwierdził; sprawdź ofertę w sklepie` }
+  })
 }
 
 /**
@@ -357,11 +454,200 @@ export function zapisStatusu(
 
 const refZapisu = (organizationId: string, kind: 'STATUS' | 'NADANIE', orderId: string, key: string) => deriveReference([organizationId, 'kanal-zapis', kind, orderId, key])
 
+// ─── Otwarcie w kanale zamówienia przywróconego po wpłacie ───────────
+// Obsługa przywraca z karty zamówienie anulowane przez Kompletor za brak wpłaty („Przywróć i oznacz jako opłacone”).
+// Sklep dalej ma je anulowane, więc host zleca kanałowi otwarcie: wiersz `ChannelWrite` STATUS z kluczem
+// `PRZYWROCONE` (spoza mapy statusów), status docelowy z manifestu (`channelBehavior.reopenStatus`), wykonanie
+// z osłoną `reopenCancelled`. Jeden wiersz na zamówienie (unikalne zamówienie+rodzaj+klucz). Kanał bez deklaracji,
+// konto bez zapisu albo nieudany zapis = alert na zamówieniu (`KANAL_OTWORZ_RECZNIE`, ref = id zamówienia), przywrócenie
+// w Kompletorze zostaje.
+
+/** Klucz wiersza zapisu: otwarcie w kanale zamówienia przywróconego po wpłacie. */
+export const KLUCZ_PRZYWROCENIA = KLUCZ_OTWARCIA_PRZYWROCONEGO
+/** Alert na zamówieniu: przywrócone w Kompletorze, w sklepie dalej anulowane (karta pokazuje go w „Płatność”). */
+export const ALERT_OTWORZ_RECZNIE = 'KANAL_OTWORZ_RECZNIE'
+
+/**
+ * Dlaczego Kompletor sam nie otworzy zamówienia w sklepie tego konta (null = otworzy). Konto wyłączone po błędach nie jest
+ * przeszkodą: wiersz poczeka i pójdzie po „Włącz ponownie”, jak każdy zapis statusu.
+ */
+export function powodBrakuOtwarcia(
+  acc: Pick<ChannelAccountSettings, 'active' | 'config' | 'wylaczonePoBledach' | 'channel'> | null,
+  statusMode: ChannelMode | null,
+  manifest: AdapterManifest | null | undefined,
+): string | null {
+  if (!acc || !statusMode) return 'brak konta sklepu w ustawieniach'
+  if (BEZ_SKLEPU.includes(acc.channel)) return 'to zamówienie nie ma sklepu po drugiej stronie'
+  const blok = powodBlokady({ ...acc, wylaczonePoBledach: null }, statusMode, manifest, 'order.status.write')
+  if (blok) return blok === POWOD_TYLKO_CZYTA ? POWOD_OTWARCIA_TYLKO_ODCZYT : blok
+  if (!manifest?.channelBehavior?.reopenStatus) return 'ten rodzaj sklepu nie przyjmuje z Kompletora otwarcia anulowanego zamówienia'
+  return null
+}
+
+/** Konto zamówienia i jego tryb statusów w jednym odczycie (karta i zlecenie). */
+async function kontoOtwarcia(db: PrismaClient, registry: AdapterRegistry, o: { channel: Channel; channelAccountId: string }) {
+  const [acc, cfg] = await Promise.all([
+    loadChannelAccounts(db, { activeOnly: false }).then((l) => l.find((a) => a.channel === o.channel && a.channelAccountId === o.channelAccountId) ?? null),
+    db.channelConfig.findFirst({ where: { channel: o.channel, channelAccountId: o.channelAccountId }, select: { statusMode: true } }),
+  ])
+  const manifest = acc ? (registry.get(acc.adapterKey)?.manifest ?? null) : null
+  return { acc, manifest, statusMode: cfg?.statusMode ?? null }
+}
+
+/** Karta: czy po przywróceniu Kompletor sam otworzy zamówienie w sklepie tego konta. */
+export async function otwarcieWKanaleMozliwe(db: PrismaClient, registry: AdapterRegistry, o: { channel: Channel; channelAccountId: string }): Promise<boolean> {
+  const k = await kontoOtwarcia(db, registry, o)
+  return powodBrakuOtwarcia(k.acc, k.statusMode, k.manifest) === null
+}
+
+/** Treść alertu „zmień status w sklepie” (bez danych klienta: numer zamówienia i konto). */
+export function tekstOtworzRecznie(konto: string, nr: string, powod: string): string {
+  return `W sklepie ${konto} zamówienie ${nr} ma nadal status „Anulowano”. Zmień go tam na opłacone w realizacji. Dopóki tego nie zrobisz, kolejna zmiana zamówienia w sklepie przestawi je w Kompletorze na „Do wyjaśnienia”. Powód: ${powod}.`.slice(0, 2000)
+}
+
+/** Treść alertu, gdy sklep ma zamówienie zwrócone albo w koszu: rada „zmień na opłacone” byłaby błędna (pieniądze oddane). */
+export function tekstZamknieteWSklepie(konto: string, nr: string): string {
+  return `W sklepie ${konto} zamówienie ${nr} jest zwrócone albo usunięte. Wyjaśnij to, zanim wyślesz towar.`
+}
+
+/** Powód alertu, gdy konto sklepu jest wyłączone po błędach: wiersz otwarcia czeka i pójdzie sam po włączeniu konta. */
+export const POWOD_OTWARCIA_KONTO_WYLACZONE = 'konto sklepu jest wyłączone po błędach; zmiana pójdzie sama po ponownym włączeniu konta'
+
+/** Powód „konto tylko czyta” w alercie dla biura: bez nazw technicznych (wersja konta, adapter). */
+export const POWOD_OTWARCIA_TYLKO_ODCZYT = 'konto sklepu jest podłączone tylko do odczytu'
+
+type Klient = PrismaClient | Prisma.TransactionClient
+
+/**
+ * Alert „zmień status w sklepie”: jeden otwarty na zamówienie (klucz deduplikacji), a po zamknięciu poprzedniego nowa
+ * porażka daje nowy alert (klucz zamkniętego zwolniony, jak w `alertZastepujacy` rdzenia).
+ */
+async function alertOtworzRecznie(db: Klient, orderId: string, powod: string, opts: { zamknieteWSklepie?: boolean } = {}): Promise<void> {
+  // poza transakcją rdzenia (worker zapisów, plan): krótka transakcja pod blokadą zamówienia, żeby równoległy odczyt z
+  // kanału nie nadpisał flag starą kopią. W transakcji przywrócenia blokada już jest (ponowne wzięcie przechodzi od razu).
+  if ('$transaction' in db) return runTx(db as PrismaClient, (tx) => alertOtworzReczniePodBlokada(tx, orderId, powod, opts))
+  return alertOtworzReczniePodBlokada(db, orderId, powod, opts)
+}
+
+async function alertOtworzReczniePodBlokada(db: Tx, orderId: string, powod: string, opts: { zamknieteWSklepie?: boolean }): Promise<void> {
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { organizationId: true, channel: true, channelAccountId: true, externalId: true, channelNumber: true } })
+  if (!o) return
+  // blokady jak w rdzeniu: tylko zamówienie, bez wierszy stanów
+  await advisoryLock(db, orderLockKey(o))
+  // nazwa konta jak w panelu (nazwa nadana przez firmę albo domena sklepu), nie identyfikator techniczny
+  const cfg = await db.channelConfig.findFirst({ where: { channel: o.channel, channelAccountId: o.channelAccountId }, select: { name: true, config: true } })
+  const konto = accountDisplayName(o.channel, o.channelAccountId, cfg?.name, cfg?.config)
+  const klucz = `otworz-recznie:${orderId}`
+  await db.alert.updateMany({ where: { dedupeKey: klucz, closedAt: { not: null } }, data: { dedupeKey: null } })
+  const nr = o.channelNumber ?? o.externalId
+  // znacznik dla ingestu: pierwszy odczyt „otwarte” ze sklepu zamknie alert (`updateOrder`); atomowo, bez nadpisania flag
+  await db.$executeRaw`UPDATE "Order" SET flags = (CASE WHEN jsonb_typeof(flags) = 'object' THEN flags ELSE '{}'::jsonb END) || jsonb_build_object('otworzRecznie', true) WHERE id = ${orderId}`
+  const tekst = opts.zamknieteWSklepie ? tekstZamknieteWSklepie(konto, nr) : tekstOtworzRecznie(konto, nr, powod)
+  // otwarty alert już jest (np. konto było wyłączone, a teraz sklep odmówił): bez drugiego, treść z najnowszym powodem
+  if (!(await alert(db, ALERT_OTWORZ_RECZNIE, orderId, tekst, klucz))) await db.alert.updateMany({ where: { dedupeKey: klucz, closedAt: null }, data: { message: tekst.slice(0, 2000) } })
+}
+
+/** Zamknięcie alertu „zmień status w sklepie” (otwarcie przeszło); klucz zwolniony dla ewentualnej kolejnej sprawy. */
+async function zamknijAlertOtworzRecznie(db: Klient, orderId: string, now: Date): Promise<void> {
+  await db.alert.updateMany({ where: { kind: ALERT_OTWORZ_RECZNIE, ref: orderId, closedAt: null }, data: { closedAt: now, dedupeKey: null } })
+}
+
+/** Co zrobić z otwarciem w sklepie: wiersz zapisu (referencja, status docelowy) albo alert z powodem. */
+export type PlanOtwarcia = { reference: string; channelStatus: string; uwaga?: string } | { powod: string }
+
+/**
+ * Plan otwarcia w sklepie dla zamówienia (konto, tryb, manifest); odczyt bez blokady zamówienia, więc wołający może go
+ * zrobić przed transakcją przywrócenia. null = zamówienie bez sklepu po drugiej stronie albo dosyłka (nic do zrobienia).
+ */
+export async function planOtwarcia(db: PrismaClient, registry: AdapterRegistry, o: { id: string; channel: Channel; channelAccountId: string; externalId: string }): Promise<PlanOtwarcia | null> {
+  if (BEZ_SKLEPU.includes(o.channel) || jestDosylka(o.externalId)) return null
+  const k = await kontoOtwarcia(db, registry, o)
+  const powod = powodBrakuOtwarcia(k.acc, k.statusMode, k.manifest)
+  if (powod) return { powod }
+  // konto wyłączone po błędach: wiersz czeka na „Włącz ponownie”, a do tego czasu alert na zamówieniu (zamyka go udany zapis)
+  const uwaga = k.acc?.wylaczonePoBledach ? POWOD_OTWARCIA_KONTO_WYLACZONE : undefined
+  return { reference: refZapisu(organizationIdOf(db), 'STATUS', o.id, KLUCZ_PRZYWROCENIA), channelStatus: k.manifest!.channelBehavior!.reopenStatus!, ...(uwaga ? { uwaga } : {}) }
+}
+
+/**
+ * Zapis planu otwarcia: wiersz `PRZYWROCONE` (OCZEKUJE) albo alert „zmień status w sklepie”. Działa także w transakcji
+ * przywrócenia (karta: `markPaid` z `poPrzywroceniu`), żeby odczyt „anulowane” z kanału po zdjęciu blokady zamówienia
+ * widział zlecenie. Idempotentne (unikalny wiersz, alert z kluczem).
+ */
+export async function zapiszOtwarcie(db: Klient, o: { id: string; channel: Channel; channelAccountId: string }, plan: PlanOtwarcia, now: Date): Promise<'ZLECONE' | 'ALERT'> {
+  if ('powod' in plan) {
+    await alertOtworzRecznie(db, o.id, plan.powod)
+    return 'ALERT'
+  }
+  await db.channelWrite.createMany({
+    data: [
+      {
+        orderId: o.id,
+        channel: o.channel,
+        channelAccountId: o.channelAccountId,
+        kind: 'STATUS',
+        key: KLUCZ_PRZYWROCENIA,
+        channelStatus: plan.channelStatus,
+        mode: 'PRACA',
+        state: 'OCZEKUJE',
+        reference: plan.reference,
+        nextAttemptAt: now,
+        createdAt: now,
+      },
+    ],
+    skipDuplicates: true,
+  })
+  if (plan.uwaga) await alertOtworzRecznie(db, o.id, plan.uwaga)
+  return 'ZLECONE'
+}
+
+/**
+ * Zlecenie otwarcia w kanale po przywróceniu z karty. Idempotentne: drugi raz nie tworzy wiersza ani alertu.
+ * ZLECONE = wiersz zapisu (OCZEKUJE, wykonuje worker); ALERT = sklep nie otworzy sam; NIC = zamówienie nie jest
+ * przywrócone (np. znów anulowane), dosyłka albo kanał bez sklepu.
+ */
+export async function zlecOtwarcieWKanale(db: PrismaClient, orderId: string, ctx: { registry: AdapterRegistry; now?: Date }): Promise<'ZLECONE' | 'ALERT' | 'NIC'> {
+  const now = ctx.now ?? new Date()
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { id: true, channel: true, channelAccountId: true, status: true, externalId: true } })
+  if (!o || o.status === 'ANULOWANE' || o.status === 'NOWE') return 'NIC'
+  const plan = await planOtwarcia(db, ctx.registry, o)
+  return plan ? zapiszOtwarcie(db, o, plan, now) : 'NIC'
+}
+
+/**
+ * Plan: przywrócone z karty (zdarzenie `OPLACONE_PO_ANULOWANIU` od osoby, okno planu) bez zlecenia otwarcia i bez alertu
+ * „zmień status w sklepie” dostają je teraz (przerwa między przyciskiem a zleceniem, np. błąd bazy po `markPaid`).
+ */
+async function uzupelnijOtwarcia(db: PrismaClient, registry: AdapterRegistry, since: Date, now: Date): Promise<number> {
+  const zdarzenia = await db.orderEvent.findMany({
+    where: {
+      kind: ZDARZENIE_PRZYWROCENIA,
+      actorId: { startsWith: 'user:' },
+      createdAt: { gte: since },
+      // zamówienia bez sklepu (ręczne) i dosyłki nie mają czego otwierać: bez nich zapytanie nie wraca do nich co przebieg
+      order: { status: { notIn: ['ANULOWANE', 'NOWE'] }, channel: { notIn: [...BEZ_SKLEPU] }, AND: [BEZ_DOSYLEK], channelWrites: { none: { kind: 'STATUS', key: KLUCZ_PRZYWROCENIA } } },
+    },
+    select: { orderId: true },
+    take: 500,
+  })
+  const ids = [...new Set(zdarzenia.map((z) => z.orderId))]
+  if (!ids.length) return 0
+  const zAlertem = new Set((await db.alert.findMany({ where: { kind: ALERT_OTWORZ_RECZNIE, ref: { in: ids } }, select: { ref: true } })).map((a) => a.ref))
+  let n = 0
+  for (const id of ids) {
+    if (zAlertem.has(id)) continue
+    if ((await zlecOtwarcieWKanale(db, id, { registry, now })) === 'ZLECONE') n++
+  }
+  return n
+}
+
 export interface PlanStats {
   statusy: number
   nadania: number
   /** alerty „anuluj ręcznie w sklepie” (sklep, który nie przyjmie anulowania nieopłaconego z Kompletora). */
   anulowaniaReczne?: number
+  /** zlecenia otwarcia w sklepie dołożone przez plan (przywrócone z karty bez zlecenia). */
+  otwarcia?: number
   /** Błędy planowania per konto (bez danych klientów); jedno konto nie zatrzymuje reszty. */
   bledyPlanu: string[]
 }
@@ -405,7 +691,14 @@ export async function zaplanujZapisy(db: PrismaClient, registry: AdapterRegistry
     // konto w PRACA, które i tak nie zapisze (np. zapis wyłączony) — bez wierszy; po włączeniu
     // zapisu okno 2 dób samo ogranicza, co pójdzie do sklepu. Konto w cieniu dalej dostaje „wysłałbym”.
     if (k.statusMode === 'PRACA' && powodBlokady(k.settings, 'PRACA', k.manifest, 'order.status.write')) continue
-    const keys = Object.keys(k.mapa) as StatusMapKey[]
+    const keys = (Object.keys(k.mapa) as StatusMapKey[]).filter((x) => x !== KLUCZ_OPLACONE)
+    if (k.mapa.OPLACONE) {
+      try {
+        stats.statusy += await zaplanujOplacone(db, k, since, row, defs)
+      } catch (e) {
+        stats.bledyPlanu.push(`opłacone ${accLabel(k.settings)}: ${msg(e)}`)
+      }
+    }
     const bazyFirmy = defs.filter((d) => k.mapaFirmy[d.key] && etapDoSklepu(d.baseStatus)).map((d) => d.baseStatus)
     if (!keys.length && !bazyFirmy.length) continue
     try {
@@ -438,6 +731,12 @@ export async function zaplanujZapisy(db: PrismaClient, registry: AdapterRegistry
   } catch (e) {
     stats.bledyPlanu.push(`numery nadania: ${msg(e)}`)
   }
+  // przywrócone z karty bez zlecenia otwarcia w sklepie (przerwa po przycisku) → zlecenie albo alert
+  try {
+    stats.otwarcia = await uzupelnijOtwarcia(db, registry, since, now)
+  } catch (e) {
+    stats.bledyPlanu.push(`otwarcie przywróconych: ${msg(e)}`)
+  }
   // anulowane nieopłacone na kontach, które zapisują statusy, a sklep nie przyjmie anulowania → alert dla biura
   if (anulowanieWKanale) {
     for (const k of konta.values()) {
@@ -449,6 +748,45 @@ export async function zaplanujZapisy(db: PrismaClient, registry: AdapterRegistry
     }
   }
   return stats
+}
+
+/**
+ * Wiersze „opłacone” (A-572): zamówienia konta opłacone w całości linkiem do płatności w oknie planowania (zdarzenie
+ * `OPLACONE` z `system:payu`), dziś opłacone i na etapie przed pierwszym etapem z własnym statusem w sklepie
+ * (`etapyDlaOplaconego`, także statusy firmy), bez zapisu statusu nowszego etapu w kolejce. Raz na zamówienie.
+ */
+async function zaplanujOplacone(db: PrismaClient, k: KontoPlan, since: Date, row: RowFn, defs: readonly StatusFirmyT[]): Promise<number> {
+  // zapytanie po etapach z mapy konta; statusy firmy odcinają per zamówienie (przewoźnik, przypisany status firmy)
+  const etapy = etapyDlaOplaconego(k.mapa)
+  if (!etapy.length) return 0
+  const kandydaci = await db.orderEvent.findMany({
+    where: {
+      kind: 'OPLACONE',
+      createdAt: { gte: since },
+      actorId: AKTOR_WPLATY_ONLINE,
+      order: {
+        channel: k.settings.channel,
+        channelAccountId: k.settings.channelAccountId,
+        paymentState: 'PAID',
+        OR: [{ status: { in: etapy } }, { status: 'DO_WYJASNIENIA', OR: [{ statusBeforeClarify: null }, { statusBeforeClarify: { in: etapy } }] }],
+        AND: [BEZ_STANU_Z_PUNKTU_CIECIA, BEZ_DOSYLEK],
+      },
+    },
+    select: { orderId: true, order: { select: { status: true, statusBeforeClarify: true, carrier: true, companyStatus: true } } },
+    distinct: ['orderId'],
+    take: 5000,
+  })
+  const zdarzenia = kandydaci.filter((z) => oplaconeWEtapie(z.order, etapyDlaOplaconego(k.mapa, etapyFirmyZamowienia(k.mapaFirmy, defs, z.order))))
+  if (!zdarzenia.length) return 0
+  const ids = zdarzenia.map((z) => z.orderId)
+  const pozniejsze = await db.channelWrite.findMany({
+    where: { orderId: { in: ids }, channel: k.settings.channel, channelAccountId: k.settings.channelAccountId, kind: 'STATUS', key: { not: KLUCZ_OPLACONE }, state: { in: [...STANY_ZAPISU_W_SKLEPIE] }, ...BEZ_POMINIETYCH },
+    select: { orderId: true },
+    distinct: ['orderId'],
+  })
+  const bez = new Set(pozniejsze.map((p) => p.orderId))
+  const data = ids.filter((id) => !bez.has(id)).map((id) => row(k, id, 'STATUS', KLUCZ_OPLACONE, { channelStatus: k.mapa.OPLACONE! }))
+  return data.length ? (await db.channelWrite.createMany({ data, skipDuplicates: true })).count : 0
 }
 
 /** Dopisek dosyłki (lib/rdzen/brakuje.ts): `…#dosle-n`, także po paczce z podziału (`…#paczka-1#dosle-2`). */
@@ -467,6 +805,8 @@ export const POWOD_DOSYLKA_NADPISANIE = 'dosyłka: kanał przyjmuje jeden numer 
 
 /** Kanały bez sklepu po drugiej stronie (zamówienia ręczne, API, dostawca AI): nie ma czego anulować. */
 const BEZ_SKLEPU: readonly Channel[] = ['RECZNE', 'AI']
+/** Kanał bez sklepu po drugiej stronie (zamówienie ręczne, AI): nie ma czego otwierać ani zapisywać. */
+export const kanalBezSklepu = (c: Channel): boolean => BEZ_SKLEPU.includes(c)
 
 /**
  * Dlaczego anulowanie nieopłaconego po terminie nie pójdzie do sklepu tego konta, choć konto zapisuje statusy (null =
@@ -593,6 +933,7 @@ async function claim(db: PrismaClient, now: Date): Promise<Claimed[]> {
 
 /** czytelna nazwa klucza wiersza statusu: etap z mapy enumu albo nazwa statusu firmy (`F:<klucz>`). */
 export function nazwaKluczaZapisu(key: string, defs: readonly Pick<StatusFirmyT, 'key' | 'name'>[]): string {
+  if (key === KLUCZ_PRZYWROCENIA) return 'Przywrócone po wpłacie (otwarcie w sklepie)'
   const etap = ETYKIETY_KLUCZY[key as StatusMapKey]
   if (etap) return etap
   if (!key.startsWith(KLUCZ_FIRMY)) return key
@@ -630,6 +971,7 @@ export async function wykonajZapisy(db: PrismaClient, ctx: HostCtx): Promise<Run
     if (r.count) {
       stats.porzucone++
       await alertZapisu(db, 'KANAL_ZAPIS_NIEJEDNOZNACZNY', { ...w, kind: w.kind }, 'przebieg przerwany w trakcie zapisu, nie wiadomo, czy sklep go wykonał', now, defs)
+      if (w.key === KLUCZ_PRZYWROCENIA) await alertOtworzRecznie(db, w.orderId, 'przebieg przerwany w trakcie zmiany statusu, nie wiadomo, czy sklep ją przyjął')
     }
   }
   const started = Date.now()
@@ -657,12 +999,15 @@ export async function wykonajZapisy(db: PrismaClient, ctx: HostCtx): Promise<Run
       if (why && acc?.wylaczonePoBledach) {
         // konto wyłączone po błędach — wiersz czeka (bez próby), po „Włącz ponownie” pójdzie sam
         await finish(w.id, { state: 'OCZEKUJE', attempts: w.attempts - 1, nextAttemptAt: new Date(now.getTime() + ODLOZENIE_WYLACZONEGO_MS), lastError: `nic nie wysłano: ${why}`.slice(0, 1000) })
+        // otwarcie przywróconego czeka bez limitu: obsługa ma to widzieć na karcie (jeden alert, klucz deduplikacji)
+        if (w.key === KLUCZ_PRZYWROCENIA) await alertOtworzRecznie(db, w.orderId, POWOD_OTWARCIA_KONTO_WYLACZONE)
         stats.ponowienia++
         continue
       }
       if (why) {
         // warunek zapisu przestał być spełniony po zaplanowaniu: nic nie wysyłamy, wiersz czeka na „Wypchnij teraz”
         await finish(w.id, { state: 'BLAD', lastError: `nic nie wysłano: ${why}` })
+        if (w.key === KLUCZ_PRZYWROCENIA) await alertOtworzRecznie(db, w.orderId, why)
         stats.bledy++
         continue
       }
@@ -678,16 +1023,22 @@ export async function wykonajZapisy(db: PrismaClient, ctx: HostCtx): Promise<Run
       if (typeof a === 'string') {
         await finish(w.id, { state: 'BLAD', lastError: `nic nie wysłano: ${a}` })
         await alertZapisu(db, 'KANAL_ZAPIS_BLAD', w, a, now, defs)
+        if (w.key === KLUCZ_PRZYWROCENIA) await alertOtworzRecznie(db, w.orderId, a)
         stats.bledy++
         continue
       }
-      const out = await wykonajJeden(db, a, w, defs)
+      const out = await wykonajJeden(db, a, w, defs, acc!)
       if (out === 'POMINIETE' || 'pominiete' in out) {
         const powod = out === 'POMINIETE' ? 'zamówienie poszło dalej' : out.pominiete
         await finish(w.id, { state: 'WYSLANE', doneAt: now, lastError: null, result: `pominięte: ${powod}`.slice(0, 200) })
         stats.pominiete++
       } else if (out.kind === 'OK') {
         await finish(w.id, { state: 'WYSLANE', doneAt: now, lastError: null, result: out.externalRef?.slice(0, 200) ?? null })
+        // otwarcie przeszło (np. po „Wypchnij teraz”): alert „zmień status w sklepie” jest załatwiony
+        if (w.key === KLUCZ_PRZYWROCENIA) {
+          await zamknijAlertOtworzRecznie(db, w.orderId, now)
+          await ponowZapisyPoOtwarciu(db, w.orderId, now)
+        }
         stats.wyslane++
       } else if (out.kind === 'PRZEJSCIOWY' && out.odlozone) {
         // host odłożył zapis (limit tempa, wyłączenie) — nic nie wyszło, więc próba się nie liczy
@@ -700,16 +1051,20 @@ export async function wykonajZapisy(db: PrismaClient, ctx: HostCtx): Promise<Run
       } else if (out.kind === 'NIEJEDNOZNACZNY') {
         await finish(w.id, { state: 'NIEJEDNOZNACZNY', lastError: out.message.slice(0, 1000) })
         await alertZapisu(db, 'KANAL_ZAPIS_NIEJEDNOZNACZNY', w, `nie wiadomo, czy sklep zapisał (${out.message.slice(0, 300)}); sprawdź w sklepie i kliknij „Wypchnij teraz”`, now, defs)
+        if (w.key === KLUCZ_PRZYWROCENIA) await alertOtworzRecznie(db, w.orderId, `nie wiadomo, czy sklep przyjął zmianę statusu (${out.message.slice(0, 300)})`)
         stats.niejednoznaczne++
       } else {
         const tekst = out.kind === 'PRZEJSCIOWY' ? `nie udało się po ${w.attempts} próbach: ${out.message}` : out.message
         await finish(w.id, { state: 'BLAD', lastError: tekst.slice(0, 1000) })
         await alertZapisu(db, 'KANAL_ZAPIS_BLAD', w, tekst.slice(0, 500), now, defs)
+        // nieudane otwarcie nie cofa przywrócenia w Kompletorze: alert na zamówieniu, status w sklepie zmienia obsługa
+        if (w.key === KLUCZ_PRZYWROCENIA) await alertOtworzRecznie(db, w.orderId, `sklep odrzucił zmianę statusu (${tekst.slice(0, 300)})`, { zamknieteWSklepie: out.zamknieteWKanale === true })
         stats.bledy++
       }
     } catch (e) {
       // nieoczekiwany wyjątek (baza): nie wiadomo, czy kanał zapisał — wiersz do człowieka, reszta paczki leci dalej
       await finish(w.id, { state: 'NIEJEDNOZNACZNY', lastError: `błąd w trakcie zapisu: ${msg(e)}` }).catch(() => {})
+      if (w.key === KLUCZ_PRZYWROCENIA) await alertOtworzRecznie(db, w.orderId, 'błąd w trakcie zmiany statusu, nie wiadomo, czy sklep ją przyjął').catch(() => {})
       stats.niejednoznaczne++
     }
   }
@@ -720,11 +1075,26 @@ export async function wykonajZapisy(db: PrismaClient, ctx: HostCtx): Promise<Run
   return stats
 }
 
+/**
+ * Po udanym otwarciu przywróconego: zwykłe zapisy statusu tego zamówienia, które po przywróceniu skończyły się „bez zmian”
+ * (sklep miał jeszcze anulowane, np. zapis wyszedł w przerwie między przyciskiem a zleceniem otwarcia), wracają do kolejki.
+ * Wykonanie i tak sprawdza, czy klucz wiersza jest dalej aktualny dla zamówienia.
+ */
+async function ponowZapisyPoOtwarciu(db: PrismaClient, orderId: string, now: Date): Promise<number> {
+  const p = await db.orderEvent.findFirst({ where: { orderId, kind: ZDARZENIE_PRZYWROCENIA, actorId: { startsWith: 'user:' } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } })
+  if (!p) return 0
+  const r = await db.channelWrite.updateMany({
+    where: { orderId, kind: 'STATUS', key: { not: KLUCZ_PRZYWROCENIA }, state: 'WYSLANE', result: { startsWith: 'bez-zmian:' }, doneAt: { gte: p.createdAt } },
+    data: { state: 'OCZEKUJE', nextAttemptAt: now, attempts: 0, lockedAt: null, doneAt: null, result: null, lastError: null },
+  })
+  return r.count
+}
+
 /** odstęp ponownej próby statusu, który czeka na numer nadania tego zamówienia (bez liczenia próby). */
 export const STATUS_PO_NUMERZE_MS = 60_000
 
-async function wykonajJeden(db: PrismaClient, a: ChannelAdapter, w: Claimed, defs: DefsFirmy): Promise<WriteOutcome | 'POMINIETE' | { pominiete: string }> {
-  const o = await db.order.findUnique({ where: { id: w.orderId }, select: { externalId: true, status: true, cancelReason: true, carrier: true, companyStatus: true } })
+async function wykonajJeden(db: PrismaClient, a: ChannelAdapter, w: Claimed, defs: DefsFirmy, acc: Pick<ChannelAccountSettings, 'config'>): Promise<WriteOutcome | 'POMINIETE' | { pominiete: string }> {
+  const o = await db.order.findUnique({ where: { id: w.orderId }, select: { externalId: true, status: true, statusBeforeClarify: true, cancelReason: true, carrier: true, companyStatus: true, paymentState: true } })
   if (!o) return { kind: 'TRWALY', reference: w.reference, message: 'zamówienia nie ma w bazie' }
   const dosylka = jestDosylka(o.externalId)
   if (w.kind === 'STATUS') {
@@ -732,7 +1102,26 @@ async function wykonajJeden(db: PrismaClient, a: ChannelAdapter, w: Claimed, def
     if (dosylka) return { pominiete: 'dosyłka: status w sklepie ma zamówienie główne' }
     // ponowienie starego wiersza po tym, jak zamówienie poszło dalej, cofnęłoby status w sklepie.
     // wiersz statusu firmy — zamówienie musi mieć dalej ten sam status firmy
-    if (w.key.startsWith(KLUCZ_FIRMY)) {
+    if (w.key === KLUCZ_PRZYWROCENIA) {
+      // otwarcie przywróconego: zamówienie znów anulowane (albo cofnięte do nieopłaconego) przed wysłaniem = nic nie wysyłamy
+      if (o.status === 'ANULOWANE' || o.status === 'NOWE') return { pominiete: 'zamówienie w Kompletorze znów nie jest w realizacji' }
+      const cel = a.manifest.channelBehavior?.reopenStatus
+      if (!hasOrderStatusWriter(a) || !cel) return { kind: 'TRWALY', reference: w.reference, message: 'ten rodzaj sklepu nie przyjmuje z Kompletora otwarcia anulowanego zamówienia' }
+      // status docelowy z manifestu (nie z mapy firmy ani ze starego wiersza)
+      return executeWrite(a, w.reference, () => a.setOrderStatus(o.externalId, cel, w.reference, { reopenCancelled: true }))
+    }
+    if (w.key === KLUCZ_OPLACONE) {
+      // wpłatę cofnięto albo zamówienie poszło dalej (etap z własnym statusem w sklepie, z mapy konta albo status firmy):
+      // „opłacone” już nie wychodzi; tak samo, gdy status nowszego etapu poszedł albo czeka w kolejce
+      const mapaFirmy = parseMapaStatusowFirmy(acc.config['statusyFirmy'])
+      const etapy = etapyDlaOplaconego(mapaStatusow(acc.config, a.manifest).mapa, etapyFirmyZamowienia(mapaFirmy, Object.keys(mapaFirmy).length ? await defs() : [], o))
+      if (o.paymentState !== 'PAID' || !oplaconeWEtapie(o, etapy)) return { pominiete: 'zamówienie nie jest już opłacone albo poszło dalej' }
+      const pozniejszy = await db.channelWrite.findFirst({
+        where: { orderId: w.orderId, channel: w.channel, channelAccountId: w.channelAccountId, kind: 'STATUS', key: { not: KLUCZ_OPLACONE }, state: { in: [...STANY_ZAPISU_W_SKLEPIE] }, ...BEZ_POMINIETYCH },
+        select: { id: true },
+      })
+      if (pozniejszy) return { pominiete: 'status nowszego etapu poszedł już do sklepu albo czeka w kolejce' }
+    } else if (w.key.startsWith(KLUCZ_FIRMY)) {
       const d = wybierzStatusFirmy(await defs(), o)
       // wiersz zaplanowany przed odcięciem etapów spoza ETAPY_DO_SKLEPU też nie wychodzi
       if (!d || `${KLUCZ_FIRMY}${d.key}` !== w.key || !etapDoSklepu(d.baseStatus)) return 'POMINIETE'
@@ -746,6 +1135,13 @@ async function wykonajJeden(db: PrismaClient, a: ChannelAdapter, w: Claimed, def
       })
       if (numer) return { kind: 'PRZEJSCIOWY', reference: w.reference, message: 'czeka na wysłanie numeru nadania (kanał przyjmuje status po numerze)', retryAfterMs: STATUS_PO_NUMERZE_MS, odlozone: true }
     }
+    // zamówienie przywrócone po wpłacie: zwykły status czeka, póki otwarcie w sklepie jest w drodze (sklep z anulowanym
+    // zamówieniem przyjąłby go jako „bez zmian” i status firmy by nie doszedł)
+    const otwarcie = await db.channelWrite.findFirst({
+      where: { orderId: w.orderId, kind: 'STATUS', key: KLUCZ_PRZYWROCENIA, state: { in: ['OCZEKUJE', 'WYSYLANIE'] } },
+      select: { id: true },
+    })
+    if (otwarcie) return { kind: 'PRZEJSCIOWY', reference: w.reference, message: 'czeka na otwarcie zamówienia w sklepie (przywrócone po wpłacie)', retryAfterMs: STATUS_PO_NUMERZE_MS, odlozone: true }
     const guard = w.key === 'ANULOWANE_NIEOPLACONE' ? { onlyIfUnpaid: true } : {}
     // wiersz zaplanowany przed poprawką może mieć „shipped” zamiast „SHIPPED”
     const channelStatus = kanonicznyStatusKanalu(w.channelStatus, a.manifest)
@@ -803,6 +1199,72 @@ export async function wyslijStanyPonownie(db: PrismaClient, acc: ChannelAccount,
   return { stany, skroty }
 }
 
+/** Odmowa „Wznów teraz” z tekstem dla człowieka (ekran konta pokazuje go w powiadomieniu). */
+export class WznowienieReczneError extends Error {}
+
+/**
+ * „Wznów teraz” na ekranie konta (lista „Zakończone w sklepie, choć mają stan”): zlecenie ręcznego wznowienia jednej
+ * oferty. Panel nie pisze do sklepu: zapisuje zlecenie na powiązaniu oferty (`manualResumeAt`), wpis w dzienniku konta
+ * z użytkownikiem i wymuszony job stanu od razu; worker przy zapisie stanu wznawia ofertę zakończoną w kanale niezależnie
+ * od powodu zakończenia (lib/adaptery/allegro-zapis.ts, `wznowRecznie`), wpisuje „wznowiona ręcznie z Kompletora” i kasuje
+ * zlecenie. Idempotentne: zlecenie już czekające = bez nowego wpisu i bez zużycia limitu (`JUZ_ZLECONE`). Dobowy limit:
+ * ten sam co automatycznych wznowień konta (`limitWznowienDoba`), liczony osobno ze zleceń. Tylko konto, którego adapter
+ * potrafi wznawiać i które może teraz zapisywać stany; tylko oferta aktywna w Kompletorze z wysłanym stanem > 0, zakończona
+ * według ostatniego odczytu ofert. Zlecenie ważne 30 min (WAZNOSC_ZLECENIA_MS): przeterminowane worker pomija i kasuje,
+ * a ponowne kliknięcie traktuje je jak brak. Wydanie: najpierw worker, potem panel (stary worker zjadłby zlecenie).
+ */
+export async function zlecWznowienieReczne(
+  db: PrismaClient,
+  acc: ChannelAccount,
+  offerIdRaw: unknown,
+  ctx: { registry: AdapterRegistry; actorId: string; now?: Date },
+): Promise<{ wynik: 'ZLECONO' | 'JUZ_ZLECONE'; oferta: string }> {
+  const now = ctx.now ?? new Date()
+  const offerId = typeof offerIdRaw === 'string' && /^[a-z0-9]{1,40}$/i.test(offerIdRaw) ? offerIdRaw : null
+  if (!offerId) throw new WznowienieReczneError('Nie ma takiej oferty na tym koncie.')
+  const settings = (await loadChannelAccounts(db, { activeOnly: false })).find((a) => a.channel === acc.channel && a.channelAccountId === acc.channelAccountId)
+  const cfg = await db.channelConfig.findFirst({ where: { channel: acc.channel, channelAccountId: acc.channelAccountId }, select: { stockMode: true } })
+  if (!settings || !cfg) throw new WznowienieReczneError('Nie ma takiego konta.')
+  const manifest = ctx.registry.get(settings.adapterKey)?.manifest
+  if (!kontoObslugujeWznawianie(manifest?.config)) throw new WznowienieReczneError('Ten rodzaj konta nie wznawia ofert z Kompletora.')
+  const why = powodBlokady(settings, cfg.stockMode, manifest, 'stock.write')
+  if (why) throw new WznowienieReczneError(`Nie można wznowić oferty: ${why}.`)
+  const o = await db.channelOffer.findFirst({
+    where: { id: offerId, channel: acc.channel, channelAccountId: acc.channelAccountId },
+    select: { id: true, externalId: true, active: true, needsApproval: true, lastPushedQty: true, manualResumeAt: true, product: { select: { kind: true } } },
+  })
+  if (!o) throw new WznowienieReczneError('Nie ma takiej oferty na tym koncie.')
+  if (!o.active || o.needsApproval || o.product.kind === 'DIGITAL') throw new WznowienieReczneError(`Oferta ${o.externalId}: powiązanie nieaktywne w Kompletorze, stan do niej nie idzie.`)
+  if (!o.lastPushedQty || o.lastPushedQty <= 0) throw new WznowienieReczneError(`Oferta ${o.externalId}: wysłany stan to 0, sklep nie wznowi oferty bez sztuk.`)
+  // tylko oferta z listy „Zakończone w sklepie, choć mają stan” (ostatni odczyt ofert: nieaktywna, zakończona albo bez
+  // statusu kanału); spreparowany formularz nie zleci wznowienia oferty aktywnej i nie zużyje limitu
+  const odczyt = await db.channelOfferRead.findFirst({
+    where: { channel: acc.channel, channelAccountId: acc.channelAccountId, externalId: o.externalId, active: false, OR: [{ channelStatus: null }, { channelStatus: 'ENDED' }] },
+    select: { externalId: true },
+  })
+  if (!odczyt) throw new WznowienieReczneError(`Oferta ${o.externalId}: według ostatniego pobrania ofert nie jest zakończona w sklepie. Odśwież ekran.`)
+  // przeterminowane zlecenie (WAZNOSC_ZLECENIA_MS) traktujemy jak brak: worker go nie wykona
+  if (zlecenieWazne(o.manualResumeAt, now)) return { wynik: 'JUZ_ZLECONE', oferta: o.externalId }
+  const limit = limitWznowien(settings.config)
+  const wynik = await db.$transaction(async (tx) => {
+    // limit liczony w transakcji pod blokadą konta: równoległe kliknięcia różnych ofert nie przekroczą go
+    await advisoryLock(tx, `wznow-teraz:${organizationIdOf(db)}:${acc.channel}:${acc.channelAccountId}`)
+    if ((await zleceniaReczneDoby(tx, acc, now)) >= limit) return 'LIMIT' as const
+    // warunkowo: dwa kliknięcia naraz dają jedno zlecenie i jeden wpis
+    const z = await tx.channelOffer.updateMany({
+      where: { id: o.id, OR: [{ manualResumeAt: null }, { manualResumeAt: { lte: new Date(now.getTime() - WAZNOSC_ZLECENIA_MS) } }] },
+      data: { manualResumeAt: now },
+    })
+    if (z.count === 0) return 'JUZ_ZLECONE' as const
+    await tx.auditLog.create({ data: { entity: ENCJA_DZIENNIKA, entityId: accLabel(acc), actorId: ctx.actorId, after: { akcja: AKCJA_WZNOWIENIA_ZLECONEGO, oferta: o.externalId, offerId: o.id, ilosc: o.lastPushedQty } } })
+    await wymusJobyStanu(tx, acc, [{ id: o.id, lastPushedQty: o.lastPushedQty }], now, { teraz: true })
+    return 'ZLECONO' as const
+  })
+  if (wynik === 'LIMIT')
+    throw new WznowienieReczneError(`Dobowy limit wznowień (${limit}) na tym koncie wyczerpany. Spróbuj później albo podnieś „Limit automatycznych wznowień na dobę” w ustawieniach konta.`)
+  return { wynik, oferta: o.externalId }
+}
+
 /** co ile godzin stan oferty idzie do kanału mimo braku zmiany (siatka rejestru synchronizacji). */
 export async function zapiszPelnyZapisStanow(db: PrismaClient, acc: ChannelAccount, godziny: number, ctx: { actorId: string }): Promise<number> {
   if (!Number.isInteger(godziny) || godziny < PELNY_ZAPIS_MIN_GODZ || godziny > PELNY_ZAPIS_MAX_GODZ) throw new Error(`Zły odstęp: podaj liczbę godzin od ${PELNY_ZAPIS_MIN_GODZ} do ${PELNY_ZAPIS_MAX_GODZ}`)
@@ -826,6 +1288,8 @@ export async function zapiszMapeStatusow(db: PrismaClient, acc: ChannelAccount, 
   const mapa: StatusMap = {}
   for (const k of STATUS_MAP_KEYS) {
     const v = status(form[`status_${k}`])
+    // puste „Opłacone” w formularzu zostaje jako '' (wyłączone): bez tego mapa bez klucza brałaby preset (mapaStatusow)
+    if (!v && k === KLUCZ_OPLACONE && form[`status_${k}`] !== undefined) (mapa as Record<string, string>)[k] = ''
     if (!v) continue
     if (!CHANNEL_STATUS_RE.test(v)) throw new Error(`Zły status kanału dla „${ETYKIETY_KLUCZY[k]}”`)
     mapa[k] = v
@@ -873,7 +1337,7 @@ export async function zmienRodzajKonta(db: PrismaClient, acc: ChannelAccount, ro
   // wystawianie ofert też wraca do wyłączonego (osobny przełącznik, ten sam powód); wiadomości do kupujących tylko tam,
   // gdzie wyłącznik istnieje (ustawienie konta albo pole którejś z dwóch wersji adaptera): kanał bez wiadomości go nie dostaje
   const maWiadomosci = WIADOMOSCI_KLUCZ in before || [row.adapterKey, key].some((k) => ctx.registry.get(k)?.manifest.config.some((f) => f.key === WIADOMOSCI_KLUCZ))
-  const config = { ...before, zapisWlaczony: false, [WYSTAWIANIE_OFERT_KLUCZ]: false, ...(maWiadomosci ? { [WIADOMOSCI_KLUCZ]: false } : {}) }
+  const config = { ...before, zapisWlaczony: false, [WYSTAWIANIE_OFERT_KLUCZ]: false, [CENY_KLUCZ]: false, ...(maWiadomosci ? { [WIADOMOSCI_KLUCZ]: false } : {}) }
   await db.channelConfig.update({
     where: { organizationId_channel_channelAccountId: { organizationId: organizationIdOf(db), channel: acc.channel, channelAccountId: acc.channelAccountId } },
     data: { adapterKey: key, config: config as Prisma.InputJsonValue },
@@ -920,6 +1384,8 @@ export interface EkranZapisu {
   zapisWlaczony: boolean
   /** osobny przełącznik wystawiania ofert; null = ten rodzaj konta nie wystawia ofert. */
   wystawianieOfert: boolean | null
+  /** „Wysyłaj ceny z Kompletora” (null = adapter konta nie wysyła cen) */
+  cenyWlaczone: boolean | null
   tryby: { stany: ChannelMode; statusy: ChannelMode; nadania: ChannelMode }
   powody: { stany: string | null; statusy: string | null; nadania: string | null }
   mapa: StatusMap
@@ -935,11 +1401,92 @@ export interface EkranZapisu {
   /** rejestr synchronizacji — ostatni przebieg wysyłki stanów i siatka pełnego zapisu. */
   bezZmian: { przebiegAt: Date | null; wyslane: number; pominiete: number; zapamietane: number; pelnyZapisCoGodz: number }
   /** zakończenie oferty przy stanie 0 (null = adapter konta tego nie ma albo konto wysyła liczbę 0). */
-  stanZerowy: { limit: number; zakonczone24h: number; zakonczoneTeraz: number; wpisy: WpisDziennika[] } | null
+  stanZerowy: {
+    /** konto kończy oferty przy stanie 0 (false = wysyła liczbę 0, sekcja jest dla samego wznawiania) */
+    konczy: boolean
+    limit: number
+    zakonczone24h: number
+    zakonczoneTeraz: number
+    wpisy: WpisDziennika[]
+    /** automatyczne wznawianie ofert zakończonych przez kanał z braku stanu (null = adapter konta tego nie ma) */
+    wznawianie: {
+      wlaczone: boolean
+      limit: number
+      wznowione24h: number
+      /** oferty z własnym ustawieniem zamiast „jak konto” */
+      ofertyTak: number
+      ofertyNie: number
+      /** zdanie o ofertach z własnym ustawieniem do panelu (null = żadna) */
+      wlasneZdanie: string | null
+      /** licznik wznowień doby widoczny: konto włączone albo któraś oferta ma własne „tak” (zużywa ten sam limit) */
+      pokazLicznik: boolean
+      /** przy wyłączonym ustawieniu konta: najwyżej tyle ofert wróci po włączeniu (lib/kanaly/wznawianie-ofert.ts) */
+      podglad: number | null
+      /** to samo słownie z odmianą („1 oferta”), null = brak podglądu */
+      podgladTekst: string | null
+      /** oferty zakończone w kanale (ostatni odczyt ofert) przy wysłanym stanie > 0 */
+      zakonczoneZeStanem: OfertaZakonczonaZeStanem[]
+      zakonczoneZeStanemWszystkich: number
+      /** „Wznów teraz” w ostatnich 24 h i dobowy limit (ten sam co automatycznych, liczony osobno) */
+      reczne24h: number
+      /** powód, dla którego „Wznów teraz” nie zadziała (konto w podglądzie, zapis wyłączony); null = działa */
+      reczneBlokada: string | null
+    } | null
+  } | null
   zapisy: { ostatnie: WierszZapisu[]; bledy: number; niejednoznaczne: number; oczekujace: number }
 }
 
 const STAN_ZAPISU: Record<string, string> = { OCZEKUJE: 'czeka', WYSYLANIE: 'w toku', WYSLANE: 'wysłane', CIEN: 'wysłałbym (podgląd)', NIEJEDNOZNACZNY: 'niepewne', BLAD: 'błąd' }
+
+/**
+ * Sekcja „Stan 0” ekranu konta: zakończenia przy stanie 0 i automatyczne wznawianie. Pokazywana, gdy konto kończy oferty
+ * albo jego adapter potrafi wznawiać (wcześniej tylko przy kończeniu, więc konto wysyłające liczbę 0 nie widziało
+ * dziennika wznowień). Bez danych klientów.
+ */
+async function sekcjaStanuZerowego(
+  db: PrismaClient,
+  acc: ChannelAccount,
+  config: Record<string, unknown>,
+  polaManifestu: readonly { key: string }[] | null | undefined,
+  now: Date,
+  reczneBlokada: string | null = null,
+): Promise<EkranZapisu['stanZerowy']> {
+  const konczy = kontoKonczyPrzyZerze(config, polaManifestu)
+  const obsluguje = kontoObslugujeWznawianie(polaManifestu)
+  if (!konczy && !obsluguje) return null
+  const wlaczone = wznawiaPoBrakuStanu(config)
+  // lista i podgląd z jednego przebiegu (LIMIT + COUNT w bazie), bez osobnego liczenia podglądu przy wyłączonym koncie
+  const [dziennik, wznowione24h, reczne24h, wlasne, zakonczone] = await Promise.all([
+    dziennikStanuZerowego(db, acc, now),
+    obsluguje ? wznowieniaDoby(db, acc, now) : Promise.resolve(0),
+    obsluguje ? zleceniaReczneDoby(db, acc, now) : Promise.resolve(0),
+    obsluguje ? ofertyZWlasnymWznawianiem(db, acc) : Promise.resolve({ tak: 0, nie: 0 }),
+    obsluguje ? zakonczoneZeStanem(db, acc, { config, konczy, limit: 20, now }) : Promise.resolve({ oferty: [], wszystkich: 0, podglad: 0 }),
+  ])
+  const podglad = obsluguje && !wlaczone ? zakonczone.podglad : null
+  return {
+    konczy,
+    limit: limitZakonczen(config),
+    ...dziennik,
+    wznawianie: obsluguje
+      ? {
+          wlaczone,
+          limit: limitWznowien(config),
+          wznowione24h,
+          ofertyTak: wlasne.tak,
+          ofertyNie: wlasne.nie,
+          wlasneZdanie: zdanieWlasnychUstawien(wlasne.tak, wlasne.nie),
+          pokazLicznik: wlaczone || wlasne.tak > 0,
+          podglad,
+          podgladTekst: podglad === null ? null : ofert(podglad),
+          zakonczoneZeStanem: zakonczone.oferty,
+          zakonczoneZeStanemWszystkich: zakonczone.wszystkich,
+          reczne24h,
+          reczneBlokada,
+        }
+      : null,
+  }
+}
 
 /** Dane sekcji „Zapis do sklepu” na ekranie konta kanału. Bez danych klientów. */
 export async function ekranZapisu(db: PrismaClient, registry: AdapterRegistry, acc: ChannelAccount, now: Date): Promise<EkranZapisu | null> {
@@ -973,6 +1520,7 @@ export async function ekranZapisu(db: PrismaClient, registry: AdapterRegistry, a
     kluczTylkoOdczyt: kluczTylkoOdczyt(registry, settings.adapterKey),
     zapisWlaczony: zapisWlaczony(settings.config),
     wystawianieOfert: manifest?.config.some((f) => f.key === WYSTAWIANIE_OFERT_KLUCZ) ? wystawianieOfertWlaczone(settings.config) : null,
+    cenyWlaczone: manifest?.config.some((f) => f.key === CENY_KLUCZ) ? settings.config[CENY_KLUCZ] === true : null,
     tryby: { stany: row.stockMode, statusy: row.statusMode, nadania: row.trackingMode },
     powody: {
       stany: powodStanow(settings, row, manifest),
@@ -999,7 +1547,7 @@ export async function ekranZapisu(db: PrismaClient, registry: AdapterRegistry, a
       zapamietane,
       pelnyZapisCoGodz: pelnyZapisCoGodz(settings.config),
     },
-    stanZerowy: kontoKonczyPrzyZerze(settings.config, manifest?.config) ? { limit: limitZakonczen(settings.config), ...(await dziennikStanuZerowego(db, acc, now)) } : null,
+    stanZerowy: await sekcjaStanuZerowego(db, acc, settings.config, manifest?.config, now, powodBlokady(settings, row.stockMode, manifest, 'stock.write')),
     zapisy: {
       ostatnie: writes.map((w) => ({
         id: w.id,

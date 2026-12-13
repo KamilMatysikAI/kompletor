@@ -4,6 +4,9 @@
 //   - status zamówienia: odczyt, potem `PUT /orders/<id>` tylko przy zmianie; statusów końcowych (anulowane, zwrócone,
 //     nieudane, kosz) nie nadpisujemy; anulowanie nieopłaconego sprawdza płatność na świeżym odczycie;
 //   - numer nadania: notatka zamówienia (prywatna albo dla klienta) i/lub pole meta wtyczki śledzenia, bez dubli.
+//   - cena regularna (osobny wyłącznik `cenyWlaczone`): `regular_price` tymi samymi `…/batch`, NIGDY `sale_price`, daty
+//     promocji ani kupony (promocje zostają w sklepie); tylko sklep z cenami brutto (`woocommerce_prices_include_tax`
+//     = yes) i w walucie sklepu, inaczej odmowa bez żądania;
 // Zapis idzie OSOBNYM kluczem WC z prawem zapisu (sekrety WOO_WRITE_KEY / WOO_WRITE_SECRET); bez nich albo bez
 // `zapisWlaczony: true` żadna metoda zapisu nie wysyła żądania (także GET) i zwraca TRWALY z powodem.
 // Odszukanie po referencji: porównanie stanu zamówienia w sklepie z tym, co zapis miał ustawić (status, notatka, meta).
@@ -18,6 +21,8 @@ import {
   type FailedWriteItem,
   type FailureKind,
   type OrderStatusWriter,
+  type PriceWriteItem,
+  type PriceWriter,
   type ReferenceFinder,
   type ReferenceLookup,
   type StatusWriteGuard,
@@ -26,9 +31,16 @@ import {
   type TrackingInfo,
   type TrackingWriter,
   type WriteOutcome,
+  readDate,
   POLE_WYSTAWIANIA_OFERT,
   WYSTAWIANIE_WYLACZONE,
   wystawianieOfertWlaczone,
+  CENY_WYLACZONE,
+  cenyWlaczone,
+  kwotaZGroszy,
+  POLE_CEN,
+  wynikPozycji,
+  zlePozycjeCen,
 } from './kontrakt'
 import { META_KEY_RE, STATUS as WOO_STATUS, toAdapterError, WOO_BEHAVIOR, WOO_MANIFEST, WooAdapter } from './woo'
 import { tekst as str } from '../pomocniki/json'
@@ -39,9 +51,9 @@ export const WOO_ZAPIS_MANIFEST: AdapterManifest = {
   ...WOO_MANIFEST,
   adapterKey: WOO_ZAPIS_KEY,
   displayName: 'WooCommerce (REST v3, z zapisem za wyłącznikiem)',
-  capabilities: [...WOO_MANIFEST.capabilities, 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish'],
+  capabilities: [...WOO_MANIFEST.capabilities, 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish', 'price.write'],
   // zapis produktu do sklepu z osobnym limitem (jeden naraz)
-  rateLimit: { ...WOO_MANIFEST.rateLimit, perCapability: { 'offers.publish': { requestsPerMinute: 30, maxConcurrent: 1 } } },
+  rateLimit: { ...WOO_MANIFEST.rateLimit, perCapability: { 'offers.publish': { requestsPerMinute: 30, maxConcurrent: 1 }, 'price.write': { requestsPerMinute: 30, maxConcurrent: 1 } } },
   config: [
     ...WOO_MANIFEST.config,
     { key: 'zapisWlaczony', type: 'boolean', required: false, description: 'wyłącznik zapisu do sklepu (stany, statusy, numery nadania); domyślnie wyłączony' },
@@ -49,6 +61,7 @@ export const WOO_ZAPIS_MANIFEST: AdapterManifest = {
     { key: 'nadanieDlaKlienta', type: 'boolean', required: false, description: 'notatka z numerem nadania widoczna dla klienta (Woo wyśle mu wtedy e-mail); domyślnie prywatna' },
     { key: 'nadanieMetaKlucz', type: 'string', required: false, description: 'pole meta zamówienia wtyczki śledzenia przesyłek (np. _tracking_number); puste = bez pola', pattern: META_KEY_RE },
     POLE_WYSTAWIANIA_OFERT, // osobny wyłącznik zakładania produktów w sklepie
+    POLE_CEN, // osobny wyłącznik cen (tylko cena regularna)
   ],
   secrets: [
     ...WOO_MANIFEST.secrets,
@@ -71,9 +84,20 @@ const FINAL = new Set(['cancelled', 'refunded', 'trash'])
 const STATUS_RE = /^[a-z0-9_-]{1,40}$/
 const worse = (a: FailureKind, b: FailureKind): FailureKind => (a === 'TRWALY' || b === 'TRWALY' ? 'TRWALY' : a === 'NIEJEDNOZNACZNY' || b === 'NIEJEDNOZNACZNY' ? 'NIEJEDNOZNACZNY' : 'PRZEJSCIOWY')
 
-type Expected = { orderId: string; status?: string; tracking?: string; metaKey?: string | null; note?: boolean }
+type Expected = { orderId: string; status?: string; tracking?: string; metaKey?: string | null; note?: boolean; reopen?: boolean }
+
+/** Przedrostek wyniku otwarcia z rewizją sklepu (rdzeń: `PREFIKS_REWIZJI_OTWARCIA`). */
+const PREFIKS_REWIZJI = 'rewizja:'
 
 const asObj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null)
+/** rewizja zamówienia z odpowiedzi zapisu (format jak `revision` dziennika: data zmiany GMT w ISO), null gdy jej brak. */
+function rewizjaZOdpowiedzi(body: unknown): string | null {
+  try {
+    return readDate(asObj(body)?.['date_modified_gmt'], 'data zmiany po zapisie', true).toISOString()
+  } catch {
+    return null
+  }
+}
 
 function httpKind(status: number): FailureKind {
   return status === 429 ? 'PRZEJSCIOWY' : status >= 500 ? 'NIEJEDNOZNACZNY' : 'TRWALY'
@@ -98,7 +122,7 @@ export function notatkaZNumerem(note: string, number: string): boolean {
   return note.startsWith(WOO_NOTATKA_DOSYLKI) && note.slice(WOO_NOTATKA_DOSYLKI.length).split(/\s+/).includes(number)
 }
 
-export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder {
+export class WooZapisAdapter extends WooAdapter implements StockWriter, PriceWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder {
   private writerInstance: WooWriter | null = null
   /** Co zapis pod daną referencją miał ustawić (odszukanie po referencji w tym samym przebiegu hosta). */
   private readonly expected = new Map<string, Expected>()
@@ -163,6 +187,114 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
     const kind = failed.map((f) => f.kind).reduce(worse)
     const ids = failed.slice(0, 20).map((f) => f.offerExternalId).join(', ')
     return { kind, reference, message: `${failed.length} z ${items.length} pozycji nieudanych: ${ids}${failed.length > 20 ? ', …' : ''}`, failedItems: failed }
+  }
+
+  // ─── Ceny ──────────────────────────────────────────────────────────────────
+
+  /**
+   * Cena regularna (`regular_price`) produktów i wariantów, paczki po 100. Treść pozycji to wyłącznie `id`
+   * i `regular_price`: cena promocyjna, daty promocji i kupony nigdy nie idą do sklepu. Cena bezwzględna, więc powtórka
+   * po braku odpowiedzi daje ten sam wynik.
+   */
+  async pushPrices(items: PriceWriteItem[], reference: string): Promise<WriteOutcome> {
+    const why = this.blocked()
+    if (why) return { kind: 'TRWALY', reference, message: why }
+    if (!cenyWlaczone(this.ctx.config)) return { kind: 'TRWALY', reference, message: CENY_WYLACZONE }
+    if (!items.length) return { kind: 'OK', reference }
+    const failed: FailedWriteItem[] = zlePozycjeCen(items, /^\d+(?:\/\d+)?$/)
+    const zle = new Set(failed.map((f) => f.offerExternalId))
+    // ustawienia sklepu czytane świeżo: nieznane albo ceny netto = odmowa (bez przeliczania VAT i groszowych różnic)
+    const [incl, waluta] = await Promise.all([this.pricesIncludeTax(), this.currency()])
+    const groups = new Map<string, { id: number; regular_price: string; gr: number; ext: string }[]>()
+    for (const it of items) {
+      if (zle.has(it.offerExternalId)) continue
+      const odmowa = (message: string) => failed.push({ offerExternalId: it.offerExternalId, kind: 'TRWALY', message, odstaw: true })
+      // nieudany odczyt ustawień to błąd przejściowy (bez licznika błędów), odmowa sklepu netto albo innej waluty: trwała
+      if (incl !== true) {
+        if (incl === false) odmowa('sklep wpisuje ceny netto: Kompletor wysyła tylko ceny brutto')
+        else failed.push({ offerExternalId: it.offerExternalId, kind: 'PRZEJSCIOWY', message: 'nie udało się odczytać, czy sklep wpisuje ceny brutto: nie wysłano' })
+        continue
+      }
+      if (waluta !== it.currency) {
+        if (waluta) odmowa(`sklep ma inną walutę (${waluta}): nie wysłano`)
+        else failed.push({ offerExternalId: it.offerExternalId, kind: 'PRZEJSCIOWY', message: 'nie udało się odczytać waluty sklepu: nie wysłano' })
+        continue
+      }
+      const m = /^(\d+)(?:\/(\d+))?$/.exec(it.offerExternalId)!
+      const key = m[2] ? m[1]! : ''
+      const g = groups.get(key) ?? []
+      g.push({ id: Number(m[2] ?? m[1]), regular_price: kwotaZGroszy(it.priceGrossGr), gr: it.priceGrossGr, ext: it.offerExternalId })
+      groups.set(key, g)
+    }
+    for (const [parent, rows] of groups) {
+      const path = parent ? `/products/${parent}/variations/batch` : '/products/batch'
+      for (let i = 0; i < rows.length; i += BATCH) {
+        // świeży odczyt ceny promocyjnej tych ofert tuż przed zapisem (trwającej i zaplanowanej): nowa cena regularna
+        // równa albo niższa od `sale_price` = odmowa; odczyt nieudany = nic nie wysyłamy z tej paczki
+        const chunk = rows.slice(i, i + BATCH)
+        const promo = await this.promocjeOfert(parent, chunk.map((c) => c.id))
+        const doWyslania: typeof chunk = []
+        for (const c of chunk) {
+          const p = promo?.get(c.id)
+          if (!promo) failed.push({ offerExternalId: c.ext, kind: 'PRZEJSCIOWY', message: 'nie udało się odczytać ceny promocyjnej oferty w sklepie: nie wysłano' })
+          else if (p === undefined) failed.push({ offerExternalId: c.ext, kind: 'TRWALY', message: 'sklep nie zwrócił tej oferty: nie wysłano', odstaw: true })
+          else if (p !== null && p >= c.gr) failed.push({ offerExternalId: c.ext, kind: 'TRWALY', message: `w sklepie jest cena promocyjna ${kwotaZGroszy(p)} (trwająca albo zaplanowana) równa albo wyższa od nowej ceny regularnej: nie wysłano`, odstaw: true })
+          else doWyslania.push(c)
+        }
+        if (doWyslania.length) failed.push(...(await this.pushPriceChunk(path, doWyslania)))
+      }
+    }
+    return wynikPozycji(reference, items.length, failed)
+  }
+
+  /** `sale_price` ofert (grosze; null = bez ceny promocyjnej) z odczytu sklepu; błąd odczytu = null. */
+  private async promocjeOfert(parent: string, ids: number[]): Promise<Map<number, number | null> | null> {
+    try {
+      const r = await this.api.get<unknown[]>(parent ? `/products/${parent}/variations` : '/products', { include: ids.join(','), per_page: 100 })
+      if (!Array.isArray(r.body)) return null
+      const out = new Map<number, number | null>()
+      for (const x of r.body) {
+        const o = asObj(x)
+        const id = Number(o?.['id'])
+        if (!o || !Number.isInteger(id)) continue
+        const s = typeof o['sale_price'] === 'string' ? o['sale_price'].trim() : ''
+        const n = s === '' ? null : Number(s)
+        if (n !== null && !Number.isFinite(n)) return null // nieczytelna cena promocyjna: nie zgadujemy
+        out.set(id, n === null ? null : Math.round(n * 100))
+      }
+      return out
+    } catch {
+      return null
+    }
+  }
+
+  private async pushPriceChunk(path: string, chunk: { id: number; regular_price: string; ext: string }[]): Promise<FailedWriteItem[]> {
+    const all = (kind: FailureKind, message: string) => chunk.map((c) => ({ offerExternalId: c.ext, kind, message }))
+    let res
+    try {
+      res = await this.writer.send<{ update?: unknown }>('POST', path, { update: chunk.map(({ id, regular_price }) => ({ id, regular_price })) })
+    } catch (e) {
+      if (e instanceof WooWriteNetworkError) return all('PRZEJSCIOWY', e.message)
+      throw e
+    }
+    if (res.status === 429 || res.status >= 500) return all('PRZEJSCIOWY', `Woo ${path}: HTTP ${res.status}`)
+    if (res.status === 401 || res.status === 403) return all('TRWALY', `Woo ${path}: HTTP ${res.status} (klucz zapisu odrzucony albo bez prawa zapisu)`)
+    if (res.status < 200 || res.status >= 300) return all('TRWALY', `Woo ${path}: HTTP ${res.status}`)
+    const upd = Array.isArray(asObj(res.body)?.['update']) ? (asObj(res.body)!['update'] as unknown[]) : null
+    if (!upd) return all('PRZEJSCIOWY', `Woo ${path}: odpowiedź bez listy wyników`)
+    const byId = new Map<number, Record<string, unknown>>()
+    for (const r of upd) {
+      const o = asObj(r)
+      const id = Number(o?.['id'])
+      if (o && Number.isInteger(id)) byId.set(id, o)
+    }
+    return chunk.flatMap((c): FailedWriteItem[] => {
+      const r = byId.get(c.id)
+      const err = asObj(r?.['error'])
+      if (!r) return [{ offerExternalId: c.ext, kind: 'PRZEJSCIOWY', message: 'brak pozycji w odpowiedzi sklepu' }]
+      if (err) return [{ offerExternalId: c.ext, kind: 'TRWALY', message: `sklep odrzucił: ${String(err['code'] ?? 'błąd').slice(0, 80)}`, odstaw: true }]
+      return []
+    })
   }
 
   private async pushChunk(path: string, chunk: { id: number; stock_quantity: number; ext: string }[]): Promise<FailedWriteItem[]> {
@@ -230,7 +362,12 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
     if (!cur) return { kind: 'TRWALY', reference, message: `brak zamówienia ${orderExternalId} w sklepie` }
     const now = str(cur['status'])
     if (now === channelStatus) return { kind: 'OK', reference, externalRef: `bez-zmian:${now}` }
-    if (now && FINAL.has(now)) return { kind: 'OK', reference, externalRef: `bez-zmian:${now}` } // zamknięte w sklepie: nie nadpisujemy
+    // otwarcie zamówienia przywróconego w Kompletorze po wpłacie: z zamkniętych wolno ruszyć wyłącznie `cancelled`;
+    // zwrot i kosz to decyzja sklepu (pieniądze oddane, zamówienie usunięte), więc błąd trwały i alert dla obsługi
+    if (guard.reopenCancelled && now && FINAL.has(now) && now !== 'cancelled')
+      return { kind: 'TRWALY', reference, message: `zamówienie ${orderExternalId} ma w sklepie status „${now}” — nie otwieram go`, zamknieteWKanale: true }
+    const otwarcie = guard.reopenCancelled === true && now === 'cancelled'
+    if (now && FINAL.has(now) && !otwarcie) return { kind: 'OK', reference, externalRef: `bez-zmian:${now}` } // zamknięte w sklepie: nie nadpisujemy
     // nie cofamy statusu w sklepie (np. completed → processing); rdzeń wziąłby spadek rangi przy
     // odczycie za cofnięcie w kanale i przestawił zamówienie na „Do wyjaśnienia”
     const rankNow = now ? WOO_STATUS[now]?.rank : undefined
@@ -238,7 +375,7 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
     if (rankNow != null && rankTarget != null && rankTarget < rankNow) return { kind: 'OK', reference, externalRef: `bez-zmian:${now}` }
     if (guard.onlyIfUnpaid && (str(cur['date_paid_gmt']) || now === 'processing' || now === 'completed'))
       return { kind: 'TRWALY', reference, message: `zamówienie ${orderExternalId} jest w sklepie opłacone — nie anuluję` }
-    this.expected.set(reference, { orderId: orderExternalId, status: channelStatus })
+    this.expected.set(reference, { orderId: orderExternalId, status: channelStatus, reopen: otwarcie })
     let res
     try {
       res = await this.writer.send('PUT', `/orders/${orderExternalId}`, { status: channelStatus })
@@ -246,7 +383,12 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
       if (e instanceof WooWriteNetworkError) return { kind: 'NIEJEDNOZNACZNY', reference, message: `zmiana statusu zamówienia ${orderExternalId}: brak odpowiedzi po wysłaniu` }
       throw e
     }
-    if (res.status >= 200 && res.status < 300) return { kind: 'OK', reference }
+    if (res.status >= 200 && res.status < 300) {
+      // otwarcie przywróconego: rewizja sklepu po zapisie (data zmiany, jak w dzienniku zamówień), żeby rdzeń odróżnił
+      // późniejszy odczyt „anulowane” sprzed zapisu od anulowania w sklepie po nim
+      const rew = guard.reopenCancelled ? rewizjaZOdpowiedzi(res.body) : null
+      return rew ? { kind: 'OK', reference, externalRef: `${PREFIKS_REWIZJI}${rew}` } : { kind: 'OK', reference }
+    }
     return { kind: httpKind(res.status), reference, message: `zmiana statusu zamówienia ${orderExternalId}: HTTP ${res.status}` }
   }
 
@@ -313,7 +455,12 @@ export class WooZapisAdapter extends WooAdapter implements StockWriter, OrderSta
     if (!e) throw new AdapterError('nieznana referencja zapisu Woo (inny przebieg)', 'NIEJEDNOZNACZNY')
     const order = await this.readOrder(e.orderId)
     if (!order) return { found: false }
-    if (e.status) return str(order['status']) === e.status ? { found: true } : { found: false }
+    if (e.status) {
+      if (str(order['status']) !== e.status) return { found: false }
+      // otwarcie przywróconego po wyniku niejednoznacznym: rewizja sklepu po zapisie, jak przy udanej odpowiedzi
+      const rew = e.reopen ? rewizjaZOdpowiedzi(order) : null
+      return rew ? { found: true, externalRef: `${PREFIKS_REWIZJI}${rew}` } : { found: true }
+    }
     if (e.tracking) {
       const metaOk = !e.metaKey || WooZapisAdapter.metaValue(order, e.metaKey) === e.tracking
       const noteOk = !e.note || (await this.hasNote(e.orderId, e.tracking))

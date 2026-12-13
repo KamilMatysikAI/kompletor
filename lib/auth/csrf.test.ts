@@ -61,10 +61,10 @@ describe('sprawdzCsrf', () => {
   })
 
   it('wyjątki: POST bez nagłówków przeglądarki przechodzi tylko na trasach z listy; podobne ścieżki nie', () => {
-    for (const p of ['/api/v1/zamowienia', '/api/v1', '/api/mcp', '/api/druk/stan', '/api/druk/zlecenia/z1/wynik', '/api/kanaly/woo/klucze']) {
+    for (const p of ['/api/v1/zamowienia', '/api/v1', '/api/mcp', '/api/druk/stan', '/api/druk/zlecenia/z1/wynik', '/api/kanaly/woo/klucze', '/api/platnosci/payu/notify']) {
       expect(sprawdzCsrf('POST', p, h(), {}), p).toEqual({ ok: true, powod: 'wyjatek' })
     }
-    for (const p of ['/api/v10/x', '/api/v1x', '/api/mcp/x', '/api/mcpx', '/api/drukx', '/api/kanaly/woo/klucze/x', '/api/kanaly/woo', '/api/wydruki/zlecenia', '/v1/zamowienia', '/logowanie']) {
+    for (const p of ['/api/v10/x', '/api/v1x', '/api/mcp/x', '/api/mcpx', '/api/drukx', '/api/kanaly/woo/klucze/x', '/api/kanaly/woo', '/api/wydruki/zlecenia', '/v1/zamowienia', '/logowanie', '/api/platnosci/payu/notify/x', '/api/platnosci/payu', '/api/zaplac/abc', '/zaplac/abc']) {
       expect(wyjatekCsrf(p), p).toBeUndefined()
       expect(ok('POST', p, {}), p).toBe(false)
     }

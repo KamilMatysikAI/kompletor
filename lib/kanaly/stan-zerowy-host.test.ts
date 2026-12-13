@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { WriteOutcome } from '../adaptery/kontrakt'
 import { KLUCZ_WZNAWIANIE } from '../adaptery/stan-zerowy'
 import type { PushItem } from '../rdzen/propagacja'
-import { kontoObslugujeWznawianie, OPIS_AKCJI, pozycjeDlaAdaptera, zapiszPublikacje } from './stan-zerowy-host'
+import { kontoObslugujeWznawianie, OPIS_AKCJI, opisWpisu, pozycjeDlaAdaptera, zapiszPublikacje } from './stan-zerowy-host'
 
 const NOW = new Date('2026-12-04T10:00:00.000Z')
 const acc = { channel: 'ALLEGRO' as const, channelAccountId: 'a1' }
@@ -31,7 +31,8 @@ function fakeDb(oferty: Oferta[], o: { zepsuty?: boolean; wpisyDzis?: number; dz
     },
     auditLog: {
       count: async () => o.wpisyDzis ?? 0,
-      findMany: async () => (o.dziennikDoby ?? []).map((after) => ({ after })),
+      // `_min`: ile minut temu powstał wpis (domyślnie 60)
+      findMany: async () => (o.dziennikDoby ?? []).map(({ _min, ...after }) => ({ after, createdAt: new Date(NOW.getTime() - (typeof _min === 'number' ? _min : 60) * 60_000) })),
       create: async (q: { data: Record<string, unknown> }) => audyt.push(q.data),
     },
     $executeRaw: async (...args: unknown[]) => {
@@ -163,13 +164,26 @@ describe('host: osłony automatycznego wznawiania', () => {
     expect(zmiany).toEqual([{ id: 'o1', data: { autoResumeSkipEndedAt: new Date('2026-10-07T08:00:00.000Z') } }])
   })
 
-  it('wznowienie w toku i potwierdzenie przy ponowieniu tej samej paczki: jeden wpis; inna paczka = nowy wpis', async () => {
-    const { db, audyt } = fakeDb([], { dziennikDoby: [{ akcja: 'wznowiona-auto', oferta: '1001', ref: 'r' }] })
+  it('wznowienie w toku i potwierdzenie przy ponowieniu: jeden wpis w oknie 15 min także przy innej paczce; starszy wpis nie blokuje', async () => {
     const out = (ref: string): WriteOutcome => ({ kind: 'OK', reference: ref, publikacja: [{ offerExternalId: '1001', zmiana: 'WZNOWIONA_AUTO' }] })
-    await zapiszPublikacje(db, acc, [item(1, 3)], out('r'), p, NOW)
-    expect(audyt).toEqual([])
-    await zapiszPublikacje(db, acc, [item(1, 3)], out('r2'), p, NOW)
-    expect(audyt.map((a) => (a['after'] as { ref?: string }).ref)).toEqual(['r2'])
+    const swiezy = fakeDb([], { dziennikDoby: [{ akcja: 'wznowiona-auto', oferta: '1001', ref: 'r', wToku: true, _min: 5 }] })
+    await zapiszPublikacje(swiezy.db, acc, [item(1, 3)], out('r'), p, NOW)
+    await zapiszPublikacje(swiezy.db, acc, [item(1, 3)], out('r2'), p, NOW)
+    expect(swiezy.audyt).toEqual([])
+    const stary = fakeDb([], { dziennikDoby: [{ akcja: 'wznowiona-auto', oferta: '1001', ref: 'r', _min: 20 }] })
+    await zapiszPublikacje(stary.db, acc, [item(1, 3)], out('r2'), p, NOW)
+    expect(stary.audyt.map((a) => (a['after'] as { ref?: string }).ref)).toEqual(['r2'])
+  })
+
+  it('w toku: wpis z \'wToku\' i uczciwą treścią, znacznik zostaje; odmowa po czasie: wpis z powodem', async () => {
+    const { db, audyt, zmiany } = fakeDb([])
+    await zapiszPublikacje(db, acc, [item(1, 3)], { kind: 'PRZEJSCIOWY', reference: 'r', message: 'w toku', publikacja: [{ offerExternalId: '1001', zmiana: 'WZNOWIONA', wToku: true }] }, p, NOW)
+    expect(zmiany).toEqual([])
+    const a = audyt[0]?.['after'] as Record<string, unknown>
+    expect(a).toMatchObject({ akcja: 'wznowiona', wToku: true })
+    expect(opisWpisu(a)).toBe('polecenie wznowienia przyjęte przez sklep, wynik za chwilę')
+    await zapiszPublikacje(db, acc, [item(1, 3)], { kind: 'TRWALY', reference: 'r', message: 'x', publikacja: [{ offerExternalId: '1001', zmiana: 'WZNOWIENIE_ODMOWA', powod: 'Allegro nie wznowiło oferty: licytacja' }] }, p, NOW)
+    expect(opisWpisu(audyt[1]?.['after'] as Record<string, unknown>)).toBe('sklep odmówił wznowienia oferty, zostaje zakończona: Allegro nie wznowiło oferty: licytacja')
   })
 
   it('limit wznowień wyczerpany: wpis w dzienniku i alert KANAL_LIMIT_WZNOWIEN raz na dobę konta', async () => {

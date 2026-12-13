@@ -26,7 +26,7 @@ function dzialyPelne(): Dzial[] {
 
 function liczDzialy(): Dzial[] {
   const wszystkieUprawnienia = new Set(['ustawienia', 'uzytkownicy'])
-  const widok = dzialyUstawien({ uprawnienia: wszystkieUprawnienia, maBl: true })
+  const widok = dzialyUstawien({ uprawnienia: wszystkieUprawnienia, maBl: true, hosting: true })
   return DZIALY_USTAWIEN.map((d) => ({
     klucz: d.klucz,
     nazwa: d.nazwa,

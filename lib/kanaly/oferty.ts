@@ -350,6 +350,7 @@ async function saveRead(db: PrismaClient, ref: KontoRef, row: ChannelOfferRow, s
     vatRate: row.vatRate ?? null,
     imageUrls: (row.imageUrls ?? []).slice(0, 10),
     active: row.active,
+    channelStatus: row.channelStatus && /^[A-Z_]{1,30}$/.test(row.channelStatus) ? row.channelStatus : null,
     state,
     note: note?.slice(0, 500) ?? null,
     runId,
@@ -358,12 +359,16 @@ async function saveRead(db: PrismaClient, ref: KontoRef, row: ChannelOfferRow, s
   // jedno UPDATE dla odczytu już zapisanego (zwykły przypadek przy kolejnych pobraniach); `upsert` Prismy przy tym
   // kluczu to transakcja z pięcioma poleceniami. Nowy wiersz: INSERT; wyścig z równoległym zapisem = UPDATE jeszcze raz.
   const where = { channel: ref.channel, channelAccountId: ref.channelAccountId, externalId: row.externalId }
-  if ((await db.channelOfferRead.updateMany({ where, data })).count) return
+  // waluta nieznana w tym odczycie (np. chwilowy błąd odczytu ustawień sklepu) nie kasuje waluty znanej z poprzedniego
+  // odczytu: wysyłka cen porównuje walutę oferty z walutą cennika i bez niej nic by nie wysłała albo wysłała źle
+  const { currency, ...bezWaluty } = data
+  const doZmiany = currency === null ? bezWaluty : data
+  if ((await db.channelOfferRead.updateMany({ where, data: doZmiany })).count) return
   try {
     await db.channelOfferRead.create({ data: { ...where, ...data } })
   } catch (e) {
     if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e
-    await db.channelOfferRead.updateMany({ where, data })
+    await db.channelOfferRead.updateMany({ where, data: doZmiany })
   }
 }
 

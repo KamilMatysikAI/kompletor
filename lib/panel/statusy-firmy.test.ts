@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { Carrier, OrderStatus, Prisma } from '@prisma/client'
 import { presetStatusy, validatePreset } from '@/lib/organizacje'
 import { nazwaKluczaZapisu, zapisStatusu } from '@/lib/kanaly/zapis-host'
-import { ETAPY_DO_SKLEPU, STATUS_MAP_KEYS } from '@/lib/adaptery/kontrakt'
+import { ETAPY_DO_SKLEPU, KLUCZE_ZDARZEN, STATUS_MAP_KEYS } from '@/lib/adaptery/kontrakt'
 import { ACME_PRESET } from '@/tests/preset-testowy'
 import {
   DOMYSLNE_STATUSY,
@@ -182,8 +182,8 @@ describe('statusy firmy: status w kanale', () => {
     expect(zapisStatusu(o('REKLAMACJA', 'DPD'), kN, acme.statusy)).toBeNull()
     expect(ETAPY_DO_SKLEPU).not.toContain('NOWE')
     expect(ETAPY_DO_SKLEPU).toContain('ZEBRANE')
-    // każdy klucz mapy enumu (poza zdarzeniem anulowania nieopłaconego) jest etapem do sklepu
-    for (const key of STATUS_MAP_KEYS) if (key !== 'ANULOWANE_NIEOPLACONE') expect(ETAPY_DO_SKLEPU).toContain(key)
+    // każdy klucz mapy enumu (poza zdarzeniami: anulowanie nieopłaconego, opłacone) jest etapem do sklepu
+    for (const key of STATUS_MAP_KEYS) if (!KLUCZE_ZDARZEN.includes(key)) expect(ETAPY_DO_SKLEPU).toContain(key)
   })
 
   it('czytelna nazwa klucza wiersza zapisu (etap albo nazwa statusu firmy)', () => {

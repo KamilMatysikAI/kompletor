@@ -219,7 +219,7 @@ export default async function Zamowienie({ params, searchParams }: Props) {
       </div>
       <div className="kz-dwie">
         <Dostawa d={d} ctx={ctx} podzialAdresu={klient?.stan === 'PELNY' && potrzebnyPodzialRekordu(klient.rekord)} telefonOdbiorcy={klient?.stan === 'PELNY' ? { telefon: klient.rekord.telefon, kraj: klient.rekord.dostawa?.kraj ?? null } : undefined} />
-        <Platnosc d={d} uprawnienia={ctx.permissions} />
+        <Platnosc d={d} uprawnienia={ctx.permissions} napisz={mozeNapisac ? { cel: ID_NAPISZ, powod: powodWiadomosci } : undefined} />
       </div>
       <div className="kz-dwie">
         <Faktura d={d} ctx={ctx} />

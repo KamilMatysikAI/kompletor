@@ -74,6 +74,10 @@ export function opisZdarzenia(kind: string, data: unknown, nazwy: ReadonlyMap<st
     return d['porzucone'] === true ? `Pakowanie przejęte z porzuconego okna: ${od}${godz}` : `Pakowanie przejęte od: ${od}${godz}`
   }
   if (kind === TOWAR_UZUPELNIONY) return opisTowaruUzupelnionego(d)
+  if (kind === 'TERMINY_SKROCONE' && typeof d['zTerminu'] === 'string' && typeof d['naTermin'] === 'string') {
+    const f = (s: string) => new Date(s).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    return `${eventLabel(kind)}: anulowanie bez wpłaty ${f(d['zTerminu'])} → ${f(d['naTermin'])}${d['zapas'] === true ? ' (dzień roboczy zapasu od zastosowania)' : ''}`
+  }
   const n = (k: string) => (typeof d[k] === 'number' ? (d[k] as number) : null)
   if (kind === 'TOWAR_ZWOLNIONY' && n('godzin') !== null) return `Towar zwolniony: płatność online nieudana albo nieukończona${n('godzin') ? `, minęły ${n('godzin')} h` : ''}. Zamówienie czeka na płatność.`
   if (kind === 'TOWAR_ZAREZERWOWANY_PONOWNIE' && n('short') !== null) return `${eventLabel(kind)}: zarezerwowano ${n('reserved') ?? 0} szt.${n('short') ? `, brakuje ${n('short')} szt. (lista braków)` : ''}`

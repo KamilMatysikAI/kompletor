@@ -32,6 +32,7 @@ export const POMOC_EKRANOW: readonly { sciezka: string; slug: string; nazwa: str
   { sciezka: '/ustawienia/przeprowadzka', slug: 'migracja-z-baselinkera', nazwa: 'Przeprowadzka' },
   { sciezka: '/ustawienia/integracje', slug: 'integracje', nazwa: 'Integracje' },
   { sciezka: '/ustawienia/kanaly', slug: 'integracje', nazwa: 'Integracje' },
+  { sciezka: '/ustawienia/integracje/platnosci-online', slug: 'link-do-platnosci', nazwa: 'Płatności online (PayU)', kotwica: 'zanim-zaczniesz' },
 ]
 
 export function pomocEkranu(sciezka: string): { href: string; nazwa: string } | null {

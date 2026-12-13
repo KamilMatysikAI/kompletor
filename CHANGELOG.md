@@ -2,6 +2,58 @@
 
 Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
 
+## 2026.12.13
+
+Zmiany od wydania 2026.12.05. Link do płatności PayU z karty zamówienia, nowy kanał InPost Buy, wysyłka cen do kanałów, ostrzeżenie przed anulowaniem nieopłaconych zamówień, „Wznów teraz” dla ofert Allegro oraz API operatora i rejestracja firm dla instalacji z wieloma firmami.
+
+### Aktualizacja
+
+- 10 nowych migracji bazy (konto hostingu, zaproszenia i akceptacja dokumentów, rejestracja firm, ostrzeżenie o nieopłaconych, status oferty w kanale, ręczne wznowienie oferty, link do płatności, kanał InPost Buy, zapis cen). Kontener wykonuje je sam przy starcie (`prisma migrate deploy`).
+- Płatności online, kanał InPost Buy, wysyłkę cen, automatyczne wznawianie ofert, API operatora i rejestrację włączasz sam. Od razu po aktualizacji działają: ostrzeżenie przed anulowaniem nieopłaconych (próg 1 dzień roboczy, 0 wyłącza), kolumna „Brakuje” na liście produktów i potwierdzenie wpłaty przy „Oznacz jako opłacone” po nieudanej płatności online.
+- Nowe zmienne w `.env.example` (`OPERATOR_API_TOKEN`, `POCZTA_INSTANCJI_*`, `DOKUMENT*`, `REJESTRACJA_*`) dotyczą tylko instalacji z wieloma firmami. Na własnym serwerze jednej firmy zostaw je puste.
+- Przy rotacji klucza szyfrowania: adresy aktywnych linków do płatności nie są przeszyfrowywane. Trzymaj stary klucz w env do wygaśnięcia linków sprzed rotacji (opis w README, „Rotacja klucza głównego”).
+
+### Płatności
+
+- **Link do płatności przez PayU** (do włączenia: Ustawienia → Integracje i agenci AI → Integracje → Płatności online (PayU), z kluczami punktu płatności; jest środowisko testowe). Z karty zamówienia tworzysz link na całą kwotę, na różnicę po domówieniu towaru albo na koszt ponownej wysyłki. Klient płaci na stronie `/zaplac/…` bez swoich danych osobowych, a wpłata sama zapisuje się na zamówieniu. Opis w [Linku do płatności](docs/link-do-platnosci.md).
+- **Ponowna wysyłka zwróconej paczki** jako osobne, powiązane zamówienie na sam koszt wysyłki, z własną fakturą i przesyłką; pierwotne zamówienie zostaje bez zmian.
+- Maile „Brak płatności” i „Nieudana płatność online” mają przycisk „Zapłać za zamówienie”, gdy płatności online są włączone. Nowa wiadomość startowa „Prośba o dopłatę” ze zmienną linku.
+- Po pełnej wpłacie linkiem Kompletor może wysłać do sklepu WooCommerce status „W trakcie realizacji” (konto z włączonym zapisem statusów, wiersz „Opłacone linkiem do płatności”).
+- **„Przywróć i oznacz jako opłacone”** na karcie: zamówienie anulowane za brak wpłaty w terminie, a opłacone później, wraca do realizacji z nową rezerwacją; przy koncie z zapisem statusów Kompletor otwiera je też w sklepie.
+- **„Oznacz jako opłacone” przy nieudanej albo niepotwierdzonej płatności online** wymaga podania kwoty, daty i metody wpłaty oraz potwierdzenia, że wpłata jest na wyciągu albo w panelu płatności. Przelew tradycyjny i pobranie działają jak dotąd jednym kliknięciem.
+- Okno zwrotu ostrzega, gdy „Do zwrotu” może wynikać z dopłaty zapisanej na karcie i opłacenia w sklepie liczonych razem; zwrot zapisze się dopiero po sprawdzeniu wyciągu.
+
+### Rezerwacje i nieopłacone
+
+- **Ostrzeżenie przed anulowaniem nieopłaconego:** blok na pulpicie i powód w „Wymaga działania” dla zamówień bez wpłaty, którym termin płatności mija w ciągu progu (domyślnie 1 dzień roboczy), oraz jedno powiadomienie dziennie dla biura. Próg: Ustawienia → Magazyn i strefy → Zasady rezerwacji, 0 wyłącza.
+- **Krótsze terminy dla nieopłaconych już złożonych:** po skróceniu zasad rezerwacji blok „Nieopłacone już złożone” pokazuje stary i nowy termin każdego zamówienia i skraca je dopiero po kliknięciu, z dniem zapasu i wpisem w historii.
+- Przedsprzedaż: w zestawie, któremu brakuje tylko składników z przedsprzedaży, składnik ze stanu czeka razem z nimi; przy trybie bez limitu Kompletor ponownie wysyła stan po zamówieniu z Woo, Allegro i Empiku, żeby oferta nie spadała do zera do nocnej synchronizacji.
+- Anulowanie zamówienia z dosyłką: dosyłka już w zbieraniu albo pakowaniu trafia do „Do wyjaśnienia”. Zamówienie z rabatem na całość liczonym na fakturze nie jest dzielone.
+
+### Kanały sprzedaży
+
+- **Nowy kanał InPost Buy** (do podłączenia: Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → „Dodaj sklep” → „InPost Buy”, z kluczami aplikacji z Portalu Sprzedawcy): odczyt zamówień z łączeniem linii po sztuce w pozycje, odbiorca z punktem paczkomatu, oferty i punkt cięcia „zamówienia od”. Zapis stanów ofert stoi za wyłącznikiem konta i jest domyślnie wyłączony. Sprawdzone tylko na symulowanym koncie. Opis w [InPost Buy](docs/integracje/inpost-buy.md).
+- **Wysyłka cen do kanałów** (do włączenia na koncie: „Zapis do sklepu” → „Wysyłaj ceny z Kompletora”, domyślnie wyłączone): cena regularna do Allegro, Empiku i WooCommerce, z podglądem, progiem zmiany, dolną granicą obniżki i potwierdzaniem dużych zmian; promocji nie zmienia. Niesprawdzone jeszcze na prawdziwych kontach. Opis w [Cenach](docs/ceny.md).
+- **Allegro: automatyczne wznawianie** ofert zakończonych z braku stanu ustawisz teraz w panelu dla konta i dla pojedynczej oferty (karta produktu → Powiązania), z dobowym limitem. Nowa lista „Zakończone w sklepie, choć mają stan” z przyciskiem **„Wznów teraz”**, także dla ofert zakończonych ręcznie.
+- Allegro: oferta, której Allegro już nie zna, jest od razu odstawiona z instrukcją, a „Odłącz” zdejmuje jej zaległy zapis stanu. E-mail z karty na adres zastępczy Allegro odmawia przed wysyłką i kieruje do wiadomości Allegro.
+- Empik: odmowa zmiany statusu bez kodu błędu rozstrzyga odczyt stanu zamówienia (już wysłane = w porządku).
+
+### Produkty i karta zamówienia
+
+- **Kolumna „Brakuje”** na liście Produkty: ile sztuk trzeba dorobić albo dokupić do czekających zamówień, z sortowaniem i zakładką „Brakuje”.
+- Karta zamówienia pokazuje powód nieudanej poprzedniej próby z godziną.
+- Automat zamawiania kuriera DPD odróżnia limit zapytań po stronie Kompletora od odmowy DPD: czeka i ponawia, a po 5 próbach staje z alertem.
+
+### Instalacje z wieloma firmami (hosting)
+
+Dotyczy tylko `APP_MODE=hosted`. Na własnym serwerze jednej firmy nic z tego się nie pojawia.
+
+- **API operatora** `/api/operator/v1/` (włącza je `OPERATOR_API_TOKEN`): lista firm, zużycie za okres, moduły firmy, konto hostingu (okres próbny, zaległa płatność, zawieszenie, zamknięcie), założenie firmy z zaproszeniem pierwszego właściciela. Odpowiedzi nie zawierają danych klientów sklepu. Opis w [API operatora](docs/api-operatora.md).
+- **Zawieszone konto działa w trybie tylko do odczytu:** zamówienia dalej wpadają, stany dalej idą do sklepów, a zmiany, druk i etykiety czekają do odwieszenia. Baner stanu konta w panelu i na stanowisku pakowania.
+- **Rejestracja firmy przez formularz** `/rejestracja` z miesiącem próbnym (włącza ją `REJESTRACJA_OTWARTA=1`, wymaga poczty instalacji i akceptacji dokumentów): potwierdzenie mailem, hasło ustawiane po kliknięciu linku, okres próbny raz na NIP. Opis w [Okresie próbnym](docs/okres-probny.md).
+- Akceptacja regulaminu i umowy powierzenia przez właściciela firmy przy wejściu do panelu i przy nowej wersji (z datą wejścia w życie jako pasek). Ekran Ustawienia → Dokumenty i faktury → Rozliczenia z pakietem, zużyciem i zaakceptowanymi dokumentami.
+- Worker raz na dobę sprząta wygasłe sesje, zaproszenia i linki resetu hasła, w hostingu także niepotwierdzone rejestracje starsze niż 30 dni.
+
 ## 2026.12.05
 
 Zmiany od wydania 2026.12.03. Przedsprzedaż z dzieleniem zamówienia, produkty cyfrowe z linkiem do pobrania, automatyczne wznawianie ofert Allegro i faktury Kompletora dla osób prywatnych poza KSeF.

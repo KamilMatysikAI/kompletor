@@ -30,6 +30,7 @@ import { useStanowiskaDruku } from '@/app/(panel)/_komponenty/druk'
 import { etykietaOdbioruPoSpakowaniu, stanNadania, utworzPrzesylkeAkcja } from '@/app/(panel)/zamowienia/[id]/akcje-przesylka'
 import { PrzyciskiRegulStanowiska } from './przyciski-regul'
 import { opcjeTekst } from '@/lib/zamowienia/opcje-pozycji'
+import { tekstDlaPakujacego } from '@/lib/zamowienia/ponowna-wysylka-widok'
 
 type Ton = 'ok' | 'info' | 'blad' | 'czerwona'
 interface Pasek {
@@ -1295,6 +1296,11 @@ function Pozycje({
           <span className="st-muted"> · {z.kanal}</span>
         </div>
       </div>
+      {z.ponownaWysylka && (
+        <div className="st-pasek info" role="status" data-ponowna-wysylka>
+          {tekstDlaPakujacego(z.ponownaWysylka)}
+        </div>
+      )}
       {okno.ostrzezenie && (
         <div className="st-pasek blad st-ostrzezenie-karty" role="status" data-ostrzezenie={okno.ostrzezenie.rodzaj}>
           {okno.ostrzezenie.komunikat}
@@ -1302,9 +1308,12 @@ function Pozycje({
       )}
       <div className="st-pozycje-head">
         <h2>Pozycje ({z.pozycje.length})</h2>
-        <button type="button" className="btn st-btn-duzy" onClick={wszystko} disabled={okno.zajety}>
-          Wszystko w koszyku
-        </button>
+        {/* ponowna wysyłka bez pozycji: nie ma czego odhaczać */}
+        {!(z.ponownaWysylka && z.pozycje.length === 0) && (
+          <button type="button" className="btn st-btn-duzy" onClick={wszystko} disabled={okno.zajety}>
+            Wszystko w koszyku
+          </button>
+        )}
       </div>
       {z.brakujace.length > 0 && (
         <div className="st-brakujace" role="status">
@@ -1421,9 +1430,10 @@ function Pozycje({
 function Stopka({ okno, koszykWymagany, onWyczysc, onCofnij, onNie, onTak }: { okno: Okno; koszykWymagany: boolean; onWyczysc: () => void; onCofnij: () => void; onNie: () => void; onTak: () => void }) {
   const z = okno.z
   // 19.11.2026: „Spakowano” nie wymaga odhaczania pozycji; kliknięcie znaczy „wszystko w paczce” poza zgłoszonymi brakami
-  const cokolwiek = z.pozycje.some((p) => p.ilosc - (okno.braki[p.klucz]?.ilosc ?? 0) > 0)
+  // ponowna wysyłka zwróconej paczki: bez pozycji i bez koszyka, pakujący nadaje paczkę, która wróciła
+  const cokolwiek = Boolean(z.ponownaWysylka) || z.pozycje.some((p) => p.ilosc - (okno.braki[p.klucz]?.ilosc ?? 0) > 0)
   const uwagiBrak = Boolean(z.komentarzKlienta || z.uwagiBiura) && !okno.uwagiOk
-  const bezKoszyka = koszykWymagany && !z.koszyk
+  const bezKoszyka = koszykWymagany && !z.koszyk && !z.ponownaWysylka
   // 03.12.2026: pozycje zmienione po wydruku karty to tylko ostrzeżenie; „Spakowano” działa bez ich odhaczania,
   // a podpowiedź na przycisku przypomina, żeby sprawdzić je według ekranu
   const zmienioneNieodhaczone = z.pozycje.some((p) => zmienionaPoWydruku(okno, p) && (okno.zebrane[p.klucz] ?? 0) + (okno.braki[p.klucz]?.ilosc ?? 0) < p.ilosc)

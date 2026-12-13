@@ -9,7 +9,8 @@
 import type { PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import type { Env } from '../sekrety'
-import { PODGLAD_AUDIT, uprawnieniaOsoby } from './odczyt'
+import { zapiszWpisPodgladu } from './dziennik'
+import { uprawnieniaOsoby } from './odczyt'
 import type { RekordKlienta } from './rekord'
 import { BrakKluczaKlientow, kluczeKlientowZEnv, odszyfrujKlienta } from './szyfr'
 
@@ -92,6 +93,6 @@ export async function szukajKlientaFragmentem(db: PrismaClient, fraza: string, o
     klienci.push({ orderId: r.orderId, rekord: k })
     if (klienci.length >= TRAFIENIA_MAX) break
   }
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', zakres: 'PELNY', trafienia: klienci.length, zamowienia: klienci.map((k) => k.orderId) } } })
+  await zapiszWpisPodgladu(db, { entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', zakres: 'PELNY', trafienia: klienci.length, zamowienia: klienci.map((k) => k.orderId) } })
   return { stan: 'OK', klienci, przejrzane: rows.length }
 }

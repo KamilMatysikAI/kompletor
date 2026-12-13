@@ -12,9 +12,11 @@ Zacznij od [Pierwszych kroków](pierwsze-kroki.md) i listy tego, czego system je
 | [Co jeszcze nie działa](co-jeszcze-nie-dziala.md) | Co działa, co działa tylko na podgląd, czego nie ma. |
 | [Instalacja](instalacja.md) | Wymagania, uruchomienie, kopie zapasowe, HTTPS, częste błędy. |
 | [Konfiguracja pierwszego dnia](konfiguracja.md) | Sklep, oferty, przypisania, przewoźnicy, rezerwacje, użytkownicy. |
+| [Konto online: rejestracja i okres próbny](okres-probny.md) | Załóż konto firmy w Kompletorze online, miesiąc za darmo, co dzieje się po okresie próbnym. |
 | [Integracje](integracje/README.md) | Stan każdej integracji i skąd wziąć klucze. |
 | [Allegro](integracje/allegro.md) | „Połącz z Allegro” z panelu (zakresy, odnowienie dostępu), stany ofert, status realizacji, numery nadania i Wysyłam z Allegro (etykieta, anulowanie), zapis za wyłącznikiem konta. |
 | [Empik](integracje/empik.md) | Przyjmowanie zamówień Empiku, stany, numer nadania i „wysłane”, zapis za wyłącznikiem. |
+| [InPost Buy](integracje/inpost-buy.md) | Podłączenie konta InPost Buy: zamówienia (linie po sztuce w pozycjach), punkt cięcia, oferty i stany ofert za wyłącznikiem; adres e-mail odbiorcy bez zmian. |
 | [WooCommerce: zapis](integracje/woocommerce.md) | Stany, statusy, numery nadania i anulowanie nieopłaconych do sklepu WooCommerce, za wyłącznikiem konta. |
 | [Shoper](integracje/shoper.md) | Podłączenie sklepu Shoper: zamówienia, oferty i stany, zapis za wyłącznikiem. |
 | [PrestaShop](integracje/prestashop.md) | Podłączenie sklepu PrestaShop przez Webservice: zamówienia, oferty i stany. |
@@ -39,6 +41,7 @@ Zacznij od [Pierwszych kroków](pierwsze-kroki.md) i listy tego, czego system je
 | [Automatyczne akcje: co Kompletor robi sam](automatyczne-akcje.md) | Reguły „kiedy → jeśli → zrób” jak w BaseLinkerze: zdarzenia, warunki, kroki, grupy, przyciski na karcie i stanowisku, podgląd na sucho, bezpieczniki. |
 | [Lista zamówień: statusy, filtry i praca na wielu zamówieniach](lista-zamowien.md) | Statusy z licznikami (także statusy firmy z kolorami) w menu „Zamówienia”, per przewoźnik, „Po terminie” i termin wysyłki, jedno pole szukania (numer, klient, e-mail, telefon, NIP, produkt, przesyłka), filtry, kolumna „Stan”, alerty z „Ignoruj”, stały pasek akcji masowych (status, przesyłki, etykiety, karty), eksport CSV i Excel (XLSX) zaznaczonych albo całego widoku. |
 | [Raporty sprzedaży: okres, kanał, produkt i marża](raporty.md) | Sprzedaż w dniach, tygodniach i miesiącach, na kanał i produkt, marża z ceny zakupu, porównanie z poprzednim okresem, eksport do Excela (XLSX). |
+| [Link do płatności](link-do-platnosci.md) | Ponowna wysyłka zwróconej paczki jako osobne zamówienie, różnica po domówieniu albo cała kwota przez PayU z karty zamówienia, maile „Brak płatności” z przyciskiem, status w sklepie po wpłacie. |
 | [Zwroty i reklamacje](zwroty-i-reklamacje.md) | Stwórz zwrot z karty albo z listy, pięć statusów jak w BL, odbiór na stan albo uszkodzone, korekta faktury, zwroty z Allegro. |
 | [Karta zamówienia: co biuro robi z karty](karta-zamowienia.md) | Pozycje, płatność, wysyłka, faktura, zwroty, notatki i historia na karcie zamówienia; czego karta nie robi. |
 | [Pakowanie: kolejka, lista zbierania, koszyki i stanowisko](pakowanie.md) | Kolejka po kurierach, „Pakuj” przy zamówieniu i kurierze, lista zbierania po półkach ze zdjęciami, koszyki A–J z kodami, skan koszyka na stanowisku. |

@@ -713,11 +713,12 @@ export async function zakonczCwiczenie(
       if (z.czekaNaTowar) throw new BladStanowiska(`${z.numer}: biuro czeka na towar — odłóż koszyk („Nie spakowano”). ${GDZIE_DECYZJA_O_BRAKU}`)
       const niezebrane = linie.filter((l) => l.zebrane + l.brak < l.q)
       if (niezebrane.length) throw new BladStanowiska(`Nie wszystko zebrane (${niezebrane.length} poz.) — dozbieraj albo „Nie ma w koszyku”`)
-      if (!linie.some((l) => l.zebrane > 0)) throw new BladStanowiska('Nic nie zebrane — to „Nie spakowano”')
+      // ponowna wysyłka zwróconej paczki: zamówienie bez pozycji, nic się nie zbiera (paczka już jest)
+      if (!z.ponownaWysylka && !linie.some((l) => l.zebrane > 0)) throw new BladStanowiska('Nic nie zebrane — to „Nie spakowano”')
       if ((przed.komentarzKlienta || z.uwagiBiura || przed.uwagiBiura) && !a.uwagiOdhaczone) throw new BladStanowiska('Najpierw odhacz komentarz klienta i uwagi biura (jeśli ich nie widzisz, zamknij okno i otwórz zamówienie jeszcze raz: uwagi doszły po otwarciu)')
       if (!isGabaryt(a.gabaryt) || !gabarytyDla(z.carrier).includes(a.gabaryt)) throw new BladStanowiska('Wybierz gabaryt paczki')
       // firma z koszykami może wymagać skanu koszyka (zamówienie zebrane do koszyka, nie z ręki)
-      if (!z.koszyk && (await ustawieniaStanowiska(tx, organizationIdOf(db))).koszykWymagany) throw new BladStanowiska(`${z.numer}: zeskanuj koszyk, w którym jest to zamówienie`)
+      if (!z.koszyk && !z.ponownaWysylka && (await ustawieniaStanowiska(tx, organizationIdOf(db))).koszykWymagany) throw new BladStanowiska(`${z.numer}: zeskanuj koszyk, w którym jest to zamówienie`)
       gabaryt = a.gabaryt
     }
     await tx.packDrill.update({

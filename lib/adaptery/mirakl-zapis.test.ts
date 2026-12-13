@@ -191,6 +191,15 @@ describe('Empik OR21: przyjęcie zamówienia', () => {
     }
   })
 
+  it('Empik produkcyjny: odmowa jak z produkcji (400 „Current status is …” bez kodu) rozstrzyga odczyt stanu, jak ORDER_INVALID_STATE', async () => {
+    for (const state of ['SHIPPING', 'CANCELED']) {
+      const { at, adapter } = make()
+      at.zlyStanTekstem = true
+      zamowienie(at, state)
+      expect(await adapter.acceptOrder('E-7', [{ externalLineId: 'E-7-1', accepted: true }, { externalLineId: 'E-7-2', accepted: true }], 'x')).toEqual({ kind: 'OK', reference: 'x', externalRef: `${ACCEPT_ALREADY_DECIDED}:${state}` })
+    }
+  })
+
   it('błędy: 503 i 429 przejściowe (z Retry-After), 400 walidacji trwały, zła lista decyzji bez żądania', async () => {
     const { at, adapter } = make()
     zamowienie(at)
@@ -528,6 +537,34 @@ describe('Empik OR23 i OR24: numer nadania i wysłane', () => {
     // mapa zapisana z panelu 20.11.2026 (WYSLANE: „shipped”) działa bez ręcznej poprawki
     expect(mapaStatusow({ statusy: { WYSLANE: 'shipped' } }, empik)).toEqual({ mapa: { WYSLANE: 'SHIPPED' }, wlasna: true })
     expect(empik.channelBehavior?.trackingBeforeStatus).toBe(true)
+  })
+
+  it('Empik produkcyjny: OR24 na zamówieniu już SHIPPED (400 „Current status is SHIPPED” bez kodu) = OK idempotentnie, bez błędu', async () => {
+    const { at, adapter } = make()
+    at.zlyStanTekstem = true
+    at.putOrder({ id: 'E-9-A', state: 'SHIPPED', lines: [{ id: 'E-9-A-1', sku: 'P1', qty: 1 }] })
+    expect(await adapter.setOrderStatus('E-9-A', 'SHIPPED', 's9')).toEqual({ kind: 'OK', reference: 's9', externalRef: 'SHIPPED' })
+    // stan dalej niż SHIPPED (odebrane przez klienta) też jest celem osiągniętym
+    at.putOrder({ id: 'E-10-A', state: 'RECEIVED', lines: [{ id: 'E-10-A-1', sku: 'P1', qty: 1 }] })
+    expect(await adapter.setOrderStatus('E-10-A', 'SHIPPED', 's10')).toEqual({ kind: 'OK', reference: 's10', externalRef: 'RECEIVED' })
+  })
+
+  it('Empik produkcyjny: OR24 z 400 „Current status is” dla stanu innego niż wysłane (anulowane, odrzucone, nieopłacone) zostaje błędem', async () => {
+    for (const state of ['CANCELED', 'REFUSED', 'WAITING_DEBIT_PAYMENT']) {
+      const { at, adapter } = make()
+      at.zlyStanTekstem = true
+      at.putOrder({ id: 'E-11-A', state, lines: [{ id: 'E-11-A-1', sku: 'P1', qty: 1 }] })
+      expect(await adapter.setOrderStatus('E-11-A', 'SHIPPED', 's11')).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining(`w stanie ${state}`) })
+    }
+  })
+
+  it('Empik produkcyjny: inna odmowa 400 (walidacja, bez „Current status is”) zostaje błędem bez odczytu stanu', async () => {
+    const { at, adapter } = make()
+    at.putOrder({ id: 'E-12-A', state: 'SHIPPED', lines: [{ id: 'E-12-A-1', sku: 'P1', qty: 1 }] })
+    at.injectWriteFailure('TRWALY')
+    const przed = at.zapytania.length
+    expect(await adapter.setOrderStatus('E-12-A', 'SHIPPED', 's12')).toMatchObject({ kind: 'TRWALY', message: expect.stringContaining('HTTP 400 (VALIDATION_ERROR)') })
+    expect(at.zapytania.slice(przed).map((z) => z.method)).toEqual(['PUT'])
   })
 
   it('OR24 na zamówieniu jeszcze nieopłaconym: TRWALY ze stanem; zgubiona odpowiedź: PRZEJSCIOWY, potem OK', async () => {

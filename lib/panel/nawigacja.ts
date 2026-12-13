@@ -33,6 +33,8 @@ export interface WezelNawigacji {
   uprawnienie?: Permission
   /** pozycja tylko dla firmy, która ma podłączony BaseLinker (sekcja „Przejście z BaseLinkera”) */
   tylkoZBl?: boolean
+  /** pozycja tylko dla firmy z kontem hostingu na instalacji `APP_MODE=hosted` (`maKontoHostingu`), np. „Rozliczenia” */
+  tylkoHosting?: boolean
   /** licznik przy pozycji: klucz w `LicznikiMenu` */
   licznik?: keyof LicznikiMenu
   /**
@@ -181,6 +183,7 @@ export const NAWIGACJA: { sekcja: KluczSekcji; tytul?: string; wezly: WezelNawig
           { href: '/ustawienia/druk', etykieta: 'Druk', uprawnienie: 'ustawienia', dzial: 'wysylka' },
           { href: '/ustawienia/firma', etykieta: 'Dane firmy', uprawnienie: 'ustawienia', dzial: 'dokumenty' },
           { href: '/ustawienia/dokumenty', etykieta: 'Dokumenty sprzedaży', uprawnienie: 'ustawienia', dzial: 'dokumenty' },
+          { href: '/ustawienia/rozliczenia', etykieta: 'Rozliczenia', uprawnienie: 'ustawienia', dzial: 'dokumenty', tylkoHosting: true },
           // poczta firmy (SMTP, nadawca per sklep, mail próbny); szablony to zakładka działu
           {
             href: '/ustawienia/poczta',
@@ -200,7 +203,14 @@ export const NAWIGACJA: { sekcja: KluczSekcji; tytul?: string; wezly: WezelNawig
           { href: '/ustawienia/dane-klientow', etykieta: 'Dane klientów', uprawnienie: 'ustawienia', dzial: 'zespol' },
           { href: '/ustawienia/haslo', etykieta: 'Zmiana hasła', dzial: 'zespol' },
           // (R13): wszystkie połączenia na jednej liście ze stanem; szczegóły na podstronach
-          { href: '/ustawienia/integracje', etykieta: 'Integracje', uprawnienie: 'ustawienia', dzial: 'integracje' },
+          {
+            href: '/ustawienia/integracje',
+            etykieta: 'Integracje',
+            uprawnienie: 'ustawienia',
+            dzial: 'integracje',
+            // linki do płatności PayU z karty zamówienia (A-572, lib/platnosci-online/konfiguracja.ts)
+            dzieci: [{ href: '/ustawienia/integracje/platnosci-online', etykieta: 'Płatności online (PayU)', uprawnienie: 'ustawienia', bezMenu: true }],
+          },
           { href: '/ustawienia/klucze-api', etykieta: 'Klucze API', uprawnienie: 'ustawienia', dzial: 'integracje' },
           { href: '/ustawienia/agenci-ai', etykieta: 'Agenci AI', uprawnienie: 'ustawienia', dzial: 'integracje' },
         ],
@@ -237,8 +247,8 @@ function* wezlyZDzialem(w: readonly WezelNawigacji[]): Generator<WezelNawigacji>
  * BL), tylko z uprawnieniem i tylko z BL, gdy firma go ma. Dział bez żadnej widocznej zakładki znika (np. Magazyn bez
  * uprawnienia ustawień widzi tylko „Zespół i dostęp” z własnym hasłem).
  */
-export function dzialyUstawien(p: { uprawnienia: ReadonlySet<string>; maBl: boolean }): DzialWidok[] {
-  const widoczny = (w: WezelNawigacji) => (!w.uprawnienie || p.uprawnienia.has(w.uprawnienie)) && (!w.tylkoZBl || p.maBl)
+export function dzialyUstawien(p: { uprawnienia: ReadonlySet<string>; maBl: boolean; hosting?: boolean }): DzialWidok[] {
+  const widoczny = (w: WezelNawigacji) => (!w.uprawnienie || p.uprawnienia.has(w.uprawnienie)) && (!w.tylkoZBl || p.maBl) && (!w.tylkoHosting || !!p.hosting)
   const wezly = [...wezlyZDzialem(NAWIGACJA.flatMap((s) => s.wezly))].filter(widoczny)
   return DZIALY_USTAWIEN.flatMap((d) => {
     const zakladki = wezly.filter((w) => w.dzial === d.klucz).map((w) => ({ href: w.href, etykieta: w.etykieta }))
@@ -254,7 +264,7 @@ export function dzialDla(dzialy: readonly DzialWidok[], sciezka: string): { dzia
 }
 
 /** Dokąd prowadzi samo „/ustawienia”: pierwsza zakładka pierwszego widocznego działu (każdy ma co najmniej hasło). */
-export function pierwszyAdresUstawien(p: { uprawnienia: ReadonlySet<string>; maBl: boolean }): string {
+export function pierwszyAdresUstawien(p: { uprawnienia: ReadonlySet<string>; maBl: boolean; hosting?: boolean }): string {
   return dzialyUstawien(p)[0]?.href ?? '/ustawienia/haslo'
 }
 
@@ -356,8 +366,8 @@ export interface SekcjaMenu {
  * (R1: czerwień zostaje dla rzeczy po terminie). `statusyZamowien` (z `lib/panel/menu-statusy.ts`) to
  * podpozycje węzła z `podmenu: 'statusy'`.
  */
-export function zbudujMenu(p: { uprawnienia: ReadonlySet<string>; maBl: boolean; liczniki: LicznikiMenu; statusyZamowien?: PozycjaMenu[] }): SekcjaMenu[] {
-  const widoczny = (w: WezelNawigacji) => !w.bezMenu && (!w.uprawnienie || p.uprawnienia.has(w.uprawnienie)) && (!w.tylkoZBl || p.maBl)
+export function zbudujMenu(p: { uprawnienia: ReadonlySet<string>; maBl: boolean; hosting?: boolean; liczniki: LicznikiMenu; statusyZamowien?: PozycjaMenu[] }): SekcjaMenu[] {
+  const widoczny = (w: WezelNawigacji) => !w.bezMenu && (!w.uprawnienie || p.uprawnienia.has(w.uprawnienie)) && (!w.tylkoZBl || p.maBl) && (!w.tylkoHosting || !!p.hosting)
   const pozycja = (w: WezelNawigacji): PozycjaMenu => {
     const n = w.licznik ? p.liczniki[w.licznik] : 0
     return {

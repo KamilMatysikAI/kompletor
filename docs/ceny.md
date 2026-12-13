@@ -4,8 +4,9 @@ Ekran **Produkty → Ceny w kanałach** (adres `/produkty/ceny`) pokazuje, jaka 
 (sklep, Allegro, Empik), skąd Kompletor ją bierze i kiedy ostatnio ją odświeżył, a obok cenę, którą ma kanał.
 Wiersze z różnicą są na czerwono. Ten sam widok pobierzesz jako plik Excela (XLSX).
 
-**Kompletor na razie tylko pokazuje.** Nie wysyła cen do kanałów, nie zmienia cen w wFirmie i nie rusza promocji
-w sklepie. Zmianę ceny w kanale robisz jak dotąd: w panelu kanału albo w sklepie.
+Domyślnie Kompletor tylko pokazuje. Cenę regularną wysyła do kanału dopiero konto z włączonym wyłącznikiem
+„Wysyłaj ceny z Kompletora” (sekcja „Wysyłka cen do kanałów” niżej). Cen w wFirmie Kompletor
+nie zmienia i nie rusza promocji w sklepie.
 
 ## Gdzie to jest i kto widzi
 
@@ -87,6 +88,65 @@ Promocja nigdy nie jest różnicą do poprawienia: Kompletor promocji nie przech
 i kupony zostają w sklepie). Allegro podaje cenę oferty bez informacji o rabatach, więc przy Allegro oznaczenia
 promocji nie ma. Rabat Empiku, którego Kompletor nie umie odczytać, daje „kanał nie podał ceny” zamiast różnicy.
 
+## Wysyłka cen do kanałów
+
+Karta **„Wysyłka cen do kanałów”** na tym samym ekranie (Produkty → Ceny w kanałach, adres `/produkty/ceny#wysylka`)
+pokazuje, które konta wysyłają ceny, a które nie i dlaczego.
+
+**Wyłącznik jest na koncie**, domyślnie wyłączony: Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → konto → sekcja
+„Zapis do sklepu” → **„Wysyłaj ceny z Kompletora”**. Włącza go osoba z uprawnieniem do zmiany trybu kanału. Konto
+wysyła ceny tylko wtedy, gdy ma włączony „Zapis do sklepu”, wersję integracji z zapisem i źródło ceny inne niż
+„nie ruszaj”. Wyłączenie „Zapisu do sklepu” wyłącza też wysyłkę cen.
+
+**Kiedy ceny wychodzą.** Same, po pełnym odczycie cen z wFirmy i po „Pobierz oferty” na koncie, które wysyła ceny.
+Przycisk **„Wyślij ceny teraz”** robi to od razu (osoba z uprawnieniem do dodawania produktów). Idą tylko oferty ze
+statusem „różnica”, najwyżej 2000 na konto w jednym przebiegu; na Allegro najwyżej 100 różnych cen w jednym przebiegu
+(każda różna cena to osobne polecenie zmiany w Allegro), reszta idzie w następnym.
+
+**Konto w podglądzie nic nie wysyła.** Konto w trybie „Tylko podgląd” liczy, co by wysłało, ale nie wysyła niczego,
+także cen; „Wysyłaj ceny z Kompletora” da się włączyć dopiero w trybie pracy. To samo, gdy instancja nie pozwala tej
+firmie na tryb pracy (firma przechodząca z BaseLinkera, wyłącznik ustawia administrator serwera).
+
+**Podgląd.** **„Podgląd wysyłki cen”** pokazuje, co by wyszło: liczbę ofert, sumę zmian, ceny czekające na
+potwierdzenie i pominięte z powodem. Podgląd niczego nie wysyła.
+
+**Próg i dolna granica.** Zmiana ceny o więcej niż próg (domyślnie 30% ceny w kanale; pole „Próg zmiany ceny (%)”,
+od 1 do 100) nie wychodzi sama. Obniżka poniżej dolnej granicy (domyślnie 50% ceny w kanale; pole „Dolna granica
+obniżki (%)”, od 1 do 99) i oferta, dla której kanał nie podał ceny, czekają zawsze, przy każdym progu. Taka cena
+czeka w podglądzie na **„Potwierdź”**; potwierdzenie dotyczy tej jednej kwoty i jest ważne 7 dni, inna kwota znowu
+czeka. Próg liczymy dokładnie, bez zaokrąglania (30,04% przy progu 30% czeka).
+
+**Co jest pomijane i dlaczego:**
+
+| Sytuacja | Dlaczego |
+|---|---|
+| status inny niż „różnica” (inna waluta, cena nieaktualna, brak ceny w cenniku, kanał nie podał ceny) | nie wiadomo na pewno, jaka cena jest dobra |
+| **„odczyt nieaktualny”**: ostatni „Pobierz oferty” na koncie starszy niż 24 h | cena w kanale mogła się zmienić; najpierw „Pobierz oferty” |
+| w kanale trwa promocja z ceną równą albo wyższą od nowej ceny regularnej | nowa cena regularna zrobiłaby z promocji podwyżkę |
+| cena wysłana, a kolejny „Pobierz oferty” jeszcze jej nie widział | czekamy na odczyt po wysyłce; dopiero gdy odczyt PO wysyłce dalej pokazuje inną cenę, ta sama cena idzie drugi raz, najwcześniej po oknie pełnego zapisu konta (domyślnie 24 h) |
+| kanał 3 razy nie pokazał wysłanej ceny | koniec ponowień i powiadomienie z listą takich ofert konta; kolejna oferta na liście daje nowe powiadomienie (poprzednie się zamyka), ta sama lista nie powtarza go; cena wraca po zmianie ceny |
+| kanał odrzucił tę samą cenę | nie ponawiamy w pętli; wraca po oknie pełnego zapisu konta albo po zmianie ceny; błąd trafia do powiadomień |
+| Empik: oferta z rabatem (trwającym albo zaplanowanym), z kilkoma cenami, z cenami progowymi albo odczyt oferty bez kompletu cen | import cen Empiku zastępuje wszystkie ceny oferty, więc wysłanie samej ceny skasowałoby rabat; gdy odczyt nie pokazuje wszystkich cen, Kompletor odmawia |
+| WooCommerce: sklep z cenami netto albo w innej walucie | Kompletor wysyła cenę brutto; wysyłamy tylko cenę regularną, nigdy promocyjną |
+| WooCommerce: promocja w sklepie (trwająca albo zaplanowana) z ceną równą albo wyższą od nowej | tuż przed wysyłką Kompletor czyta promocje oferty ze sklepu; gdy odczyt się nie uda, nic nie wychodzi i próba wraca w następnym przebiegu |
+
+**Wstrzymanie.** Gdy ostatni odczyt cen z wFirmy skończył się błędem (otwarte powiadomienie o niezapisanych cenach)
+albo pełny odczyt nie doszedł do zapisu cen, nic nie wychodzi do żadnego kanału, dopóki kolejny pełny odczyt nie
+zapisze cen bez błędu.
+
+**Przerwana wysyłka.** Przed każdym żądaniem do kanału Kompletor zapisuje ślad próby. Gdy przebieg przerwie się
+w połowie albo kanał chwilowo nie odpowie, następny przebieg kończy tę samą próbę (to samo polecenie w kanale), bez
+drugiej zmiany. Każda przerwana próba jest kończona osobno swoim poleceniem, a pozostałe zmiany cen konta wychodzą w tym
+samym przebiegu nowym poleceniem (najwyżej 5 poleceń na konto i przebieg; nadmiar przerwanych prób czeka na następny).
+Nowa próba tej samej ceny po oknie pełnego zapisu to nowe polecenie.
+
+**Po wysłaniu.** Odrzucenie przez kanał trafia do powiadomień (jedno na konto i przebieg). Nową cenę w kolumnie
+„Cena w kanale” pokazuje kolejny „Pobierz oferty”. Empik przetwarza plik cen u siebie: wynik importu (także wiersze
+odrzucone) Kompletor odczytuje w następnym przebiegu (do 5 importów konta naraz, od najstarszego) i odrzuconą cenę
+oznacza błędem z powiadomieniem. Import, którego Empik nie skończył w 6 h od wysłania, nieznany status importu albo
+wynik w nieznanym kształcie nie liczą się jako przyjęte: ceny są „niepotwierdzone” i sprawdza je kolejny
+„Pobierz oferty” (zwykły licznik 3 prób), a import w toku nie wstrzymuje odczytu późniejszych.
+
 ## Statusy wiersza
 
 | Status | Co znaczy |
@@ -108,7 +168,7 @@ w kanale.
 
 ## Czego jeszcze nie ma
 
-- Wysyłki cen do kanałów (Kompletor tylko pokazuje różnice).
+- Zmiany ceny w ofercie Empiku z rabatem i w sklepie WooCommerce z cenami netto (takie oferty są pomijane).
 - Odczytu cen z wFirmy dla firmy, w której stany prowadzi Kompletor, i dla produktów spoza magazynu lustra.
 - Przeliczania walut.
 - Importu cennika z pliku i historii zmian ceny na karcie produktu (zmiany ustawień są w dzienniku zmian).

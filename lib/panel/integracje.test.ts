@@ -15,6 +15,7 @@ const pusta: DaneIntegracji = {
   przewoznicy: [{ id: 'dpd', nazwa: 'DPD Polska', adapterKey: 'dpd.v1', sekrety: [{ name: 'DPD_LOGIN', nazwa: 'Login', opis: '', wymagany: true, ustawiony: false, zrodlo: null }], reguly: [], test: null }],
   dokumenty: { program: 'brak', nazwaProgramu: null, maWfirme: false, fakturyWlaczone: false, ksefToken: false, srodowiskoKsef: 'testowe (KSeF TEST)' },
   poczta: { wlaczona: false, host: '', nadawca: '', ostatniBlad: null },
+  payu: { wlaczone: false, kompletne: false, sandbox: false, posId: '' },
   ai: { model: 'claude-x', zrodloKlucza: null, packshot: false },
   klucze: { agentow: 0, innych: 0, ostatnieUzycieAgenta: null },
 }
@@ -24,7 +25,7 @@ const tekst = (g: ReturnType<typeof pozycjeIntegracji>) => JSON.stringify(g)
 describe('ekran Integracje', () => {
   it('firma bez żadnego konta: każda pozycja „Niepodłączony” z „Podłącz”, bez BaseLinkera i wFirmy', () => {
     const g = pozycjeIntegracji(pusta, NOW)
-    expect(g.map((x) => x.tytul)).toEqual(['Sprzedaż', 'Wysyłka', 'Dokumenty sprzedaży', 'Poczta', 'Agenci AI'])
+    expect(g.map((x) => x.tytul)).toEqual(['Sprzedaż', 'Wysyłka', 'Dokumenty sprzedaży', 'Płatności online', 'Poczta', 'Agenci AI'])
     const pozycje = g.flatMap((x) => x.pozycje)
     // „Bez programu do faktur” to stan wyboru programu, nie połączenie: jedyna pozycja z „Zarządzaj”
     expect(pozycje.filter((p) => p.akcja.etykieta !== 'Podłącz').map((p) => p.klucz)).toEqual(['program:brak'])
@@ -93,7 +94,17 @@ describe('ekran Integracje', () => {
       NOW,
     )
     expect(g[2]!.pozycje.find((p) => p.nazwa === 'KSeF')!.stany).toEqual([{ ton: 'ostrzezenie', tekst: 'Brak tokenu KSeF' }])
-    expect(g[3]!.pozycje[0]).toMatchObject({ szczegol: 'smtp.firma.pl, nadawca sklep@firma.pl', stany: [{ ton: 'blad', tekst: 'Ostatni błąd wysyłki: wczoraj 11:00' }] })
-    expect(g[4]!.pozycje.map((p) => p.akcja.etykieta)).toEqual(['Zarządzaj', 'Zarządzaj', 'Podłącz'])
+    expect(g.find((x) => x.klucz === 'poczta')!.pozycje[0]).toMatchObject({ szczegol: 'smtp.firma.pl, nadawca sklep@firma.pl', stany: [{ ton: 'blad', tekst: 'Ostatni błąd wysyłki: wczoraj 11:00' }] })
+    expect(g.find((x) => x.klucz === 'ai')!.pozycje.map((p) => p.akcja.etykieta)).toEqual(['Zarządzaj', 'Zarządzaj', 'Podłącz'])
+  })
+
+  it('płatności online (PayU): niepodłączone, niepełne klucze, klucze bez włączenia, włączone; zawsze do własnego ekranu', () => {
+    const payu = (p: Partial<DaneIntegracji['payu']>) => pozycjeIntegracji({ ...pusta, payu: { ...pusta.payu, ...p } }, NOW).find((x) => x.klucz === 'platnosci')!.pozycje[0]!
+    expect(payu({})).toMatchObject({ nazwa: 'Płatności online (PayU)', stany: [{ tekst: 'Niepodłączony' }], akcja: { etykieta: 'Podłącz', href: '/ustawienia/integracje/platnosci-online' } })
+    expect(payu({ posId: '300746' })).toMatchObject({ stany: [{ ton: 'ostrzezenie', tekst: 'Brak kompletu kluczy' }], akcja: { etykieta: 'Zarządzaj' } })
+    expect(payu({ posId: '300746', kompletne: true, sandbox: true })).toMatchObject({ szczegol: expect.stringContaining('środowisko testowe'), stany: [{ ton: 'neutralny', tekst: 'Klucze zapisane, linki wyłączone' }] })
+    expect(payu({ posId: '300746', kompletne: true, wlaczone: true }).stany).toEqual([{ ton: 'sukces', tekst: 'Linki włączone' }])
+    // klucze nie trafiają na listę (dane mają tylko komplet / brak)
+    expect(JSON.stringify(payu({ posId: '300746', kompletne: true }))).not.toMatch(/secret|klucz_/i)
   })
 })

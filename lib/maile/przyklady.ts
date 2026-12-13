@@ -36,6 +36,7 @@ export const DANE_PRZYKLADOWE: { [R in RodzajMaila]: DaneMaili[R] } = {
     numerZamowienia: 'ZAM-2026-00123',
     kwotaGr: 1_234_50,
     linkPlatnosci: 'https://platnosci.example.com/zaplac?zamowienie=ZAM-2026-00123&kwota=1234.50',
+    rachunek: '12345678901234567890123456',
     dniDoAnulowania: 5,
     terminAnulowania: new Date('2026-10-30T12:00:00Z'),
     pozycje: [
@@ -48,6 +49,7 @@ export const DANE_PRZYKLADOWE: { [R in RodzajMaila]: DaneMaili[R] } = {
     numerZamowienia: 'ZAM-2026-00123',
     kwotaGr: 1_234_50,
     rachunek: '12345678901234567890123456',
+    linkPlatnosci: 'https://platnosci.example.com/zaplac?zamowienie=ZAM-2026-00123&kwota=1234.50',
     terminAnulowania: new Date('2026-10-30T12:00:00Z'),
     towarZwolniony: true,
     pozycje: [

@@ -430,6 +430,9 @@ export async function changeShippingCost(db: Db, orderId: string, nowy: NowyKosz
   if (!Number.isInteger(nowy.kosztGr) || nowy.kosztGr < 0 || nowy.kosztGr > MAX_CENA_GR) throw new EdycjaError('Koszt dostawy: kwota nieujemna, najwyżej 2 miejsca po przecinku')
   return runTx(db, async (tx) => {
     const o = await zamowienieDoZmianyPozycji(tx, orderId)
+    // ponowna wysyłka bez pozycji z kosztem 0 zł nie dostanie faktury, a bez niej nie wyjdzie ze „Spakowane”
+    if (nowy.kosztGr === 0 && flagsOf(o).ponownaWysylkaZ && !o.lines.some((l) => !l.removed))
+      throw new EdycjaError('Zamówienie ponownej wysyłki ma tylko koszt przesyłki: koszt dostawy musi być większy od zera (gdy nie pobierasz dopłaty, anuluj to zamówienie)')
     const staryGr = o.shippingCostGross === null ? null : grosze(o.shippingCostGross)
     if (nowy.byloGr !== undefined && nowy.byloGr !== staryGr) throw new EdycjaError(KOMUNIKAT_KONFLIKT_POZYCJI)
     if (staryGr === null && o.channel !== 'RECZNE') throw new EdycjaError(KOMUNIKAT_KOSZT_NIEZNANY)

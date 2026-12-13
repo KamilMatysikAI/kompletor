@@ -3,7 +3,13 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BladSerwera, KlientSerwera, sekundyRetryAfter } from '../src/serwer.js'
-import { PDF } from './atrapy.js'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Agent } from '../src/kolejka.js'
+import { LogPamieci } from '../src/log.js'
+import { RejestrWydrukow } from '../src/rejestr.js'
+import { AtrapaDrukarek, PDF } from './atrapy.js'
 
 const TOKEN = 'token-testowy-0123456789abcdef'
 
@@ -169,5 +175,39 @@ describe('klient serwera (atrapa HTTP)', () => {
     await expect(k.pobierzPlik('/duzy', 1000)).rejects.toThrow(/za duży/)
     await expect(k.pobierzPlik('/pusty', 1000)).rejects.toThrow(/pusty/)
     await expect(k.pobierzPlik('file:///C:/Windows/win.ini', 1000)).rejects.toThrow(/Niedozwolony/)
+  })
+})
+
+// r2: firma z zawieszonym kontem hostingu dostaje od serwera pustą listę zleceń (HTTP 200, `{ zlecenia: [] }`).
+// Agent ma to traktować jak „nic do druku”: bez wpisu UWAGA/BŁĄD w logu i bez błędu połączenia w ikonie.
+describe('pusta lista zleceń (konto firmy zawieszone)', () => {
+  it('agent przez prawdziwy klient HTTP: kilka cykli bez błędu, bez wpisów UWAGA/BLAD, połączenie zdrowe', async () => {
+    const s = await atrapa(() => ({ json: { zlecenia: [] } }))
+    const katalog = mkdtempSync(join(tmpdir(), 'agent-druku-zawieszone-'))
+    const { rejestr } = await RejestrWydrukow.wczytaj(join(katalog, 'wydrukowane.json'))
+    const log = new LogPamieci()
+    const drukarki = new AtrapaDrukarek()
+    const agent = new Agent({
+      serwer: klient(s.adres),
+      drukarki,
+      rejestr,
+      log,
+      ustawienia: {
+        stanowisko: 'magazyn-1',
+        drukarki: { A4: 'Brother A4', TERMICZNA_1: 'Termiczna 1', TERMICZNA_2: 'Termiczna 2' },
+        katalogTymczasowy: join(katalog, 'tymczasowe'),
+        maksBajtowPliku: 1024 * 1024,
+        maksKolejkaTermicznej: 5,
+      },
+      teraz: () => new Date('2026-11-12T10:00:00Z'),
+    })
+    for (let i = 0; i < 3; i++) {
+      expect(await agent.cyklZlecen()).toEqual({ pobrane: 0, wydrukowane: 0, bledy: 0, powtorzone: 0, niewyslaneRaporty: 0 })
+    }
+    expect(log.wpisy.filter((w) => w.poziom !== 'INFO')).toEqual([])
+    expect(agent.polaczenie().blad).toBeUndefined()
+    expect(agent.polaczenie().bladOd).toBeUndefined()
+    expect(drukarki.wydruki).toEqual([])
+    expect(s.zadania).toHaveLength(3)
   })
 })

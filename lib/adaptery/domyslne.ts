@@ -9,6 +9,7 @@ import { BASE_COURIER_ZAPIS_DEFINITION } from './basecourier-zapis'
 import { DPD_DEFINITION, DPD_ZAPIS_DEFINITION } from './dpd'
 import { IDOSELL_DEFINITION, IDOSELL_ZAPIS_DEFINITION } from './idosell'
 import { INPOST_SHIPX_DEFINITION } from './inpost'
+import { INPOST_BUY_DEFINITION, INPOST_BUY_ZAPIS_DEFINITION } from './inpost-buy'
 import { INPOST_SHIPX_ZAPIS_DEFINITION } from './inpost-zapis'
 import { KSEF_DEFINITION } from './ksef'
 import { MIRAKL_EMPIK_DEFINITION, MIRAKL_EMPIK_ZAPIS_DEFINITION } from './mirakl-empik'
@@ -35,6 +36,8 @@ export function defaultRegistry(): AdapterRegistry {
     PRESTA_ZAPIS_DEFINITION,
     IDOSELL_DEFINITION,
     IDOSELL_ZAPIS_DEFINITION,
+    INPOST_BUY_DEFINITION,
+    INPOST_BUY_ZAPIS_DEFINITION,
     BASE_COURIER_DEFINITION,
     BASE_COURIER_ZAPIS_DEFINITION,
     ALLEGRO_WYSYLAM_DEFINITION,

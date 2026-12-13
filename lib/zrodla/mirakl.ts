@@ -87,6 +87,8 @@ export class MiraklReadOnly {
 const WRITE_PATHS: readonly { method: 'PUT' | 'POST'; re: RegExp }[] = [
   { method: 'PUT', re: /^\/orders\/[A-Za-z0-9_-]{1,64}\/(accept|tracking|ship)$/ },
   { method: 'POST', re: /^\/offers\/stock\/imports$/ },
+  // PRI01 import cen ofert (osobny wyłącznik konta `cenyWlaczone`)
+  { method: 'POST', re: /^\/offers\/pricing\/imports$/ },
   // OF01 import ofert i P41 wniosek o nowy produkt (osobny wyłącznik konta `wystawianieOfertWlaczone`)
   { method: 'POST', re: /^\/offers\/imports$/ },
   { method: 'POST', re: /^\/products\/imports$/ },

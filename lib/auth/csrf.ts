@@ -28,6 +28,11 @@ export const WYJATKI_CSRF: readonly WyjatekCsrf[] = [
     powod: 'serwer MCP dla agentów AI: klucz API agenta w `Authorization`; `Origin` przeglądarki sprawdza sam handleMcpHttp (PANEL_URL + MCP_DOZWOLONE_ORIGINY)',
   },
   {
+    wzor: /^\/api\/operator(\/|$)/,
+    trasy: 'app/api/operator/**',
+    powod: 'API operatora instalacji: token operatora w `Authorization: Bearer` (lib/operator/dostep.ts), bez ciasteczka sesji',
+  },
+  {
     wzor: /^\/api\/druk(\/|$)/,
     trasy: 'app/api/druk/**',
     powod: 'agent druku na stanowisku: token stanowiska w `Authorization: Bearer` (requireStationToken), program bez przeglądarki',
@@ -36,6 +41,11 @@ export const WYJATKI_CSRF: readonly WyjatekCsrf[] = [
     wzor: /^\/api\/kanaly\/woo\/klucze$/,
     trasy: 'app/api/kanaly/woo/klucze/route.ts',
     powod: 'POST serwera sklepu WooCommerce po „Połącz z WooCommerce” (wc-auth): podpisany jednorazowy `user_id` w treści, bez ciasteczka',
+  },
+  {
+    wzor: /^\/api\/platnosci\/payu\/notify$/,
+    trasy: 'app/api/platnosci/payu/notify/route.ts',
+    powod: 'powiadomienie serwera PayU o płatności z linku: podpis `OpenPayu-Signature` drugim kluczem firmy (lib/platnosci-online/link.ts), bez ciasteczka',
   },
 ]
 

@@ -59,7 +59,7 @@ export async function zamowKurieraAkcja(_prev: StanKuriera, form: FormData): Pro
     drugi: form.get('drugi') === 'tak',
     userId: ctx.user.id,
     userName: ctx.user.name,
-  })
+  }, { interaktywne: true }) // kliknięcie człowieka: osłona chwilę czeka na limit, zamiast od razu odmówić
   revalidatePath('/pakowanie')
   const etykieta = CARRIER_SHORT[carrier]
   const dzis = toWarsaw(new Date()).day

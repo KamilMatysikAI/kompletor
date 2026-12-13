@@ -10,6 +10,7 @@ import { etykietaPrzesylkiPoId } from '@/lib/wysylka/etykieta-przewoznika'
 import { etykietyJednymPlikiem, powodBlokadyEtykiety } from '@/lib/wysylka/etykiety-zbiorcze'
 import { idPrzesylekZ } from '@/lib/wysylka/lista'
 import { MAKS_PLIKU } from '@/lib/wysylka/masowo-progi'
+import { KOMUNIKAT_ZAWIESZENIA, tylkoOdczyt } from '@/lib/hosting/konto'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,6 +19,8 @@ const tekst = (t: string, status: number) => new Response(t, { status, headers: 
 export async function GET(req: NextRequest): Promise<Response> {
   const ctx = await requirePermissionApi('pakowanie.stanowisko')
   if (ctx instanceof Response) return ctx
+  // zawieszone konto hostingu = bez etykiet (także z zapisanych plików); reszta panelu tylko do odczytu
+  if (tylkoOdczyt(ctx.organization.hosting)) return tekst(KOMUNIKAT_ZAWIESZENIA, 423)
   const { ids, zaDuzo } = idPrzesylekZ(req.nextUrl.searchParams.get('z'), MAKS_PLIKU)
   if (zaDuzo) return tekst(`Najwyżej ${MAKS_PLIKU} etykiet w jednym pliku: zaznacz mniej przesyłek.`, 400)
   if (!ids.length) return tekst('Nie zaznaczono żadnej przesyłki.', 400)

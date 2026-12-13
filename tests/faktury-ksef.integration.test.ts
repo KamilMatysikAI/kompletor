@@ -23,7 +23,10 @@ import { createReturn, receiveReturn } from '@/lib/rdzen/zwroty'
 import type { OrderRecipient } from '@/lib/adaptery/kontrakt'
 import { kartaZwrotu } from '@/lib/zwroty/karta'
 import { atrapaKsef } from './ksef-atrapa'
+import { createUserWithHash, grantMembership } from '@/lib/auth/sesje'
+import { createOrgClient, ZapisWstrzymanyError } from '@/lib/db'
 import { ORG_A, testDb, testSystemDb, truncateAll } from './db'
+import { testAppDbUrl, testDbUrl } from './global-setup'
 import { order, product, seedBase } from './rdzen-fixtures'
 
 vi.mock('server-only', () => ({}))
@@ -147,6 +150,25 @@ describe('wysyłka faktury do KSeF (atrapa KSeF TEST)', () => {
     expect(await db.auditLog.count({ where: { entityId: id, actorId: 'test' } })).toBe(1)
     const dwa = await polaczPdf([pdf.bytes, pdf.bytes])
     expect((await getDocument({ data: dwa }).promise).numPages).toBeGreaterThanOrEqual(2)
+
+    // zawieszone konto hostingu (klient tylko do odczytu) pobiera PDF, wpis podglądu powstaje; zamknięte nie
+    const poprzedniUrl = process.env.DATABASE_URL
+    process.env.DATABASE_URL = testDbUrl() // klient systemowy wpisu podglądu przy zawieszeniu
+    const ro = createOrgClient(ORG_A, { appConnectionString: testAppDbUrl(), readOnly: true })
+    try {
+      const u = await createUserWithHash(sys, { email: 'biuro-a442@example.com', name: 'Biuro', passwordHash: 'x' })
+      await grantMembership(sys, { email: 'biuro-a442@example.com', organizationId: ORG_A, role: 'WLASCICIEL' })
+      await sys.hostingAccount.upsert({ where: { organizationId: ORG_A }, create: { organizationId: ORG_A, stan: 'suspended' }, update: { stan: 'suspended' } })
+      expect((await pdfDokumentuKsef(ro, d.id, { actorId: u.id })).nazwaPliku).toBe('faktura-1-11-2026.pdf')
+      expect(await sys.auditLog.count({ where: { organizationId: ORG_A, entityId: id, actorId: u.id } })).toBe(1)
+      await sys.hostingAccount.update({ where: { organizationId: ORG_A }, data: { stan: 'closed' } })
+      await expect(pdfDokumentuKsef(ro, d.id, { actorId: u.id })).rejects.toBeInstanceOf(ZapisWstrzymanyError)
+    } finally {
+      await sys.hostingAccount.deleteMany({ where: { organizationId: ORG_A } })
+      await ro.$disconnect()
+      if (poprzedniUrl === undefined) delete process.env.DATABASE_URL
+      else process.env.DATABASE_URL = poprzedniUrl
+    }
   })
 
   it('zgubiona odpowiedź przy wysyłce: błąd z tym samym numerem, ponowienie → KSeF odrzuca dubel (440) i podaje numer oryginału; w KSeF jedna faktura', async () => {

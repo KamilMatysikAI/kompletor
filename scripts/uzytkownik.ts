@@ -11,16 +11,15 @@
 //   npm run uzytkownik -- haslo --email osoba@firma.pl        (nowe hasło startowe, wylogowanie wszystkich sesji;
 //        przy pierwszym logowaniu panel wymusza jego zmianę)
 //   npm run uzytkownik -- lista [--firma moja-firma]
-//   npm run uzytkownik -- sprzataj                           (usuwa wygasłe sesje oraz wygasłe i cofnięte zaproszenia)
+//   npm run uzytkownik -- sprzataj                           (usuwa wygasłe sesje, wygasłe i cofnięte zaproszenia, stare linki resetu hasła i niepotwierdzone rejestracje starsze niż 30 dni)
 // Hosting (APP_MODE=hosted): `dodaj` i `dostep` to narzędzia obsługi instalacji, nie firm — dołączają konto do firmy
 // bez zgody osoby. Firmy dodają ludzi zaproszeniami w panelu (docs/konta-i-zaproszenia.md).
 import 'dotenv/config'
 import type { MemberRole } from '@prisma/client'
 import { createSystemClient } from '../lib/db'
 import { generatePassword } from '../lib/auth/hasla'
-import { addPersonAtomic, grantMembership, purgeExpiredSessions, revokeMembership, setPassword } from '../lib/auth/sesje'
-import { purgeInvitations } from '../lib/auth/zaproszenia'
-import { sprzatajResety } from '../lib/auth/reset-hasla'
+import { addPersonAtomic, grantMembership, revokeMembership, setPassword } from '../lib/auth/sesje'
+import { sprzatajKonta } from '../lib/auth/sprzatanie-kont'
 import { isPermission, PERMISSIONS } from '../lib/auth/uprawnienia'
 import { bramkaOpcji } from '../lib/cli/opcje'
 
@@ -132,10 +131,14 @@ async function main(): Promise<number> {
       return 0
     }
     if (cmd === 'sprzataj') {
-      console.log(`[uzytkownik] usunięte wygasłe sesje: ${await purgeExpiredSessions(sys)}`)
-      console.log(`[uzytkownik] usunięte wygasłe i cofnięte zaproszenia: ${await purgeInvitations(sys)}`)
-      console.log(`[uzytkownik] usunięte stare linki resetu hasła: ${await sprzatajResety(sys)}`)
-      return 0
+      // ta sama funkcja co worker raz na dobę (lib/auth/sprzatanie-kont.ts)
+      const s = await sprzatajKonta(sys)
+      console.log(`[uzytkownik] usunięte wygasłe sesje: ${s.sesje ?? 'błąd'}`)
+      console.log(`[uzytkownik] usunięte wygasłe i cofnięte zaproszenia: ${s.zaproszenia ?? 'błąd'}`)
+      console.log(`[uzytkownik] usunięte stare linki resetu hasła: ${s.resety ?? 'błąd'}`)
+      console.log(`[uzytkownik] usunięte niepotwierdzone rejestracje starsze niż 30 dni: ${s.rejestracje ?? 'błąd'}`)
+      for (const b of s.bledy) console.error(`[uzytkownik] sprzątanie: ${b}`)
+      return s.bledy.length ? 1 : 0
     }
     console.error('Użycie: tsx scripts/uzytkownik.ts dodaj | dostep | odbierz | haslo | lista | sprzataj (opis na górze pliku)')
     return 2

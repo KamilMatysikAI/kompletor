@@ -1,25 +1,28 @@
 'use server'
-// Produkty → Ceny w kanałach: ustawienia cen (cenniki, źródło ceny konta, ceny ręczne) i „Odśwież z wFirmy”.
-// Uprawnienie `produkty.dodawanie`. Żadna akcja nie wysyła cen do kanałów ani do wFirmy (docs/ceny.md).
+// Produkty → Ceny w kanałach: ustawienia cen (cenniki, źródło ceny konta, ceny ręczne), „Odśwież z wFirmy” i wysyłka
+// cen do kanałów (próg zmiany, „Potwierdź”, „Wyślij ceny teraz”). Uprawnienie `produkty.dodawanie`. Do kanału ceny
+// wysyła tylko worker (lib/ceny/zapis.ts) i tylko na kontach z „Wysyłaj ceny z Kompletora”; tu najwyżej zlecenie.
 import type { Channel } from '@prisma/client'
 import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import { requirePermission } from '@/lib/panel/kontekst'
+import { defaultRegistry } from '@/lib/adaptery/domyslne'
+import { potwierdzZmiane, ustawProgZmianyCen, ZapisCenError, zlecWysylkeCen } from '@/lib/ceny/zapis'
 import { CenyError, kwotaZFormularza, narzutZFormularza, usunCennik, ustawCeneOferty, ustawCeneWCenniku, ustawRegulaKonta, utworzCennik, zlecOdswiezenieCen, zmienCennik } from '@/lib/ceny/ustawienia'
 
 const ADRES = '/produkty/ceny'
 const t = (f: FormData, k: string) => String(f.get(k) ?? '').trim()
 
-async function wykonaj(fn: () => Promise<void>, ok: string): Promise<never> {
+async function wykonaj(fn: () => Promise<void>, ok: string, kotwica = ''): Promise<never> {
   try {
     await fn()
   } catch (e) {
-    if (e instanceof CenyError) redirect(`${ADRES}?${new URLSearchParams({ blad: e.message })}`)
+    if (e instanceof CenyError || e instanceof ZapisCenError) redirect(`${ADRES}?${new URLSearchParams({ blad: e.message })}${kotwica}`)
     console.error(`[ceny] ${e instanceof Error ? e.name : 'błąd'}`)
     redirect(`${ADRES}?${new URLSearchParams({ blad: 'Nie udało się zapisać. Spróbuj ponownie.' })}`)
   }
   revalidatePath(ADRES)
-  redirect(`${ADRES}?${new URLSearchParams({ zapisano: ok })}`)
+  redirect(`${ADRES}?${new URLSearchParams({ zapisano: ok })}${kotwica}`)
 }
 
 /** Konto z formularza (`CHANNEL:id`). */
@@ -92,4 +95,26 @@ export async function zapiszCeneOferty(f: FormData): Promise<void> {
 export async function odswiezZWfirmy(): Promise<void> {
   const ctx = await requirePermission('produkty.dodawanie')
   await wykonaj(() => zlecOdswiezenieCen(ctx.db), 'odswiezanie')
+}
+
+/**
+ * Próg zmiany ceny i dolna granica obniżki, powyżej / poniżej których wysyłka czeka na „Potwierdź”. Te same uprawnienia
+ * co wyłącznik „Wysyłaj ceny z Kompletora” na koncie (zmiana trybu kanału i ustawienia).
+ */
+export async function zapiszProgCen(f: FormData): Promise<void> {
+  const ctx = await requirePermission('kanaly.tryb')
+  if (!ctx.permissions.has('ustawienia')) notFound()
+  await wykonaj(() => ustawProgZmianyCen(ctx.db, f.get('prog'), ctx.user.id, f.get('dolna')), 'prog', '#wysylka')
+}
+
+/** „Potwierdź” przy zmianie ponad próg: zgoda na tę jedną kwotę tej oferty. */
+export async function potwierdzCene(f: FormData): Promise<void> {
+  const ctx = await requirePermission('produkty.dodawanie')
+  await wykonaj(() => potwierdzZmiane(ctx.db, { registry: defaultRegistry() }, { konto: t(f, 'konto'), externalId: t(f, 'numer'), nowaGr: Number(t(f, 'gr')) }, ctx.user.id), 'potwierdzone', '&podglad=1#wysylka')
+}
+
+/** „Wyślij ceny teraz”: zlecenie przebiegu workera (wysyła tylko konta z wyłącznikiem cen). */
+export async function wyslijCenyTeraz(): Promise<void> {
+  const ctx = await requirePermission('produkty.dodawanie')
+  await wykonaj(() => zlecWysylkeCen(ctx.db), 'wysylka', '#wysylka')
 }

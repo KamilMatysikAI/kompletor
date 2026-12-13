@@ -15,7 +15,7 @@ import { when } from '@/lib/panel/format'
 import { nazwyOsobFirmy } from '@/lib/panel/ustawienia-rezerwacji'
 import type { PrismaClient } from '@prisma/client'
 import { maskujAdres } from '@/lib/maile/transport'
-import { KANAL, KANAL_SPRZEDAZY, NAZWA_KANALU, type KodKanalu } from '@/lib/wiadomosci/kanaly'
+import { adresZastepczyAllegro, EMAIL_NA_ADRES_ALLEGRO, KANAL, KANAL_SPRZEDAZY, NAZWA_KANALU, type KodKanalu } from '@/lib/wiadomosci/kanaly'
 import { daneDoWiadomosci, klientDoWiadomosci } from '@/lib/wiadomosci/dane'
 import { OPIS_STANU, wiadomosciZamowienia } from '@/lib/wiadomosci/lista'
 import { szablonyWiadomosci } from '@/lib/wiadomosci/szablony'
@@ -49,6 +49,8 @@ export async function powodNapisz(db: PrismaClient, d: DaneKarty, klient: DaneKl
   for (const kod of kody) {
     let powod = await KANAL[kod].dostepnosc(db, process.env, { channel: d.o.channel, channelAccountId: d.o.channelAccountId })
     if (!powod && kod === 'EMAIL' && rekord && !rekord.email?.trim()) powod = 'Zamówienie nie ma adresu e-mail.'
+    // adres zastępczy Allegro: mail „wychodzi”, ale Allegro go odrzuca (serwer odmawia tak samo przy wysyłce)
+    if (!powod && kod === 'EMAIL' && adresZastepczyAllegro(rekord?.email)) powod = EMAIL_NA_ADRES_ALLEGRO
     kanaly.push({ kod, nazwa: NAZWA_KANALU[kod], powod, maks: KANAL[kod].maksTresci, html: KANAL[kod].html })
   }
   const dziala = kanaly.find((k) => !k.powod)

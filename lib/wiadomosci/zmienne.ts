@@ -14,7 +14,15 @@ export interface OpisZmiennejWiadomosci {
   osobowa: boolean
   /** wartość wielowierszowa (lista): tylko w treści. */
   lista?: boolean
+  /**
+   * Tekst znacznika luki, gdy zmienna użyta wprost nie ma wartości (zamiast pierwszej części opisu): powód, który
+   * mówi osobie, co zrobić, np. „Najpierw utwórz link do płatności na karcie zamówienia”.
+   */
+  brak?: string
 }
+
+/** Powód wstrzymania wiadomości z `{{linkPlatnosci}}`, gdy zamówienie nie ma aktywnego linku do płatności. */
+export const BRAK_LINKU_PLATNOSCI = 'Najpierw utwórz link do płatności na karcie zamówienia'
 
 export const ZMIENNE_WIADOMOSCI = {
   numerZamowienia: { opis: 'numer zamówienia, jaki zna klient (ze sklepu)', osobowa: false },
@@ -40,6 +48,16 @@ export const ZMIENNE_WIADOMOSCI = {
     opis: 'nazwa kanału sprzedaży, przez który idzie zwrot pieniędzy (np. Allegro, gdy zamówienie z Allegro nie jest za pobraniem, czyli płatność idzie przez Allegro); pusta przy pobraniu i w pozostałych kanałach, wtedy zwrot na numer konta od klienta',
     osobowa: false,
   },
+  // link do płatności online (PayU) z karty zamówienia: adres z tokenem płatności traktujemy jak daną osobową (nie
+  // w temacie, bo temat widać w historii zamówienia); bez aktywnego linku wysyłka stoi z czytelnym powodem
+  linkPlatnosci: {
+    opis: 'adres linku do płatności online (aktywny link z karty zamówienia, sekcja „Płatność” → „Link do płatności”); pusty, gdy zamówienie nie ma aktywnego linku',
+    osobowa: true,
+    brak: BRAK_LINKU_PLATNOSCI,
+  },
+  kwotaLinku: { opis: 'kwota aktywnego linku do płatności, np. 15,90 zł (pusta, gdy linku nie ma)', osobowa: false },
+  tytulLinku: { opis: 'tytuł płatności z aktywnego linku, czyli powód dopłaty, np. „Dopłata za ponowną wysyłkę” (pusty, gdy linku nie ma)', osobowa: false },
+  rachunekFirmy: { opis: 'numer rachunku firmy do przelewu (Ustawienia → Dokumenty i faktury → Dane firmy); pusty, gdy go nie wpisano', osobowa: false },
 } as const satisfies Record<string, OpisZmiennejWiadomosci>
 
 export type ZmiennaWiadomosci = keyof typeof ZMIENNE_WIADOMOSCI
@@ -58,7 +76,12 @@ export const MAKS_TRESCI = 5000
 
 /** Znacznik pustej wartości w wypełnionej treści; wysyłka odmawia, dopóki jest w tekście. */
 export const ZNACZNIK_LUKI = '[uzupełnij:'
-const luka = (n: ZmiennaWiadomosci) => `${ZNACZNIK_LUKI} ${ZMIENNE_WIADOMOSCI[n].opis.split(' (')[0]}]`
+/** Opis luki zmiennej bez wartości: własny powód (`brak`) albo pierwsza część opisu. */
+const opisLuki = (n: ZmiennaWiadomosci): string => {
+  const o: OpisZmiennejWiadomosci = ZMIENNE_WIADOMOSCI[n]
+  return o.brak ?? o.opis.split(' (')[0]!
+}
+const luka = (n: ZmiennaWiadomosci) => `${ZNACZNIK_LUKI} ${opisLuki(n)}]`
 
 /** Sprawdza temat i treść szablonu: składnia, znane zmienne, w temacie bez danych osobowych i list. Pusta lista = OK. */
 export function sprawdzSzablonWiadomosci(s: { nazwa: string; temat: string; tresc: string }): string[] {
@@ -133,7 +156,7 @@ export function wypelnijSzablon(s: { temat: string; tresc: string }, w: Wartosci
         braki.add(opis)
         return `${ZNACZNIK_LUKI} ${opis}]`
       }
-      braki.add(ZMIENNE_WIADOMOSCI[n as ZmiennaWiadomosci].opis.split(' (')[0]!)
+      braki.add(opisLuki(n as ZmiennaWiadomosci))
       return luka(n as ZmiennaWiadomosci)
     })
   }

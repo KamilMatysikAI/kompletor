@@ -9,7 +9,8 @@ import { addDays, fromWarsaw, toWarsaw } from '@/lib/rdzen/kalendarz'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { kwotyZwrotuBrakow } from '@/lib/zwroty/kwota-braku'
 import { accountDisplayName, SALES_COUNT_CANCELLED } from './format'
-import { warunekNieoplaconychDoDecyzji } from './nieoplacone-wymaga'
+import { granicaOstrzezenia, granicaZPolityki, nieoplaconePrzedAnulowaniem, warunekAnulujaSieWkrotce, warunekNieoplaconychDoDecyzji, type NieoplacononePrzedAnulowaniem } from './nieoplacone-wymaga'
+import { getPolicy } from '@/lib/rdzen/polityka'
 import { czytajKursy } from '@/lib/kursy/nbp'
 import { naGrosze, sumaWalut, type KursyWalut, type ObcaKwota } from './sumy-walut'
 import { sortZ, type SortTabeli } from './tabela'
@@ -105,8 +106,11 @@ export const CZEKA_NA_TOWAR: Prisma.OrderWhereInput = { status: { notIn: ['WYSLA
 export const ZGLOSZONY_W_CIENIU: Prisma.PackDrillFixWhereInput = { state: { not: 'WITHDRAWN' }, OR: [{ closedBy: null }, { closedBy: { not: 'system:praca' } }] }
 const NOT_DONE: Prisma.OrderWhereInput = { status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } }
 
-/** `now`: tylko „Wymaga działania” (nieopłacone po terminie płatności). */
-export function viewWhere(view: OrderView, now: Date = new Date()): Prisma.OrderWhereInput {
+/**
+ * `now` i `granica`: tylko „Wymaga działania” (nieopłacone po terminie płatności; z `granica` = `granicaZPolityki`
+ * także te, które anulują się w ciągu progu z zasad rezerwacji). Bez `granica` jak przed progiem.
+ */
+export function viewWhere(view: OrderView, now: Date = new Date(), granica?: Date | null): Prisma.OrderWhereInput {
   switch (view) {
     case 'do_spakowania':
       return { status: { in: ['DO_REALIZACJI', 'ZBIERANIE', 'ZEBRANE'] } }
@@ -125,7 +129,7 @@ export function viewWhere(view: OrderView, now: Date = new Date()): Prisma.Order
           // braki z przedsprzedaży mają własny widok „Czeka na towar”
           { shortages: { some: { ...OPEN_SHORTAGE, presale: false } }, status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } },
           // nieopłacone w terminie płatności prowadzi automat (przypomnienie, anulowanie); tu tylko te z ruchem człowieka
-          warunekNieoplaconychDoDecyzji(now),
+          warunekNieoplaconychDoDecyzji(now, granica),
           { invoices: { some: { state: 'FAILED' } }, status: { notIn: ['ANULOWANE', 'WYSLANE', 'ODEBRANE'] } },
         ],
       }
@@ -161,8 +165,8 @@ const PAYMENTS = ['PAID', 'UNPAID', 'COD', 'PARTIAL'] as const
 
 // Pozycja zamówienia nie ma relacji do produktu w schemacie (tylko productId), więc szukanie po SKU i nazwie idzie
 // w dwóch krokach: produkty pasujące do frazy (limit 500) → zamówienia z pozycją tych produktów.
-async function ordersWhere(db: Db, f: OrderFilters, accs: AccountRef[]): Promise<Prisma.OrderWhereInput> {
-  const and: Prisma.OrderWhereInput[] = [viewWhere(f.view)]
+async function ordersWhere(db: Db, f: OrderFilters, accs: AccountRef[], now: Date, granica: Date | null): Promise<Prisma.OrderWhereInput> {
+  const and: Prisma.OrderWhereInput[] = [viewWhere(f.view, now, granica)]
   const q = f.q?.trim().slice(0, 100)
   if (q) {
     const prods = await db.product.findMany({
@@ -204,8 +208,9 @@ export interface OrderRow {
 
 export async function ordersPage(db: Db, f: OrderFilters): Promise<{ rows: OrderRow[]; total: number; counts: Record<TabView, number> }> {
   assertOrg(db)
-  const accs = await accounts(db)
-  const where = await ordersWhere(db, f, accs)
+  const now = new Date()
+  const [accs, granica] = await Promise.all([accounts(db), granicaZPolityki(db, now)])
+  const where = await ordersWhere(db, f, accs, now, granica)
   const page = Math.max(1, Math.min(10_000, Math.floor(f.page ?? 1)))
   const [list, total, ...counts] = await Promise.all([
     db.order.findMany({
@@ -219,7 +224,7 @@ export async function ordersPage(db: Db, f: OrderFilters): Promise<{ rows: Order
       },
     }),
     db.order.count({ where }),
-    ...(Object.keys(ORDER_VIEWS) as TabView[]).map((v) => db.order.count({ where: viewWhere(v) })),
+    ...(Object.keys(ORDER_VIEWS) as TabView[]).map((v) => db.order.count({ where: viewWhere(v, now, granica) })),
   ])
   const keys = Object.keys(ORDER_VIEWS) as TabView[]
   return {
@@ -317,6 +322,7 @@ export async function productInfo(db: Db, ids: string[]): Promise<Map<string, Pr
 export const PRODUCT_FILTERS = {
   wszystkie: 'Wszystkie',
   brak: 'Dostępne 0',
+  brakuje: 'Brakuje',
   zarezerwowane: 'Z rezerwacją',
   zestawy: 'Zestawy',
   bez_lokalizacji: 'Bez lokalizacji',
@@ -346,6 +352,30 @@ export interface ProductRow {
   wariantow: number | null
   /** kategoria produktu (nazwa liścia i pełna ścieżka); null = bez kategorii. */
   kategoria: { name: string; path: string } | null
+  /** sztuki do nadrobienia dla czekających zamówień (`brakujeProduktow`); 0 = nic nie brakuje. */
+  brakuje: number
+  /** produkt ma włączoną przedsprzedaż (plakietka przy liczbie „Brakuje”). */
+  presale: boolean
+}
+
+/**
+ * Ile sztuk produktu brakuje do wysłania czekających zamówień: suma `qtyBase` braków {@link BRAK_DO_DECYZJI_OTWARTY}
+ * (OPEN i SHIP_LATER przy zamówieniu jeszcze nie wysłanym, nie odebranym i nie anulowanym), czyli ta sama liczba co
+ * „Brakuje razem” na liście Braki towaru (widok po produkcie, bez zamówień zamkniętych). Z przedsprzedażą i bez niej.
+ * Zestaw wirtualny nie ma własnych braków: wiszą na składnikach, więc liczba stoi przy składniku. Jedno zapytanie
+ * `groupBy` na wszystkie podane produkty; w mapie tylko produkty z liczbą > 0.
+ */
+export async function brakujeProduktow(db: Db, ids: readonly string[]): Promise<Map<string, number>> {
+  assertOrg(db)
+  if (!ids.length) return new Map()
+  const rows = await db.shortage.groupBy({ by: ['productId'], where: { ...BRAK_DO_DECYZJI_OTWARTY, productId: { in: [...new Set(ids)] } }, _sum: { qtyBase: true } })
+  return new Map(rows.map((r) => [r.productId, r._sum.qtyBase ?? 0] as const).filter(([, n]) => n > 0))
+}
+
+/** id produktów, których brakuje do czekających zamówień (zakładka „Brakuje”; ta sama definicja co {@link brakujeProduktow}). */
+async function brakujeIds(db: Db): Promise<string[]> {
+  const rows = await db.shortage.groupBy({ by: ['productId'], where: BRAK_DO_DECYZJI_OTWARTY, _sum: { qtyBase: true } })
+  return rows.filter((r) => (r._sum.qtyBase ?? 0) > 0).map((r) => r.productId)
 }
 
 /** id grupy wariantów z adresu listy (`?grupa=`); śmieci = brak filtra. */
@@ -380,7 +410,8 @@ async function zeroAvailableIds(db: Db): Promise<string[]> {
 // domyślna (nazwa rosnąco). Kolumny liczbowe sortują tę samą wartość, którą pokazuje komórka (patrz `productsPage`):
 // fizycznie i zarezerwowane = suma ze wszystkich magazynów, dostępne = max(0, fizycznie − zarezerwowane); zestaw,
 // produkt bez stanu i produkt bez wiersza stanu nie mają liczby w kolumnie, więc idą na koniec w obu kierunkach.
-export const PRODUCT_SORT_KEYS = ['produkt', 'kategoria', 'lokalizacja', 'fizycznie', 'zarezerwowane', 'dostepne', 'oferty'] as const
+// „Brakuje” = liczba z `brakujeProduktow`; produkt bez braku nie ma liczby w kolumnie, więc też idzie na koniec.
+export const PRODUCT_SORT_KEYS = ['produkt', 'kategoria', 'lokalizacja', 'fizycznie', 'zarezerwowane', 'dostepne', 'brakuje', 'oferty'] as const
 export type ProductSortKey = (typeof PRODUCT_SORT_KEYS)[number]
 export const PRODUCT_SORT_DEFAULT: SortTabeli = { klucz: 'produkt', kierunek: 'rosnaco' }
 
@@ -403,7 +434,9 @@ const isProductSortKey = (k: string): k is ProductSortKey => (PRODUCT_SORT_KEYS 
  *    tylko towar z wierszem stanu (zestaw, bez stanu, brak wiersza = „—” w komórce = NULL na końcu; uwaga:
  *    GREATEST(0, NULL) w Postgresie daje 0, stąd jawny warunek na wiersz stanu),
  *  - lokalizacja = pierwszy stan z miejscem w kolejności magazynów (include niżej ma ten sam orderBy, ten sam magazyn),
- *  - oferty = aktywne oferty (jak `_count` w include), kategoria = nazwa liścia (jak komórka).
+ *  - oferty = aktywne oferty (jak `_count` w include), kategoria = nazwa liścia (jak komórka),
+ *  - brakuje = suma braków jak `BRAK_DO_DECYZJI_OTWARTY` (OPEN/SHIP_LATER, zamówienie nie WYSLANE/ODEBRANE/ANULOWANE);
+ *    0 = NULL (na końcu). Zgodność z `brakujeProduktow` pilnuje tests/produkty-brakuje-a562.integration.test.ts.
  */
 async function sortedProductIds(db: Db, ids: string[], klucz: Exclude<ProductSortKey, 'produkt'>, malejaco: boolean, skip: number, take: number): Promise<string[]> {
   if (!ids.length) return []
@@ -415,6 +448,10 @@ async function sortedProductIds(db: Db, ids: string[], klucz: Exclude<ProductSor
           WHEN 'zarezerwowane' THEN CASE WHEN p.kind = 'STOCKED' AND st."productId" IS NOT NULL THEN st.rez END
           WHEN 'dostepne' THEN CASE WHEN p.kind = 'STOCKED' AND st."productId" IS NOT NULL THEN GREATEST(0, st.fiz - st.rez) END
           WHEN 'oferty' THEN (SELECT count(*) FROM "ChannelOffer" o WHERE o."productId" = p.id AND o.active)
+          WHEN 'brakuje' THEN NULLIF((
+            SELECT coalesce(sum(sh."qtyBase"), 0) FROM "Shortage" sh JOIN "Order" zo ON zo.id = sh."orderId"
+            WHERE sh."productId" = p.id AND sh.state IN ('OPEN', 'SHIP_LATER') AND zo.status NOT IN ('WYSLANE', 'ODEBRANE', 'ANULOWANE')
+          ), 0)
         END AS num,
         CASE ${klucz}::text
           WHEN 'kategoria' THEN c.name
@@ -465,6 +502,7 @@ export async function productsPage(
   if (p.kategoria) where = { AND: [where, p.kategoria] }
   if (p.grupa) where = { AND: [where, { groupId: p.grupa }] }
   if (p.filter === 'brak') where = { AND: [where, { id: { in: await zeroAvailableIds(db) } }] }
+  if (p.filter === 'brakuje') where = { AND: [where, { id: { in: await brakujeIds(db) } }] }
   if (p.tylkoId) where = { AND: [where, { id: { in: [...p.tylkoId] } }] }
   const page = Math.max(1, Math.min(10_000, Math.floor(p.page ?? 1)))
   const sort = p.sort && isProductSortKey(p.sort.klucz) ? p.sort : PRODUCT_SORT_DEFAULT
@@ -491,6 +529,7 @@ export async function productsPage(
     const g = await db.product.groupBy({ by: ['groupId'], where: { groupId: { in: grupy }, active: p.filter !== 'nieaktywne' }, _count: { _all: true } })
     for (const r of g) if (r.groupId) ileWGrupie.set(r.groupId, r._count._all)
   }
+  const brakuje = await brakujeProduktow(db, list.map((x) => x.id)) // jedno groupBy na całą stronę
   return {
     total,
     rows: list.map((x) => {
@@ -513,6 +552,8 @@ export async function productsPage(
         groupId: x.groupId,
         wariantow: x.groupId ? (ileWGrupie.get(x.groupId) ?? 1) : null,
         kategoria: x.category,
+        brakuje: brakuje.get(x.id) ?? 0,
+        presale: x.presale,
       }
     }),
   }
@@ -607,14 +648,33 @@ export interface DashboardData {
   month: { day: number; count: number; gross: number; foreign: ObcaKwota[]; future: boolean }[]
   monthTotals: { count: number; gross: number; foreign: ObcaKwota[]; outside: OutsideCore }
   channels: (AccountRef & { lastOkAt: Date | null; failingSince: Date | null; lastPollAt: Date | null; lastPollOk: boolean | null })[]
-  alerts: { id: string; kind: string; message: string; createdAt: Date }[]
+  alerts: { id: string; kind: string; ref: string; message: string; createdAt: Date }[]
   /** konta cienia zamówień bez udanego odczytu (> 15 min albo otwarty alert); enabled = CIEN_ODCZYT. */
   shadow: { enabled: boolean; accounts: number; notReading: number; notReadingNames: string[] }
+  /**
+   * Blok „Nieopłacone, anulują się w ciągu …”: próg z zasad rezerwacji (`dni`, 0 = wyłączone), najbliższe terminy
+   * (najwyżej `NIEOPLACONE_NA_PULPICIE`) i liczba wszystkich takich zamówień.
+   */
+  przedAnulowaniem: { dni: number; wiersze: NieoplacononePrzedAnulowaniem[]; razem: number }
+}
+
+/** Ile wierszy bloku „Nieopłacone, anulują się w ciągu …” na pulpicie; reszta w „Wymaga działania”. */
+export const NIEOPLACONE_NA_PULPICIE = 10
+
+/** Dane bloku pulpitu „Nieopłacone, anulują się w ciągu …” (próg z zasad rezerwacji firmy; 0 = pusto). */
+export async function przedAnulowaniemPulpitu(db: Db, now: Date): Promise<DashboardData['przedAnulowaniem']> {
+  const dni = (await getPolicy(db)).unpaidWarningBusinessDays
+  const granica = granicaOstrzezenia(now, dni)
+  if (!granica) return { dni, wiersze: [], razem: 0 }
+  const [wiersze, razem] = await Promise.all([nieoplaconePrzedAnulowaniem(db, now, dni, NIEOPLACONE_NA_PULPICIE), db.order.count({ where: warunekAnulujaSieWkrotce(now, granica) })])
+  return { dni, wiersze, razem }
 }
 
 /**
  * Zamówienia sprzedaży dnia, których nie ma w realizacji systemu: `beforeStart` — zrealizowane w kanale,
  * zanim cień pierwszy raz odczytał konto (rdzeń ich świadomie nie przyjmuje, bo towar już zszedł ze stanu w BL);
+ * `beforeCutoff` — złożone przed punktem cięcia konta (`zamowieniaOd`, chwila, od której system czyta to konto;
+ * obsłużone poza systemem, niekoniecznie zrealizowane);
  * `notIngested` — kopie bez zamówienia w rdzeniu i bez powodu pominięcia (np. przyjęcie nie powiodło się i ponowi się
  * w odczycie); `skipped` — kopie pominięte z innego, nieznanego tu powodu. Do tego `cancelled` —
  * anulowane złożone tego dnia (z rdzenia i z kopii); przy `SALES_COUNT_CANCELLED = false` są poza liczbą i kwotą
@@ -622,6 +682,7 @@ export interface DashboardData {
  */
 export interface OutsideCore {
   beforeStart: number
+  beforeCutoff: number
   notIngested: number
   skipped: number
   cancelled: number
@@ -637,6 +698,7 @@ interface SalesRow {
   count: bigint
   gross: string | null
   przed: bigint
+  sprzed: bigint
   nieprzyjete: bigint
   pominiete: bigint
   anulowane: bigint
@@ -656,7 +718,8 @@ async function salesRows(db: Db, from: Date, to: Date): Promise<SalesRow[]> {
   return db.$queryRaw<SalesRow[]>`
     SELECT extract(day FROM (s.at AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw')::int AS day,
            s.channel, s."channelAccountId", s.waluta, count(*) FILTER (WHERE s.liczy) AS count, (sum(s.gross) FILTER (WHERE s.liczy))::text AS gross,
-           count(*) FILTER (WHERE s.liczy AND s.poza = 'przed-startem') AS przed, count(*) FILTER (WHERE s.liczy AND s.poza = 'nieprzyjete') AS nieprzyjete,
+           count(*) FILTER (WHERE s.liczy AND s.poza = 'przed-startem') AS przed,
+           count(*) FILTER (WHERE s.liczy AND s.poza = 'sprzed-punktu') AS sprzed, count(*) FILTER (WHERE s.liczy AND s.poza = 'nieprzyjete') AS nieprzyjete,
            count(*) FILTER (WHERE s.liczy AND s.poza = 'pominiete') AS pominiete, count(*) FILTER (WHERE s.anulowane) AS anulowane
     FROM (
       SELECT o."channel"::text AS channel, o."channelAccountId" AS "channelAccountId", o."createdAtChannel" AS at, o."totalGross" AS gross, NULL::text AS poza,
@@ -667,7 +730,7 @@ async function salesRows(db: Db, from: Date, to: Date): Promise<SalesRow[]> {
       WHERE o."createdAtChannel" >= ${from} AND o."createdAtChannel" < ${to} AND o."parentOrderId" IS NULL
       UNION ALL
       SELECT c."channel"::text, c."channelAccountId", c."createdAtChannel", c."totalGross",
-             CASE WHEN c."skipReason" IS NULL THEN 'nieprzyjete' WHEN c."skipReason" = 'zrealizowane-przed-pierwszym-odczytem' THEN 'przed-startem' ELSE 'pominiete' END,
+             CASE WHEN c."skipReason" IS NULL THEN 'nieprzyjete' WHEN c."skipReason" = 'zrealizowane-przed-pierwszym-odczytem' THEN 'przed-startem' WHEN c."skipReason" = 'sprzed-punktu-ciecia' THEN 'sprzed-punktu' ELSE 'pominiete' END,
              c."lifecycle" = 'CANCELLED', (c."lifecycle" <> 'CANCELLED' OR ${SALES_COUNT_CANCELLED}::boolean),
              coalesce(nullif(upper(btrim(c."currency")), ''), 'PLN')
       FROM "ChannelOrderSnapshot" c
@@ -690,7 +753,7 @@ export interface SalesOrder {
   createdAtChannel: Date
   gross: string
   /** Jak w `salesRows`: bez powodu pominięcia → nieprzyjęte, inny nieznany powód → pominięte. */
-  outside: 'przed-startem' | 'nieprzyjete' | 'pominiete' | null
+  outside: 'przed-startem' | 'sprzed-punktu' | 'nieprzyjete' | 'pominiete' | null
   /** Do rozpoznania zamówień, których BL nie importuje: status rdzenia (null = kopia bez rdzenia),
    *  powód anulowania, płatność (rdzeń, inaczej kopia) oraz status i cykl życia z kopii kanału. */
   orderStatus: string | null
@@ -719,7 +782,7 @@ export async function salesOrders(db: Db, from: Date, to: Date): Promise<SalesOr
     WHERE o."createdAtChannel" >= ${from} AND o."createdAtChannel" < ${to} AND o."parentOrderId" IS NULL
     UNION ALL
     SELECT c."channel"::text, c."channelAccountId", c."externalId", c."channelNumber", c."createdAtChannel", c."totalGross"::text,
-           CASE WHEN c."skipReason" IS NULL THEN 'nieprzyjete' WHEN c."skipReason" = 'zrealizowane-przed-pierwszym-odczytem' THEN 'przed-startem' ELSE 'pominiete' END,
+           CASE WHEN c."skipReason" IS NULL THEN 'nieprzyjete' WHEN c."skipReason" = 'zrealizowane-przed-pierwszym-odczytem' THEN 'przed-startem' WHEN c."skipReason" = 'sprzed-punktu-ciecia' THEN 'sprzed-punktu' ELSE 'pominiete' END,
            NULL::text, NULL::text, c."paymentState"::text, c."channelStatus", c."lifecycle"
     FROM "ChannelOrderSnapshot" c
     WHERE c."createdAtChannel" >= ${from} AND c."createdAtChannel" < ${to} AND c."lifecycle" <> 'DRAFT'
@@ -748,11 +811,12 @@ function sumRows(rows: SalesRow[], kursy: KursyWalut | null): SalesSum {
   const outside = rows.reduce<OutsideCore>(
     (acc, r) => ({
       beforeStart: acc.beforeStart + Number(r.przed),
+      beforeCutoff: acc.beforeCutoff + Number(r.sprzed),
       notIngested: acc.notIngested + Number(r.nieprzyjete),
       skipped: acc.skipped + Number(r.pominiete),
       cancelled: acc.cancelled + Number(r.anulowane),
     }),
-    { beforeStart: 0, notIngested: 0, skipped: 0, cancelled: 0 },
+    { beforeStart: 0, beforeCutoff: 0, notIngested: 0, skipped: 0, cancelled: 0 },
   )
   return { count: s.zamowien, cents: s.grosze, foreign: s.obce, outside }
 }
@@ -778,7 +842,7 @@ export async function dashboard(db: Db, now = new Date(), opts: { shadowEnabled?
   const r = warsawRanges(now)
   const accs = await accounts(db)
   const shadow = await loadShadowReading(db, { enabled: opts.shadowEnabled ?? shadowEnabled(process.env), now })
-  const [toPack, shortageAgg, shortageAll, shortageOrders, shortageOrdersAll, clarify, unpaid, invoiceFailed, wfirmaFix, overcommit, monthRows, health, polls, alerts, kursy] = await Promise.all([
+  const [toPack, shortageAgg, shortageAll, shortageOrders, shortageOrdersAll, clarify, unpaid, invoiceFailed, wfirmaFix, overcommit, monthRows, health, polls, alerts, kursy, przedAnulowaniem] = await Promise.all([
     db.order.count({ where: viewWhere('do_spakowania') }),
     db.shortage.count({ where: BRAK_DO_DECYZJI_OTWARTY }), // = zakładka „Brakuje” na /braki (z przedsprzedażą; plakietka w menu bez niej)
     db.shortage.count({ where: OPEN_SHORTAGE }),
@@ -792,9 +856,10 @@ export async function dashboard(db: Db, now = new Date(), opts: { shadowEnabled?
     salesRows(db, r.monthStart, r.monthEnd),
     db.channelHealth.findMany(),
     db.channelOrderPoll.findMany({ orderBy: { startedAt: 'desc' }, take: 200, select: { channel: true, channelAccountId: true, finishedAt: true, ok: true, startedAt: true } }),
-    db.alert.findMany({ where: { closedAt: null }, orderBy: { createdAt: 'desc' }, take: 5, select: { id: true, kind: true, message: true, createdAt: true } }),
+    db.alert.findMany({ where: { closedAt: null }, orderBy: { createdAt: 'desc' }, take: 5, select: { id: true, kind: true, ref: true, message: true, createdAt: true } }),
     // kursy NBP zapisane przez worker (bez sieci w ścieżce renderu)
     czytajKursy(db),
+    przedAnulowaniemPulpitu(db, now),
   ])
   const todayRows = monthRows.filter((m) => Number(m.day) === r.today)
   const ofAccount = (channel: Channel, channelAccountId: string) => sumRows(todayRows.filter((t) => t.channel === channel && t.channelAccountId === channelAccountId), kursy)
@@ -835,6 +900,7 @@ export async function dashboard(db: Db, now = new Date(), opts: { shadowEnabled?
       notReading: shadow.notReading,
       notReadingNames: shadow.details.filter((x) => !x.reading).map((x) => x.name),
     },
+    przedAnulowaniem,
   }
 }
 

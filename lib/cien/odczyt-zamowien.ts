@@ -10,6 +10,7 @@ import type { OrderStatus, Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { createAccountAdapter, type ChannelAccountSettings } from '../adaptery/konta'
 import { AdapterError, type AdapterContext, type ChannelOrder, hasOrderFeed, type OrderFeed, type ChannelAdapter, UnreadableDataError } from '../adaptery/kontrakt'
+import { punktCieciaKonta, SPRZED_PUNKTU_CIECIA, ZAMOWIENIA_OD } from '../adaptery/punkt-ciecia-konta'
 import { AdapterConfigError, type AdapterRegistry, rodzinaAdaptera } from '../adaptery/rejestr'
 import { zapiszOdczytZKanalu } from '../karta/opis-z-kanalu'
 import { recordOrderPoll } from '../rdzen/propagacja'
@@ -25,6 +26,8 @@ const MAX_RETRY_ATTEMPTS = 5
 const ALERT_AFTER_MS = 15 * 60_000
 /** Alert „konto nie czyta”: jeden otwarty na konto, zamykany pierwszym udanym odczytem. */
 export const NOT_READING_ALERT = 'KANAL_ZAMOWIENIA_NIEDOSTEPNY'
+/** Alert: punkt cięcia konta (`zamowieniaOd`) w przyszłości, host go nie stosuje. */
+export const ALERT_PUNKT_CIECIA_W_PRZYSZLOSCI = 'KANAL_PUNKT_CIECIA_W_PRZYSZLOSCI'
 const accountRef = (acc: Pick<ChannelAccountSettings, 'channel' | 'channelAccountId'>) => `${acc.channel}/${acc.channelAccountId}`
 
 export interface PollDeps {
@@ -123,7 +126,14 @@ const snapKey = (organizationId: string, acc: ChannelAccountSettings, externalId
  * a zamówienie już w rdzeniu cofnięte w kanale do szkicu/kosza → anulowane z ostrzeżeniem i alertem.
  * „Bez zmian” = ta sama rewizja, status i płatność, już przyjęte do rdzenia (albo świadomie pominięte).
  */
-export async function handleChannelOrder(db: PrismaClient, acc: ChannelAccountSettings, order: ChannelOrder, now: Date, opts: { supersededBy?: string } = {}): Promise<HandleOutcome> {
+export async function handleChannelOrder(
+  db: PrismaClient,
+  acc: ChannelAccountSettings,
+  order: ChannelOrder,
+  now: Date,
+  /** `punktCiecia`: punkt cięcia konta ustalony przez host odczytu (`punktCieciaKonta`); brak = bez punktu cięcia. */
+  opts: { supersededBy?: string; punktCiecia?: Date | null } = {},
+): Promise<HandleOutcome> {
   const organizationId = organizationIdOf(db)
   const key = snapKey(organizationId, acc, order.externalId)
   const snap = await db.channelOrderSnapshot.findUnique({ where: key })
@@ -197,6 +207,14 @@ export async function handleChannelOrder(db: PrismaClient, acc: ChannelAccountSe
     await db.channelOrderSnapshot.update({ where: key, data: { skipReason: 'zrealizowane-przed-pierwszym-odczytem' } })
     return 'POMINIETE'
   }
+  // punkt cięcia konta: złożone w kanale przed `zamowieniaOd`, a jeszcze nieprzyjęte, obsłużono poza kontem (ręcznie,
+  // w innym systemie). Bez rezerwacji, faktury i paczki; kolejna rewizja trafia tu znowu (idempotentnie). Punkt ustala
+  // host (`pollAccount`): tylko konto, którego adapter deklaruje pole, i nigdy data w przyszłości
+  const od = opts.punktCiecia ?? null
+  if (!existing && od && order.createdAt.getTime() < od.getTime()) {
+    await db.channelOrderSnapshot.update({ where: key, data: { skipReason: SPRZED_PUNKTU_CIECIA } })
+    return 'POMINIETE'
+  }
   const res = await ingestOrder(db, toIncoming(acc, order), { now })
   await db.channelOrderSnapshot.update({
     where: key,
@@ -245,9 +263,10 @@ export async function handleWithMergedPayments(
   order: ChannelOrder,
   now: Date,
   fetchOrder: (externalId: string) => Promise<ChannelOrder | null>,
+  opts: { punktCiecia?: Date | null } = {},
 ): Promise<HandleOutcome> {
   // Dokumentacja Allegro: po scaleniu stary formularz jest usuwany, więc 404 rywala to normalna droga.
-  if (!SHARED_LINE_CHANNELS.has(acc.channel) || order.lifecycle === 'CANCELLED' || !order.lines.length) return handleChannelOrder(db, acc, order, now)
+  if (!SHARED_LINE_CHANNELS.has(acc.channel) || order.lifecycle === 'CANCELLED' || !order.lines.length) return handleChannelOrder(db, acc, order, now, opts)
   const lines = await db.orderLine.findMany({
     where: {
       externalLineId: { in: order.lines.map((l) => l.externalLineId) },
@@ -256,18 +275,18 @@ export async function handleWithMergedPayments(
     select: { order: { select: { externalId: true } } },
   })
   const ids = [...new Set(lines.map((l) => l.order.externalId))]
-  if (!ids.length) return handleChannelOrder(db, acc, order, now)
+  if (!ids.length) return handleChannelOrder(db, acc, order, now, opts)
   const rivals = (
     await db.channelOrderSnapshot.findMany({ where: { channel: acc.channel, channelAccountId: acc.channelAccountId, externalId: { in: ids } }, select: { externalId: true, revision: true, lifecycle: true, skipReason: true } })
   ).filter((r) => r.lifecycle !== 'CANCELLED' && !r.skipReason?.startsWith('zastapione')) // już przegrany nie wymaga pobrania
   const newer = (r: { externalId: string; revision: string }) => r.revision > order.revision || (r.revision === order.revision && r.externalId > order.externalId)
   const winner = rivals.filter(newer).sort((x, y) => (x.revision === y.revision ? y.externalId.localeCompare(x.externalId) : y.revision.localeCompare(x.revision)))[0]
-  if (winner) return handleChannelOrder(db, acc, order, now, { supersededBy: winner.externalId })
+  if (winner) return handleChannelOrder(db, acc, order, now, { ...opts, supersededBy: winner.externalId })
   for (const r of rivals) {
     const old = (await fetchOrder(r.externalId)) ?? (await rivalFromStore(db, acc, r.externalId, order.externalId))
-    if (old) await handleChannelOrder(db, acc, old, now, { supersededBy: order.externalId })
+    if (old) await handleChannelOrder(db, acc, old, now, { ...opts, supersededBy: order.externalId })
   }
-  return handleChannelOrder(db, acc, order, now)
+  return handleChannelOrder(db, acc, order, now, opts)
 }
 
 /**
@@ -382,6 +401,19 @@ export async function pollAccount(db: PrismaClient, acc: ChannelAccountSettings,
     throw e
   }
   const adapterKey = adapter.manifest.adapterKey
+  // punkt cięcia konta: tylko pole z manifestu adaptera; data w przyszłości (pomyłka w roku albo strefie) nie pomija
+  // zamówień po cichu: host ją pomija i zgłasza alert konta (jeden na ustawioną wartość)
+  const punkt = punktCieciaKonta(adapter.manifest, acc.config, startedAt)
+  if (punkt.wPrzyszlosci) {
+    const wartosc = String(acc.config[ZAMOWIENIA_OD]).trim().slice(0, 40)
+    await alert(
+      db,
+      ALERT_PUNKT_CIECIA_W_PRZYSZLOSCI,
+      accountRef(acc),
+      `Konto ${acc.name}: punkt cięcia „zamówienia od” (${wartosc}) jest w przyszłości, więc Kompletor go nie stosuje i przyjmuje zamówienia normalnie. Sprawdź rok, godzinę i strefę czasową w ustawieniach konta.`,
+      `punkt-ciecia-przyszlosc:${accountRef(acc)}:${wartosc}`,
+    ).catch((e) => console.warn(`[odczyt-zamowien] alert punktu cięcia nie zapisany: ${accountRef(acc)}, ${e instanceof Error ? e.name : 'błąd'}`))
+  }
   const existing = await db.channelCursor.findUnique({ where: cursorKey(organizationId, acc) })
   // zmiana adaptera konta = inny format kursora: czytamy od nowa (powtórki są bezpieczne). Ta sama rodzina
   // (wersja tylko do odczytu ↔ z zapisem, odczyt dziedziczony 1:1) = ten sam kursor, pokrycie i lista ponowień.
@@ -399,7 +431,7 @@ export async function pollAccount(db: PrismaClient, acc: ChannelAccountSettings,
     try {
       const order = given ?? (await adapter.getOrder(externalId))
       if (!order) return 'drop' // kanał mówi „nie ma” — nic do zrobienia (nie kasujemy kopii: kasowanie stwierdza tylko kanał)
-      count(stats, await handleWithMergedPayments(db, acc, order, clock(), (id) => adapter.getOrder(id)))
+      count(stats, await handleWithMergedPayments(db, acc, order, clock(), (id) => adapter.getOrder(id), { punktCiecia: punkt.od }))
       return 'ok'
     } catch (e) {
       if (e instanceof AdapterConfigError) throw e // błąd konta, nie zamówienia: przerywa odczyt

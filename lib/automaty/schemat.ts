@@ -40,7 +40,7 @@ export const ETAP_PO_ZDARZENIU: Partial<Record<Zdarzenie, OrderStatus>> = {
 // ─── Warunki ─────────────────────────────────────────────────────────────────
 
 /** Kanały sprzedaży jako źródło (bez kont): `ALLEGRO` = dowolne konto Allegro, `ALLEGRO:<konto>` = jedno konto. */
-export const KANALY_ZRODLA: readonly Channel[] = ['WOO', 'ALLEGRO', 'EMPIK', 'SHOPER', 'PRESTASHOP', 'EASYTOOLS', 'BL_INNE', 'RECZNE']
+export const KANALY_ZRODLA: readonly Channel[] = ['WOO', 'ALLEGRO', 'EMPIK', 'SHOPER', 'PRESTASHOP', 'INPOST_BUY', 'EASYTOOLS', 'BL_INNE', 'RECZNE']
 export const PRZEWOZNICY_WARUNKU: readonly Carrier[] = ['PACZKOMATY', 'INPOST_KURIER', 'DPD', 'DPD_EMPIK', 'ORLEN_PACZKA', 'GLS', 'POCZTA_POLSKA', 'ALLEGRO', 'OSOBISTY', 'BEZ_WYSYLKI', 'BRAK']
 
 export type Warunek =

@@ -11,7 +11,7 @@
 // ostrzeżenie na wydruku, że wiążąca jest faktura w KSeF.
 import type { PrismaClient } from '@prisma/client'
 import { PDFDocument } from 'pdf-lib'
-import { PODGLAD_AUDIT } from '../klienci/odczyt'
+import { zapiszWpisPodgladu } from '../klienci/dziennik'
 import { organizationIdOf } from '../db'
 import { maZamrozonaTresc, odszyfrujTrescFaktury } from '../klienci/tresc-faktury'
 import { sumaStawki, zbudujFa3 } from '../ksef/fa3/builder'
@@ -199,7 +199,7 @@ export async function pdfDokumentuKsef(db: PrismaClient, draftId: string, o: { a
         ? OSTRZEZENIE_BEZ_HASHU
         : null
   const bytes = await rysujFakture(wejscie, { ksefNumer: d.ksefNumer, utworzono: now, ostrzezenie, pozaKsef })
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: d.orderId, actorId: o.actorId, after: { cel: CEL_PDF_FAKTURY, zakres: 'PELNY', ksef: d.id } } })
+  await zapiszWpisPodgladu(db, { entityId: d.orderId, actorId: o.actorId, after: { cel: CEL_PDF_FAKTURY, zakres: 'PELNY', ksef: d.id } })
   const nazwa = `${d.rodzaj === 'KOR' ? 'korekta' : 'faktura'}-${d.numer.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60)}.pdf`
   return { nazwaPliku: nazwa, contentType: 'application/pdf', bytes: new Uint8Array(bytes), numer: d.numer, zgodnaZKsef }
 }

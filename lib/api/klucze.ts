@@ -17,6 +17,7 @@ import type { PrismaClient } from '@prisma/client'
 import { prismaForOrg, systemPrisma } from '@/lib/db'
 import { clientIp, SlidingLimiter } from '@/lib/auth/limiter'
 import { tokenHash } from '@/lib/auth/sesje'
+import { KOMUNIKAT_ZAMKNIECIA, stanZWiersza, type StanHostingu } from '@/lib/hosting/konto'
 import { apiError } from './odpowiedzi'
 import { API_KEY_RE, isApiScope, OBSLUGA_SCOPE, type ApiScope } from './zakresy'
 
@@ -39,6 +40,8 @@ export interface FoundApiKey {
   organizationId: string
   scopes: ApiScope[]
   lastUsedAt: Date | null
+  /** r2: stan konta hostingu firmy klucza (null = firma bez hostingu). */
+  hosting: StanHostingu | null
 }
 
 export class ApiLimiters {
@@ -68,11 +71,14 @@ export async function findApiKey(sys: PrismaClient, token: string | null): Promi
   if (!token || !API_KEY_RE.test(token)) return null
   const row = await sys.apiKey.findUnique({
     where: { tokenHash: tokenHash(token) },
-    select: { id: true, organizationId: true, scopes: true, lastUsedAt: true, revokedAt: true, organization: { select: { active: true } } },
+    select: { id: true, organizationId: true, scopes: true, lastUsedAt: true, revokedAt: true, organization: { select: { active: true, hostingAccount: { select: { stan: true } } } } },
   })
   if (!row || row.revokedAt || !row.organization.active) return null
-  return { id: row.id, organizationId: row.organizationId, scopes: row.scopes.filter(isApiScope), lastUsedAt: row.lastUsedAt }
+  return { id: row.id, organizationId: row.organizationId, scopes: row.scopes.filter(isApiScope), lastUsedAt: row.lastUsedAt, hosting: stanZWiersza(row.organization.hostingAccount) }
 }
+
+/** r2: zamknięta firma = 403 z komunikatem (klucz ważny, ale konto wyłączone; bez liczenia jako zła próba). */
+export const zamknietaOdpowiedz = () => apiError(403, KOMUNIKAT_ZAMKNIECIA)
 
 export interface ApiGuardDeps {
   sys?: () => PrismaClient
@@ -136,7 +142,10 @@ async function guard(
     }
     return denied()
   }
+  // r2: zamknięta firma nic nie czyta ani nie przyjmuje; zawieszona dalej czyta i przyjmuje zamówienia (kontrakt)
+  // limit na klucz przed odpowiedzią „zamknięte”: klucz zamkniętej firmy też nie odpytuje bez ograniczeń
   if (!limiters.perKey.hit(key.id, now)) return tooMany(60)
+  if (key.hosting === 'closed') return zamknietaOdpowiedz()
   const scopes = new Set(key.scopes)
   const refused = checkScopes(scopes)
   if (refused) return refused

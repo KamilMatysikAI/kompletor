@@ -6,6 +6,8 @@
 // Ścieżki:
 //   PUT  /sale/offer-quantity-change-commands/{uuid}          stany ofert (komenda z deterministycznym commandId)
 //   GET  /sale/offer-quantity-change-commands/{uuid}[/tasks]  wynik komendy stanów
+//   PUT  /sale/offer-price-change-commands/{uuid}             cena regularna ofert (za `cenyWlaczone`, FIXED_PRICE)
+//   GET  /sale/offer-price-change-commands/{uuid}[/tasks]     wynik komendy cen
 //   PUT  /sale/offer-publication-commands/{uuid}              zakończenie (END) i wznowienie (ACTIVATE) ofert
 //   GET  /sale/offer-publication-commands/{uuid}[/tasks]      wynik komendy publikacji
 //   PUT  /order/checkout-forms/{uuid}/fulfillment             status realizacji
@@ -36,6 +38,9 @@ type Method = 'GET' | 'PUT' | 'POST'
 const WRITE_PATHS: readonly { method: Method; re: RegExp }[] = [
   { method: 'PUT', re: new RegExp(`^/sale/offer-quantity-change-commands/${UUID}$`) },
   { method: 'GET', re: new RegExp(`^/sale/offer-quantity-change-commands/${UUID}(/tasks)?$`) },
+  // cena oferty (osobny wyłącznik konta `cenyWlaczone`); komenda z deterministycznym commandId jak stany
+  { method: 'PUT', re: new RegExp(`^/sale/offer-price-change-commands/${UUID}$`) },
+  { method: 'GET', re: new RegExp(`^/sale/offer-price-change-commands/${UUID}(/tasks)?$`) },
   // zakończenie oferty przy stanie 0 i wznowienie oferty zakończonej przez Kompletor (END / ACTIVATE)
   { method: 'PUT', re: new RegExp(`^/sale/offer-publication-commands/${UUID}$`) },
   { method: 'GET', re: new RegExp(`^/sale/offer-publication-commands/${UUID}(/tasks)?$`) },

@@ -1,16 +1,21 @@
 // Produkty → „Ceny w kanałach” (docs/ceny.md): jaka cena powinna być w każdej ofercie, skąd ją bierzemy i kiedy
-// odświeżona, a gdzie kanał ma inną. Sam podgląd: Kompletor nie wysyła cen do kanałów. Ekran dla `panel.podglad`,
+// odświeżona, a gdzie kanał ma inną. Karta „Wysyłka cen do kanałów”: stan wyłączników kont, próg zmiany, „Podgląd
+// wysyłki cen” (plan bez żądań do kanałów), „Potwierdź” i „Wyślij ceny teraz” (zlecenie workera). Ekran dla `panel.podglad`,
 // ustawienia (cenniki, źródło ceny konta, ceny ręczne) dla `produkty.dodawanie`. Kontrolki z `@/app/ui`, jak
 // sąsiednie ekrany produktów i raportów.
 import Link from 'next/link'
-import { Baner, Karta, klasyPrzycisku, Paginacja, PoleTekstowe, Przycisk, PrzyciskLink, PustyStan, ToastZAdresuZapisu, Wybor } from '@/app/ui'
+import { Baner, Karta, klasyPrzycisku, Paginacja, PoleTekstowe, Przycisk, PrzyciskLink, PrzyciskPotwierdz, PustyStan, ToastZAdresuZapisu, Wybor } from '@/app/ui'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { firmaMaWfirme } from '@/lib/kanaly/firma'
 import { int, money, when } from '@/lib/panel/format'
 import { stronaZ } from '@/lib/panel/tabela'
 import { raportCen, type CennikInfo, type WierszRaportu } from '@/lib/ceny/raport'
 import { STATUS_OPIS, STATUSY, type StatusCeny } from '@/lib/ceny/cena'
-import { dodajCennik, odswiezZWfirmy, usunCennikAkcja, zapiszCeneOferty, zapiszCeneWCenniku, zapiszRegulaKonta, zmienCennikAkcja } from './akcje'
+import { loadChannelAccounts } from '@/lib/adaptery/konta'
+import { defaultRegistry } from '@/lib/adaptery/domyslne'
+import { accountKey } from '@/lib/panel/dane'
+import { planCen, powodKonta, stanKontCen, ustawieniaCen, wstrzymanieCen, type PlanCen } from '@/lib/ceny/zapis'
+import { dodajCennik, odswiezZWfirmy, potwierdzCene, usunCennikAkcja, wyslijCenyTeraz, zapiszCeneOferty, zapiszCeneWCenniku, zapiszProgCen, zapiszRegulaKonta, zmienCennikAkcja } from './akcje'
 import './ceny.css'
 
 export const metadata = { title: 'Ceny w kanałach' }
@@ -25,6 +30,20 @@ const KOMUNIKATY = {
   cena: 'Cena w cenniku zapisana.',
   oferta: 'Cena ręczna oferty zapisana.',
   odswiezanie: 'Zlecone. Ceny z wFirmy dojdą z najbliższym odczytem (do kilku minut).',
+  prog: 'Próg zmiany ceny zapisany.',
+  potwierdzone: 'Potwierdzone. Ta cena pójdzie przy najbliższej wysyłce.',
+  wysylka: 'Zlecone. Ceny pójdą do kanałów z wyłącznikiem cen w ciągu minuty; wynik pokaże „Podgląd wysyłki cen”.',
+}
+
+/** Ile pozycji planu pokazujemy na ekranie (reszta w liczbach podsumowania). */
+const PLAN_NA_EKRANIE = 200
+const DECYZJA_OPIS = { WYSLIJ: 'do wysłania', DO_POTWIERDZENIA: 'czeka na potwierdzenie', POMIN: 'pominięta' } as const
+const DECYZJA_TON = { WYSLIJ: 'chip leaf', DO_POTWIERDZENIA: 'chip amber', POMIN: 'chip' } as const
+
+function SumaZmian({ plan }: { plan: PlanCen }) {
+  const wpisy = Object.entries(plan.sumaZmianGr)
+  if (!wpisy.length) return <>0</>
+  return <>{wpisy.map(([w, gr]) => `${gr > 0 ? '+' : ''}${money(gr / 100, w)}`).join(', ')}</>
 }
 
 const zl = (gr: number | null) => (gr === null ? '—' : money(gr / 100))
@@ -62,12 +81,26 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
   const tylkoReczne = filtr === 'reczne'
   const szukaj = sp(q.szukaj).slice(0, 100)
   const canEdit = ctx.permissions.has('produkty.dodawanie')
-  const [r, hasWfirma, stan, bladCen] = await Promise.all([
+  // bezpieczniki wysyłki (próg, dolna granica) zmienia ten, kto może włączyć wysyłkę cen na koncie
+  const canBezpieczniki = ctx.permissions.has('kanaly.tryb') && ctx.permissions.has('ustawienia')
+  const podglad = sp(q.podglad) === '1'
+  const registry = defaultRegistry()
+  const [r, hasWfirma, stan, bladCen, kontaKanalow, wstrzymane, org, stanKont] = await Promise.all([
     raportCen(ctx.db, { konto, status, szukaj, tylkoReczne }),
     firmaMaWfirme(ctx.db).catch(() => false),
     ctx.db.wfirmaQueueState.findFirst({ select: { wfirmaPriceGroups: true } }),
     ctx.db.alert.count({ where: { kind: 'WFIRMA_CENY_BLAD', closedAt: null } }),
+    loadChannelAccounts(ctx.db, { activeOnly: false }),
+    wstrzymanieCen(ctx.db),
+    ctx.db.organization.findFirst({ select: { settings: true } }),
+    stanKontCen(ctx.db),
   ])
+  // plan wysyłki tylko na żądanie („Podgląd wysyłki cen”): to drugi raport, a ekran ma się otwierać szybko
+  const plan = podglad ? await planCen(ctx.db, { registry }) : null
+  const ustCen = ustawieniaCen(org?.settings ?? null)
+  const prog = ustCen.prog
+  const wysylajace = kontaKanalow.filter((a) => a.channel !== 'RECZNE' && a.channel !== 'BL_INNE').map((a) => ({ key: accountKey(a.channel, a.channelAccountId), nazwa: a.name, powod: powodKonta(a, { registry }, stanKont) }))
+  const ileWysyla = wysylajace.filter((k) => !k.powod).length
   const grupy = stan?.wfirmaPriceGroups ?? []
   const now = new Date()
   const filtry = { ...(konto ? { konto } : {}), ...(filtr ? { status: filtr } : {}), ...(szukaj ? { szukaj } : {}) }
@@ -92,7 +125,7 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
         <div>
           <h1>Ceny w kanałach</h1>
           <div className="sub">
-            <Link href="/produkty">← Produkty</Link> · jaka cena powinna być w każdej ofercie i gdzie kanał ma inną. Kompletor tylko pokazuje: cen do kanałów nie wysyła, promocji sklepu nie zmienia.
+            <Link href="/produkty">← Produkty</Link> · jaka cena powinna być w każdej ofercie i gdzie kanał ma inną. Ceny do kanału wysyłamy tylko na kontach z włączonym „Wysyłaj ceny z Kompletora”; promocji sklepu nie zmieniamy.
           </div>
         </div>
         <div className="np-head-actions">
@@ -272,6 +305,134 @@ export default async function CenyWKanalach({ searchParams }: { searchParams: Pr
             ))}
           </tbody>
         </table>
+      </Karta>
+
+      <Karta
+        id="wysylka"
+        tytul="Wysyłka cen do kanałów"
+        opis="Cena regularna ofert ze statusem „różnica” idzie do kanału sama po odczycie cen z wFirmy i po „Pobierz oferty”. Promocji nie zmieniamy."
+        akcje={<span className="muted small">{ileWysyla ? `wysyła ${int(ileWysyla)} z ${int(wysylajace.length)} kont` : 'żadne konto nie wysyła cen'}</span>}
+        className="pr-mt"
+      >
+        {wstrzymane && (
+          <Baner ton="ostrzezenie" tytul="Wysyłka cen wstrzymana.">
+            Powód: {wstrzymane}. Nic nie wyjdzie do kanałów, dopóki kolejny pełny odczyt z wFirmy nie zapisze cen bez błędu („Odśwież z wFirmy”).
+          </Baner>
+        )}
+        <table className="tbl cards">
+          <thead>
+            <tr>
+              <th>Konto</th>
+              <th>Wysyłka cen</th>
+            </tr>
+          </thead>
+          <tbody>
+            {wysylajace.map((k) => (
+              <tr key={k.key}>
+                <td data-label="Konto">{k.nazwa}</td>
+                <td data-label="Wysyłka cen">
+                  <span className={k.powod ? 'chip' : 'chip leaf'}>{k.powod ? 'nie wysyła' : 'wysyła'}</span>
+                  {k.powod && <span className="muted small"> · {k.powod}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="muted small cn-uwaga">
+          Wyłącznik „Wysyłaj ceny z Kompletora” jest na koncie: Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → konto → sekcja „Zapis do sklepu”. Zmiana o więcej niż {int(prog)}% ceny w kanale czeka na „Potwierdź”.
+        </p>
+        <div className="cn-panel">
+          <div className="filters cn-form">
+            <PrzyciskLink href={`${ADRES}?podglad=1#wysylka`} wariant={podglad ? 'cichy' : undefined}>
+              {podglad ? 'Odśwież podgląd' : 'Podgląd wysyłki cen'}
+            </PrzyciskLink>
+            {canEdit && (
+              <form action={wyslijCenyTeraz}>
+                <PrzyciskPotwierdz
+                  tytul="Wysłać ceny teraz?"
+                  pytanie={`Ceny ofert „do wysłania” z podglądu pójdą do kanałów z włączonym wyłącznikiem cen (kont: ${int(ileWysyla)}). Zmiany ponad ${int(prog)}% bez potwierdzenia zostają.`}
+                  tak="Wyślij ceny"
+                  wariant="glowny"
+                  powodWylaczenia={!ileWysyla ? 'Żadne konto nie ma włączonego „Wysyłaj ceny z Kompletora”' : wstrzymane ? 'Wysyłka cen jest wstrzymana' : undefined}
+                >
+                  Wyślij ceny teraz
+                </PrzyciskPotwierdz>
+              </form>
+            )}
+          </div>
+          {canBezpieczniki && (
+            <form action={zapiszProgCen} className="filters cn-form">
+              <PoleTekstowe id="cn-prog" name="prog" etykieta="Próg zmiany ceny (%)" inputMode="numeric" defaultValue={String(prog)} className="cn-kwota" pomoc="Większa zmiana czeka na „Potwierdź” (1–100)." />
+              <PoleTekstowe id="cn-dolna" name="dolna" etykieta="Dolna granica obniżki (%)" inputMode="numeric" defaultValue={String(ustCen.dolnaGranica)} className="cn-kwota" pomoc="Nowa cena niższa niż ten procent ceny w kanale zawsze czeka na „Potwierdź”." />
+              <Przycisk type="submit">Zapisz</Przycisk>
+            </form>
+          )}
+        </div>
+        {plan && (
+          <div className="cn-panel">
+            <h3>Podgląd wysyłki cen</h3>
+            <p className="small">
+              Do wysłania: <b>{int(plan.doWyslania)}</b> ofert, suma zmian{' '}
+              <b>
+                <SumaZmian plan={plan} />
+              </b>
+              . Czeka na potwierdzenie: <b>{int(plan.doPotwierdzenia)}</b>. Pominięte: {int(plan.pozycje.filter((x) => x.decyzja === 'POMIN').length)}.
+              {plan.wstrzymane ? ' Teraz nic nie wyjdzie: wysyłka wstrzymana.' : ''} Podgląd niczego nie wysyła.
+            </p>
+            {plan.pozycje.length === 0 ? (
+              <PustyStan tytul="Nic do wysłania">{ileWysyla ? 'Ceny w kanałach zgadzają się z cennikami kont, które wysyłają ceny.' : 'Żadne konto nie wysyła cen.'}</PustyStan>
+            ) : (
+              <table className="tbl cards">
+                <thead>
+                  <tr>
+                    <th>Oferta</th>
+                    <th>Produkt</th>
+                    <th>W kanale</th>
+                    <th>Nowa cena</th>
+                    <th>Zmiana</th>
+                    <th>Decyzja</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {plan.pozycje.slice(0, PLAN_NA_EKRANIE).map((x) => (
+                    <tr key={`${x.konto}|${x.externalId}`} className={x.decyzja === 'DO_POTWIERDZENIA' ? 'row-warn' : undefined}>
+                      <td data-label="Oferta">
+                        {wysylajace.find((k) => k.key === x.konto)?.nazwa ?? x.konto} <span className="mono small">{x.externalId}</span>
+                      </td>
+                      <td data-label="Produkt">
+                        <span className="mono">{x.sku}</span> · {x.produkt}
+                      </td>
+                      <td data-label="W kanale">{x.cenaKanaluGr === null ? '—' : money(x.cenaKanaluGr / 100, x.waluta)}</td>
+                      <td data-label="Nowa cena">{money(x.nowaGr / 100, x.waluta)}</td>
+                      <td data-label="Zmiana">{String(x.zmianaProc).replace('.', ',')}%</td>
+                      <td data-label="Decyzja">
+                        <span className={DECYZJA_TON[x.decyzja]}>{DECYZJA_OPIS[x.decyzja]}</span>
+                        {x.powod && <div className="muted small">{x.powod}</div>}
+                        {canEdit && x.decyzja === 'DO_POTWIERDZENIA' && (
+                          <form action={potwierdzCene} className="cn-potwierdz">
+                            <input type="hidden" name="konto" value={x.konto} />
+                            <input type="hidden" name="numer" value={x.externalId} />
+                            <input type="hidden" name="gr" value={x.nowaGr} />
+                            <PrzyciskPotwierdz
+                              tytul="Potwierdzić nową cenę?"
+                              pytanie={`Oferta ${x.externalId}: ${x.cenaKanaluGr === null ? '—' : money(x.cenaKanaluGr / 100, x.waluta)} → ${money(x.nowaGr / 100, x.waluta)} (zmiana ${String(x.zmianaProc).replace('.', ',')}%). Cena pójdzie przy najbliższej wysyłce.`}
+                              tak="Potwierdź"
+                              rozmiar="sm"
+                            >
+                              Potwierdź
+                            </PrzyciskPotwierdz>
+                          </form>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {plan.pozycje.length > PLAN_NA_EKRANIE && <p className="muted small cn-uwaga">Pokazane pierwsze {int(PLAN_NA_EKRANIE)} z {int(plan.pozycje.length)} pozycji; liczby wyżej obejmują wszystkie.</p>}
+            {plan.obcieto && <p className="muted small cn-uwaga">Raport ofert jest ucięty do limitu; reszta ofert pójdzie w kolejnych przebiegach.</p>}
+          </div>
+        )}
       </Karta>
 
       <Karta id="oferty" tytul="Oferty" akcje={<span className="muted small">{int(r.wiersze.length)}{r.obcieto ? ' · lista ucięta, wybierz konto' : ''}</span>} className="pr-mt">

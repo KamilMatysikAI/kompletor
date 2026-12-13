@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { dashboard, warsawRanges } from '@/lib/panel/dane'
 import { int, longDay, money, outsideCoreNote, SALES_COUNT_CANCELLED, time, when } from '@/lib/panel/format'
 import { requireSession } from '@/lib/panel/kontekst'
+import { kindLabel, sciezkaZamowieniaAlertu } from '@/lib/powiadomienia/grupy'
 import { jestPrzeliczenie, kwotaZObcymi, notkaWalut, opisBezKursu, ZNAK_PRZELICZENIA } from '@/lib/panel/sumy-walut'
 import { toWarsaw } from '@/lib/rdzen/kalendarz'
 import { WykresMiesiaca } from '../_komponenty/wykres-miesiaca'
@@ -16,6 +17,7 @@ import { wlaczTrybPracy } from './akcje'
 import { ListaStartuKarta, ListaStartuSchowana } from './lista-startu'
 import { WlasnaFirma } from './wlasna-firma'
 import { KafleSprzedazyPulpitu } from './kafle-sprzedazy'
+import { NieoplaconePrzedAnulowaniem } from './nieoplacone-przed-anulowaniem'
 import { kafleDlaPulpitu } from '@/lib/panel/kafle-sprzedazy'
 import './pulpit.css'
 
@@ -78,10 +80,10 @@ export default async function Pulpit({ searchParams }: Props) {
         ]
       : []),
   ]
-  // jest co robić (choć jeden licznik > 0) → kafle pracy idą przed listą uruchomienia
-  const maPrace = work.some((x) => x.n > 0)
+  // jest co robić (choć jeden licznik > 0 albo nieopłacone przed anulowaniem) → kafle pracy idą przed listą uruchomienia
+  const maPrace = work.some((x) => x.n > 0) || d.przedAnulowaniem.wiersze.length > 0
   const todayNote = outsideCoreNote(d.today.outside)
-  const outsideOf = (o: typeof d.today.outside) => o.beforeStart + o.notIngested + o.skipped
+  const outsideOf = (o: typeof d.today.outside) => o.beforeStart + o.beforeCutoff + o.notIngested + o.skipped
   const outsideAccs = d.today.perAccount.filter((a) => outsideOf(a.outside) > 0)
   const failing = d.channels.filter((c) => c.active && c.stockMode === 'PRACA' && c.failingSince)
   return (
@@ -100,7 +102,7 @@ export default async function Pulpit({ searchParams }: Props) {
         </div>
       </header>
 
-      <ToastZAdresu sukces={one(sp.tryb) ?? (sp.firma === 'nowa' ? `Firma ${ctx.organization.name} założona. Zacznij od listy uruchomienia.` : null)} blad={one(sp.trybBlad)} />
+      <ToastZAdresu sukces={one(sp.tryb) ?? (sp.firma === 'nowa' ? `Firma ${ctx.organization.name} założona. Zacznij od listy uruchomienia.` : sp.firma === 'start' ? `Witaj w Kompletorze. Firma ${ctx.organization.name} jest gotowa: zacznij od listy uruchomienia poniżej.` : null)} blad={one(sp.trybBlad)} />
       {wlasna.dostepny && <WlasnaFirma />}
       {/* lista uruchomienia jest pierwsza tylko, dopóki nie ma żadnej pracy; firma z zamówieniami w toku
           widzi najpierw „Do zrobienia teraz”, a lista schodzi pod kafle */}
@@ -152,6 +154,9 @@ export default async function Pulpit({ searchParams }: Props) {
           ))}
         </ul>
       </section>
+
+      {/* nieopłacone, które anulują się w ciągu progu z zasad rezerwacji: pod kaflami pracy, przed sprzedażą */}
+      <NieoplaconePrzedAnulowaniem dane={d.przedAnulowaniem} now={now} mozeOznaczyc={ctx.permissions.has('zamowienia.oznacz_oplacone')} />
 
       {/* kafle sprzedaży tuż pod pracą na teraz, nad listą uruchomienia i wykresem miesiąca */}
       {kafle && <KafleSprzedazyPulpitu m={kafle} ustawienia={ustawienia} />}
@@ -278,17 +283,28 @@ export default async function Pulpit({ searchParams }: Props) {
             <span className="muted small">ostatnie {d.alerts.length}</span>
           </div>
           <ul className="plain">
-            {d.alerts.map((a) => (
-              <li key={a.id}>
-                <span className="mono small muted">{when(a.createdAt, now)}</span> {a.message}
-                {ALERT_DO_POPRAWY.includes(a.kind) && (
-                  <>
-                    {' '}
-                    <Link href="/braki?lista=wfirma">Do poprawy w wFirmie</Link>
-                  </>
-                )}
-              </li>
-            ))}
+            {d.alerts.map((a) => {
+              // alert o konkretnym zamówieniu (np. płatność PayU do sprawdzenia): rodzaj słowem i odnośnik do karty
+              const zamowienie = sciezkaZamowieniaAlertu(a.kind, a.ref)
+              return (
+                <li key={a.id}>
+                  <span className="mono small muted">{when(a.createdAt, now)}</span> {zamowienie && <b>{kindLabel(a.kind)}: </b>}
+                  {a.message}
+                  {zamowienie && (
+                    <>
+                      {' '}
+                      <Link href={zamowienie}>Otwórz zamówienie</Link>
+                    </>
+                  )}
+                  {ALERT_DO_POPRAWY.includes(a.kind) && (
+                    <>
+                      {' '}
+                      <Link href="/braki?lista=wfirma">Do poprawy w wFirmie</Link>
+                    </>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </section>
       )}

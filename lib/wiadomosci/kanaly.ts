@@ -1,6 +1,6 @@
 // Kanały wiadomości do klienta z karty zamówienia. Kanał to zdolność: sprawdza, czy da się nim wysłać (konfiguracja
-// firmy albo konta kanału, adres klienta), i wysyła gotową treść. Kanały: e-mail na adres z zamówienia (dla Allegro
-// adres pośredni Allegro działa jak zwykły e-mail) i wiadomość w kanale sprzedaży (Centrum wiadomości Allegro, zdolność
+// firmy albo konta kanału, adres klienta), i wysyła gotową treść. Kanały: e-mail na adres z zamówienia (adres
+// zastępczy Allegro odmawiamy: Allegro odrzuca takie maile sprzedawcy) i wiadomość w kanale sprzedaży (Centrum wiadomości Allegro, zdolność
 // adaptera `order.message`). Wysyłka (lib/wiadomosci/wysylka.ts) i historia są wspólne dla wszystkich kanałów.
 import type { Channel, PrismaClient } from '@prisma/client'
 import { type ChannelAccountSettings, createAccountAdapter, loadChannelAccounts } from '../adaptery/konta'
@@ -103,6 +103,16 @@ async function konfiguracja(db: PrismaClient, env: Env): Promise<{ ok: true; poc
   return { ok: true, poczta: cfg.poczta }
 }
 
+/** Adres zastępczy kupującego z Allegro (…@allegromail.pl). */
+export const adresZastepczyAllegro = (email: string | null | undefined): boolean => !!email && /@allegromail\.pl$/i.test(email.trim())
+
+/**
+ * Mail z karty na adres zastępczy Allegro: serwer poczty go przyjmuje („wysłane”), a Allegro odrzuca jako niezgodny z
+ * zasadami i kupujący nic nie dostaje. Dlatego odmowa przed wysyłką, z drogą do wiadomości w Centrum wiadomości.
+ */
+export const EMAIL_NA_ADRES_ALLEGRO =
+  'E-mail z karty nie dojdzie do kupującego z Allegro: Allegro odrzuca maile sprzedawcy wysłane na adres zastępczy (…@allegromail.pl). Napisz jako „wiadomość Allegro” albo w Centrum wiadomości Allegro.'
+
 export const kanalEmail: KanalWiadomosci = {
   kod: 'EMAIL',
   maksTresci: MAKS_TRESCI,
@@ -116,6 +126,7 @@ export const kanalEmail: KanalWiadomosci = {
     if (!k.ok) return k
     const kontakt = await kontaktDoMaila(db, o.orderId, { env })
     if (kontakt.stan !== 'OK') return { ok: false, blad: `Zamówienie nie ma adresu e-mail do wysyłki (${kontakt.powod}).` }
+    if (adresZastepczyAllegro(kontakt.email)) return { ok: false, blad: EMAIL_NA_ADRES_ALLEGRO }
     const { kontekst, nadawca } = await kontekstKontaKanalu(db, k.poczta, o.channel, o.channelAccountId)
     const transport = (deps.transport ?? ((c) => transportSmtp(c, { tylkoPubliczne: hosting(env) })))(k.poczta.smtp)
     const adres = kontakt.email
@@ -195,7 +206,7 @@ export const kanalAllegro: KanalWiadomosci = {
     // login tylko od hosta (dane klienta, w razie braku zapis z kanału przez bramkę odbiorcy); adapter nic nie doczytuje
     const l = await loginDoWiadomosci(db, o.orderId, { env, registry: k.registry, secrets, fetch: deps.fetch })
     if ('nigdy' in l) return { ok: false, blad: `Do tego klienta nie da się napisać (${l.nigdy}).` }
-    if ('brak' in l) return { ok: false, blad: `Wiadomość Allegro nie wyjdzie: brak loginu kupującego (${l.brak}). Napisz e-mailem albo w Centrum wiadomości Allegro.` }
+    if ('brak' in l) return { ok: false, blad: `Wiadomość Allegro nie wyjdzie: brak loginu kupującego (${l.brak}). Napisz w Centrum wiadomości Allegro.` }
     return {
       ok: true,
       gotowy: {
