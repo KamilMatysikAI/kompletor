@@ -200,7 +200,8 @@ describe('działy ustawień', () => {
   it('każdy ekran pod /ustawienia (także nowy) należy do działu; nowa podstrona bez `dzial` w drzewie nie przejdzie', () => {
     const bez = trasyEkranow()
       .filter((t) => t.startsWith('/ustawienia/') && !t.startsWith('/ustawienia/dzial/'))
-      .filter((t) => !dzialDla(wlasciciel, t.replace(/\[[^\]]+\]/g, 'x')))
+      // ekrany tylko dla hostingu (Rozliczenia) liczą się w drzewie instalacji prowadzonej dla wielu firm
+      .filter((t) => !dzialDla(dzialyUstawien({ uprawnienia: WSZYSTKO, maBl: true, hosting: true }), t.replace(/\[[^\]]+\]/g, 'x')))
     expect(bez).toEqual([])
   })
 

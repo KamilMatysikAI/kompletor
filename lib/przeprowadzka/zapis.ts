@@ -12,7 +12,7 @@ import { NonRetryableError } from '../bledy'
 import { normalizujSku } from '../fakturownia/ustawienia'
 import { bladStanuKatalogu, type Analysis } from '../import/katalog'
 import { persistImport, type PersistStats } from '../import/zapis'
-import { type CarrierRuleT, DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES } from '../rdzen/przewoznicy'
+import { type CarrierRuleT, DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES, WCZESNIEJSZE_DEFAULT_CARRIER_RULES } from '../rdzen/przewoznicy'
 import { DEFAULT_WAREHOUSE } from '../rdzen/stan'
 import type { ZebraneDane } from './przebieg'
 import type { PlanKonfiguracji } from './rozpoznanie'
@@ -237,7 +237,8 @@ export async function decyzjaRegul(db: PrismaClient, plan: PlanKonfiguracji): Pr
   if (sameRules(cur, planned)) return { reguly: planned, zastapi: false, pozostawione: false, powod: 'reguły już takie jak w planie' }
   if (!cur.length) return { reguly: planned, zastapi: true, pozostawione: false, powod: 'reguły z planu' }
   const start = (rules: readonly CarrierRuleT[]) => rules.map((r) => ({ ...r, adapterKey: r.adapterKey ?? null }))
-  if (sameRules(cur, start(DEFAULT_CARRIER_RULES)) || sameRules(cur, start(LEGACY_DEFAULT_CARRIER_RULES))) return { reguly: planned, zastapi: true, pozostawione: false, powod: 'startowe reguły zastąpione planem' }
+  if ([DEFAULT_CARRIER_RULES, WCZESNIEJSZE_DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES].some((rules) => sameRules(cur, start(rules))))
+    return { reguly: planned, zastapi: true, pozostawione: false, powod: 'startowe reguły zastąpione planem' }
   const org = await db.organization.findFirst({ select: { settings: true } })
   const zapisany = settingsObj(settingsObj(settingsObj(org?.settings)['baselinker'])['przeprowadzka'])['reguly']
   if (typeof zapisany === 'string' && zapisany === odciskRegul(cur))

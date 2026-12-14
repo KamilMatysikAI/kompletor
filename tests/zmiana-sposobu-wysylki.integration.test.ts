@@ -81,6 +81,11 @@ async function zamowienie(o: { deliveryMethod?: string; paymentState?: 'PAID' | 
 }
 
 const zmien = (orderId: string, klucz: string, dostawa: PoprawkaDostawy | null, actorId: string) => zmienSposobWysylki(db, orderId, { klucz, dostawa }, { actorId, env: ENV })
+async function dawneZamowienieWzaInpost() {
+  const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro One Box' })
+  await db.order.update({ where: { id }, data: { deliveryMethod: 'Allegro Paczkomaty InPost' } })
+  return id
+}
 const rekord = async (orderId: string, actorId: string) => {
   const d = await daneKlienta(db, orderId, { actorId, zakres: 'PELNY', cel: 'PODGLAD', env: ENV })
   return d.stan === 'PELNY' ? d.rekord : null
@@ -258,18 +263,20 @@ describe('Allegro', () => {
   it('zamówienie z Allegro z Wysyłam z Allegro: stan karty opisuje ograniczenie; nadanie własnym DPD działa i mówi o koszcie', async () => {
     await firma()
     const uid = await osoba('biuro@example.test')
-    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro Paczkomaty InPost' })
+    const id = await dawneZamowienieWzaInpost()
     const s = (await stanZmianySposobu(db, id, ENV))!
     expect(s.obecna).toBe('ALLEGRO:WYSYLAM_Z_ALLEGRO')
     expect(s.uwagi.join(' ')).toMatch(/Allegro/)
+    expect(s.opcje.some((o) => o.shippingModule === 'WYSYLAM_Z_ALLEGRO')).toBe(false)
     const w = await zmien(id, 'DPD:DPD_BEZPOSREDNIO', ADRES_DPD, uid)
     expect(w).toMatchObject({ wynik: 'ZAPISANO', info: expect.stringMatching(/koszt/i) })
     expect((await db.order.findUniqueOrThrow({ where: { id } })).carrier).toBe('DPD')
+    expect(await zmien(id, 'ALLEGRO:WYSYLAM_Z_ALLEGRO', null, uid)).toMatchObject({ wynik: 'ODMOWA', powod: expect.stringContaining('ShipX') })
   })
   it('Allegro Paczkomaty InPost → Paczkomaty (Base Courier): ten sam paczkomat kupującego przechodzi, na DPD jako punkt nie', async () => {
     await firma()
     const uid = await osoba('biuro@example.test')
-    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro Paczkomaty InPost' })
+    const id = await dawneZamowienieWzaInpost()
     const s = (await stanZmianySposobu(db, id, ENV))!
     expect(s.metodaDostawy).toBe('Allegro Paczkomaty InPost')
     expect(await zmien(id, 'DPD:DPD_BEZPOSREDNIO', { ...ADRES_DPD, punkt: PACZKOMAT }, uid)).toMatchObject({ wynik: 'ODMOWA', powod: expect.stringMatching(/poprzedniego przewoźnika/) })
@@ -408,7 +415,7 @@ describe('gałęzie bez zmiany danych odbiorcy', () => {
   it('Allegro: DPD i z powrotem na Wysyłam z Allegro; komunikat mówi, że Allegro nada na swoje dane odbiorcy', async () => {
     await firma()
     const uid = await osoba('biuro@example.test')
-    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro Paczkomaty InPost' })
+    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro One Box' })
     expect(await zmien(id, 'DPD:DPD_BEZPOSREDNIO', ADRES_DPD, uid)).toMatchObject({ wynik: 'ZAPISANO' })
     const w = await zmien(id, 'ALLEGRO:WYSYLAM_Z_ALLEGRO', null, uid)
     expect(w).toMatchObject({ wynik: 'ZAPISANO', info: expect.stringMatching(/dane odbiorcy z zamówienia w Allegro/) })
@@ -613,7 +620,7 @@ describe('Wysyłam z Allegro: punkt wybiera kupujący, poprawka go nie zmienia',
   it('serwer odrzuca nowy i usunięty punkt (bez zapisu i wpisu w historii); telefon i nazwisko poprawiają się dalej', async () => {
     await firma()
     const uid = await osoba('biuro@example.test')
-    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro Paczkomaty InPost' })
+    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro One Box' })
     expect(await punktWybieraKanal(db, id)).toBe(true)
     expect(await poprawka(id, { ...PUNKTOWE, punkt: 'TST02M' }, uid)).toEqual({ wynik: 'ODMOWA', powod: PUNKT_Z_ALLEGRO })
     expect(await poprawka(id, { ...PUNKTOWE, punkt: null }, uid)).toEqual({ wynik: 'ODMOWA', powod: PUNKT_Z_ALLEGRO })
@@ -638,7 +645,7 @@ describe('Wysyłam z Allegro: punkt wybiera kupujący, poprawka go nie zmienia',
   it('wyjście: zmiana sposobu na własnego przewoźnika przyjmuje inny punkt, potem poprawka punktu działa', async () => {
     await firma()
     const uid = await osoba('biuro@example.test')
-    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro Paczkomaty InPost' })
+    const id = await dawneZamowienieWzaInpost()
     expect(await zmien(id, 'PACZKOMATY:BASE_COURIER', { ...PUNKTOWE, punkt: 'TST02M' }, uid)).toMatchObject({ wynik: 'ZAPISANO' })
     expect((await rekord(id, uid))!.punktOdbioru).toMatchObject({ kod: 'TST02M' })
     expect(await punktWybieraKanal(db, id)).toBe(false)
@@ -649,7 +656,7 @@ describe('Wysyłam z Allegro: punkt wybiera kupujący, poprawka go nie zmienia',
     await firma()
     await db.carrierRule.create({ data: { priority: 15, channel: 'ALLEGRO', pattern: 'atrapa-bez-dopasowania', carrier: 'PACZKOMATY', shippingModule: 'WYSYLAM_Z_ALLEGRO', adapterKey: 'allegro.wysylam.v1', config: { zapisWlaczony: true } } })
     const uid = await osoba('biuro@example.test')
-    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro Paczkomaty InPost' })
+    const id = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro One Box' })
     const s = (await stanZmianySposobu(db, id, ENV))!
     expect(s.opcje.find((o) => o.klucz === 'PACZKOMATY:WYSYLAM_Z_ALLEGRO')?.rodzaj).toBe('Z_KANALU')
     expect(await zmien(id, 'PACZKOMATY:WYSYLAM_Z_ALLEGRO', { ...PUNKTOWE, punkt: 'TST02M' }, uid)).toMatchObject({ wynik: 'ZAPISANO' })

@@ -11,7 +11,8 @@ import { runTx } from '@/lib/rdzen/stan'
 import { przewoznikRecznej, zapiszReczna, ZLY_PRZEWOZNIK } from '@/lib/wysylka/reczna'
 import { PackError, packOrder, shipWithoutInvoice } from '@/lib/rdzen/rozchod'
 import { TransitionError } from '@/lib/rdzen/statusy'
-import { cancelOrder, isPaid, markPaid, resolveClarification } from '@/lib/rdzen/zamowienia'
+import { cancelOrder, isPaid, resolveClarification } from '@/lib/rdzen/zamowienia'
+import { oplacZPrzywroceniem } from '@/lib/karta/platnosci'
 import { PakujMimoError, pakujMimoFakturyBl } from '@/lib/rdzen/faktura-bl'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { pozostaloDoZwrotu, przyjmijZwrotPoAnulowaniu, ReturnError } from '@/lib/rdzen/zwroty'
@@ -84,9 +85,15 @@ export async function wykonajPrzejscie(db: Db, z: ZlecenieAkcji, env: Record<str
 
   try {
     switch (akcja) {
-      case 'oplacone':
-        await markPaid(db, o.id, 'PAID', ctx)
+      case 'oplacone': {
+        // ta sama droga co przycisk karty: termin może minąć między odczytem a blokadą i wtedy płatność przywraca
+        // anulowane za brak wpłaty (osłona faktury, zlecenie otwarcia w sklepie). Bramka online: przycisk ma
+        // powód z `dostepnePrzejscia`, a `oplacZPrzywroceniem` bez wpłaty odmawia jeszcze raz pod blokadą zamówienia
+        const r = await db.order.findUniqueOrThrow({ where: { id: o.id }, select: { id: true, channel: true, channelAccountId: true, externalId: true, status: true, cancelReason: true } })
+        const w = await oplacZPrzywroceniem(db, r, ctx.actorId)
+        if (w.blad) return { blad: w.blad, zmiana: false }
         break
+      }
       case 'anuluj':
         await cancelOrder(db, o.id, ctx)
         break

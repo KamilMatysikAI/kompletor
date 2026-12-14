@@ -4,6 +4,8 @@
 
 .st-root { min-height: 100vh; background: var(--paper); }
 .st-page { max-width: 1400px; margin: 0 auto; padding: var(--s4); }
+.st-baner-konta { padding-bottom: 0; } /* baner zawieszonego konta nad ekranem stanowiska */
+.st-baner-konta .banner { margin-bottom: 0; font-size: 16px; }
 .st-top { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); flex-wrap: wrap; margin-bottom: var(--s4); }
 .st-brand { font-family: var(--f-display); font-size: 22px; }
 .st-muted { color: var(--ink-2); }

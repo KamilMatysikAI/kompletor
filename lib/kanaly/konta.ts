@@ -15,6 +15,7 @@ import { wymusZapisWznawiania } from './wznawianie-ofert'
 import { wznawiaPoBrakuStanu } from '../adaptery/stan-zerowy'
 import { obiekt } from '../pomocniki/json'
 import { zablokujZmianyIzolacji, regulaWykluczaKonto } from './izolacja-automatow'
+import { problemPunktuCiecia } from '../adaptery/punkt-ciecia-konta'
 
 /** Błąd do pokazania w panelu: tekst po polsku, bez wartości sekretów. */
 export class KontoError extends Error {
@@ -51,7 +52,7 @@ const HIDDEN_CONFIG = new Set(['envPrefix'])
  * ma własny przełącznik w sekcji „Zapis do sklepu” (potwierdzenie, warunki, uprawnienie „Zmiana trybu kanału”), więc
  * zapis ustawień konta go nie zmienia.
  */
-export const POLA_POZA_FORMULARZEM: ReadonlySet<string> = new Set(['zapisWlaczony', 'wystawianieOfertWlaczone']) // wystawianie ofert ma własny przełącznik
+export const POLA_POZA_FORMULARZEM: ReadonlySet<string> = new Set(['zapisWlaczony', 'wystawianieOfertWlaczone', 'cenyWlaczone']) // wystawianie ofert i wysyłka cen mają własne przełączniki
 
 /** Rodzaje kont do wyboru w kreatorze: kanały sprzedaży z dziennikiem zamówień. */
 export function rodzajeKanalow(registry: AdapterRegistry): AdapterManifest[] {
@@ -87,8 +88,8 @@ export function kodKonta(r: KontoRef): string {
   return `${r.channel}.${r.channelAccountId}`
 }
 
-// SHOPER i PRESTASHOP (bez nich ekran konta Shopera i PrestaShop dawał 404); IDOSELL
-const CHANNELS: readonly Channel[] = ['WOO', 'ALLEGRO', 'EMPIK', 'EASYTOOLS', 'BL_INNE', 'RECZNE', 'AI', 'SHOPER', 'PRESTASHOP', 'IDOSELL']
+// SHOPER i PRESTASHOP (bez nich ekran konta Shopera i PrestaShop dawał 404); IDOSELL; INPOST_BUY
+const CHANNELS: readonly Channel[] = ['WOO', 'ALLEGRO', 'EMPIK', 'EASYTOOLS', 'BL_INNE', 'RECZNE', 'AI', 'SHOPER', 'PRESTASHOP', 'IDOSELL', 'INPOST_BUY']
 const ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 export function parseKodKonta(s: string): KontoRef | null {
@@ -140,7 +141,7 @@ function cleanName(name: string): string {
  * Ustawienia z formularza → konfiguracja konta po walidacji manifestu. `keep` = dotychczasowa konfiguracja: pola
  * spoza formularza (envPrefix i klucze nieznane manifestowi) zostają nietknięte.
  */
-export function configZFormularza(m: AdapterManifest, form: Record<string, string>, env: Env, keep: Record<string, unknown> = {}): Record<string, unknown> {
+export function configZFormularza(m: AdapterManifest, form: Record<string, string>, env: Env, keep: Record<string, unknown> = {}, now: Date = new Date()): Record<string, unknown> {
   const raw: Record<string, unknown> = {}
   for (const f of polaUstawien(m)) {
     const v = (form[f.key] ?? '').trim()
@@ -160,6 +161,9 @@ export function configZFormularza(m: AdapterManifest, form: Record<string, strin
   }
   const hiddenKept = Object.fromEntries(Object.entries(keep).filter(([k]) => HIDDEN_CONFIG.has(k) || !m.config.some((f) => f.key === k)))
   const { config, problems } = validateAccountConfig(m, { ...hiddenKept, ...raw })
+  // punkt cięcia (tylko pole z manifestu, `config` ma wyłącznie takie): data w przyszłości pominęłaby po cichu nowe zamówienia
+  const punkt = problemPunktuCiecia(config, now)
+  if (punkt) problems.push(punkt)
   if (problems.length) throw new KontoError(`Popraw ustawienia: ${problems.join('; ')}`)
   return { ...hiddenKept, ...config }
 }

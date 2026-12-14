@@ -77,6 +77,8 @@ export interface WierszPowiazania {
   stan: StanPowiazania
   zrodlo: string
   skutek: SkutekZmiany
+  /** automatyczne wznawianie oferty zakończonej przez kanał z braku stanu: null = jak konto (lib/kanaly/wznawianie-ofert.ts) */
+  autoResume: boolean | null
 }
 
 export async function powiazaniaProduktu(db: PrismaClient, productId: string): Promise<WierszPowiazania[]> {
@@ -127,6 +129,7 @@ export async function powiazaniaProduktu(db: PrismaClient, productId: string): P
       stan: stanPowiazania(o),
       zrodlo: ZRODLO_POWIAZANIA[o.mappingSource],
       skutek: { przedZbieraniem: s?.przed.size ?? 0, wToku: s?.wToku.size ?? 0, zarezerwowane: s?.rez ?? 0 },
+      autoResume: o.autoResume,
     }
   })
 }
@@ -376,7 +379,8 @@ const snapshot = (o: ChannelOffer) => ({ productId: o.productId, active: o.activ
 /**
  * „Odłącz”: oferta przestaje być powiązana (nieaktywna, `MANUAL`, więc ani import BL, ani „Pobierz oferty” jej nie
  * włączą) i wraca na listę „Do przypisania” konta. Zamówienia już przyjęte zostają z tym produktem i rezerwacją;
- * kolejne zamówienia z tej oferty przyjdą bez produktu („Do wyjaśnienia”). Stan na tę ofertę przestaje wychodzić.
+ * kolejne zamówienia z tej oferty przyjdą bez produktu („Do wyjaśnienia”). Stan na tę ofertę przestaje wychodzić,
+ * a jej zaległy zapis stanu (job) jest zdjęty od razu.
  */
 export async function odlaczOferte(db: PrismaClient, w: { productId: unknown; offerId: unknown; actorId: string }): Promise<{ info: string }> {
   const o = await ofertaProduktu(db, w.productId, w.offerId)
@@ -384,6 +388,9 @@ export async function odlaczOferte(db: PrismaClient, w: { productId: unknown; of
   await db.$transaction(async (tx) => {
     const after = await tx.channelOffer.update({ where: { id: o.id }, data: { active: false, needsApproval: false, deactivatedByImportAt: null, mappingSource: 'MANUAL' } })
     await tx.channelOfferRead.updateMany({ where: { channel: o.channel, channelAccountId: o.channelAccountId, externalId: o.externalId }, data: { state: 'BEZ_PRODUKTU', note: 'odłączona w panelu' } })
+    // zaległy zapis stanu tej oferty (także odstawiony po błędzie, np. oferty nie ma w kanale) znika od razu z „Oferty
+    // z błędem”; host i tak by go zdjął przy terminie, ale odstawiony czeka 30 dni
+    await tx.stockSyncJob.deleteMany({ where: { offerId: o.id } })
     await tx.auditLog.create({ data: { entity: 'ChannelOffer', entityId: o.id, actorId: w.actorId, before: snapshot(o), after: { ...snapshot(after), odlaczona: true } } })
     await tx.auditLog.create({ data: { entity: 'Product', entityId: o.productId, actorId: w.actorId, after: { powiazanie: 'odlaczone', oferta: opisKonta(o, o.externalId) } } })
   })

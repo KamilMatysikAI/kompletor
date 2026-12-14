@@ -141,7 +141,7 @@ export function NapiszDoKlienta(p: {
       />
       <p className="muted small kz-bez-marginesu">
         {k.html
-          ? `Odpowiedź klienta przyjdzie na skrzynkę firmy (${p.odpowiedzDo}), nie do Kompletora.`
+          ? `Odpowiedź klienta przyjdzie na skrzynkę firmy${p.odpowiedzDo.trim() ? ` (${p.odpowiedzDo.trim()})` : ''}, nie do Kompletora.`
           : 'Odpowiedź kupującego zobaczysz w Centrum wiadomości Allegro (jeszcze nie w Kompletorze).'}{' '}
         Wiadomość zostaje w historii zamówienia.
       </p>

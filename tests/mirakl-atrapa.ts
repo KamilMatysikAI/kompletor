@@ -69,6 +69,11 @@ export class MiraklAtrapa {
   nastepnyImportNieudany = false
   /** Kody magazynów konta w Empiku (STO01 `warehouse-code`); pusty kod zawsze dozwolony. */
   magazyny = new Set<string>()
+  /**
+   * Zły stan przy OR21/OR24 tak, jak odpowiada produkcyjny Empik (odczyt produkcji 09.12.2026): HTTP 400 bez kodu,
+   * treść „Cannot mark the order with id '…' to the new status. Current status is '…'”. Domyślnie kod ORDER_INVALID_STATE.
+   */
+  zlyStanTekstem = false
 
   /** Następny odczyt (GET) kończy się tym kodem HTTP. */
   failNextGet(status: number): void {
@@ -204,7 +209,7 @@ export class MiraklAtrapa {
     if (!o) return blad(404, 'ORDER_NOT_FOUND')
     const lines = o['order_lines'] as Record<string, unknown>[]
     if (m[2] === 'accept') {
-      if (o['order_state'] !== 'WAITING_ACCEPTANCE') return blad(400, 'ORDER_INVALID_STATE')
+      if (o['order_state'] !== 'WAITING_ACCEPTANCE') return this.zlyStan(m[1]!, o)
       const d = (body as { order_lines?: { id: string; accepted: boolean }[] }).order_lines ?? []
       if (lines.some((l) => !d.find((x) => x.id === l['order_line_id']))) return blad(400, 'ORDER_LINE_ACCEPTANCE_DECISION_MISSING')
       const refused = d.filter((x) => !x.accepted)
@@ -217,8 +222,13 @@ export class MiraklAtrapa {
       this.tracking.set(m[1]!, body as Record<string, unknown>)
       return new Response(null, { status: 204 })
     }
-    if (o['order_state'] !== 'SHIPPING') return blad(400, 'ORDER_INVALID_STATE')
+    if (o['order_state'] !== 'SHIPPING') return this.zlyStan(m[1]!, o)
     o['order_state'] = 'SHIPPED'
     return new Response(null, { status: 204 })
+  }
+
+  private zlyStan(id: string, o: Record<string, unknown>): Response {
+    if (!this.zlyStanTekstem) return blad(400, 'ORDER_INVALID_STATE')
+    return json({ status: 400, message: `Cannot mark the order with id '${id}' to the new status. Current status is '${String(o['order_state'])}'` }, 400)
   }
 }

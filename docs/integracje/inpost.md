@@ -5,9 +5,15 @@ Dla sprzedawcy, który ma **własną umowę z InPost** i chce obsługiwać przes
 
 ## Co system robi
 
-- Dla zamówienia z paczkomatem albo kurierem InPost **liczy przesyłkę**: usługę ShipX (`inpost_locker_standard` albo
-  `inpost_courier_standard`), gabaryt paczkomatu A/B/C (8×38×64, 19×38×64, 41×38×64 cm), wymiary i wagę paczki
-  kurierskiej, kwotę pobrania, limit wagi 25 kg i limit pobrania z Twojej konfiguracji.
+- Przy nadaniu ręcznym i z profilu paczki system dobiera usługę ShipX według kanału i metody dostawy.
+  Dla WooCommerce pozostają `inpost_locker_standard` i `inpost_courier_standard`.
+- Dla Allegro Paczkomatów InPost używa `inpost_locker_allegro`, dla miniKuriera24 `inpost_letter_allegro`,
+  a dla Kuriera24 `inpost_courier_allegro`. Potrzebny jest pełny maskowany adres e-mail z transakcji Allegro.
+  [Wymiary i usługi ShipX](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/18153507)
+  określają dostępne gabaryty.
+- W **Ustawienia → Wysyłka i druk → Przewoźnicy** sprawdź reguły ShipX osobno dla paczkomatów i kuriera InPost.
+  Mają pierwszeństwo przed ogólną regułą Allegro. Brak pasującej reguły lub nieznana metoda InPost blokuje
+  automatyczny wybór. W starszych zamówieniach przypisanych do Wysyłam z Allegro zmień sposób wysyłki na karcie zamówienia.
 - Wynik widać na karcie zamówienia w bloku **„Przesyłka”** (przycisk „Przygotuj przesyłkę”). Wartości robocze (waga
   domyślna, wymiary domyślne, gabaryt z podpowiedzi) są oznaczone; problemy z poziomem „błąd” znaczą, że takiej
   przesyłki nie dałoby się nadać.

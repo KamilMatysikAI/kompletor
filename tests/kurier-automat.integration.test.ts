@@ -8,7 +8,9 @@ import type { PrismaClient } from '@prisma/client'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { fromWarsaw } from '@/lib/rdzen/kalendarz'
 import { ALERT_KURIERA_AUTOMAT, RECZNIE, zamowKuriera, zamowKurieraAutomatycznie, type DepsKuriera } from '@/lib/wysylka/zamowienie-kuriera'
-import { AUTOMAT_ID } from '@/lib/wysylka/kurier-regula'
+import { AUTOMAT_ID, MAX_ODLOZEN_AUTOMATU } from '@/lib/wysylka/kurier-regula'
+import { kontoIntegracjiPrzewoznika } from '@/lib/wysylka/adapter-przewoznika'
+import { ZAKRES_KONTA } from '@/lib/integracje/limity'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
 import { DPD_DEMO, DPD_FID, DPD_LOGIN, DPD_PASSWORD, json, NADAWCA_TESTOWY, type DpdReply } from './dpd-atrapa'
 import { order, product, seedBase } from './rdzen-fixtures'
@@ -192,6 +194,73 @@ describe('automat: wynik niepewny, odmowa, przerwany zapis', () => {
       expect(await automat()).toMatchObject([{ decyzja: 'STOP' }])
     }
     expect(zamowienia()).toEqual([])
+  })
+
+  // odmowa osłony integracji: nic nie wyszło do DPD, więc to nie jest odmowa przewoźnika
+  // Osłona liczy kubełek bieżącym zegarem (OpcjeOslony.now: hosty nie podają zegara adaptera), nie zegarem automatu
+  // `teraz`: kubełek z `updatedAt` = `teraz` (dni w przeszłości) uzupełniłby się od razu do pełna. Dlatego pusty
+  // kubełek dostaje bieżący czas, a upływ czasu do ponowienia (zegar automatu przesunięty o minuty) = kubełek uzupełniony.
+  const KLUCZ_DPD = kontoIntegracjiPrzewoznika('dpd.services.zapis.v1', null, 'DPD').klucz
+  const gdzieKubelek = { organizationId_integrationKey_scope: { organizationId: ORG_A, integrationKey: KLUCZ_DPD, scope: ZAKRES_KONTA } }
+  const pustyKubelek = () =>
+    db.integrationRateBucket.upsert({
+      where: gdzieKubelek,
+      create: { integrationKey: KLUCZ_DPD, scope: ZAKRES_KONTA, tokens: 0, granted: false, updatedAt: new Date() },
+      update: { tokens: 0, updatedAt: new Date() },
+    })
+  const kubelekPoMinucie = () => db.integrationRateBucket.update({ where: gdzieKubelek, data: { updatedAt: new Date(Date.now() - 60_000) } })
+
+  it('limit zapytań osłony: bez żądania i bez alertu, czeka na czas ponowienia, potem zamawia ten sam przedział', async () => {
+    await paczka(o(DZIS, '09:00'))
+    await pustyKubelek()
+    expect(await automat()).toMatchObject([{ decyzja: 'ZAMOW', wynik: 'BLAD' }])
+    expect(zamowienia()).toEqual([])
+    const [w1] = await db.courierPickupOrder.findMany()
+    expect(w1).toMatchObject({ state: 'BLAD', requestedBy: AUTOMAT_ID, failureKind: expect.stringMatching(/^OSLONA_LIMIT@\d+$/) })
+    // ten sam przebieg (czas ponowienia jeszcze nie minął): CZEKA, bez nowego wiersza
+    expect(await automat()).toMatchObject([{ decyzja: 'CZEKA', powod: expect.stringContaining('limit zapytań') }])
+    expect(await db.courierPickupOrder.count()).toBe(1)
+    teraz = o(DZIS, '09:40')
+    await kubelekPoMinucie()
+    expect(await automat()).toMatchObject([{ decyzja: 'ZAMOW', wynik: 'ZAMOWIONY' }])
+    expect(zamowienia()).toHaveLength(1)
+    expect(zamowienia()[0]!.body).toMatchObject({ pickupTimeFrom: '09:00', pickupTimeTo: '17:00' })
+    expect((await db.courierPickupOrder.findMany({ orderBy: { attempt: 'asc' } })).map((x) => [x.attempt, x.state])).toEqual([
+      [1, 'BLAD'],
+      [2, 'ZAMOWIONY'],
+    ])
+    expect(await alerty()).toEqual([])
+  })
+
+  it(`limit zapytań przy każdej próbie: po MAX_ODLOZEN_AUTOMATU próbach jeden alert „wstrzymane przez limit zapytań, nic nie wysłano”`, async () => {
+    await paczka(o(DZIS, '09:00'))
+    for (let i = 0; i < MAX_ODLOZEN_AUTOMATU; i++) {
+      teraz = new Date(o(DZIS, '09:30').getTime() + i * 3 * 60_000)
+      await pustyKubelek()
+      expect(await automat()).toMatchObject([{ decyzja: 'ZAMOW', wynik: 'BLAD' }])
+    }
+    teraz = new Date(teraz.getTime() + 3 * 60_000)
+    expect(await automat()).toMatchObject([{ decyzja: 'STOP', powod: expect.stringContaining('wstrzymane przez limit zapytań') }])
+    expect(zamowienia()).toEqual([])
+    expect(await db.courierPickupOrder.count()).toBe(MAX_ODLOZEN_AUTOMATU)
+    const a = await alerty()
+    expect(a).toHaveLength(1)
+    expect(a[0]!.message).toContain('nic nie wysłano')
+    expect(a[0]!.message).not.toContain('przewoźnik odrzucił')
+    expect(a[0]!.message).not.toContain('nie przyjął')
+  }, 90_000)
+
+  it('integracja wyłączona po błędach: STOP z alertem o wyłączonej integracji, bez żądania i bez „przewoźnik odrzucił”', async () => {
+    await paczka(o(DZIS, '09:00'))
+    await db.integrationHealth.create({ data: { integrationKey: KLUCZ_DPD, kind: 'carrier', name: 'DPD', consecutiveFailures: 5, disabledAt: new Date(), disabledReason: 'test' } })
+    expect(await automat()).toMatchObject([{ decyzja: 'ZAMOW', wynik: 'BLAD' }])
+    expect(await db.courierPickupOrder.findMany()).toEqual([expect.objectContaining({ state: 'BLAD', failureKind: 'OSLONA_WYLACZONA' })])
+    for (let i = 0; i < 2; i++) expect(await automat()).toMatchObject([{ decyzja: 'STOP', powod: expect.stringContaining('integracja przewoźnika jest wyłączona') }])
+    expect(zamowienia()).toEqual([])
+    const a = await alerty()
+    expect(a).toHaveLength(1)
+    expect(a[0]!.message).toContain('nic nie wysłano')
+    expect(a[0]!.message).not.toContain('przewoźnik odrzucił')
   })
 
   it('wiersz TWORZENIE po restarcie (starszy niż 5 min) = NIEJEDNOZNACZNY z alertem, bez żądania', async () => {

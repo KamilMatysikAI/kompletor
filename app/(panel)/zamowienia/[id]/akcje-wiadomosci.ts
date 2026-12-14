@@ -13,7 +13,16 @@ export async function wyslijWiadomoscKarta(form: FormData): Promise<void> {
   const ctx = await requirePermission('zamowienia.wiadomosci')
   const id = String(form.get('zamowienie') ?? '')
   if (!ID_RE.test(id)) redirect('/zamowienia')
-  const w = await wyslijWiadomosc(ctx.db, { orderId: id, klucz: form.get('klucz'), szablonId: form.get('szablon'), temat: form.get('temat'), tresc: form.get('tresc'), kanal: form.get('kanal'), userId: ctx.user.id, uprawnienia: ctx.permissions })
+  let w: Awaited<ReturnType<typeof wyslijWiadomosc>>
+  try {
+    w = await wyslijWiadomosc(ctx.db, { orderId: id, klucz: form.get('klucz'), szablonId: form.get('szablon'), temat: form.get('temat'), tresc: form.get('tresc'), kanal: form.get('kanal'), userId: ctx.user.id, uprawnienia: ctx.permissions })
+  } catch (e) {
+    // zawieszone konto hostingu (klient tylko do odczytu): komunikat na karcie zamiast błędu 500; mail nie wychodzi,
+    // bo wiadomość zapisuje się przed wysyłką
+    // po nazwie błędu, nie po imporcie: akcja nie importuje modułu bazy (strażnik tests/panel-dostep)
+    if (!(e instanceof Error && e.name === 'ZapisWstrzymanyError')) throw e
+    w = { ok: false, stan: 'ODMOWA', blad: e.message }
+  }
   revalidatePath(`/zamowienia/${id}`)
   redirect(await naKarte(id, w.ok ? { ok: w.stan === 'JUZ' ? 'wiadomosc.juz' : 'wiadomosc.wyslana' } : { blad: w.blad }, '#wiadomosci'))
 }

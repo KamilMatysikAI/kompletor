@@ -56,6 +56,8 @@ export const CAPABILITIES = [
   'shipment.pickup',
   // wiadomość do kupującego w kanale sprzedaży (OrderMessageSender), za osobnym wyłącznikiem konta, wysyła człowiek z karty
   'order.message',
+  // cena regularna oferty (PriceWriter), za wyłącznikiem konta „Wysyłaj ceny z Kompletora”; promocji nie dotyka
+  'price.write',
 ] as const
 export type Capability = (typeof CAPABILITIES)[number]
 
@@ -144,6 +146,17 @@ export const POLE_WYSTAWIANIA_OFERT: ConfigField = {
 export const wystawianieOfertWlaczone = (config: Readonly<Record<string, unknown>>) => config[WYSTAWIANIE_OFERT_KLUCZ] === true
 export const WYSTAWIANIE_WYLACZONE = 'wystawianie ofert wyłączone na tym koncie'
 
+/** Wyłącznik konta „Wysyłaj ceny z Kompletora” (domyślnie wyłączony); niezależny od wyłącznika stanów. */
+export const CENY_KLUCZ = 'cenyWlaczone'
+export const POLE_CEN: ConfigField = {
+  key: CENY_KLUCZ,
+  type: 'boolean',
+  required: false,
+  description: 'wyłącznik „Wysyłaj ceny z Kompletora”: tak = Kompletor zmienia cenę regularną ofert wg źródła ceny konta (Produkty → Ceny w kanałach); promocji nie zmienia; brak = nic nie wysyła',
+}
+export const cenyWlaczone = (config: Readonly<Record<string, unknown>>) => config[CENY_KLUCZ] === true
+export const CENY_WYLACZONE = 'wysyłanie cen wyłączone na tym koncie (ustawienie „Wysyłaj ceny z Kompletora”)'
+
 export interface SecretField {
   name: string // nazwa sekretu konta (IntegrationSecret.name), wielkie litery
   required: boolean
@@ -203,9 +216,14 @@ export interface AdapterManifest {
   pickupCarriers?: readonly string[]
 }
 
-/** Klucz mapy statusów: status Kompletora albo zdarzenie szczególne (anulowanie nieopłaconego po terminie). */
-export const STATUS_MAP_KEYS = ['DO_REALIZACJI', 'ZBIERANIE', 'SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU', 'WYSLANE', 'ODEBRANE', 'ANULOWANE', 'ANULOWANE_NIEOPLACONE'] as const
+/**
+ * Klucz mapy statusów: status Kompletora albo zdarzenie szczególne (anulowanie nieopłaconego po terminie; `OPLACONE` =
+ * wpłata linkiem do płatności online zapisana w Kompletorze, A-572).
+ */
+export const STATUS_MAP_KEYS = ['OPLACONE', 'DO_REALIZACJI', 'ZBIERANIE', 'SPAKOWANE', 'DO_WYSLANIA', 'DO_ODBIORU', 'WYSLANE', 'ODEBRANE', 'ANULOWANE', 'ANULOWANE_NIEOPLACONE'] as const
 export type StatusMapKey = (typeof STATUS_MAP_KEYS)[number]
+/** Klucze mapy, które nie są statusem zamówienia (zdarzenia): plan zapisu nie szuka po nich zamówień w `status`. */
+export const KLUCZE_ZDARZEN: readonly StatusMapKey[] = ['OPLACONE', 'ANULOWANE_NIEOPLACONE']
 /**
  * etapy Kompletora, których status firmy wolno wysłać do sklepu nadpisaniem
  * (`config.statusyFirmy`). Etapy mapy enumu plus `ZEBRANE`; bez `NOWE` (zamówienie nieopłacone: sklep nie może
@@ -231,6 +249,13 @@ export interface ChannelBehavior {
    * „anulowania nieopłaconego po terminie” (ANULOWANE_NIEOPLACONE), bo nie anulowałby bezpiecznie opłaconego w międzyczasie.
    */
   unpaidGuard?: boolean
+  /**
+   * status kanału „otwarte i opłacone” dla zamówienia, które obsługa przywróciła w Kompletorze po wpłacie (anulowane
+   * za brak wpłaty w terminie, przycisk na karcie). Host wysyła go z osłoną `StatusWriteGuard.reopenCancelled`, więc
+   * adapter z tą deklaracją musi ją obsłużyć. Brak = host nie otwiera zamówienia w kanale, tylko zostawia alert
+   * „zmień status w sklepie”. Status pochodzi stąd, nie z mapy statusów konta.
+   */
+  reopenStatus?: string
   /**
    * true = kanał chce numer nadania przed statusem (Mirakl: OR23 przed OR24). Host odkłada zapis statusu
    * zamówienia, dopóki zapis numeru nadania tego zamówienia czeka w kolejce albo właśnie wychodzi (nie liczy tego jako
@@ -546,6 +571,20 @@ export interface StockWriteItem {
    * (zakończona ręcznie albo nie wiadomo przez kogo). Dopóki `endedAt` się nie zmieni, adapter nie pyta kanału drugi raz.
    */
   bezWznowieniaEndedAt?: string
+  /**
+   * „Wznów teraz” z ekranu konta: przy stanie dodatnim adapter wznawia ofertę zakończoną w kanale niezależnie od tego, kto
+   * ją zakończył (także ręcznie), poza dobowym limitem automatycznych wznowień (ręczne mają własny limit, sprawdzany przy
+   * zleceniu). Oferta niezakończona albo stan 0 = bez wznowienia, zmiana WZNOWIENIE_RECZNE_ZBEDNE.
+   */
+  wznowRecznie?: boolean
+  /** chwila zlecenia „Wznów teraz” (ISO): część tożsamości próby (nowe kliknięcie = nowa komenda w kanale). */
+  wznowRecznieAt?: string
+  /**
+   * tożsamość próby zapisu tej pozycji (ISO, chwila wyliczenia joba stanu): ta sama w ponowieniach tej samej próby, nowa przy
+   * każdej nowej zmianie stanu. Kanał z identyfikatorem komendy liczonym z treści (Allegro) dokłada ją do identyfikatora,
+   * żeby ta sama treść wysłana drugi raz po czasie nie trafiła na wynik starej komendy. Brak = sama treść.
+   */
+  probaAt?: string
 }
 
 /** opcje jednej paczki stanów (host → adapter); adapter, który ich nie potrzebuje, je pomija. */
@@ -591,10 +630,29 @@ export interface FailedWriteItem {
  *     bez wznowienia (bezpieczniej zostawić zakończoną), sama ilość;
  *   - WZNOWIENIE_LIMIT: oferta do automatycznego wznowienia, ale dobowy limit wznowień konta jest wyczerpany: sama ilość,
  *     bez wznowienia; host wysyła alert.
- * WZNOWIONA_AUTO pojawia się także wtedy, gdy kanał przyjął komendę wznowienia, a jej wynik jeszcze nie przyszedł (jak
- * ZAKONCZONA przy komendzie zakończenia w toku), żeby każde wznowienie miało ślad w dzienniku.
+ *   - WZNOWIONA_RECZNIE: „Wznów teraz” z ekranu konta: Kompletor wznowił ofertę zakończoną w kanale (dowolny powód);
+ *     host czyści zlecenie i znacznik i wpisuje to do dziennika;
+ *   - WZNOWIENIE_RECZNE_ZBEDNE: „Wznów teraz”, ale oferta nie jest zakończona, nie ma jej na liście konta albo stan spadł
+ *     do 0: bez wznowienia; host czyści zlecenie i wpisuje to do dziennika (po wpisie „polecenie przyjęte” dla tego
+ *     samego zlecenia to potwierdzenie wznowienia: bez wpisu „nic nie zmieniono”);
+ *   - WZNOWIENIE_ODMOWA: kanał odmówił wznowienia (zwykłego albo automatycznego) na stałe; `powod` = treść odmowy.
+ *     Odmowę „Wznów teraz” host rozpoznaje po trwałym błędzie pozycji ze zleceniem (także z innego powodu niż komenda).
+ * WZNOWIONA, WZNOWIONA_AUTO i WZNOWIONA_RECZNIE pojawiają się także wtedy, gdy kanał przyjął komendę wznowienia, a jej
+ * wynik jeszcze nie przyszedł (`wToku`: wpis „polecenie przyjęte przez sklep, wynik za chwilę”, znacznik i zlecenie
+ * zostają do potwierdzenia przy ponowieniu). Allegro zwykle kończy komendę po ok. 10 s, czyli już po oknie odpytywania.
  */
-export type RodzajZmianyPublikacji = 'ZAKONCZONA' | 'WZNOWIONA' | 'JUZ_ZAKONCZONA' | 'ZAKONCZONA_POZA' | 'AKTYWNA' | 'WZNOWIONA_AUTO' | 'ZAKONCZONA_NIEZNANE' | 'WZNOWIENIE_LIMIT'
+export type RodzajZmianyPublikacji =
+  | 'ZAKONCZONA'
+  | 'WZNOWIONA'
+  | 'JUZ_ZAKONCZONA'
+  | 'ZAKONCZONA_POZA'
+  | 'AKTYWNA'
+  | 'WZNOWIONA_AUTO'
+  | 'ZAKONCZONA_NIEZNANE'
+  | 'WZNOWIENIE_LIMIT'
+  | 'WZNOWIONA_RECZNIE'
+  | 'WZNOWIENIE_RECZNE_ZBEDNE'
+  | 'WZNOWIENIE_ODMOWA'
 
 export interface ZmianaPublikacji {
   offerExternalId: string
@@ -604,6 +662,14 @@ export interface ZmianaPublikacji {
    * z automatycznego wznawiania): host zapamiętuje ją na powiązaniu oferty i odsyła w `bezWznowieniaEndedAt`.
    */
   endedAt?: string
+  /**
+   * kanał przyjął komendę wznowienia, a wyniku jeszcze nie ma (Allegro: po oknie odpytywania). Host wpisuje wznowienie do
+   * dziennika od razu z treścią „polecenie przyjęte, wynik za chwilę”, a znacznik „zakończona przez nas” i zlecenie
+   * „Wznów teraz” zostawia do potwierdzenia przy ponowieniu.
+   */
+  wToku?: boolean
+  /** WZNOWIENIE_ODMOWA: treść odmowy kanału (skrócona, bez danych klientów), do wpisu w dzienniku. */
+  powod?: string
 }
 
 export type WriteOutcome =
@@ -620,6 +686,8 @@ export type WriteOutcome =
       wagaNadaniaKg?: number
       /** zmiany publikacji ofert przy zapisie stanów (zakończenie przy 0, wznowienie). */
       publikacja?: readonly ZmianaPublikacji[]
+      /** identyfikator zapisu w kanale per oferta (zapis cen: komenda Allegro, import i linia pliku Empiku). */
+      refPozycji?: Readonly<Record<string, string>>
     }
   | {
       kind: FailureKind
@@ -634,6 +702,11 @@ export type WriteOutcome =
        */
       odlozone?: boolean
       /**
+       * otwarcie anulowanego odmówione, bo kanał ma zamówienie zamknięte inaczej niż anulowaniem (zwrot pieniędzy, kosz):
+       * decyzja sklepu, nie usterka. Tylko z `kind: 'TRWALY'` przy osłonie `reopenCancelled`; host daje wtedy inny alert.
+       */
+      zamknieteWKanale?: boolean
+      /**
        * zapis paczki stanów, w której część pozycji przeszła: tu tylko te nieudane (z rodzajem), pozostałe są
        * zapisane. Brak pola = nie udała się cała paczka. Host ponawia i alarmuje per pozycja, nie per paczka.
        */
@@ -642,6 +715,8 @@ export type WriteOutcome =
       externalRef?: string
       /** zmiany publikacji ofert, które przeszły mimo błędu innych pozycji paczki. */
       publikacja?: readonly ZmianaPublikacji[]
+      /** identyfikator zapisu w kanale per oferta, która przeszła albo czeka na wynik (jak przy OK). */
+      refPozycji?: Readonly<Record<string, string>>
     }
 
 /**
@@ -656,12 +731,71 @@ export type StockImportStatus =
   /**
    * kanał nie podaje wyniku temu kontu (`BRAK_DOSTEPU`: 403/404, np. konto Empiku bez STO02 albo
    * historia importu usunięta; `KLUCZ`: 401). To nie znaczy „odrzucone”: stany mogły wejść, tylko nie wiemy.
+   * `WYGASL`: kanał nie zna już TEGO importu (np. wynik przechowywany krótko i usunięty), a dostęp konta jest w porządku;
+   * host zamyka sam ten import, bez wstrzymywania odczytów pozostałych importów konta.
    */
-  | { state: 'NIEDOSTEPNY'; powod: 'BRAK_DOSTEPU' | 'KLUCZ'; message: string }
+  | { state: 'NIEDOSTEPNY'; powod: 'BRAK_DOSTEPU' | 'KLUCZ' | 'WYGASL'; message: string }
 
 export interface StockImportStatusReader {
   /** Stan importu po `externalRef` z wyniku `pushStock`. Błąd odczytu = AdapterError (PRZEJSCIOWY albo TRWALY). */
   getStockImportStatus(externalRef: string): Promise<StockImportStatus>
+}
+
+/**
+ * Wynik importu cen, który kanał przetwarza po przyjęciu pliku (Mirakl PRI01 → PRI02, PRI03). `GOTOWE.bledy` = wiersze
+ * odrzucone z raportu błędów: po numerze linii pliku (nagłówek = 1) albo po kodzie oferty kanału, gdy raport go podaje.
+ */
+export type PriceImportStatus =
+  | { state: 'W_TOKU' }
+  | { state: 'GOTOWE'; odrzucone: number; linie: ReadonlyMap<number, string>; kody: ReadonlyMap<string, string>; raportNiedostepny?: boolean }
+  | { state: 'NIEUDANE'; message: string }
+  | { state: 'NIEDOSTEPNY'; message: string }
+
+export interface PriceImportStatusReader {
+  /** Stan importu cen po identyfikatorze z `refPozycji` (`PRI01:<id>`). Błąd odczytu = AdapterError. Sam odczyt. */
+  getPriceImportStatus(importRef: string): Promise<PriceImportStatus>
+}
+
+export function hasPriceImportStatusReader(a: object): a is PriceImportStatusReader {
+  return typeof (a as Partial<PriceImportStatusReader>).getPriceImportStatus === 'function'
+}
+
+/** Nowa cena regularna oferty (brutto, w groszach) w walucie oferty. Nigdy cena promocyjna. */
+export interface PriceWriteItem {
+  offerExternalId: string
+  priceGrossGr: number
+  /** kod ISO waluty ceny; adapter odmawia, gdy oferta w kanale ma inną */
+  currency: string
+}
+
+export interface PriceWriter {
+  /**
+   * Zapis cen regularnych pod referencją. Wynik per pozycja w `failedItems` (kontrakt jak przy stanach). Bez wyłącznika
+   * konta, przy cenie ≤ 0 albo w innej walucie: odmowa bez żądania. Promocji (Woo `sale_price`, rabat Empiku) nie zmienia.
+   */
+  pushPrices(items: PriceWriteItem[], reference: string): Promise<WriteOutcome>
+}
+
+/** Pozycje, których adapter nie wyśle (zły numer oferty, cena ≤ 0 albo nie w groszach, zła waluta), przed żądaniem. */
+export function zlePozycjeCen(items: readonly PriceWriteItem[], offerRe: RegExp): FailedWriteItem[] {
+  const out: FailedWriteItem[] = []
+  for (const it of items) {
+    if (!offerRe.test(it.offerExternalId)) out.push({ offerExternalId: it.offerExternalId, kind: 'TRWALY', message: 'zły numer oferty', odstaw: true })
+    else if (!Number.isSafeInteger(it.priceGrossGr) || it.priceGrossGr <= 0) out.push({ offerExternalId: it.offerExternalId, kind: 'TRWALY', message: 'cena 0, pusta albo ujemna: nie wysłano', odstaw: true })
+    else if (typeof it.currency !== 'string' || !/^[A-Z]{3}$/.test(it.currency)) out.push({ offerExternalId: it.offerExternalId, kind: 'TRWALY', message: 'nieznana waluta ceny: nie wysłano', odstaw: true })
+  }
+  return out
+}
+
+/** Grosze → kwota z dwoma miejscami po kropce (tekst, bez błędów zmiennoprzecinkowych). */
+export const kwotaZGroszy = (gr: number) => `${Math.trunc(gr / 100)}.${String(gr % 100).padStart(2, '0')}`
+
+/** Wynik zapisu z listy nieudanych pozycji (pusta = OK). */
+export function wynikPozycji(reference: string, all: number, failed: FailedWriteItem[], extra: { externalRef?: string; refPozycji?: Readonly<Record<string, string>> } = {}): WriteOutcome {
+  if (!failed.length) return { kind: 'OK', reference, ...extra }
+  const kind: FailureKind = failed.some((f) => f.kind === 'TRWALY') ? 'TRWALY' : failed.some((f) => f.kind === 'NIEJEDNOZNACZNY') ? 'NIEJEDNOZNACZNY' : 'PRZEJSCIOWY'
+  const ids = failed.slice(0, 20).map((f) => f.offerExternalId).join(', ')
+  return { kind, reference, message: `${failed.length} z ${all} pozycji nieudanych: ${ids}${failed.length > 20 ? ', …' : ''}`, failedItems: failed, ...extra }
 }
 
 export interface StockWriter {
@@ -706,6 +840,15 @@ export interface TrackingWriter {
 export interface StatusWriteGuard {
   /** Anulowanie nieopłaconego po terminie: kanał widzi płatność → TRWALY, status bez zmian (klient zdążył zapłacić). */
   onlyIfUnpaid?: boolean
+  /**
+   * otwarcie zamówienia przywróconego w Kompletorze po wpłacie (`ChannelBehavior.reopenStatus`): wolno przejść
+   * z anulowanego w kanale na status docelowy. Inne zamknięte (zwrot, kosz) → TRWALY, status bez zmian; kanał już
+   * z tym albo dalszym statusem → OK bez zapisu; inne statusy otwarte (np. oczekuje na płatność) idą zwykłą regułą zapisu.
+   * Bez tej osłony anulowanego adapter nie rusza. Po wykonanym zapisie adapter zwraca, gdy kanał ją podaje, rewizję
+   * zamówienia po zapisie jako `externalRef` „rewizja:<rewizja>” (format jak `revision` dziennika zamówień): rdzeń
+   * odróżnia po niej późniejszy odczyt anulowania sprzed zapisu od anulowania w kanale po nim.
+   */
+  reopenCancelled?: boolean
 }
 
 export interface OrderStatusWriter {
@@ -733,6 +876,11 @@ export interface ChannelOfferRow {
   promoUntil?: Date | null
   /** (opcjonalne): waluta ceny oferty (kod ISO), gdy kanał ją podaje; brak = nieznana */
   currency?: string | null
+  /**
+   * (opcjonalne): status oferty w kanale wprost z odpowiedzi (Allegro `publication.status`: ACTIVE, ACTIVATING,
+   * INACTIVE = szkic, ENDED). Odróżnia ofertę zakończoną od szkicu, bo `active` = false obejmuje oba. Brak = nieznany.
+   */
+  channelStatus?: string | null
 }
 
 export interface OfferPage {
@@ -814,6 +962,10 @@ export type PowodNiepewnejKwoty = 'BRAKI' | 'BRAKI_SPAKOWANE' | 'PODZIAL' | 'ODR
 
 export interface ShipmentInput {
   carrier: Carrier
+  channel?: Channel
+  metodaDostawy?: string | null
+  /** Rzeczywiste wymiary wybranego kartonu: wysokość, szerokość i długość. */
+  rzeczywisteWymiaryCm?: readonly [number, number, number]
   /** Nadpisanie kodu kuriera z konfiguracji reguły przewoźnika; brak = domyślny dla przewoźnika. */
   courierCode?: unknown
   gabaryt: string | null
@@ -1367,6 +1519,10 @@ export function hasOrderFeed(a: ChannelAdapter): a is ChannelAdapter & OrderFeed
 
 export function hasStockWriter(a: ChannelAdapter): a is ChannelAdapter & StockWriter {
   return declares(a, 'stock.write') && !a.manifest.readOnly && typeof (a as Partial<StockWriter>).pushStock === 'function'
+}
+
+export function hasPriceWriter(a: ChannelAdapter): a is ChannelAdapter & PriceWriter {
+  return declares(a, 'price.write') && !a.manifest.readOnly && typeof (a as Partial<PriceWriter>).pushPrices === 'function'
 }
 
 export function hasStockImportStatus(a: ChannelAdapter): a is ChannelAdapter & StockImportStatusReader {

@@ -25,3 +25,4 @@
   .cn-podsum a.chip { display: inline-flex; align-items: center; min-height: 32px; }
   .cn-reczna { display: inline-flex; align-items: center; min-height: 32px; }
 }
+.cn-potwierdz { margin-top: var(--s1); }

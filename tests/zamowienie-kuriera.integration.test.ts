@@ -7,8 +7,12 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { zapiszKontaPrzewoznikow } from '@/lib/wysylka/konta'
+import { kontoIntegracjiPrzewoznika } from '@/lib/wysylka/adapter-przewoznika'
+import { ZAKRES_KONTA } from '@/lib/integracje/limity'
 import { stanZamawianiaKuriera, zamowKuriera, type DepsKuriera, type ZamowienieKuriera } from '@/lib/wysylka/zamowienie-kuriera'
+import { createOrgClient } from '@/lib/db'
 import { ORG_A, testDb, testSystemDb, truncateAll } from './db'
+import { testAppDbUrl } from './global-setup'
 import { DPD_DEMO, DPD_FID, DPD_LOGIN, DPD_PASSWORD, dpdAtrapa, json, NADAWCA_TESTOWY } from './dpd-atrapa'
 import { order, product, seedBase } from './rdzen-fixtures'
 
@@ -163,6 +167,41 @@ describe('zamówienie kuriera DPD', () => {
     expect(zadania()).toHaveLength(1)
   })
 
+  // odmowa osłony integracji przy zamowOdbior = nic nie wyszło do DPD, więc pewna odmowa (BLAD), nie niewiadoma
+  const KLUCZ_DPD = kontoIntegracjiPrzewoznika('dpd.services.zapis.v1', null, 'DPD').klucz
+  const pustyKubelek = () => db.integrationRateBucket.create({ data: { integrationKey: KLUCZ_DPD, scope: ZAKRES_KONTA, tokens: 0, granted: false, updatedAt: new Date() } })
+
+  it('integracja wyłączona po błędach: BLAD bez żądania i bez alertu niewiadomej; po włączeniu to samo kliknięcie używa tego samego wiersza', async () => {
+    await firma()
+    await db.integrationHealth.create({ data: { integrationKey: KLUCZ_DPD, kind: 'carrier', name: 'DPD', consecutiveFailures: 5, disabledAt: new Date(), disabledReason: 'test' } })
+    atrapa = dpdAtrapa([OK('ZK-5')])
+    const w = await zamow()
+    expect(w).toMatchObject({ wynik: 'BLAD', powod: expect.stringContaining('Nic nie wysłano') })
+    expect(zadania()).toHaveLength(0)
+    expect(await db.alert.count({ where: { kind: 'KURIER_NIEJEDNOZNACZNY' } })).toBe(0)
+    expect(await db.courierPickupOrder.findMany()).toEqual([expect.objectContaining({ state: 'BLAD', failureKind: 'OSLONA_WYLACZONA' })])
+    await db.integrationHealth.updateMany({ data: { disabledAt: null, disabledReason: null, consecutiveFailures: 0 } })
+    expect(await zamow()).toMatchObject({ wynik: 'ZAMOWIONY', zlecenie: { numer: 'ZK-5', proba: 1 } })
+    expect(await db.courierPickupOrder.count()).toBe(1)
+  })
+
+  it('pusty kubełek limitu, wywołanie z tła: BLAD od razu, bez żądania i bez alertu', async () => {
+    await firma()
+    await pustyKubelek()
+    atrapa = dpdAtrapa([OK('ZK-6')])
+    expect(await zamow()).toMatchObject({ wynik: 'BLAD', powod: expect.stringContaining('nic nie wysłano') })
+    expect(zadania()).toHaveLength(0)
+    expect(await db.alert.count({ where: { kind: 'KURIER_NIEJEDNOZNACZNY' } })).toBe(0)
+  })
+
+  it('pusty kubełek limitu, kliknięcie z panelu (interaktywne): osłona czeka na żeton i zamawia', async () => {
+    await firma()
+    await pustyKubelek()
+    atrapa = dpdAtrapa([OK('ZK-7')])
+    expect(await zamowKuriera(db, ZLECENIE, { ...deps(), interaktywne: true })).toMatchObject({ wynik: 'ZAMOWIONY', zlecenie: { numer: 'ZK-7' } })
+    expect(zadania()).toHaveLength(1)
+  }, 20_000)
+
   it('złe dane z okna (data w przeszłości, odwrócone godziny, 0 paczek) = odmowa bez żądania', async () => {
     await firma()
     expect(await zamow({ data: '2026-11-19' })).toMatchObject({ wynik: 'ODMOWA', powod: expect.stringContaining('przeszłości') })
@@ -227,6 +266,21 @@ describe('zamówienie przerwane w toku (proces zatrzymany między rezerwacją a 
     await utkniety(6)
     expect(await zamow()).toMatchObject({ wynik: 'NIEJEDNOZNACZNY', istnialo: true })
     expect(atrapa.calls).toEqual([])
+    expect(await alerty()).toBe(1)
+  })
+
+  it('klient tylko do odczytu (zawieszone konto) czyta stan bez zapisu, przerwane zostaje „w toku”', async () => {
+    await firma()
+    const id = await utkniety(10)
+    const ro = createOrgClient(ORG_A, { appConnectionString: testAppDbUrl(), readOnly: true })
+    try {
+      expect((await stanZamawianiaKuriera(ro, deps())).get('DPD')!.zlecenia).toEqual([expect.objectContaining({ id, stan: 'TWORZENIE' })])
+    } finally {
+      await ro.$disconnect()
+    }
+    expect(await alerty()).toBe(0)
+    // po odwieszeniu pierwszy odczyt zwykłym klientem rozstrzyga jak dotąd
+    expect((await stanZamawianiaKuriera(db, deps())).get('DPD')!.zlecenia).toEqual([expect.objectContaining({ id, stan: 'NIEJEDNOZNACZNY' })])
     expect(await alerty()).toBe(1)
   })
 

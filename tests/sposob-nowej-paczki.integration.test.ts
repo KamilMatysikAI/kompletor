@@ -267,7 +267,7 @@ describe('Allegro', () => {
   it('dosyłka zamówienia z Wysyłam z Allegro: lista bez tej usługi, okno ostrzega; DPD działa; powrót paczki na Wysyłam z Allegro odrzucony', async () => {
     await firma()
     const uid = await osoba()
-    const z = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro Paczkomaty InPost' })
+    const z = await zamowienie({ channel: 'ALLEGRO', deliveryMethod: 'Allegro One Box' })
     expect((await db.order.findUniqueOrThrow({ where: { id: z.id } })).shippingModule).toBe('WYSYLAM_Z_ALLEGRO')
     const s = (await stanSposobuNowejPaczki(db, z.id))!
     expect(s.domyslnaBezNadania).toBe(true)

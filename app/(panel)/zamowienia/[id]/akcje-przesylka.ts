@@ -85,7 +85,7 @@ export async function stanNadania(orderId: string): Promise<StanNadania | null> 
   const doPotwierdzenia = aktywna || b.nieDotyczy ? [] : await ostrzezeniaDoPotwierdzenia(ctx.db, id)
   const autoStanowiska = b.regula && !aktywna && !b.powod ? await stanowiskaNadaniaPoPakowaniu(ctx.db, b.regula.id) : []
   const gabarytZHistorii = aktywna || b.nieDotyczy ? null : await podpowiedzGabarytu(ctx.db, id, b.gabaryty)
-  return { powod: b.powod, nieDotyczy: b.nieDotyczy, gabaryty: b.gabaryty, recznaDostepna: b.recznaDostepna, wielopaczka: b.carrier === 'INPOST_KURIER', gabarytZHistorii, modul: b.modul, przesylka, moznaPoprawic, mozeRozstrzygnac: ctx.permissions.has('przesylki.rozstrzyganie'), poprzednia: przesylka ? null : await poprzedniaPrzesylka(ctx.db, id), podzialAdresu, doPotwierdzenia, reczna: await stanRecznej(ctx.db, id), autoStanowiska }
+  return { powod: b.powod, nieDotyczy: b.nieDotyczy, gabaryty: b.gabaryty, recznaDostepna: b.recznaDostepna, wielopaczka: b.wielopaczka, gabarytZHistorii, modul: b.modul, przesylka, moznaPoprawic, mozeRozstrzygnac: ctx.permissions.has('przesylki.rozstrzyganie'), poprzednia: przesylka ? null : await poprzedniaPrzesylka(ctx.db, id), podzialAdresu, doPotwierdzenia, reczna: await stanRecznej(ctx.db, id), autoStanowiska }
 }
 
 /**

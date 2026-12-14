@@ -3,9 +3,17 @@
 // Dane fikcyjne, bez bazy.
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../db', () => ({ organizationIdOf: () => 'org-test' }))
+const { systemCreate } = vi.hoisted(() => ({ systemCreate: vi.fn(async (_a: unknown) => ({})) }))
+vi.mock('../db', () => ({
+  organizationIdOf: () => 'org-test',
+  // atrapa bazy z polem `ro` udaje klienta tylko do odczytu (zawieszone konto hostingu)
+  klientTylkoDoOdczytu: (db: { ro?: boolean }) => db.ro === true,
+  systemPrisma: () => ({ auditLog: { create: systemCreate } }),
+  ZapisWstrzymanyError: class ZapisWstrzymanyError extends Error {},
+}))
 
 import type { OrderRecipient } from '../adaptery/kontrakt'
+import { ZapisWstrzymanyError } from '../db'
 import { klienciNaLiscie, PODGLAD_AUDIT } from './odczyt'
 import { klientNaLiscie, rekordZOdbiorcy, type RekordKlienta } from './rekord'
 import { kluczeKlientowZEnv, zaszyfrujKlienta } from './szyfr'
@@ -29,14 +37,20 @@ describe('klientNaLiscie', () => {
   })
 })
 
-function sztucznaBaza(rola: string, rekordy: Record<string, RekordKlienta | 'zly'>) {
+function sztucznaBaza(rola: string, rekordy: Record<string, RekordKlienta | 'zly'>, zawieszona?: 'suspended' | 'closed') {
   const ring = kluczeKlientowZEnv(ENV)
   const wiersze = Object.entries(rekordy).map(([orderId, r]) =>
     r === 'zly' ? { orderId, ciphertext: Buffer.from('zle'), iv: Buffer.alloc(12), authTag: Buffer.alloc(16), keyVersion: 1 } : { orderId, ...zaszyfrujKlienta(ring, 'org-test', orderId, r) },
   )
   const findMany = vi.fn(async ({ where }: { where: { orderId: { in: string[] } } }) => wiersze.filter((w) => where.orderId.in.includes(w.orderId)))
-  const create = vi.fn(async () => ({}))
-  const db = { membership: { findFirst: vi.fn(async () => ({ role: rola, permissions: [], deniedPermissions: [] })) }, orderCustomer: { findMany }, auditLog: { create } }
+  const create = zawieszona ? vi.fn(async () => Promise.reject(new ZapisWstrzymanyError())) : vi.fn(async () => ({}))
+  const db = {
+    ro: !!zawieszona,
+    membership: { findFirst: vi.fn(async () => ({ userId: 'u1', role: rola, permissions: [], deniedPermissions: [] })) },
+    hostingAccount: { findFirst: vi.fn(async () => (zawieszona ? { stan: zawieszona } : null)) },
+    orderCustomer: { findMany },
+    auditLog: { create },
+  }
   return { db: db as never, findMany, create }
 }
 
@@ -68,5 +82,25 @@ describe('klienciNaLiscie', () => {
     expect(bezKlucza.findMany).not.toHaveBeenCalled()
     const system = sztucznaBaza('WLASCICIEL', rekordy)
     expect((await klienciNaLiscie(system.db, [{ id: 'a' }], { actorId: 'system:x', env: ENV })).size).toBe(0)
+  })
+
+  it('zawieszone konto hostingu (klient tylko do odczytu): kolumna zostaje, wpis klientem systemowym w firmie z sesji', async () => {
+    systemCreate.mockClear()
+    const { db, create } = sztucznaBaza('WLASCICIEL', rekordy, 'suspended')
+    expect([...(await klienciNaLiscie(db, [{ id: 'a' }], { actorId: 'u1', env: ENV })).entries()]).toEqual([['a', 'Jan Testowy']])
+    expect(create).not.toHaveBeenCalled()
+    expect(systemCreate).toHaveBeenCalledTimes(1)
+    const wpis = (systemCreate.mock.calls[0] as unknown as [{ data: { organizationId: string; entity: string; actorId: string } }])[0].data
+    expect(wpis).toMatchObject({ organizationId: 'org-test', entity: PODGLAD_AUDIT, actorId: 'u1' })
+  })
+
+  it('zamknięte konto: wpisu nie ma, więc lista przerywa bez danych; inny błąd zapisu też przerywa', async () => {
+    systemCreate.mockClear()
+    const zamknieta = sztucznaBaza('WLASCICIEL', rekordy, 'closed')
+    await expect(klienciNaLiscie(zamknieta.db, [{ id: 'a' }], { actorId: 'u1', env: ENV })).rejects.toBeInstanceOf(ZapisWstrzymanyError)
+    expect(systemCreate).not.toHaveBeenCalled()
+    const { db, create } = sztucznaBaza('WLASCICIEL', rekordy)
+    create.mockRejectedValueOnce(new Error('baza nie odpowiada'))
+    await expect(klienciNaLiscie(db, [{ id: 'a' }], { actorId: 'u1', env: ENV })).rejects.toThrow('baza nie odpowiada')
   })
 })

@@ -57,11 +57,14 @@ export const META_KEY_RE = /^[A-Za-z0-9_-]{1,100}$/
 /**
  * zachowanie kanału Woo. Statusy wbudowane WooCommerce (sklep z wtyczką statusów może mieć więcej:
  * wtedy wpisuje się identyfikator bez przedrostka „wc-”). Domyślna mapa jak w BL: „Wysłane” →
- * Zrealizowane, anulowanie w Kompletorze i anulowanie nieopłaconego po terminie → Anulowane.
+ * Zrealizowane, anulowanie w Kompletorze i anulowanie nieopłaconego po terminie → Anulowane, wpłata linkiem
+ * do płatności online → W trakcie realizacji.
  */
 export const WOO_BEHAVIOR: ChannelBehavior = {
   stockModel: 'self-decrementing',
   unpaidGuard: true,
+  // zamówienie przywrócone w Kompletorze po wpłacie (anulowane za brak wpłaty): otwarte i opłacone w sklepie
+  reopenStatus: 'processing',
   channelStatuses: [
     { id: 'pending', label: 'Oczekujące na płatność' },
     { id: 'on-hold', label: 'Wstrzymane' },
@@ -71,7 +74,9 @@ export const WOO_BEHAVIOR: ChannelBehavior = {
     { id: 'refunded', label: 'Zwrócone' },
     { id: 'failed', label: 'Nieudane' },
   ],
-  defaultStatusMap: { WYSLANE: 'completed', ODEBRANE: 'completed', ANULOWANE: 'cancelled', ANULOWANE_NIEOPLACONE: 'cancelled' },
+  // OPLACONE: wpłata linkiem do płatności online zapisana w Kompletorze → „W trakcie realizacji”,
+  // standardowy status opłaconego zamówienia w Woo (sklep sam ustawia wtedy datę płatności)
+  defaultStatusMap: { OPLACONE: 'processing', WYSLANE: 'completed', ODEBRANE: 'completed', ANULOWANE: 'cancelled', ANULOWANE_NIEOPLACONE: 'cancelled' },
 }
 
 export const WOO_MANIFEST: AdapterManifest = {
@@ -577,7 +582,7 @@ export class WooAdapter implements ChannelAdapter, OrderFeed, RecipientReader, O
   private includeTax: Promise<boolean | null> | null = null
 
   /** czy sklep wpisuje ceny z podatkiem (jeden odczyt na adapter); błąd odczytu = nie wiadomo (null). */
-  private pricesIncludeTax(): Promise<boolean | null> {
+  protected pricesIncludeTax(): Promise<boolean | null> {
     this.includeTax ??= this.api
       .get<{ value?: unknown }>('/settings/tax/woocommerce_prices_include_tax')
       .then((r) => (r.body?.value === 'yes' ? true : r.body?.value === 'no' ? false : null))
@@ -588,7 +593,7 @@ export class WooAdapter implements ChannelAdapter, OrderFeed, RecipientReader, O
   private storeCurrency: Promise<string | null> | null = null
 
   /** waluta sklepu (`woocommerce_currency`, jeden odczyt na adapter); błąd odczytu = nieznana (null). */
-  private currency(): Promise<string | null> {
+  protected currency(): Promise<string | null> {
     this.storeCurrency ??= this.api
       .get<{ value?: unknown }>('/settings/general/woocommerce_currency')
       .then((r) => (typeof r.body?.value === 'string' && /^[A-Za-z]{3}$/.test(r.body.value) ? r.body.value.toUpperCase() : null))

@@ -41,6 +41,7 @@ import { danePrzelewu, wariantPrzypomnienia } from '../akcje/wariant-platnosci'
 import { nadpisaniaFirmy } from './szablony'
 import { linkSledzeniaDoMaila } from '../wysylka/link-sledzenia'
 import { AUDIT_TEST, hosting, pocztaFirmy, ustawBladPoczty, wysylkaPocztyZEnv, zdejmijBlokadeLogowania, type PocztaFirmy } from './ustawienia'
+import { zrodloPonownejWysylki } from '../zamowienia/ponowna-wysylka-widok'
 
 export const ZADANIE_WYSYLKI = 'poczta-wysylka'
 export const PER_RUN = 20
@@ -166,7 +167,10 @@ export async function zamowienieDoMaila(db: PrismaClient, id: string) {
     .filter((p) => p.nazwa && p.ilosc > 0)
   // kwota w mailu w walucie zamówienia (kopia kanału; paczka dodatkowa po zamówieniu głównym), nigdy „zł” przy koronach
   const waluta = await walutaZamowienia(db, o)
-  return { ...o, pozycje, waluta }
+  // ponowna wysyłka zwróconej paczki (A-572): zamówienie bez towaru, maile mówią o koszcie ponownej wysyłki źródła
+  const zrodlo = zrodloPonownejWysylki(o)
+  const ponownaWysylkaZ = zrodlo && !pozycje.length ? zrodlo.numer || 'źródłowego' : null
+  return { ...o, pozycje, waluta, ponownaWysylkaZ }
 }
 
 type Zamowienie = NonNullable<Awaited<ReturnType<typeof zamowienieDoMaila>>>
@@ -320,7 +324,7 @@ function render<R extends RodzajMaila>(s: Srodowisko, rodzaj: R, k: KontekstMark
 }
 
 /** Mail do klienta zamówienia: kontakt z danych klienta (tylko w pamięci). */
-async function doKlienta<R extends 'brak-platnosci' | 'nieudana-platnosc' | 'faktura' | 'dosylka-wyslana' | 'gotowe-do-odbioru' | 'zwrot-przyjety' | 'reklamacja-przyjeta' | 'zwrot-pieniedzy' | 'tresc-cyfrowa'>(s: Srodowisko, plan: Plan, o: Zamowienie, rodzaj: R, dane: (imie: string | null) => DaneMaili[R]): Promise<Przygotowany> {
+async function doKlienta<R extends 'brak-platnosci' | 'nieudana-platnosc' | 'faktura' | 'dosylka-wyslana' | 'gotowe-do-odbioru' | 'zwrot-przyjety' | 'reklamacja-przyjeta' | 'zwrot-pieniedzy' | 'tresc-cyfrowa'>(s: Srodowisko, plan: Plan, o: Zamowienie, rodzaj: R, dane: (imie: string | null) => DaneMaili[R] | Promise<DaneMaili[R]>): Promise<Przygotowany> {
   // tryb planu to migawka z chwili planowania: konto przełączone z powrotem do cienia nie wysyła starych planów
   // pracy (maile do klientów szłyby wtedy równolegle z dotychczasowym systemem)
   const konto = await s.db.channelConfig.findFirst({ where: { channel: o.channel, channelAccountId: o.channelAccountId }, select: { statusMode: true } })
@@ -332,7 +336,7 @@ async function doKlienta<R extends 'brak-platnosci' | 'nieudana-platnosc' | 'fak
     return { kind: 'CZEKAJ', powod: kontakt.powod, poMs: CZEKA_CO_MS }
   }
   const { kontekst, nadawca } = await kontekstKonta(s, o.channel, o.channelAccountId)
-  const mail = render(s, rodzaj, kontekst, dane(kontakt.imie))
+  const mail = render(s, rodzaj, kontekst, await dane(kontakt.imie))
   return { kind: 'MAIL', mail, do: kontakt.email, nadawca, rodzaj }
 }
 
@@ -366,30 +370,52 @@ async function przygotuj(s: Srodowisko, plan: Plan, rule: KluczReguly): Promise<
       // wariant ze stanu zamówienia teraz: po nieudanej płatności online pytanie o problem z danymi do przelewu,
       // przełączone w międzyczasie na przelew tradycyjny (znacznik zszedł) dostaje zwykły mail; bez danych do przelewu
       // w Danych firmy (rachunek albo pełna nazwa, także usunięte po planowaniu) też zwykły mail, bez błędu wysyłki
-      const przelew = wariantPrzypomnienia(o) === 'nieudana-platnosc' ? danePrzelewu((await s.db.organization.findFirst({ select: { settings: true } }))?.settings) : null
+      const settings = async () => (await s.db.organization.findFirst({ select: { settings: true } }))?.settings
+      const przelew = wariantPrzypomnienia(o) === 'nieudana-platnosc' ? danePrzelewu(await settings()) : null
+      // link do płatności online (moduł PayU firmy, A-572): zakładany dopiero, gdy mail na pewno powstaje (konto w trybie
+      // pracy, jest kontakt), w środku `dane`; aktywny link albo jeden nowy „Cała kwota” (ponowienie nie dokłada linków).
+      // Każdy powód braku linku (także błąd) = mail bez przycisku, nigdy błąd wysyłki. Kwota w mailu = kwota linku
+      // (do zapłaty po odjęciu wpłat), bez linku jak dotąd kwota zamówienia
+      // import w chwili użycia: lib/platnosci-online/link.ts sam importuje ten plik (numer zamówienia), bez cyklu przy ładowaniu
+      const link = async () => (await import('../platnosci-online/maile')).linkWMailuOPlatnosci(s.db, { id: o.id, numer }, { env: s.env, now: s.now })
       if (przelew) {
-        return doKlienta(s, plan, o, 'nieudana-platnosc', (imie) => ({
+        return doKlienta(s, plan, o, 'nieudana-platnosc', async (imie) => {
+          const l = await link()
+          return {
+            imie,
+            numerZamowienia: numer,
+            kwotaGr: l?.kwotaGr ?? gr(o.totalGross),
+            waluta: o.waluta,
+            rachunek: przelew.rachunek,
+            odbiorcaPrzelewu: przelew.odbiorca,
+            numerWSklepie: o.channelNumber ?? o.externalId,
+            terminAnulowania: termin,
+            towarZwolniony: !!o.stockReleasedAt,
+            pozycje: o.pozycje,
+            linkPlatnosci: l?.adres ?? null,
+            ponownaWysylkaZ: o.ponownaWysylkaZ,
+          }
+        })
+      }
+      return doKlienta(s, plan, o, 'brak-platnosci', async (imie) => {
+        const l = await link()
+        // dane do przelewu jako druga droga obok przycisku (z Danych firmy; bez nich sam przycisk)
+        const p = l ? danePrzelewu(await settings().catch(() => null)) : null
+        return {
           imie,
           numerZamowienia: numer,
-          kwotaGr: gr(o.totalGross),
+          kwotaGr: l?.kwotaGr ?? gr(o.totalGross),
           waluta: o.waluta,
-          rachunek: przelew.rachunek,
-          odbiorcaPrzelewu: przelew.odbiorca,
+          linkPlatnosci: l?.adres ?? null,
+          rachunek: p?.rachunek ?? null,
+          odbiorcaPrzelewu: p?.odbiorca ?? null,
           numerWSklepie: o.channelNumber ?? o.externalId,
           terminAnulowania: termin,
-          towarZwolniony: !!o.stockReleasedAt,
+          dniDoAnulowania: num(vars.dniDoAnulowania) ?? 5,
           pozycje: o.pozycje,
-        }))
-      }
-      return doKlienta(s, plan, o, 'brak-platnosci', (imie) => ({
-        imie,
-        numerZamowienia: numer,
-        kwotaGr: gr(o.totalGross),
-        waluta: o.waluta,
-        terminAnulowania: termin,
-        dniDoAnulowania: num(vars.dniDoAnulowania) ?? 5,
-        pozycje: o.pozycje,
-      }))
+          ponownaWysylkaZ: o.ponownaWysylkaZ,
+        }
+      })
     }
     case 'mail.gotowe-do-odbioru':
       if (o.status !== 'DO_ODBIORU') return { kind: 'POMIN', powod: 'zamówienie nie czeka już na odbiór' }

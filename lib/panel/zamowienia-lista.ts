@@ -13,6 +13,7 @@ import { fromWarsaw } from '@/lib/rdzen/kalendarz'
 import { flagsOf } from '@/lib/rdzen/rezerwacja'
 import { PRZED_SPAKOWANIEM, zamowieniaZFakturaBl } from '@/lib/rdzen/faktura-bl'
 import { accountKey, accounts, CZEKA_NA_TOWAR, OPEN_SHORTAGE, viewWhere, type AccountRef } from './dane'
+import { granicaZPolityki } from './nieoplacone-wymaga'
 import type { SortTabeli } from './tabela'
 import { kluczRdzenia, warunekStatusuFirmy, type GrupaStatusowT, type StatusFirmyT } from './statusy'
 import { statusyFirmy, wierszeStatusow, zlozLicznikiStatusow, zlozPrzewoznikowStatusow, type StatusyFirmy } from './statusy-firmy-dane'
@@ -93,18 +94,20 @@ export function warunekBezRuchu(now: Date): Prisma.OrderWhereInput {
   return { status: 'WYSLANE', carrierShipments: { some: { state: 'UTWORZONA', createdAt: { lt: new Date(now.getTime() - DNI_BEZ_RUCHU * DOBA_MS) } } } }
 }
 
-function warunekWidoku(w: Widok, t?: DaneTerminow): Prisma.OrderWhereInput {
+/** `granica`: próg „anuluje się wkrótce” z zasad rezerwacji (tylko „Wymaga działania”, `granicaWymagaNaZadanie`). */
+function warunekWidoku(w: Widok, t?: DaneTerminow, granica?: Date | null): Prisma.OrderWhereInput {
   if (w === 'po_terminie') return t ? warunekPoTerminie(t.harmonogramy, t.przyjazdy, t.now, t.cien) : { id: '__brak__' }
   if (w === 'bez_ruchu') return warunekBezRuchu(t?.now ?? new Date())
   const g = GRUPY_PANELU.find((x) => x.klucz === w)
   if (g?.statusy) return { status: { in: [...g.statusy] } }
-  if (w === 'wymaga' || w === 'wszystkie') return viewWhere(w)
+  if (w === 'wymaga') return viewWhere(w, new Date(), granica)
+  if (w === 'wszystkie') return viewWhere(w)
   return viewWhere(w as Parameters<typeof viewWhere>[0])
 }
 
-async function warunekWymaga(db: Db): Promise<Prisma.OrderWhereInput> {
+async function warunekWymaga(db: Db, granica: Date | null): Promise<Prisma.OrderWhereInput> {
   const sprawy = await sprawyObieguNaZadanie(db)
-  return { OR: [viewWhere('wymaga'), { id: { in: [...sprawy.keys()] } }] }
+  return { OR: [viewWhere('wymaga', new Date(), granica), { id: { in: [...sprawy.keys()] } }] }
 }
 
 /** Przewoźnicy w panelu; `BRAK` obejmuje też zamówienia bez ustalonego przewoźnika (null). */
@@ -161,6 +164,12 @@ export function zlozLiczniki(wiersze: { status: OrderStatus; carrier: Carrier | 
 export const statusyFirmyNaZadanie = cache((db: Db): Promise<StatusyFirmy> => statusyFirmy(db))
 
 /**
+ * Granica „anuluje się wkrótce” (próg z zasad rezerwacji, `granicaZPolityki`) raz na żądanie: licznik „Wymaga
+ * działania” w menu, lista, akcje masowe i podpowiedź „czeka na wpłatę” liczą ten sam zbiór. null = próg 0.
+ */
+export const granicaWymagaNaZadanie = cache((db: Db): Promise<Date | null> => granicaZPolityki(db, new Date()))
+
+/**
  * Liczniki statusów w menu (bez filtrów listy, jak w BL: stan całej firmy). React
  * `cache` liczy je raz na żądanie, choć wołają je layout (menu) i lista zamówień; klucz to klient firmy z sesji
  * (`prismaForOrg` zwraca tę samą instancję dla firmy). `grupy.wymaga` to też licznik „Zamówienia” w menu, więc
@@ -173,8 +182,9 @@ export const licznikiPanelu = cache(async (db: Db): Promise<LicznikiPanelu> => {
   // jedno groupBy(status, carrier, companyStatus) na indeksie pokrywającym zamiast dwóch;
   // liczniki rdzenia sumują wiersze po `companyStatus`, statusy firmy biorą je wprost. Licznik „Po terminie” tylko
   // u firmy z aktywnym harmonogramem odbiorów.
+  const granica = await granicaWymagaNaZadanie(db)
   const [rows, wymaga, sf, terminy, czeka] = await Promise.all([
-    wierszeStatusow(db), warunekWymaga(db).then((where) => db.order.count({ where })),
+    wierszeStatusow(db), warunekWymaga(db, granica).then((where) => db.order.count({ where })),
     statusyFirmyNaZadanie(db), daneTerminowNaZadanie(db), db.order.count({ where: CZEKA_NA_TOWAR }),
   ])
   const out = zlozLiczniki(sumujPoStatusieIPrzewozniku(rows), wymaga)
@@ -304,7 +314,7 @@ export function warunkiNumeru(fraza: string): Prisma.OrderWhereInput[] {
 /** `statusy`: statusy firmy już czytane na tym żądaniu (przeglądu: lista nie czyta ich drugi raz). */
 export async function warunekListy(db: Db, f: FiltryListy, accs: AccountRef[], statusy?: Promise<StatusyFirmy>): Promise<Prisma.OrderWhereInput> {
   const widok = f.widok === 'wymaga'
-    ? await warunekWymaga(db)
+    ? await warunekWymaga(db, await granicaWymagaNaZadanie(db))
     : warunekWidoku(f.widok, f.widok === 'po_terminie' ? await daneTerminowNaZadanie(db) : undefined)
   const and: Prisma.OrderWhereInput[] = [widok]
   const q = f.q?.trim().slice(0, 100)

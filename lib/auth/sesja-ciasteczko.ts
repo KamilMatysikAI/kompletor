@@ -22,4 +22,6 @@ export function ostrzezenieCiasteczka(forwardedProto: string | null, secure = SE
 }
 
 export const PATH_HEADER = 'x-kompletor-sciezka'
+/** metoda żądania od proxy (nadpisana, nie od klienta): trasy API panelu odmawiają zapisu zawieszonej firmie. */
+export const METHOD_HEADER = 'x-kompletor-metoda'
 export const PASSWORD_PATH = '/ustawienia/haslo'

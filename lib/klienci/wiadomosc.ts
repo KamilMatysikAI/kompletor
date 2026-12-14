@@ -2,13 +2,16 @@
 // to, co osoba wpisała), więc w bazie leży zaszyfrowana tym samym pierścieniem co dane klienta (`CUSTOMER_DATA_KEYS`),
 // z osobnym AAD „<firma>:wiadomosc:<OrderMessage.id>”: szyfrogramu nie da się przenieść do innej wiadomości, firmy
 // ani pomylić z rekordem klienta. Brak klucza = odmowa zapisu (BrakKluczaKlientow): wiadomość nie wychodzi.
-// Odczyt treści tylko dla osoby z `klienci.dane`, ze śladem w dzienniku podglądów (KLIENT_PODGLAD, cel PODGLAD).
+// Odczyt treści tylko dla osoby z `klienci.dane`, ze śladem w dzienniku podglądów (KLIENT_PODGLAD, cel PODGLAD) przez
+// `zapiszWpisPodgladu` (lib/klienci/dziennik.ts), jak karta zamówienia: firma z zawieszonym kontem hostingu czyta
+// klientem tylko do odczytu, a wpis idzie wtedy klientem systemowym w firmie z sesji.
 // Usunięcie razem z danymi klienta: lib/klienci/retencja.ts (`usunDaneKlientow`).
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import type { PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import type { Env } from '../sekrety'
-import { PODGLAD_AUDIT, uprawnieniaOsoby } from './odczyt'
+import { zapiszWpisPodgladu } from './dziennik'
+import { uprawnieniaOsoby } from './odczyt'
 import { BladSzyfruKlienta, kluczeKlientowZEnv } from './szyfr'
 
 export interface SzyfrogramWiadomosci {
@@ -68,7 +71,7 @@ export type TrescWiadomosci =
  */
 export async function trescWiadomosci(db: PrismaClient, o: { orderId: string; messageId: string; userId: string; env?: Env }): Promise<TrescWiadomosci> {
   const organizationId = organizationIdOf(db)
-  const slad = (wynik?: string) => db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: o.orderId, actorId: o.userId, after: { cel: 'PODGLAD', zakres: 'WIADOMOSC', ...(wynik ? { wynik } : {}) } } })
+  const slad = (wynik?: string) => zapiszWpisPodgladu(db, { entityId: o.orderId, actorId: o.userId, after: { cel: 'PODGLAD', zakres: 'WIADOMOSC', ...(wynik ? { wynik } : {}) } })
   if (!(await uprawnieniaOsoby(db, o.userId)).has('klienci.dane')) {
     await slad('ODMOWA')
     return { stan: 'BEZ_UPRAWNIEN' }

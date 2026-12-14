@@ -1,12 +1,15 @@
 import type { Prisma } from '@prisma/client'
 import { describe, expect, it, vi } from 'vitest'
-import { DEFAULT_CARRIER_RULES, dopasowanaRegula, type CarrierRuleT } from '../rdzen/przewoznicy'
+import { DEFAULT_CARRIER_RULES, WCZESNIEJSZE_DEFAULT_CARRIER_RULES, dopasowanaRegula, type CarrierRuleT } from '../rdzen/przewoznicy'
 import { planPresetuUmow, presetUmow, zastosujPresetUmow } from './preset-umow'
 
 describe('preset umów przewoźników', () => {
   it.each([
     ['ALLEGRO', 'Allegro Paczkomaty InPost', 'PACZKOMATY', 'inpost.shipx.zapis.v1'],
     ['ALLEGRO', 'ALLEGRO KURIER INPOST', 'INPOST_KURIER', 'inpost.shipx.zapis.v1'],
+    ['ALLEGRO', 'Allegro Kurier24 InPost', 'INPOST_KURIER', 'inpost.shipx.zapis.v1'],
+    ['ALLEGRO', 'Allegro miniKurier Inpost 24', 'INPOST_KURIER', 'inpost.shipx.zapis.v1'],
+    ['ALLEGRO', 'Allegro miniKurier 24 InPost pobranie', 'INPOST_KURIER', 'inpost.shipx.zapis.v1'],
     ['ALLEGRO', 'Allegro Automat InPost', 'PACZKOMATY', 'inpost.shipx.zapis.v1'],
     ['ALLEGRO', 'Allegro One Box', 'ALLEGRO', 'allegro.wysylam.zapis.v1'],
     ['ALLEGRO', 'Allegro Kurier DHL', 'ALLEGRO', 'allegro.wysylam.zapis.v1'],
@@ -23,20 +26,23 @@ describe('preset umów przewoźników', () => {
   it.each([
     ['WOO', 'Kurier DPD'], ['WOO', 'Kurier DHL'], ['WOO', 'Kurier GLS'], ['WOO', 'Automat Orlen'],
     ['WOO', 'Odbiór osobisty'], ['WOO', 'Allegro One Box'], ['ALLEGRO', 'Kurier DHL'], ['ALLEGRO', null],
-    ['EMPIK', 'Kurier InPost'],
+    ['EMPIK', 'Kurier InPost'], ['ALLEGRO', 'Allegro Kurier Międzynarodowy InPost'],
   ] as const)('nie zgaduje umowy: %s / %s', (channel, metoda) => {
     expect(dopasowanaRegula(presetUmow(), channel, metoda)).toBeNull()
   })
 
-  it('startowe reguły zostają, preset ma pierwszeństwo i ponowne zastosowanie nic nie dodaje', () => {
-    const przed = structuredClone(DEFAULT_CARRIER_RULES)
+  it.each([
+    ['poprzednie', WCZESNIEJSZE_DEFAULT_CARRIER_RULES, 5],
+    ['nowe', DEFAULT_CARRIER_RULES, 3],
+  ] as const)('%s startowe reguły zostają, preset ma pierwszeństwo i ponowne zastosowanie nic nie dodaje', (_, startowe, nowe) => {
+    const przed = structuredClone(startowe)
     const p = planPresetuUmow(przed)
     expect(p.powodOdmowy).toBeNull()
-    expect(p.nowe).toHaveLength(5)
-    expect(Math.max(...p.nowe.map((r) => r.priority))).toBeLessThan(przed[0]!.priority)
+    expect(p.nowe).toHaveLength(nowe)
+    expect(Math.max(...p.nowe.map((r) => r.priority))).toBeLessThan(10)
     expect(dopasowanaRegula([...przed, ...p.nowe], 'ALLEGRO', 'Allegro Kurier InPost')).toMatchObject({ shippingModule: 'INPOST_SHIPX' })
     expect(planPresetuUmow([...przed, ...p.nowe])).toEqual({ nowe: [], istniejace: 5, powodOdmowy: null })
-    expect(przed).toEqual(DEFAULT_CARRIER_RULES)
+    expect(przed).toEqual(startowe)
   })
 
   it('własne reguły wymagają osobnej jawnej zgody na pierwszeństwo', () => {
@@ -46,13 +52,13 @@ describe('preset umów przewoźników', () => {
   })
 
   it('nie przesuwa ani nie zastępuje zajętych priorytetów', () => {
-    const wlasne: CarrierRuleT[] = [{ ...DEFAULT_CARRIER_RULES[0]!, priority: 0 }]
+    const wlasne: CarrierRuleT[] = [{ ...WCZESNIEJSZE_DEFAULT_CARRIER_RULES[0]!, priority: 0 }]
     expect(planPresetuUmow(wlasne, { przedWlasnymi: true })).toMatchObject({ nowe: [], powodOdmowy: expect.stringContaining('Brak wolnych priorytetów') })
   })
 })
 
 function baza() {
-  const carrierRule = { findMany: vi.fn().mockResolvedValue(DEFAULT_CARRIER_RULES), createMany: vi.fn().mockResolvedValue({ count: 5 }) }
+  const carrierRule = { findMany: vi.fn().mockResolvedValue(WCZESNIEJSZE_DEFAULT_CARRIER_RULES), createMany: vi.fn().mockResolvedValue({ count: 5 }) }
   const auditLog = { create: vi.fn().mockResolvedValue({}) }
   return { carrierRule, auditLog, tx: { carrierRule, auditLog } as unknown as Prisma.TransactionClient }
 }
@@ -79,7 +85,7 @@ it('jawny zapis tworzy wyłącznie nowe reguły z wyłączonym nadawaniem', asyn
 
 it('odmowa zastosowania nie zapisuje nic nawet z --wykonaj', async () => {
   const db = baza()
-  db.carrierRule.findMany.mockResolvedValue([{ ...DEFAULT_CARRIER_RULES[0], priority: 0 }])
+  db.carrierRule.findMany.mockResolvedValue([{ ...WCZESNIEJSZE_DEFAULT_CARRIER_RULES[0], priority: 0 }])
   expect((await zastosujPresetUmow(db.tx, 'firma', { wykonaj: true })).powodOdmowy).not.toBeNull()
   expect(db.carrierRule.createMany).not.toHaveBeenCalled()
   expect(db.auditLog.create).not.toHaveBeenCalled()

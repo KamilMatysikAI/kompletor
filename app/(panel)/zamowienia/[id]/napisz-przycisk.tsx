@@ -5,16 +5,18 @@
 // przycisk jest nieaktywny i mówi dlaczego (zasada fal: funkcja widoczna, nie ukryta).
 import { klasyPrzycisku, Przycisk } from '@/app/ui'
 
-export function NapiszPrzycisk({ cel, powod }: { cel: string; powod: string | null }) {
+// `etykieta`: ten sam przycisk w sekcji „Płatność” jako „Wyślij mailem” przy aktywnym linku do płatności (A-572).
+export function NapiszPrzycisk({ cel, powod, etykieta = 'Napisz do klienta' }: { cel: string; powod: string | null; etykieta?: string }) {
+  const idPowodu = etykieta === 'Napisz do klienta' ? 'napisz-powod' : 'napisz-powod-platnosc'
   // powód widocznym tekstem pod przyciskiem, jak przy innych nieaktywnych akcjach karty (na ekranie dotykowym dymek
   // po najechaniu się nie pokaże)
   if (powod)
     return (
       <div className="ui-akcja">
-        <Przycisk powodWylaczenia={powod} aria-describedby="napisz-powod">
-          Napisz do klienta
+        <Przycisk powodWylaczenia={powod} aria-describedby={idPowodu}>
+          {etykieta}
         </Przycisk>
-        <p id="napisz-powod" className="ui-akcja-powod">
+        <p id={idPowodu} className="ui-akcja-powod">
           {powod}
         </p>
       </div>
@@ -35,7 +37,7 @@ export function NapiszPrzycisk({ cel, powod }: { cel: string; powod: string | nu
         history.replaceState(null, '', `#${cel}`)
       }}
     >
-      Napisz do klienta
+      {etykieta}
     </a>
   )
 }

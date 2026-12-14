@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES, validateCarrierRule, type CarrierRuleT } from '../rdzen/przewoznicy'
+import { WCZESNIEJSZE_DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES, REGULY_SHIPX_ALLEGRO, validateCarrierRule, type CarrierRuleT } from '../rdzen/przewoznicy'
 
 export interface OpcjePresetuUmow {
   przedWlasnymi?: boolean
@@ -7,11 +7,9 @@ export interface OpcjePresetuUmow {
 
 /** Jawnie wybierany zestaw umów, niezależny od zestawu startowego nowych firm. */
 export function presetUmow(): CarrierRuleT[] {
-  const inpost = { shippingModule: 'INPOST_SHIPX' as const, adapterKey: 'inpost.shipx.zapis.v1' }
   const bl = { shippingModule: 'BASE_COURIER' as const, adapterKey: 'basecourier.zapis.v1' }
   const reguly: Omit<CarrierRuleT, 'priority'>[] = [
-    { channel: 'ALLEGRO', pattern: '^(?=.*inpost)(?=.*(?:paczkomat|automat|locker)).*$', carrier: 'PACZKOMATY', ...inpost },
-    { channel: 'ALLEGRO', pattern: '^(?=.*inpost)(?=.*kurier).*$', carrier: 'INPOST_KURIER', ...inpost },
+    ...REGULY_SHIPX_ALLEGRO,
     { channel: 'ALLEGRO', pattern: '^(?!.*inpost).*allegro', carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO', adapterKey: 'allegro.wysylam.zapis.v1' },
     { channel: 'WOO', pattern: 'paczkomat|inpost.*(?:automat|locker)|(?:automat|locker).*inpost', carrier: 'PACZKOMATY', ...bl },
     { channel: 'WOO', pattern: '^(?:\\s*kurier(?:\\s+za pobraniem|\\s*\\((?:pobranie|bezpłatnie)\\))?\\s*|(?=.*inpost)(?=.*kurier).*)$', carrier: 'INPOST_KURIER', ...bl },
@@ -37,7 +35,7 @@ export function planPresetuUmow(obecne: readonly CarrierRuleT[], o: OpcjePresetu
   const reszta = obecne.filter((r) => !klucze.has(klucz(r)))
   const nowe = preset.filter((r) => !istniejace.some((x) => klucz(x) === klucz(r)))
   const odmowa = (powodOdmowy: string): PlanPresetuUmow => ({ nowe: [], istniejace: istniejace.length, powodOdmowy })
-  if (!o.przedWlasnymi && reszta.length && !tenSamZestaw(reszta, DEFAULT_CARRIER_RULES) && !tenSamZestaw(reszta, LEGACY_DEFAULT_CARRIER_RULES))
+  if (!o.przedWlasnymi && reszta.length && !tenSamZestaw(reszta, WCZESNIEJSZE_DEFAULT_CARRIER_RULES) && !tenSamZestaw(reszta, LEGACY_DEFAULT_CARRIER_RULES))
     return odmowa('Firma ma własne reguły. --przed-wlasnymi jawnie pozwala nadać presetowi pierwszeństwo; istniejące wiersze i konfiguracja pozostaną bez zmian.')
   const pierwszy = Math.min(100_001, ...reszta.map((r) => r.priority))
   if (istniejace.some((r) => r.priority >= pierwszy)) return odmowa('Istniejąca reguła presetu znajduje się za inną regułą. Uporządkuj pierwszeństwo w panelu Przewoźnicy.')

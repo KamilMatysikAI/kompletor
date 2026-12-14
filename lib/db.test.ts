@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { appModeOf, appRolePasswordOf, createOrgClient, createSystemClient, isLoopbackUrl, orgClientModeOf, scramVerifier } from './db'
+import { appModeOf, bladTylkoOdczytu, appRolePasswordOf, createOrgClient, createSystemClient, isLoopbackUrl, orgClientModeOf, scramVerifier } from './db'
 
 const URL = 'postgresql://u:p@127.0.0.1:1/baza'
 
@@ -104,5 +104,18 @@ describe('lib/db: rola LOGIN klienta firmy', () => {
     expect(v).not.toContain('haslo')
     expect(scramVerifier('haslo-testowe-0123456789', salt)).toBe(v)
     expect(scramVerifier('haslo-testowe-0123456789')).not.toBe(v) // losowa sól
+  })
+})
+
+describe('bladTylkoOdczytu (r2)', () => {
+  it('po kodzie 25006 w błędzie, meta albo przyczynie; tekst Postgresa jako zapas', () => {
+    expect(bladTylkoOdczytu({ code: 'P2010', meta: { code: '25006', message: 'x' } })).toBe(true)
+    expect(bladTylkoOdczytu({ cause: { originalCode: '25006' } })).toBe(true)
+    expect(bladTylkoOdczytu(new Error('cannot execute INSERT in a read-only transaction'))).toBe(true)
+  })
+  it('„25006” jako fragment identyfikatora albo treści to nie odmowa zapisu', () => {
+    expect(bladTylkoOdczytu({ code: 'P2002', meta: { target: 'zam-25006' } })).toBe(false)
+    expect(bladTylkoOdczytu(new Error('Nie ma zamówienia 25006'))).toBe(false)
+    expect(bladTylkoOdczytu(null)).toBe(false)
   })
 })

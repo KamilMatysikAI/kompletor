@@ -23,6 +23,7 @@ export const DEFAULT_CHANNEL_ADAPTER: Record<Channel, string> = {
   SHOPER: 'shoper.rest.v1',
   PRESTASHOP: 'prestashop.ws.v1',
   IDOSELL: 'idosell.admin.v1',
+  INPOST_BUY: 'inpost.buy.v1',
 }
 
 /** Klucz adaptera Wysyłam z Allegro; tu, a nie w adapterze, żeby podgląd przesyłki nie wciągał OAuth. */

@@ -22,7 +22,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { basicAuthResponse } from '@/lib/basic-auth'
 import { KOMUNIKAT_CSRF, sprawdzCsrf } from '@/lib/auth/csrf'
 import { KOMUNIKAT_ZA_DUZO, publicFormBodyTooLarge } from '@/lib/auth/limit-tresci'
-import { ostrzezenieCiasteczka, PATH_HEADER, SESSION_COOKIE } from '@/lib/auth/sesja-ciasteczko'
+import { METHOD_HEADER, ostrzezenieCiasteczka, PATH_HEADER, SESSION_COOKIE } from '@/lib/auth/sesja-ciasteczko'
 
 // /api/v1 — API dla systemów zewnętrznych; bramką jest klucz API w samej trasie (requireApiKey), nie sesja
 // /api/druk — wyłącznie trasy agenta druku; bramką jest token stanowiska w trasie (requireStationToken),
@@ -33,6 +33,8 @@ const PUBLIC = [
   /^\/api\/health$/,
   /^\/api\/v1(\/|$)/,
   /^\/api\/mcp$/,
+  // /api/operator — API operatora instalacji; bramką jest OPERATOR_API_TOKEN w trasie (lib/operator/dostep.ts)
+  /^\/api\/operator(\/|$)/,
   /^\/api\/druk(\/|$)/,
   // klucze ze sklepu WooCommerce po „Połącz z WooCommerce” (POST serwera sklepu, bez ciasteczka); bramką
   // jest podpisany jednorazowy `user_id` w trasie (lib/kanaly/woo-autoryzacja.ts)
@@ -42,21 +44,31 @@ const PUBLIC = [
   // reset hasła mailem (prośba o link i ustawienie nowego hasła z linku), bez sesji
   /^\/nie-pamietam-hasla$/,
   /^\/nowe-haslo$/,
+  // rejestracja firmy (hosting): bramką REJESTRACJA_OTWARTA w samej stronie (inaczej 404)
+  /^\/rejestracja$/,
+  /^\/rejestracja\/potwierdz$/,
   // link do pobrania treści cyfrowej z maila do klienta (bez konta i sesji); bramką jest token w adresie
   // (lib/cyfrowe/pobranie.ts: termin, limit pobrań, unieważnienie, limit nieudanych prób z adresu IP)
   /^\/pobierz\/[^/]+$/,
   /^\/api\/pobierz\/[^/]+\/[^/]+$/,
+  // link do płatności online z maila do klienta (bez konta i sesji): strona i „Zapłać” (POST); bramką jest token
+  // w adresie (lib/platnosci-online/link.ts: link aktywny, termin, limit prób z adresu IP i na token)
+  /^\/zaplac\/[^/]+$/,
+  /^\/api\/zaplac\/[^/]+$/,
+  // powiadomienia PayU (POST serwera PayU); bramką jest podpis drugim kluczem firmy w trasie (lib/platnosci-online/link.ts)
+  /^\/api\/platnosci\/payu\/notify$/,
 ]
 
-const TOKEN_W_ADRESIE = /^\/(api\/)?pobierz\//
+const TOKEN_W_ADRESIE = /^\/(api\/)?(pobierz|zaplac)\//
 
 function pass(req: NextRequest): NextResponse {
   const headers = new Headers(req.headers)
   headers.set(PATH_HEADER, req.nextUrl.pathname)
+  headers.set(METHOD_HEADER, req.method)
   const res = NextResponse.next({ request: { headers } })
-  // /nowe-haslo i /pobierz niosą token w adresie — te same nagłówki co zaproszenie (token nie wycieka w Referer
-  // do obcych zasobów, strona nie trafia do wyszukiwarek ani do pamięci podręcznej po drodze)
-  if (req.nextUrl.pathname === '/zaproszenie' || req.nextUrl.pathname === '/nowe-haslo' || TOKEN_W_ADRESIE.test(req.nextUrl.pathname)) {
+  // /nowe-haslo, /rejestracja/potwierdz, /pobierz i /zaplac niosą token w adresie — te same nagłówki co zaproszenie (token nie
+  // wycieka w Referer do obcych zasobów, strona nie trafia do wyszukiwarek ani do pamięci podręcznej po drodze)
+  if (req.nextUrl.pathname === '/zaproszenie' || req.nextUrl.pathname === '/nowe-haslo' || req.nextUrl.pathname === '/rejestracja/potwierdz' || TOKEN_W_ADRESIE.test(req.nextUrl.pathname)) {
     res.headers.set('Referrer-Policy', 'no-referrer')
     res.headers.set('X-Robots-Tag', 'noindex, nofollow')
     res.headers.set('Cache-Control', 'no-store')

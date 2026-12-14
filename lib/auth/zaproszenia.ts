@@ -27,6 +27,7 @@ import { SlidingLimiter } from './limiter'
 import { checkCredentials, confirmLogin, createUserWithHash, isValidEmail, normalizeEmail, startSession, tokenHash } from './sesje'
 import { permissionsOf } from './uprawnienia'
 import { safeError } from './zmiana-hasla'
+import { zapisFirmyWstrzymany } from '../hosting/konto'
 
 export const INVITATION_TTL_MS = 7 * 24 * 3600_000
 /** Strona /zaproszenie i jej akcje: próby per IP (zgadywanie tokenów, hasła kont). */
@@ -42,6 +43,9 @@ export const MSG_INVITE_DOWN = 'Nie udało się przyjąć zaproszenia (baza dany
 export const MSG_INVITE_NAME = 'Podaj imię i nazwisko.'
 export const MSG_INVITE_WEAK = `Hasło musi mieć co najmniej ${MIN_PASSWORD_LENGTH} znaków.`
 export const MSG_INVITE_MISMATCH = 'Powtórzone hasło nie jest takie samo jak pierwsze.'
+/** r2: firma z zawieszonym albo zamkniętym kontem hostingu nie przyjmuje nowych osób; zaproszenie zostaje. */
+export const MSG_INVITE_OWNER_TAKEN = 'Ta firma ma już właściciela, więc to zaproszenie straciło ważność. Jeśli potrzebujesz dostępu, poproś właściciela o zaproszenie z panelu.'
+export const MSG_INVITE_SUSPENDED = 'Konto tej firmy jest teraz zawieszone, więc zaproszenia nie da się przyjąć. Zaproszenie zostaje ważne: przyjmij je po odwieszeniu konta.'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
@@ -98,8 +102,10 @@ export const isTokenShape = (t: string | null | undefined): t is string => typeo
  */
 export async function createInvitation(
   tx: Db,
-  p: { organizationId: string; email: string; role: MemberRole; permissions: string[]; deniedPermissions?: string[]; invitedById: string; now: Date },
+  p: { organizationId: string; email: string; role: MemberRole; permissions: string[]; deniedPermissions?: string[]; invitedById: string | null; now: Date; odOperatora?: boolean },
 ): Promise<{ id: string; token: string; expiresAt: Date }> {
+  // zaproszenie bez zapraszającego wystawia wyłącznie operator instalacji i wyłącznie na właściciela (CHECK w bazie)
+  if ((p.invitedById === null) !== !!p.odOperatora || (p.odOperatora && p.role !== 'WLASCICIEL')) throw new Error('Zaproszenie bez zapraszającego tylko od operatora i tylko na właściciela')
   const email = normalizeEmail(p.email)
   await tx.invitation.updateMany({ where: { organizationId: p.organizationId, email, acceptedAt: null, revokedAt: null }, data: { revokedAt: p.now } })
   const token = randomBytes(32).toString('base64url')
@@ -112,6 +118,7 @@ export async function createInvitation(
       permissions: p.permissions,
       deniedPermissions: p.deniedPermissions ?? [],
       invitedById: p.invitedById,
+      odOperatora: !!p.odOperatora,
       tokenHash: tokenHash(token),
       expiresAt,
       createdAt: p.now,
@@ -158,11 +165,15 @@ interface LockedRow {
   userActive: boolean
 }
 
-type Outcome = { ok: true; organizationId: string } | { ok: false; reason: 'invalid' | 'email'; revoke?: boolean }
+/** `odOperatora`: przyjęte zaproszenie pierwszego właściciela od operatora instalacji (panel zaczyna od listy uruchomienia). */
+type Outcome = { ok: true; organizationId: string; odOperatora?: boolean } | { ok: false; reason: 'invalid' | 'email' | 'zawieszone' | 'wlasciciel'; revoke?: boolean }
 
 /** Przyjęcie przez konto `user` w transakcji `tx` (zaproszenie `inv` przeczytane w tej transakcji). */
 async function acceptInTx(tx: Prisma.TransactionClient, inv: InvitationRow, user: { id: string; email: string }, now: Date): Promise<Outcome> {
   if (inv.email !== user.email) return { ok: false, reason: 'email' }
+  // zaproszenie od operatora: blokada wiersza firmy przed odczytem członkostw szereguje równoległe przyjęcia (firma bez
+  // członków nie ma czego zablokować niżej). NO KEY UPDATE nie wstrzymuje wstawiania zamówień i innych wierszy firmy.
+  if (inv.odOperatora) await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${inv.organizationId} FOR NO KEY UPDATE`
   // ta sama blokada i kolejność co `locked` w lib/panel/uzytkownicy.ts: zmiany uprawnień zapraszającego idą po kolei
   const rows = await tx.$queryRaw<LockedRow[]>`
     SELECT m."userId", m.role::text AS role, m.permissions, COALESCE(m."deniedPermissions", ARRAY[]::text[]) AS "deniedPermissions", m.active, u.active AS "userActive"
@@ -173,10 +184,19 @@ async function acceptInTx(tx: Prisma.TransactionClient, inv: InvitationRow, user
   const inviter = rows.find((r) => r.userId === inv.invitedById && r.active && r.userActive)
   const perms = inviter ? permissionsOf(inviter) : null
   const granted = permissionsOf(inv)
-  const inviterOk = !!inviter && !!perms?.has('uzytkownicy') && [...granted].every((p) => perms.has(p)) && (inv.role !== 'WLASCICIEL' || inviter.role === 'WLASCICIEL')
+  // zaproszenie od operatora instalacji (pierwszy właściciel firmy założonej przez API operatora): zapraszającego
+  // w firmie nie ma, więc kontrolę praw zastępuje warunek z bazy (tylko rola właściciela, bez dodatkowych uprawnień)
+  const inviterOk = inv.odOperatora
+    ? inv.invitedById === null && inv.role === 'WLASCICIEL'
+    : !!inviter && !!perms?.has('uzytkownicy') && [...granted].every((p) => perms.has(p)) && (inv.role !== 'WLASCICIEL' || inviter.role === 'WLASCICIEL')
   const existing = rows.find((r) => r.userId === user.id)
   // wyłączona osoba tej firmy wraca tylko przez „Włącz dostęp” (kontrola), nie przez stare zaproszenie
   if (!inviterOk || (existing && !existing.active)) return { ok: false, reason: 'invalid', revoke: true }
+  // zaproszenie od operatora daje właściciela tylko firmie bez aktywnego właściciela: wystawione wcześniej nie dopisze
+  // drugiego, gdy w międzyczasie ktoś przyjął inne zaproszenie operatora albo właściciel pojawił się inną drogą
+  if (inv.odOperatora && rows.some((r) => r.role === 'WLASCICIEL' && r.active && r.userActive && r.userId !== user.id)) return { ok: false, reason: 'wlasciciel', revoke: true }
+  // r2: zawieszona albo zamknięta firma nie dostaje nowych osób; zaproszenie zostaje na po odwieszeniu
+  if (await zapisFirmyWstrzymany(tx, inv.organizationId)) return { ok: false, reason: 'zawieszone' }
   const taken = await tx.invitation.updateMany({
     where: { id: inv.id, acceptedAt: null, revokedAt: null, expiresAt: { gt: now } },
     data: { acceptedAt: now, acceptedById: user.id },
@@ -191,8 +211,8 @@ async function acceptInTx(tx: Prisma.TransactionClient, inv: InvitationRow, user
         organizationId: inv.organizationId,
         entity: 'Membership',
         entityId: user.id,
-        actorId: inv.invitedById,
-        after: { role: inv.role, permissions: inv.permissions, deniedPermissions: inv.deniedPermissions ?? [], active: true, zaproszenie: inv.id, przyjete: true, przyjalId: user.id },
+        actorId: inv.invitedById ?? 'operator',
+        after: { role: inv.role, permissions: inv.permissions, deniedPermissions: inv.deniedPermissions ?? [], active: true, zaproszenie: inv.id, przyjete: true, przyjalId: user.id, ...(inv.odOperatora ? { odOperatora: true } : {}) },
       },
     })
   } else {
@@ -209,7 +229,7 @@ async function acceptInTx(tx: Prisma.TransactionClient, inv: InvitationRow, user
       },
     })
   }
-  return { ok: true, organizationId: inv.organizationId }
+  return { ok: true, organizationId: inv.organizationId, ...(inv.odOperatora ? { odOperatora: true } : {}) }
 }
 
 async function revokeById(sys: Db, id: string, now: Date): Promise<void> {
@@ -240,6 +260,10 @@ export async function acceptAsUser(sys: PrismaClient, p: { token: string; userId
 
 type Session = { token: string; expiresAt: Date }
 
+/** Niepowodzenie dla formularza: osobny komunikat tylko dla zawieszenia i firmy, która ma już właściciela. */
+const odmowa = (reason: string): { ok: false; zawieszone?: true; wlasciciel?: true } =>
+  reason === 'zawieszone' ? { ok: false, zawieszone: true } : reason === 'wlasciciel' ? { ok: false, wlasciciel: true } : { ok: false }
+
 /**
  * Przyjęcie z logowaniem (e-mail i hasło konta, także konta bez żadnej firmy — zwykłe logowanie odmówiłoby mu).
  * Złe dane liczą się do tej samej blokady konta co logowanie. Sesja startuje w zapraszającej firmie.
@@ -250,7 +274,7 @@ type Session = { token: string; expiresAt: Date }
 export async function acceptWithLogin(
   sys: PrismaClient,
   p: { token: string; email: string; password: string; now: Date; userAgent?: string | null; ip?: string | null },
-): Promise<{ ok: true; organizationId: string; session: Session } | { ok: false }> {
+): Promise<{ ok: true; organizationId: string; session: Session; odOperatora?: boolean } | { ok: false; zawieszone?: true; wlasciciel?: true }> {
   const inv = await findByToken(sys, p.token)
   if (!usable(inv, p.now)) return { ok: false }
   const cred = await checkCredentials(sys, p.email, p.password, p.now, p.ip)
@@ -263,8 +287,8 @@ export async function acceptWithLogin(
     if (!o.ok && o.revoke) await revokeById(tx, fresh.id, p.now)
     return o
   }, TX)
-  if (!out.ok) return { ok: false }
-  return { ok: true, organizationId: out.organizationId, session: await startSession(sys, { userId: cred.userId, organizationId: out.organizationId, now: p.now, userAgent: p.userAgent }) }
+  if (!out.ok) return odmowa(out.reason)
+  return { ok: true, organizationId: out.organizationId, odOperatora: out.odOperatora, session: await startSession(sys, { userId: cred.userId, organizationId: out.organizationId, now: p.now, userAgent: p.userAgent }) }
 }
 
 /**
@@ -277,22 +301,25 @@ export async function acceptWithLogin(
 export async function acceptWithNewAccount(
   sys: PrismaClient,
   p: { token: string; email: string; name: string; password: string; now: Date; userAgent?: string | null },
-): Promise<{ ok: true; organizationId: string; session: Session } | { ok: false }> {
+): Promise<{ ok: true; organizationId: string; session: Session; odOperatora?: boolean } | { ok: false; zawieszone?: true; wlasciciel?: true }> {
   const email = normalizeEmail(p.email)
   const name = p.name.trim().slice(0, 120)
   if (!isValidEmail(email) || !name || p.password.length < MIN_PASSWORD_LENGTH || p.password.length > MAX_PASSWORD_LENGTH) return { ok: false }
   const passwordHash = await hashPassword(p.password)
   let organizationId: string
   let userId: string
+  let odOperatora = false
   try {
-    ;({ organizationId, userId } = await sys.$transaction(async (tx) => {
+    ;({ organizationId, userId, odOperatora } = await sys.$transaction(async (tx) => {
       const inv = await findByToken(tx, p.token)
       if (!usable(inv, p.now) || inv.email !== email) throw new Rollback({ ok: false, reason: 'invalid' })
+      // r2: stan konta firmy PRZED sprawdzeniem adresu, inaczej komunikat zawieszenia zdradzałby, że adres nie ma konta
+      if (await zapisFirmyWstrzymany(tx, inv.organizationId)) throw new Rollback({ ok: false, reason: 'zawieszone' })
       if (await tx.user.findUnique({ where: { email }, select: { id: true } })) throw new Rollback({ ok: false, reason: 'invalid' })
       const u = await createUserWithHash(tx, { email, name, passwordHash, mustChangePassword: !inv.delivered })
       const o = await acceptInTx(tx, inv, { id: u.id, email }, p.now)
       if (!o.ok) throw new Rollback(o)
-      return { organizationId: o.organizationId, userId: u.id }
+      return { organizationId: o.organizationId, userId: u.id, odOperatora: !!o.odOperatora }
     }, TX))
   } catch (e) {
     if (e instanceof Rollback) {
@@ -301,13 +328,13 @@ export async function acceptWithNewAccount(
         const inv = await findByToken(sys, p.token)
         if (inv) await revokeById(sys, inv.id, p.now)
       }
-      return { ok: false }
+      return e.outcome.ok ? { ok: false } : odmowa(e.outcome.reason)
     }
     // równoległe założenie konta o tym samym adresie: unikalny e-mail
     if (typeof e === 'object' && e && (e as { code?: string }).code === 'P2002') return { ok: false }
     throw e
   }
-  return { ok: true, organizationId, session: await startSession(sys, { userId, organizationId, now: p.now, userAgent: p.userAgent }) }
+  return { ok: true, organizationId, odOperatora, session: await startSession(sys, { userId, organizationId, now: p.now, userAgent: p.userAgent }) }
 }
 
 // ─── Logika formularzy strony (bez Next, testowalna; jak lib/auth/logowanie.ts) ─
@@ -317,7 +344,7 @@ export type AcceptInput =
   | { kind: 'login'; token: string; email: string; password: string }
   | { kind: 'new'; token: string; email: string; name: string; password: string; repeat: string }
 
-export type AcceptAttempt = { ok: true; organizationId: string; session: Session | null } | { ok: false; message: string }
+export type AcceptAttempt = { ok: true; organizationId: string; session: Session | null; pierwszeUruchomienie?: boolean } | { ok: false; message: string }
 
 export interface AcceptDeps {
   limiter?: SlidingLimiter
@@ -341,14 +368,15 @@ export async function attemptAccept(sys: PrismaClient, input: AcceptInput, ctx: 
   try {
     if (input.kind === 'session') {
       const r = await acceptAsUser(sys, { token: input.token, userId: input.userId, now })
-      if (r.ok) return { ok: true, organizationId: r.organizationId, session: null }
-      return { ok: false, message: r.reason === 'email' ? MSG_INVITE_OTHER_ACCOUNT : MSG_INVITE_FAIL }
+      if (r.ok) return { ok: true, organizationId: r.organizationId, session: null, pierwszeUruchomienie: !!r.odOperatora }
+      return { ok: false, message: r.reason === 'email' ? MSG_INVITE_OTHER_ACCOUNT : r.reason === 'zawieszone' ? MSG_INVITE_SUSPENDED : r.reason === 'wlasciciel' ? MSG_INVITE_OWNER_TAKEN : MSG_INVITE_FAIL }
     }
     const r =
       input.kind === 'login'
         ? await acceptWithLogin(sys, { token: input.token, email: input.email, password: input.password, now, userAgent: ctx.userAgent, ip: ctx.ip })
         : await acceptWithNewAccount(sys, { token: input.token, email: input.email, name: input.name, password: input.password, now, userAgent: ctx.userAgent })
-    return r.ok ? { ok: true, organizationId: r.organizationId, session: r.session } : { ok: false, message: MSG_INVITE_FAIL }
+    if (r.ok) return { ok: true, organizationId: r.organizationId, session: r.session, pierwszeUruchomienie: !!r.odOperatora }
+    return { ok: false, message: r.zawieszone ? MSG_INVITE_SUSPENDED : r.wlasciciel ? MSG_INVITE_OWNER_TAKEN : MSG_INVITE_FAIL }
   } catch (e) {
     ;(deps.log ?? ((m: string) => console.error(m)))(`[zaproszenie] błąd: ${safeError(e)}`)
     return { ok: false, message: MSG_INVITE_DOWN }

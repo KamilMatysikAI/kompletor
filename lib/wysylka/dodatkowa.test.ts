@@ -52,6 +52,10 @@ describe('paczkaDodatkowej', () => {
   it('moduł bez liczenia przesyłki = null', () => {
     expect(paczkaDodatkowej(z, 'nie.ma.v1', {}, 'INPOST_A', null)).toBeNull()
   })
+  it('dosyłka Allegro InPost zachowuje usługę i punkt zamówienia', () => {
+    const p = paczkaDodatkowej({ carrier: 'PACZKOMATY', channel: 'ALLEGRO', metodaDostawy: 'Allegro Paczkomaty InPost', pozycje: [] }, 'inpost.shipx.zapis.v1', { defaultWeightKg: 1 }, 'INPOST_A', 'POZ08M')
+    expect(p).toMatchObject({ courierCode: 'inpost_locker_allegro', pickupPoint: 'POZ08M', codAmount: null })
+  })
   // osobna przesyłka jednopaczkowa do tego samego punktu: bez błędu „tylko przesyłka jednopaczkowa… wyślij razem”
   const DPD_CONFIG = { defaultSideXCm: 40, defaultSideYCm: 30, defaultSideZCm: 20, defaultWeightKg: 1 }
   const pozycje = [{ ilosc: 1, jednostka: 'szt' as const, wagaSztukiG: 900 }]

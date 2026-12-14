@@ -19,6 +19,14 @@ export interface DaneBrakPlatnosci {
   waluta?: string // domyślnie PLN
   linkPlatnosci?: string | null
   /**
+   * Dane do przelewu jako druga droga obok przycisku (tylko razem z `linkPlatnosci`): rachunek firmy (NRB albo IBAN;
+   * zły kształt = mail bez danych do przelewu, nie błąd), odbiorca (pełna nazwa z Danych firmy, brak = nazwa ze stopki)
+   * i numer zamówienia ze sklepu do tytułu przelewu (brak = `numerZamowienia`).
+   */
+  rachunek?: string | null
+  odbiorcaPrzelewu?: string | null
+  numerWSklepie?: string | null
+  /**
    * N dni roboczych od złożenia, po których nieopłacone zamówienie jest anulowane. Wartość podaje wywołujący
    * z ReservationPolicy (w sezonie okres jest krótszy), szablon jej nie wylicza.
    */
@@ -30,6 +38,11 @@ export interface DaneBrakPlatnosci {
    */
   terminAnulowania?: Date | null
   pozycje?: PozycjaMaila[] | null
+  /**
+   * Zamówienie jest ponowną wysyłką zwróconej paczki (A-572, zamówienie bez towaru): numer zamówienia źródłowego.
+   * Treść mówi wtedy o koszcie ponownej wysyłki zamiast o zamówieniu w sklepie.
+   */
+  ponownaWysylkaZ?: string | null
 }
 
 /**
@@ -55,6 +68,10 @@ export interface DaneNieudanaPlatnosc {
   /** Towar zamówienia nie jest już zarezerwowany (krótki termin po nieudanej płatności minął). */
   towarZwolniony: boolean
   pozycje?: PozycjaMaila[] | null
+  /** Link do ponownej płatności online (moduł PayU firmy); brak = sam przelew. */
+  linkPlatnosci?: string | null
+  /** Jak w „Brak płatności”: numer zamówienia źródłowego ponownej wysyłki. */
+  ponownaWysylkaZ?: string | null
 }
 
 export interface PdfFaktury {
@@ -198,6 +215,15 @@ export function nazwaPlikuFaktury(numerFaktury: string): string {
 
 const zwrot = (d: DaneZwrotu): Przygotowane => ({ zmienne: { imie: d.imie, numerZamowienia: d.numerZamowienia, pozycje: pozycje(d.pozycje) } })
 
+/** Rachunek w czytelnych grupach albo null przy złym kształcie (dane do przelewu są wtedy pomijane). */
+function rachunekLubNull(rachunek: string): string | null {
+  try {
+    return formatujRachunek(rachunek)
+  } catch {
+    return null
+  }
+}
+
 const PRZYGOTUJ: { [R in RodzajMaila]: (d: DaneMaili[R], k: KontekstMarki) => Przygotowane } = {
   'zwrot-przyjety': zwrot,
   'reklamacja-przyjeta': zwrot,
@@ -230,17 +256,26 @@ const PRZYGOTUJ: { [R in RodzajMaila]: (d: DaneMaili[R], k: KontekstMarki) => Pr
       },
     }
   },
-  'brak-platnosci': (d) => ({
-    zmienne: {
-      imie: d.imie,
-      numerZamowienia: d.numerZamowienia,
-      kwota: d.kwotaGr == null ? null : formatujKwote(d.kwotaGr, d.waluta ?? 'PLN'),
-      linkPlatnosci: d.linkPlatnosci ? sprawdzUrl(d.linkPlatnosci, 'link do płatności') : null,
-      dniDoAnulowania: d.dniDoAnulowania == null ? null : wCiaguDniRoboczych(d.dniDoAnulowania),
-      terminAnulowania: d.terminAnulowania ? formatujDate(d.terminAnulowania) : null,
-      pozycje: pozycje(d.pozycje),
-    },
-  }),
+  'brak-platnosci': (d, k) => {
+    const linkPlatnosci = d.linkPlatnosci ? sprawdzUrl(d.linkPlatnosci, 'link do płatności') : null
+    // dane do przelewu tylko obok przycisku; zły rachunek nie zatrzymuje przypomnienia (mail bez danych do przelewu)
+    const rachunek = linkPlatnosci && d.rachunek?.trim() ? rachunekLubNull(d.rachunek) : null
+    return {
+      zmienne: {
+        imie: d.imie,
+        numerZamowienia: d.numerZamowienia,
+        kwota: d.kwotaGr == null ? null : formatujKwote(d.kwotaGr, d.waluta ?? 'PLN'),
+        linkPlatnosci,
+        rachunek,
+        odbiorcaPrzelewu: rachunek ? d.odbiorcaPrzelewu?.trim() || k.firma.nazwa : null,
+        tytulPrzelewu: rachunek ? `Zamówienie ${d.numerWSklepie?.trim() || d.numerZamowienia}` : null,
+        dniDoAnulowania: d.dniDoAnulowania == null ? null : wCiaguDniRoboczych(d.dniDoAnulowania),
+        terminAnulowania: d.terminAnulowania ? formatujDate(d.terminAnulowania) : null,
+        pozycje: pozycje(d.pozycje),
+        ponownaWysylkaZ: d.ponownaWysylkaZ?.trim() || null,
+      },
+    }
+  },
 
   'nieudana-platnosc': (d, k) => {
     const bledy: string[] = []
@@ -258,6 +293,8 @@ const PRZYGOTUJ: { [R in RodzajMaila]: (d: DaneMaili[R], k: KontekstMarki) => Pr
         terminAnulowania: formatujDate(d.terminAnulowania),
         towarZwolniony: d.towarZwolniony ? 'tak' : null,
         pozycje: pozycje(d.pozycje),
+        linkPlatnosci: d.linkPlatnosci ? sprawdzUrl(d.linkPlatnosci, 'link do płatności') : null,
+        ponownaWysylkaZ: d.ponownaWysylkaZ?.trim() || null,
       },
     }
   },

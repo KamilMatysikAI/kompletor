@@ -17,11 +17,20 @@ import { historiaZamowienia, type WpisHistorii } from './historia'
 import { linkDoKanalu, linkDoOferty } from './link-kanalu'
 import { type Notatka, notatkiZamowienia } from './notatki'
 import { stanZmianyPlatnosci, type KierunekZmiany } from './pobranie'
-import { rozliczenie, type Rozliczenie } from './platnosci'
+import { anulowaneZaBrakWplaty, fakturaDoZamowienia, nadplataDoPotwierdzenia, PRZYWROCENIE_PO_FAKTURZE, rozliczenie, type Rozliczenie } from './platnosci'
+import { defaultRegistry } from '@/lib/adaptery/domyslne'
+import type { AdapterRegistry } from '@/lib/adaptery/rejestr'
+import { ALERT_OTWORZ_RECZNIE, kanalBezSklepu, otwarcieWKanaleMozliwe } from '@/lib/kanaly/zapis-host'
+import { KLUCZ_OTWARCIA_PRZYWROCONEGO } from '@/lib/rdzen/otwarcie-przywroconego'
 import { type PowiazanieOferty, powiazaniaOfert } from './powiaz'
 import { glowneZdjecia } from '../produkty/zdjecia'
 import { TYLKO_RECZNE } from './pozycje'
 import { cyfroweKarty, type CyfroweKarty } from '../cyfrowe/karta'
+import { modulPayuGotowy } from '../platnosci-online/konfiguracja'
+import { aktywnyLink, linkiZamowienia } from '../platnosci-online/link'
+import { ponowneWysylkiZamowienia, zrodloPonownejWysylki } from '../zamowienia/ponowna-wysylka'
+import { numerZamowieniaKlienta } from '../poczta/wysylka'
+import { kwotyLinku, powodBezLinku, powodBezPonownejWysylki, powodTylkoWysylka, type LinkPlatnosciKarty, type PonownaWysylkaNaKarcie } from './link-platnosci'
 
 type Db = PrismaClient
 type Env = Record<string, string | undefined>
@@ -68,8 +77,23 @@ export interface DaneKarty {
   linkKanalu: string | null
   platnosc: Rozliczenie & {
     wpisy: { id: string; rodzaj: 'WPLATA' | 'DOPLATA' | 'ZWROT'; kwota: string; metoda: string | null; kiedy: Date }[]
+    /**
+     * Część „Do zwrotu” (grosze), która mogła powstać z opłacenia w sklepie po dopłacie z karty: jej zwrot wymaga
+     * potwierdzenia (0 = brak ostrzeżenia). Reszta nadpłaty zwraca się bez potwierdzenia.
+     */
+    ostrzezenieNadplatyGr: number
     /** „Zmień na pobranie” / „Zmień na nieopłacone”: kierunek i powód nieaktywności z danych zamówienia (null = działa). */
     zmiana: { kierunek: KierunekZmiany; powod: string | null }
+    /** anulowane za brak wpłaty: przywrócenie z karty samo otworzy zamówienie w sklepie (zdanie pod przyciskiem);
+     *  `BEZ_SKLEPU` = zamówienie bez sklepu po drugiej stronie (ręczne), zdanie bez sklepu. */
+    otworzySklep: boolean | 'BEZ_SKLEPU'
+    /** powód nieaktywnego „Przywróć i oznacz jako opłacone” z danych zamówienia (faktura już wystawiona); null = działa. */
+    powodPrzywrocenia: string | null
+    /** otwarte alerty „przywrócone w Kompletorze, w sklepie nadal Anulowano”. */
+    alertySklepu: { id: string; message: string }[]
+    /** zlecenie zmiany statusu w sklepie po przywróceniu: CZEKA (jeszcze nie wyszło), ZMIENIONY (sklep przyjął); null = brak
+     *  zlecenia albo porażka (wtedy mówi alert). */
+    otwarcieSklepu: 'CZEKA' | 'ZMIENIONY' | null
   }
   zwroty: { id: string; kind: 'ZWROT' | 'KOREKTA' | 'REKLAMACJA'; status: string; createdAt: Date; moneyRefundedAt: Date | null }[]
   notatki: Notatka[]
@@ -96,9 +120,25 @@ export interface DaneKarty {
   waluta: string
   /** linki do pobrania pozycji bez stanu z plikiem (lib/cyfrowe/karta.ts); null = zamówienie bez produktów bez stanu. */
   cyfrowe: CyfroweKarty | null
+  /** „Link do płatności” w sekcji „Płatność” (PayU, lib/karta/link-platnosci.ts). */
+  linkPlatnosci: LinkPlatnosciKarty
 }
 
-export async function daneKarty(db: Db, id: string, osoba: { userId: string; uprawnienia: ReadonlySet<string> }, opts: { tylkoLudzie?: boolean; env?: Env; now?: Date } = {}): Promise<DaneKarty | null> {
+/** Zamówienia ponownej wysyłki do zamówienia `orderId` z ich linkiem: aktywny, a bez niego ostatni (A-572 cz. 2c). */
+async function ponowneNaKarcie(db: Db, orderId: string, env: Env, now: Date): Promise<PonownaWysylkaNaKarcie[]> {
+  const rows = await ponowneWysylkiZamowienia(db, orderId)
+  return Promise.all(
+    rows.map(async (r) => ({
+      id: r.id,
+      numer: r.numer,
+      status: r.status,
+      paymentState: r.paymentState,
+      link: (await aktywnyLink(db, r.id, env, now)) ?? (await linkiZamowienia(db, r.id, env, 1, now))[0] ?? null,
+    })),
+  )
+}
+
+export async function daneKarty(db: Db, id: string, osoba: { userId: string; uprawnienia: ReadonlySet<string> }, opts: { tylkoLudzie?: boolean; env?: Env; now?: Date; registry?: AdapterRegistry } = {}): Promise<DaneKarty | null> {
   const env = opts.env ?? process.env
   const o = await orderDetail(db, id)
   if (!o) return null
@@ -109,7 +149,7 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
   const [coDalej, paczkiRows, wpisy, zwroty, notatki, historia, wejscie] = await Promise.all([
     powody ? stanCoDalejPodglad(db, o.id, osoba.uprawnienia, powody.status) : stanCoDalej(db, o.id, osoba.uprawnienia, env),
     db.order.findMany({ where: { OR: [{ id: rootId }, { parentOrderId: rootId }] }, orderBy: { packageNo: 'asc' }, select: { id: true, packageNo: true, status: true } }),
-    db.orderPayment.findMany({ where: { orderId: o.id }, orderBy: { paidAt: 'desc' }, select: { id: true, kind: true, amount: true, method: true, paidAt: true } }),
+    db.orderPayment.findMany({ where: { orderId: o.id }, orderBy: { paidAt: 'desc' }, select: { id: true, kind: true, amount: true, method: true, paidAt: true, createdAt: true } }),
     db.return.findMany({ where: { orderId: o.id }, orderBy: { createdAt: 'desc' }, select: { id: true, kind: true, status: true, createdAt: true, moneyRefundedAt: true } }),
     notatkiZamowienia(db, o.id, osoba.userId, opts.now),
     historiaZamowienia(db, o.id, { tylkoLudzie: opts.tylkoLudzie }),
@@ -157,6 +197,25 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
   // opłacone z góry z aktywną przesyłką: zmiana pozycji przechodzi, karta ostrzega o paczce i gabarycie
   const ostrzezenie =
     !powod && (await db.shipment.count({ where: { orderId: o.id, packageNo: o.packageNo, extraNo: 0, state: { in: [...PRZESYLKA_AKTYWNA] } } })) > 0 ? OSTRZEZENIE_PRZESYLKA_POZYCJE : null
+  const rozl = rozliczenie(o, wpisy)
+  // przywrócenie z karty: czy Kompletor sam otworzy zamówienie w sklepie; otwarte alerty „zmień status w sklepie”
+  const [otworzySklep, alertySklepu, wierszOtwarcia, poFakturzePrzywrocenie] = await Promise.all([
+    !anulowaneZaBrakWplaty(o)
+      ? Promise.resolve(false)
+      : kanalBezSklepu(o.channel)
+        ? Promise.resolve('BEZ_SKLEPU' as const)
+        : otwarcieWKanaleMozliwe(db, opts.registry ?? defaultRegistry(), o),
+    db.alert.findMany({ where: { kind: ALERT_OTWORZ_RECZNIE, ref: o.id, closedAt: null }, orderBy: { createdAt: 'desc' }, take: 3, select: { id: true, message: true } }),
+    db.channelWrite.findFirst({ where: { orderId: o.id, kind: 'STATUS', key: KLUCZ_OTWARCIA_PRZYWROCONEGO }, select: { state: true } }),
+    anulowaneZaBrakWplaty(o) ? fakturaDoZamowienia(db, o.id) : Promise.resolve(false),
+  ])
+  const sw = wierszOtwarcia?.state
+  const otwarcieSklepu = sw === 'OCZEKUJE' || sw === 'WYSYLANIE' ? 'CZEKA' : sw === 'WYSLANE' ? 'ZMIENIONY' : null
+  const waluta = await walutaZamowienia(db, o)
+  const now = opts.now ?? new Date()
+  // linki zamówienia czytamy zawsze (aktywny link zostaje widoczny także po wyłączeniu modułu), numer tylko przy module
+  const [gotowy, linki] = await Promise.all([modulPayuGotowy(db), linkiZamowienia(db, o.id, env, 6, now)])
+  const aktywny = linki.find((l) => l.status === 'AKTYWNY' && l.expiresAt > now) ?? null
   return {
     wStatusieOd: wejscie?.at ?? o.createdAt,
     o,
@@ -172,9 +231,14 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
     paczki: paczkiRows.length > 1 ? paczkiRows.map((p) => ({ ...p, biezaca: p.id === o.id })) : [],
     linkKanalu: linkDoKanalu(konto, o.externalId),
     platnosc: {
-      ...rozliczenie(o, wpisy),
+      ...rozl,
+      ostrzezenieNadplatyGr: await nadplataDoPotwierdzenia(db, o.id, rozl, wpisy),
       wpisy: wpisy.map((w) => ({ id: w.id, rodzaj: w.kind, kwota: w.amount.toString(), metoda: w.method, kiedy: w.paidAt })),
       zmiana: await stanZmianyPlatnosci(db, o),
+      otworzySklep,
+      powodPrzywrocenia: poFakturzePrzywrocenie ? PRZYWROCENIE_PO_FAKTURZE : null,
+      alertySklepu,
+      otwarcieSklepu,
     },
     zwroty,
     notatki,
@@ -188,7 +252,19 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
     ostatniaZmiana: o.events[0]?.createdAt ?? null,
     zdjecia: await glowneZdjecia(db, o.lines.map((l) => l.productId).filter((x): x is string => !!x)),
     stanyProduktow,
-    waluta: await walutaZamowienia(db, o),
+    waluta,
     cyfrowe: o.lines.some((l) => l.productId && o.products.get(l.productId)?.kind === 'DIGITAL') ? await cyfroweKarty(db, o, konto?.statusMode ?? null, { env, now: opts.now }) : null,
+    linkPlatnosci: {
+      gotowy,
+      powodUkrycia: powodBezLinku(o, waluta),
+      kwoty: kwotyLinku(o.paymentState, rozl),
+      numer: gotowy ? await numerZamowieniaKlienta(db, o.id) : null,
+      aktywny,
+      historia: linki.filter((l) => l.id !== aktywny?.id).slice(0, 5),
+      powodTylkoWysylka: powodTylkoWysylka(o),
+      powodBezWysylki: powodBezPonownejWysylki(o),
+      ponowne: await ponowneNaKarcie(db, o.id, env, now),
+      zrodlo: zrodloPonownejWysylki(o),
+    },
   }
 }

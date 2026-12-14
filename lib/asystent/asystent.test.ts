@@ -45,6 +45,9 @@ describe('fragmenty Pomocy do pytania', () => {
     expect(fragmentyPomocy('jak zrobić korektę faktury?').length).toBeGreaterThan(0)
     expect(fragmentyPomocy('co znaczy Do wyjaśnienia?').length).toBeGreaterThan(0)
     expect(fragmentyPomocy('jak wydrukować etykietę przesyłki?').length).toBeGreaterThan(0)
+    // A-572: link do płatności PayU z karty zamówienia
+    expect(fragmentyPomocy('jak wysłać klientowi link do płatności za ponowną wysyłkę?').map((f) => f.href)).toContain('/pomoc/link-do-platnosci#przypadek-1-paczka-wrocila-klient-placi-za-ponowna-wysylke')
+    expect(fragmentyPomocy('klient domówił towar, jak pobrać dopłatę przez PayU?').map((f) => f.href.split('#')[0])).toContain('/pomoc/link-do-platnosci')
     // brak telefonu klienta przy paczkomacie: odpowiedź z komunikatów bloku „Przesyłka”
     expect(fragmentyPomocy('co znaczy brak numeru telefonu klienta przy przesyłce?').map((f) => f.href)).toContain('/pomoc/przesylki#co-znacza-komunikaty-w-bloku-przesylka')
   })

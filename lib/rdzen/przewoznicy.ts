@@ -3,6 +3,7 @@
 // = BRAK → zamówienie „Do wyjaśnienia”.
 import type { Carrier, Channel, ShippingModule } from '@prisma/client'
 import { assertAdapterKey } from '../adaptery'
+import { rodzajInpostAllegro } from './inpost-allegro'
 import type { Db, Tx } from './stan'
 
 export interface CarrierRuleT {
@@ -22,12 +23,12 @@ export interface CarrierChoice {
 
 /**
  * Zestaw startowy dla nowej firmy: rozpoznaje przewoźnika po nazwie metody dostawy, moduł wysyłki „BRAK” (firma
- * wybiera go w Ustawienia → Przewoźnicy). Allegro → Wysyłam z Allegro, bo to jedyny moduł dla zamówień Allegro.
+ * wybiera go w Ustawienia → Przewoźnicy). Allegro InPost ma własne reguły ShipX, pozostałe metody trafiają do Wysyłam z Allegro.
  * bez „kurier → DPD” — ogólny „kurier” nie mówi, który to przewoźnik, więc trafia do „Do
  * wyjaśnienia”, dopóki firma nie ustawi reguły w panelu. DPD tylko, gdy metoda dostawy nazywa DPD. Firmy z presetem mają własne
  * reguły z presetu (seed/presety), więc ta zmiana ich nie dotyczy.
  */
-export const DEFAULT_CARRIER_RULES: CarrierRuleT[] = [
+export const WCZESNIEJSZE_DEFAULT_CARRIER_RULES: CarrierRuleT[] = [
   { priority: 10, channel: 'ALLEGRO', pattern: null, carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO', adapterKey: 'allegro.wysylam.v1' },
   { priority: 20, channel: null, pattern: 'paczkomat', carrier: 'PACZKOMATY', shippingModule: 'BRAK' },
   { priority: 30, channel: null, pattern: 'salon(u)? empik', carrier: 'DPD_EMPIK', shippingModule: 'BRAK' },
@@ -35,8 +36,14 @@ export const DEFAULT_CARRIER_RULES: CarrierRuleT[] = [
   { priority: 50, channel: null, pattern: 'osobist', carrier: 'OSOBISTY', shippingModule: 'BRAK' },
 ]
 
+export const REGULY_SHIPX_ALLEGRO: CarrierRuleT[] = [
+  { priority: 5, channel: 'ALLEGRO', pattern: '^(?=.*inpost)(?=.*(?:paczkomat|automat|locker)).*$', carrier: 'PACZKOMATY', shippingModule: 'INPOST_SHIPX', adapterKey: 'inpost.shipx.zapis.v1' },
+  { priority: 6, channel: 'ALLEGRO', pattern: '^(?=.*inpost)(?=.*kurier).*$', carrier: 'INPOST_KURIER', shippingModule: 'INPOST_SHIPX', adapterKey: 'inpost.shipx.zapis.v1' },
+]
+export const DEFAULT_CARRIER_RULES: CarrierRuleT[] = [...REGULY_SHIPX_ALLEGRO, ...WCZESNIEJSZE_DEFAULT_CARRIER_RULES]
+
 /** Zestaw startowy (z „kurier → DPD”): firmy z nim mają nadal „nietknięte startowe” reguły. */
-export const LEGACY_DEFAULT_CARRIER_RULES: CarrierRuleT[] = DEFAULT_CARRIER_RULES.map((r) => (r.priority === 40 ? { ...r, pattern: 'dpd|kurier' } : r))
+export const LEGACY_DEFAULT_CARRIER_RULES: CarrierRuleT[] = WCZESNIEJSZE_DEFAULT_CARRIER_RULES.map((r) => (r.priority === 40 ? { ...r, pattern: 'dpd|kurier' } : r))
 
 const compiled = new Map<string, RegExp | null>()
 
@@ -68,11 +75,16 @@ export function validateCarrierRule(r: CarrierRuleT): void {
   }
 }
 
-/** Pierwsza reguła pasująca do kanału i metody dostawy, rosnąco po priorytecie. */
-export function dopasowanaRegula<T extends Pick<CarrierRuleT, 'priority' | 'channel' | 'pattern'>>(rules: readonly T[], channel: Channel, deliveryMethod: string | null | undefined): T | null {
+/** Pierwsza właściwa reguła pasująca do kanału i metody dostawy, rosnąco po priorytecie. */
+export function dopasowanaRegula<T extends CarrierRuleT>(rules: readonly T[], channel: Channel, deliveryMethod: string | null | undefined): T | null {
   const m = deliveryMethod ?? ''
+  const inpost = channel === 'ALLEGRO' ? rodzajInpostAllegro(m) : null
+  if (inpost === 'unknown') return null
+  const przewoznikInpost = inpost === 'locker' ? 'PACZKOMATY' : 'INPOST_KURIER'
   for (const r of [...rules].sort((a, b) => a.priority - b.priority)) {
     if (r.channel && r.channel !== channel) continue
+    if (inpost && (r.carrier !== przewoznikInpost || r.shippingModule !== 'INPOST_SHIPX' ||
+      (r.adapterKey && r.adapterKey !== 'inpost.shipx.zapis.v1' && r.adapterKey !== 'inpost.shipx.v1'))) continue
     if (r.pattern !== null) {
       const re = regexOf(r.pattern)
       if (!re || !re.test(m)) continue
@@ -87,13 +99,15 @@ const KANALY_WYBORU_PRZEWOZNIKA: ReadonlySet<Channel> = new Set<Channel>(['RECZN
 
 export const POWOD_REGULY_ZMIENIONE = 'Reguły przewoźnika zmieniły się od przyjęcia zamówienia: sprawdź przewoźnika tego zamówienia.'
 export const POWOD_BRAK_REGULY = 'Firma nie ma reguły przewoźnika dla tego przewoźnika i metody dostawy: ustaw ją w Ustawienia → Wysyłka i druk → Przewoźnicy.'
+export const POWOD_INPOST_ALLEGRO_BRAK_REGULY = 'Metoda Allegro InPost wymaga reguły ShipX. Ustaw ją w Ustawienia → Wysyłka i druk → Przewoźnicy.'
+export const POWOD_INPOST_ALLEGRO_NIEZNANA_METODA = 'Nierozpoznana metoda dostawy Allegro InPost. Sprawdź usługę z zamówienia.'
+export const POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU = 'Metoda Allegro InPost wymaga ShipX. Wybierz właściwy sposób wysyłki na karcie tego zamówienia.'
 
 export const NAZWA_MODULU: Record<ShippingModule, string> = { BASE_COURIER: 'Base Courier', WYSYLAM_Z_ALLEGRO: 'Wysyłam z Allegro', INPOST_SHIPX: 'InPost', DPD_BEZPOSREDNIO: 'DPD', ORLEN_PACZKA: 'Orlen Paczka', GLS_ADE: 'GLS', POCZTA_POLSKA: 'Poczta Polska (eNadawca)', BRAK: 'bez modułu' }
 
 /** reguła tego przewoźnika jest, ale z innym modułem niż zamówienie przy przyjęciu. */
 export const powodInnegoModulu = (przyjety: ShippingModule, dzis: ShippingModule): string =>
   `Zamówienie przyjęto z modułem wysyłki „${NAZWA_MODULU[przyjety]}”, a reguła tego przewoźnika ma dziś „${NAZWA_MODULU[dzis]}”: nadaj przesyłkę w panelu przewoźnika albo przywróć moduł w Ustawienia → Wysyłka i druk → Przewoźnicy.`
-export const czyPowodInnegoModulu = (powod: string | null): boolean => !!powod && powod.startsWith('Zamówienie przyjęto z modułem wysyłki')
 
 /**
  * Reguła przewoźnika ZAMÓWIENIA (podgląd i nadanie przesyłki): najpierw ta, którą wskazuje metoda dostawy
@@ -112,7 +126,7 @@ export const czyPowodInnegoModulu = (powod: string | null): boolean => !!powod &
  * zostaje taki, jaki klient widział przy zakupie. Rozpoznanie po tym, czy przewoźnik był podany, wymagałoby nowego pola
  * w zamówieniu (poza zakresem).
  */
-export function regulaDlaZamowienia<T extends Pick<CarrierRuleT, 'priority' | 'channel' | 'pattern' | 'carrier' | 'shippingModule'>>(
+export function regulaDlaZamowienia<T extends CarrierRuleT>(
   rules: readonly T[],
   z: {
     channel: Channel
@@ -126,11 +140,21 @@ export function regulaDlaZamowienia<T extends Pick<CarrierRuleT, 'priority' | 'c
     przewoznikRecznie?: boolean
   },
 ): { regula: T; powod: null } | { regula: null; powod: string } {
+  const inpost = z.channel === 'ALLEGRO' ? rodzajInpostAllegro(z.metodaDostawy) : null
+  if (inpost && (!z.przewoznikRecznie || z.shippingModule === 'WYSYLAM_Z_ALLEGRO' || z.shippingModule === 'INPOST_SHIPX')) {
+    if (inpost === 'unknown') return { regula: null, powod: POWOD_INPOST_ALLEGRO_NIEZNANA_METODA }
+    const regula = dopasowanaRegula(rules, z.channel, z.metodaDostawy)
+    if (!regula) return { regula: null, powod: POWOD_INPOST_ALLEGRO_BRAK_REGULY }
+    if (regula.carrier !== z.carrier || (z.shippingModule && z.shippingModule !== 'BRAK' && z.shippingModule !== 'INPOST_SHIPX'))
+      return { regula: null, powod: POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU }
+    return { regula, powod: null }
+  }
   const r = z.przewoznikRecznie ? null : dopasowanaRegula(rules, z.channel, z.metodaDostawy)
   if (r && r.carrier === z.carrier) return { regula: r, powod: null }
   const wprost = !r || KANALY_WYBORU_PRZEWOZNIKA.has(z.channel)
   if (!wprost || !z.carrier) return { regula: null, powod: r ? POWOD_REGULY_ZMIENIONE : POWOD_BRAK_REGULY }
-  const przewoznika = [...rules].sort((a, b) => a.priority - b.priority).filter((x) => x.carrier === z.carrier && (!x.channel || x.channel === z.channel))
+  const przewoznika = [...rules].sort((a, b) => a.priority - b.priority).filter((x) => x.carrier === z.carrier && (!x.channel || x.channel === z.channel) &&
+    (!inpost || (x.shippingModule !== 'WYSYLAM_Z_ALLEGRO' && !x.adapterKey?.startsWith('allegro.wysylam.'))))
   const bezModulu = !z.shippingModule || z.shippingModule === 'BRAK'
   const wybor = przewoznika.find((x) => bezModulu || x.shippingModule === z.shippingModule)
   if (wybor) return { regula: wybor, powod: null }
@@ -148,6 +172,6 @@ export function carrierFromRules(rules: readonly CarrierRuleT[], channel: Channe
 export async function loadCarrierRules(db: Db | Tx): Promise<CarrierRuleT[]> {
   return db.carrierRule.findMany({
     orderBy: { priority: 'asc' },
-    select: { priority: true, channel: true, pattern: true, carrier: true, shippingModule: true },
+    select: { priority: true, channel: true, pattern: true, carrier: true, shippingModule: true, adapterKey: true },
   })
 }

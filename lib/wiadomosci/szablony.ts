@@ -4,7 +4,7 @@
 // edytuje je jak własne, a wyłączony startowy nie wraca. Startowy w niezmienionej treści poprzedniej wersji
 // (`POPRZEDNIE_STARTOWE`) odczyt listy podnosi do bieżącej; zmieniony przez firmę zostaje. Klient bazy firmy (RLS).
 import type { PrismaClient } from '@prisma/client'
-import { organizationIdOf } from '../db'
+import { klientTylkoDoOdczytu, organizationIdOf } from '../db'
 import { MAKS_NAZWY, MAKS_TEMATU, MAKS_TRESCI, sprawdzSzablonWiadomosci } from './zmienne'
 
 type Db = PrismaClient
@@ -22,6 +22,16 @@ export interface SzablonStartowy {
 const KONTO_DO_ZWROTU = 'Prosimy o odpowiedź na tę wiadomość z numerem konta do zwrotu. Numer konta wystarczy wpisać w odpowiedzi, nigdzie indziej nie trzeba go podawać.'
 
 const ZWROT_PRZEZ_KANAL = 'Pieniądze wrócą przez {{zwrotPrzezKanal}} tą samą drogą, którą zapłacono; nie trzeba podawać numeru konta.'
+
+/** Treść startowego „Prośba o dopłatę” (osobno, żeby kolejna wersja trafiła do `POPRZEDNIE_STARTOWE` bez kopiowania). */
+const PROSBA_O_DOPLATE = [
+  'Dzień dobry,',
+  'prosimy o dopłatę{{#kwotaLinku}} {{kwotaLinku}}{{/kwotaLinku}} do zamówienia {{numerZamowienia}} ze sklepu {{nazwaSklepu}}.{{#tytulLinku}}\nPowód: {{tytulLinku}}{{/tytulLinku}}',
+  'Najwygodniej zapłacić online przez PayU pod tym adresem:\n{{linkPlatnosci}}',
+  '{{#rachunekFirmy}}Można też zapłacić zwykłym przelewem:\nOdbiorca: {{nazwaFirmy}}\nNumer rachunku: {{rachunekFirmy}}{{#kwotaLinku}}\nKwota: {{kwotaLinku}}{{/kwotaLinku}}\nTytuł przelewu: Zamówienie {{numerZamowienia}}{{/rachunekFirmy}}',
+  'Jeśli mają Państwo pytania, prosimy o odpowiedź na tę wiadomość.',
+  'Pozdrawiamy\n{{nazwaSklepu}}',
+].join('\n\n')
 
 /** Szablony startowe każdej firmy: krótko, bez danych klienta w temacie, nazwa sklepu z ustawień poczty. */
 export const STARTOWE: readonly SzablonStartowy[] = [
@@ -51,6 +61,15 @@ export const STARTOWE: readonly SzablonStartowy[] = [
       `{{#brakiBezDecyzji}}Czy brakujące pozycje doślemy później, czy zwrócimy za nie pieniądze, napiszemy w osobnej wiadomości.{{/brakiBezDecyzji}}{{^brakiBezDecyzji}}{{#kwotaDoZwrotu}}Za brakujące pozycje zwrócimy {{kwotaDoZwrotu}}.{{/kwotaDoZwrotu}}{{^kwotaDoZwrotu}}Za brakujące pozycje zwrócimy pieniądze.{{/kwotaDoZwrotu}}\n\n{{#zwrotPrzezKanal}}${ZWROT_PRZEZ_KANAL}{{/zwrotPrzezKanal}}{{^zwrotPrzezKanal}}${KONTO_DO_ZWROTU}{{/zwrotPrzezKanal}}{{/brakiBezDecyzji}}`,
       'Pozdrawiamy\n{{nazwaSklepu}}',
     ].join('\n\n'),
+  },
+  {
+    // link do płatności online z karty zamówienia (lib/platnosci-online): kwota i powód z linku, przelew jako druga
+    // droga, gdy firma ma rachunek w Danych firmy. Bez aktywnego linku `{{linkPlatnosci}}` wstrzymuje wysyłkę powodem
+    // „Najpierw utwórz link do płatności na karcie zamówienia” (ten sam mechanizm co inne luki)
+    key: 'prosba-o-doplate',
+    nazwa: 'Prośba o dopłatę',
+    temat: 'Zamówienie {{numerZamowienia}}: prośba o dopłatę',
+    tresc: PROSBA_O_DOPLATE,
   },
 ]
 
@@ -126,9 +145,12 @@ export class BladSzablonuWiadomosci extends Error {}
  * niezmienione startowe do bieżącej wersji. Podmiana to zapis warunkowy (`updateMany` po id ORAZ starym temacie
  * i treści): równoległy odczyt albo edycja firmy w tej samej chwili nie nadpisze cudzej zmiany, a druga podmiana trafia
  * w 0 wierszy (bez drugiego wpisu w dzienniku). Włączenie, nazwa i kolejność zostają takie, jakie ustawiła firma.
+ * Klient tylko do odczytu (panel zawieszonego konta hostingu) wraca bez zapisu: karta zamówienia i ekran szablonów
+ * czytają wtedy to, co już jest, a startowe dojdą (i podniosą się) przy pierwszym odczycie po odwieszeniu.
  */
 export async function zapewnijStartowe(db: Db): Promise<void> {
   organizationIdOf(db)
+  if (klientTylkoDoOdczytu(db)) return
   const rows = await db.orderMessageTemplate.findMany({ where: { key: { in: STARTOWE.map((s) => s.key) } }, select: { id: true, key: true, subject: true, body: true } })
   const jest = new Set(rows.map((r) => r.key))
   const brak = STARTOWE.map((s, i) => ({ s, i })).filter(({ s }) => !jest.has(s.key))

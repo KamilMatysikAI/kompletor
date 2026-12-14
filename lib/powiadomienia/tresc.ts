@@ -1,7 +1,7 @@
 // Treść wiadomości o alercie. Celowo NIE używa `Alert.message`: komunikaty błędów z zewnątrz
 // (FAKTURA_BLAD, KOREKTA_BLAD, BLAD_ZAMOWIENIA, ZAMOWIENIE_KANALU_BLAD) mogą nieść dane nabywcy. Wiadomość to etykieta
 // rodzaju, nazwa firmy, `ref` (id techniczne, numer zamówienia albo konto kanału), godzina i link do panelu.
-import { kindLabel } from './grupy'
+import { kindLabel, sciezkaZamowieniaAlertu } from './grupy'
 
 export interface AlertForMessage {
   kind: string
@@ -50,7 +50,8 @@ export function formatWarsaw(d: Date): string {
 
 export function alertMessage(a: AlertForMessage, orgName: string, publicUrl: string | null): string {
   const lines = [`**${kindLabel(a.kind)}** · ${plain(orgName, 80) || 'firma'}`, `Odnośnik: \`${safeRef(a.ref)}\``, `Godzina: ${formatWarsaw(a.createdAt)}`]
-  if (publicUrl) lines.push(`[Otwórz panel](${publicUrl}/pulpit)`)
+  const zamowienie = sciezkaZamowieniaAlertu(a.kind, a.ref)
+  if (publicUrl) lines.push(zamowienie ? `[Otwórz zamówienie](${publicUrl}${zamowienie})` : `[Otwórz panel](${publicUrl}/pulpit)`)
   return lines.join('\n')
 }
 

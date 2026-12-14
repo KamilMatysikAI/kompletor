@@ -124,7 +124,7 @@ describe('jedno nadanie z kartonami wybranymi przez operatora', () => {
 
   it('odmawia jedenastego kartonu Allegro przed odczytem zamówienia z kanału', async () => {
     await db.carrierRule.updateMany({ where: { carrier: 'ALLEGRO' }, data: { adapterKey: 'allegro.wysylam.zapis.v1', config: { zapisWlaczony: true } } })
-    const id = await zamowienie({ allegro: true })
+    const id = await zamowienie({ allegro: true, metoda: 'Allegro Kurier DPD (AD)' })
     expect(await nadaj(id, Array(10).fill('profil_maly'))).toMatchObject({ wynik: 'ODMOWA', powod: expect.stringMatching(/najwyżej 10/) })
     expect(registry.nadania).toHaveLength(0)
   })

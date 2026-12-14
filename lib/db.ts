@@ -39,8 +39,9 @@ export type OrgClientMode = 'login' | 'role'
 
 // rejestr w globalThis, jak pamięć klientów w prismaForOrg niżej. Next ładuje ten moduł osobno dla warstwy
 // tras API i warstwy stron; klient z pamięci globalnej utworzony w jednej warstwie był w drugiej „bez firmy”.
-const orgOfClient = ((globalThis as unknown as { kompletorOrgOfClient?: WeakMap<object, { organizationId: string; mode: OrgClientMode }> }).kompletorOrgOfClient ??=
-  new WeakMap<object, { organizationId: string; mode: OrgClientMode }>())
+const orgOfClient = ((globalThis as unknown as { kompletorOrgOfClient?: WeakMap<object, OrgClientInfo> }).kompletorOrgOfClient ??=
+  new WeakMap<object, OrgClientInfo>())
+type OrgClientInfo = { organizationId: string; mode: OrgClientMode; readOnly?: boolean }
 
 // Pula pg klienta firmy: pamięć klientów (OrgClientCache) sprawdza po niej, czy klient jest w użyciu (zapytanie,
 // transakcja albo oczekiwanie na połączenie), zanim go zamknie.
@@ -57,6 +58,11 @@ export interface ClientOpts {
   poolMax?: number
   /** Tylko testy: podmiana parametru startowego (symulacja poolera, który gubi `options`). */
   testStartupOptions?: string
+  /**
+   * klient firmy tylko do odczytu (`-c default_transaction_read_only=on`): każdy zapis odrzuca Postgres.
+   * Panel firmy z zawieszonym kontem hostingu (lib/hosting/konto.ts); worker i kanały dostają zwykłego klienta.
+   */
+  readOnly?: boolean
 }
 
 /** Adres bez parametru `options` i bez PGOPTIONS (pg łączy adres i env z konfiguracją — nadpisałyby rolę i firmę). */
@@ -96,11 +102,11 @@ const isHosted = () => appModeOf(process.env) === 'hosted'
 let roleModeWarned = false
 
 const VERIFY_SQL = `SELECT current_user AS role, session_user AS "sessionUser", current_setting('app.org_id', true) AS org,
-  r.rolbypassrls AS bypass, r.rolsuper AS superuser,
+  current_setting('default_transaction_read_only') AS ro, r.rolbypassrls AS bypass, r.rolsuper AS superuser,
   (SELECT count(*) FROM pg_auth_members m WHERE m.member = r.oid)::int AS "memberOf"
   FROM pg_roles r WHERE r.rolname = current_user`
 
-type VerifyRow = { role: string; sessionUser: string; org: string | null; bypass: boolean; superuser: boolean; memberOf: number }
+type VerifyRow = { role: string; sessionUser: string; org: string | null; ro: string; bypass: boolean; superuser: boolean; memberOf: number }
 
 // memberOf: rola aplikacji nie należy do żadnej innej (SET ROLE nie ma dokąd przejść); tryb LOGIN: sesja to sama rola
 function isolationOk(r: VerifyRow | undefined, expected: string, mode: OrgClientMode): boolean {
@@ -111,7 +117,7 @@ function isolationOk(r: VerifyRow | undefined, expected: string, mode: OrgClient
 
 const describeRow = (r: VerifyRow | undefined) => `rola ${r?.role ?? '?'}, sesja ${r?.sessionUser ?? '?'}`
 
-function build(connectionString: string, options: string | undefined, poolMax?: number, verify?: { org: string; mode: OrgClientMode }): PrismaClient {
+function build(connectionString: string, options: string | undefined, poolMax?: number, verify?: { org: string; mode: OrgClientMode; readOnly?: boolean }): PrismaClient {
   // Bez logów Prismy: przy błędzie wypisałaby argumenty zapytania (a także dane klientów).
   // Błędy łapią pętle i zapisują e.message do ImportIssue / Job.lastError / Order.flags.lastError / Alert.
   const config: pg.PoolConfig = { connectionString, ...(options ? { options } : {}), ...(poolMax ? { max: poolMax } : {}) }
@@ -121,6 +127,9 @@ function build(connectionString: string, options: string | undefined, poolMax?: 
     const res = await client.query<VerifyRow>(VERIFY_SQL)
     if (!isolationOk(res.rows[0], verify.org, verify.mode))
       throw new Error(`Połączenie firmy ${verify.org} bez izolacji (${describeRow(res.rows[0])}) — odmowa; sprawdź APP_DATABASE_URL i pooler (parametr options)`)
+    // klient tylko do odczytu (zawieszone konto) bez trybu tylko do odczytu w sesji = odmowa, nie cichy zapis
+    if (verify.readOnly && res.rows[0]?.ro !== 'on')
+      throw new Error(`Połączenie firmy ${verify.org} tylko do odczytu bez default_transaction_read_only — odmowa; sprawdź pooler (parametr options)`)
   }
   // `disposeExternalPool`: `$disconnect()` zamyka połączenia puli (bez tego zostają do wygaśnięcia bezczynności), a
   // kolejne zapytanie tego samego klienta zestawia nową pulę z tymi samymi opcjami, razem z hakiem `onConnect`.
@@ -141,11 +150,12 @@ export function assertOrgId(organizationId: string): void {
 export function createOrgClient(organizationId: string, opts: ClientOpts = {}): PrismaClient {
   assertOrgId(organizationId)
   const appUrl = appConnectionStringOf(opts)
+  const ro = opts.readOnly ? ' -c default_transaction_read_only=on' : ''
   let db: PrismaClient
   let mode: OrgClientMode
   if (appUrl) {
     mode = 'login'
-    db = build(appUrl, opts.testStartupOptions ?? `-c app.org_id=${organizationId}`, opts.poolMax, { org: organizationId, mode })
+    db = build(appUrl, opts.testStartupOptions ?? `-c app.org_id=${organizationId}${ro}`, opts.poolMax, { org: organizationId, mode, readOnly: !!opts.readOnly })
   } else {
     if (isHosted()) throw new Error('APP_MODE=hosted wymaga APP_DATABASE_URL (rola LOGIN logistyka_app z hasłem, README „Rola aplikacji”)')
     const ownerUrl = connectionStringOf(opts)
@@ -154,9 +164,16 @@ export function createOrgClient(organizationId: string, opts: ClientOpts = {}): 
       console.warn('[db] Brak APP_DATABASE_URL: klient firmy łączy się jako właściciel bazy z -c role=logistyka_app (sesja może wrócić do właściciela). Ustaw rolę LOGIN: npm run rola:aplikacji (README „Rola aplikacji”).')
     }
     mode = 'role'
-    db = build(ownerUrl, opts.testStartupOptions ?? `-c role=${APP_ROLE} -c app.org_id=${organizationId}`, opts.poolMax, { org: organizationId, mode })
+    db = build(ownerUrl, opts.testStartupOptions ?? `-c role=${APP_ROLE} -c app.org_id=${organizationId}${ro}`, opts.poolMax, { org: organizationId, mode, readOnly: !!opts.readOnly })
   }
-  orgOfClient.set(db, { organizationId, mode })
+  if (opts.readOnly) {
+    // klient z rozszerzeniem to nowy obiekt: pula przechodzi na niego, żeby pamięć klientów firm (OrgClientCache)
+    // widziała zapytania w toku i nie zamknęła klienta w użyciu
+    const pool = poolOfClient.get(db)
+    db = zrozumialyZapisWstrzymany(db)
+    if (pool) poolOfClient.set(db, pool)
+  }
+  orgOfClient.set(db, { organizationId, mode, readOnly: !!opts.readOnly })
   return db
 }
 
@@ -175,7 +192,16 @@ export function orgClientModeOf(db: object): OrgClientMode {
   return orgClientInfo(db).mode
 }
 
-function orgClientInfo(db: object): { organizationId: string; mode: OrgClientMode } {
+/**
+ * Czy to klient firmy tylko do odczytu (`prismaForOrgReadOnly`, panel zawieszonego konta hostingu). Bez zapytania do
+ * bazy: znacznik z rejestru klientów. Klient spoza rejestru (systemowy, transakcja, atrapa w teście) → false, czyli
+ * zwykła droga zapisu bez zmian.
+ */
+export function klientTylkoDoOdczytu(db: object): boolean {
+  return orgOfClient.get(db)?.readOnly === true
+}
+
+function orgClientInfo(db: object): OrgClientInfo {
   const info = orgOfClient.get(db)
   if (!info) throw new Error('Operacja wymaga klienta firmy (createOrgClient), a dostała klienta bez firmy')
   return info
@@ -463,7 +489,7 @@ export class OrgClientCache {
 
 // ─── Klienci współdzieleni przez aplikację Next (lazy, żeby build nie wymagał bazy) ─────────────────
 
-const globalForPrisma = globalThis as unknown as { prismaSystem?: PrismaClient; prismaOrgs?: OrgClientCache }
+const globalForPrisma = globalThis as unknown as { prismaSystem?: PrismaClient; prismaOrgs?: OrgClientCache; prismaOrgsRo?: OrgClientCache }
 
 export function systemPrisma(): PrismaClient {
   if (!globalForPrisma.prismaSystem) globalForPrisma.prismaSystem = createSystemClient({ poolMax: 3 })
@@ -473,4 +499,57 @@ export function systemPrisma(): PrismaClient {
 export function prismaForOrg(organizationId: string): PrismaClient {
   globalForPrisma.prismaOrgs ??= new OrgClientCache(orgClientLimitsOf(process.env, 5))
   return globalForPrisma.prismaOrgs.get(organizationId)
+}
+
+/** komunikat dla zapisu odrzuconego przez klienta tylko do odczytu (akcje pokazują `e.message`). */
+export const KOMUNIKAT_ZAPISU_WSTRZYMANEGO =
+  'Konto firmy jest zawieszone: panel działa tylko do odczytu i eksportu, zmiany są wstrzymane do odwieszenia konta.'
+
+/** Zapis odrzucony przez klienta tylko do odczytu (Postgres 25006 „read-only transaction”). */
+export class ZapisWstrzymanyError extends Error {
+  constructor() {
+    super(KOMUNIKAT_ZAPISU_WSTRZYMANEGO)
+    this.name = 'ZapisWstrzymanyError'
+  }
+}
+
+// r2: po KODZIE Postgresa w polach błędu (`code`, `originalCode` w błędzie, `meta` albo `cause`), nie po
+// ciągu „25006” gdziekolwiek w treści; tekst Postgresa „read-only transaction” zostaje jako zapas
+const READ_ONLY_RE = /read-only transaction/
+function kodTylkoOdczytu(e: unknown, glebokosc = 0): boolean {
+  if (!e || typeof e !== 'object' || glebokosc > 4) return false
+  const o = e as Record<string, unknown>
+  if (o['code'] === '25006' || o['originalCode'] === '25006') return true
+  return ['meta', 'cause', 'driverAdapterError'].some((k) => kodTylkoOdczytu(o[k], glebokosc + 1))
+}
+/** Czy błąd to zapis odrzucony przez transakcję tylko do odczytu (eksport dla testów). */
+export function bladTylkoOdczytu(e: unknown): boolean {
+  if (kodTylkoOdczytu(e)) return true
+  const meta = (e as { meta?: unknown } | null)?.meta
+  return READ_ONLY_RE.test(`${(e as Error | null)?.message ?? ''} ${meta ? JSON.stringify(meta) : ''}`)
+}
+
+/** Odrzucony zapis = `ZapisWstrzymanyError` z ludzkim komunikatem zamiast surowego błędu bazy; inne błędy bez zmian. */
+function zrozumialyZapisWstrzymany(db: PrismaClient): PrismaClient {
+  return db.$extends({
+    query: {
+      async $allOperations({ args, query }) {
+        try {
+          return await query(args)
+        } catch (e) {
+          if (bladTylkoOdczytu(e)) throw new ZapisWstrzymanyError()
+          throw e
+        }
+      },
+    },
+  }) as unknown as PrismaClient
+}
+
+/**
+ * klient firmy tylko do odczytu (panel firmy z zawieszonym kontem hostingu). Osobna pamięć klientów z małą pulą
+ * (2 połączenia na firmę), z tymi samymi limitami liczby i bezczynności co zwykli klienci firm.
+ */
+export function prismaForOrgReadOnly(organizationId: string): PrismaClient {
+  globalForPrisma.prismaOrgsRo ??= new OrgClientCache(orgClientLimitsOf(process.env, 2), { readOnly: true })
+  return globalForPrisma.prismaOrgsRo.get(organizationId)
 }

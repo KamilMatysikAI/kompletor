@@ -27,8 +27,9 @@ import { BladPoprawki, daneUsuniete, PRZESYLKA_JEST, poprawDostawe, type Poprawk
 import { punktOdbioruZBazy } from '../klienci/wejscia'
 import { daneKlientaPaczki } from '../klienci/odczyt'
 import { CARRIER_LABEL } from '../panel/format'
+import { rodzajInpostAllegro } from '../rdzen/inpost-allegro'
 import { lockOrder } from '../rdzen/przejscia'
-import { NAZWA_MODULU, regulaDlaZamowienia } from '../rdzen/przewoznicy'
+import { NAZWA_MODULU, POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU, regulaDlaZamowienia } from '../rdzen/przewoznicy'
 import { flagsOf } from '../rdzen/rezerwacja'
 import { runTx } from '../rdzen/stan'
 import type { Env } from '../sekrety'
@@ -105,7 +106,7 @@ export function opcjeZRegul(reguly: readonly { priority: number; channel: Channe
 
 const KOMUNIKAT_PUNKT_POPRZEDNI = 'Punktu odbioru poprzedniego przewoźnika nie możemy przenieść na nowego: wpisz albo wyszukaj punkt nowego przewoźnika (albo zostaw pole puste przy kurierze pod adres).'
 const komunikatPaczkopunkt = (punkt: string) =>
-  `Punkt „${punkt}” to punkt obsługi InPost, a nie paczkomat: nadania do takiego punktu przewoźnikiem z umowy firmy Kompletor jeszcze nie obsługuje. Nadaj paczkę przez Wysyłam z Allegro albo ustal z kupującym inny punkt albo adres dostawy.`
+  `Punkt „${punkt}” to punkt obsługi InPost, a nie paczkomat: ustal z kupującym inny punkt albo adres dostawy.`
 
 /**
  * punkt, który po samym kodzie należy do innej sieci (paczkomat InPost dla DPD, GLS, Orlenu; punkt Orlen
@@ -184,10 +185,19 @@ const POLA = { id: true, channel: true, channelAccountId: true, status: true, ca
 
 const BRAK_OPCJI = 'Tego sposobu wysyłki nie ma w ustawieniach przewoźników firmy dla tego zamówienia (Ustawienia → Wysyłka i druk → Przewoźnicy).'
 
-/** Usługi do wyboru dla zamówienia: paczka dodatkowa bez Wysyłam z Allegro (PACZKA_BEZ_ALLEGRO). */
-function opcjeDlaZamowienia(reguly: Awaited<ReturnType<typeof regulyFirmy>>, o: { channel: Channel; parentOrderId: string | null }): OpcjaWysylki[] {
-  const opcje = opcjeZRegul(reguly, o.channel)
-  return o.parentOrderId ? opcje.filter((x) => x.shippingModule !== 'WYSYLAM_Z_ALLEGRO') : opcje
+type DaneOpcji = Pick<ZamowienieZmiany, 'channel' | 'parentOrderId' | 'deliveryMethod'>
+
+function powodNiedostepnejUslugi(reguly: Awaited<ReturnType<typeof regulyFirmy>>, o: DaneOpcji, opcja: OpcjaWysylki): string | null {
+  if (o.parentOrderId && opcja.shippingModule === 'WYSYLAM_Z_ALLEGRO') return PACZKA_BEZ_ALLEGRO
+  if (o.channel !== 'ALLEGRO' || !rodzajInpostAllegro(o.deliveryMethod)) return null
+  if (opcja.shippingModule === 'WYSYLAM_Z_ALLEGRO') return POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU
+  if (opcja.shippingModule === 'INPOST_SHIPX')
+    return regulaDlaZamowienia(reguly, { ...opcja, channel: o.channel, metodaDostawy: o.deliveryMethod }).powod
+  return null
+}
+
+function opcjeDlaZamowienia(reguly: Awaited<ReturnType<typeof regulyFirmy>>, o: DaneOpcji): OpcjaWysylki[] {
+  return opcjeZRegul(reguly, o.channel).filter((opcja) => !powodNiedostepnejUslugi(reguly, o, opcja))
 }
 
 /**
@@ -261,7 +271,8 @@ export async function stanZmianySposobu(db: PrismaClient, orderId: string, env: 
   const pobranie = jestPobranie(o)
   const uwagi = [KOSZT_KLIENTA]
   if (o.parentOrderId && o.shippingModule === 'WYSYLAM_Z_ALLEGRO') uwagi.unshift(PACZKA_BEZ_ALLEGRO)
-  if (o.channel === 'ALLEGRO' && o.carrier === 'ALLEGRO') uwagi.unshift(ALLEGRO_OGRANICZENIE)
+  if (o.channel === 'ALLEGRO' && o.carrier === 'ALLEGRO')
+    uwagi.unshift(rodzajInpostAllegro(o.deliveryMethod) ? POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU : ALLEGRO_OGRANICZENIE)
   if (pobranie) uwagi.push('Zamówienie za pobraniem: usługi bez pobrania są na liście, ale zmiana na nie zostanie odrzucona.')
   // paczki z podziału i dosłania to osobne zamówienia: zmiana dotyczy tylko tej paczki (paczka wydzielona po zmianie dziedziczy wybór)
   const rodzic = o.parentOrderId ?? orderId
@@ -300,7 +311,8 @@ export async function zmienSposobWysylki(
   const reguly = await regulyFirmy(db)
   const opcja = opcjeZRegul(reguly, zam.channel).find((x) => x.klucz === z.klucz)
   if (!opcja) return { wynik: 'ODMOWA', powod: BRAK_OPCJI }
-  if (zam.parentOrderId && opcja.shippingModule === 'WYSYLAM_Z_ALLEGRO') return { wynik: 'ODMOWA', powod: PACZKA_BEZ_ALLEGRO }
+  const powodOpcji = powodNiedostepnejUslugi(reguly, zam, opcja)
+  if (powodOpcji) return { wynik: 'ODMOWA', powod: powodOpcji }
   if (zam.carrier && zam.shippingModule && kluczOpcji(zam.carrier, zam.shippingModule) === opcja.klucz) {
     // ten sam sposób = bez zmian, chyba że nadanie wybrałoby go tylko ze znacznikiem, a znacznika nie ma
     // (zgubiony): wtedy dopisujemy sam znacznik, pod tymi samymi blokadami co zmiana
@@ -442,7 +454,7 @@ export async function stanSposobuNowejPaczki(db: PrismaClient, orderId: string):
   const modul = o.shippingModule && o.shippingModule !== 'BRAK' ? ` (${NAZWA_MODULU[o.shippingModule]})` : ''
   const obecnaEtykieta = ta?.etykieta ?? (o.carrier ? `${CARRIER_LABEL[o.carrier]}${modul}` : 'bez przewoźnika')
   // nowa paczka ma rodzica: lista jak dla paczki dodatkowej
-  const opcje = opcjeDlaZamowienia(reguly, { channel: o.channel, parentOrderId: o.parentOrderId ?? o.id }).filter((x) => x.klucz !== obecna)
+  const opcje = opcjeDlaZamowienia(reguly, { ...o, parentOrderId: o.parentOrderId ?? o.id }).filter((x) => x.klucz !== obecna)
   return { obecna, obecnaEtykieta, opcje, pobranie: jestPobranie(o), metodaDostawy: o.deliveryMethod, domyslnaBezNadania: o.shippingModule === 'WYSYLAM_Z_ALLEGRO' }
 }
 
@@ -456,9 +468,11 @@ export async function sprawdzSposobNowejPaczki(db: PrismaClient, zrodloId: strin
   const zam = await db.order.findUnique({ where: { id: zrodloId }, select: POLA })
   if (!zam) return { powod: 'Nie ma takiego zamówienia.' }
   if (zam.carrier && zam.shippingModule && kluczOpcji(zam.carrier, zam.shippingModule) === z.klucz) return null
-  const opcja = opcjeZRegul(await regulyFirmy(db), zam.channel).find((x) => x.klucz === z.klucz)
+  const reguly = await regulyFirmy(db)
+  const opcja = opcjeZRegul(reguly, zam.channel).find((x) => x.klucz === z.klucz)
   if (!opcja) return { powod: BRAK_OPCJI }
-  if (opcja.shippingModule === 'WYSYLAM_Z_ALLEGRO') return { powod: PACZKA_BEZ_ALLEGRO }
+  const powodOpcji = powodNiedostepnejUslugi(reguly, { ...zam, parentOrderId: zam.id }, opcja)
+  if (powodOpcji) return { powod: powodOpcji }
   if (jestPobranie(zam) && !opcja.pobranie) return { powod: `„${opcja.etykieta}” nie obsługuje pobrania, a zamówienie jest za pobraniem: wybierz usługę z pobraniem.` }
   if (opcja.rodzaj === 'ODBIOR' || opcja.rodzaj === 'Z_KANALU') return { opcja }
   const d = await punktPrzedZmiana(db, zrodloId, o.actorId, o.env ?? process.env)

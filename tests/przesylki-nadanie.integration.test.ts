@@ -15,7 +15,7 @@ import { zapiszRekordKlienta } from '@/lib/klienci/zapis'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { packOrder } from '@/lib/rdzen/rozchod'
 import { etykietaZamowienia } from '@/lib/wysylka/etykieta-przewoznika'
-import { bramkaDodatkowej, bramkaNadania, moznaPoprawicAdres, ROZSTRZYGNIECIE_AUDIT, rozstrzygnijRecznie, sprawdzPrzesylke, TWORZENIE_ZAWIESZONE_MS, utworzDodatkowa, utworzPrzesylke, widokPrzesylki, type DepsNadania } from '@/lib/wysylka/nadanie'
+import { bramkaDodatkowej, bramkaNadania, KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ, moznaPoprawicAdres, ROZSTRZYGNIECIE_AUDIT, rozstrzygnijRecznie, sprawdzPrzesylke, TWORZENIE_ZAWIESZONE_MS, utworzDodatkowa, utworzPrzesylke, widokPrzesylki, type DepsNadania } from '@/lib/wysylka/nadanie'
 import { NUMER_NADANIA_GOTOWY } from '@/lib/wysylka/zdarzenia'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
 import { DPD_DEMO, DPD_FID, DPD_LOGIN, DPD_PASSWORD, DPD_WAYBILL, dpdAtrapa, json, NADAWCA_TESTOWY, type DpdReply } from './dpd-atrapa'
@@ -275,6 +275,37 @@ describe('izolacja firm', () => {
 })
 
 describe('InPost ShipX: numer nadania przychodzi po utworzeniu', () => {
+  it.each([
+    ['Allegro Paczkomaty InPost', 'inpost_locker_allegro', 500],
+    ['Allegro miniKurier InPost 24', 'inpost_letter_allegro', 500],
+    ['Allegro Kurier24 InPost', 'inpost_courier_allegro', 12000],
+  ] as const)('%s: ręcznie i z przycisku trafia do ShipX jako %s', async (deliveryMethod, service, weightG) => {
+    const shipx = inpostAtrapa()
+    const env = { ...ENV, INPOST_TOKEN }
+    const d: DepsNadania = { fetch: shipx.fetchImpl, env, secrets: { env, envFallback: true } }
+    const locker = service === 'inpost_locker_allegro'
+    await db.carrierRule.create({ data: {
+      priority: 99, channel: 'ALLEGRO', pattern: 'inpost', carrier: locker ? 'PACZKOMATY' : 'INPOST_KURIER',
+      shippingModule: 'INPOST_SHIPX', adapterKey: 'inpost.shipx.zapis.v1',
+      config: { baseUrl: INPOST_SANDBOX, organizationId: INPOST_ORG, zapisWlaczony: true },
+    } })
+    await db.channelConfig.updateMany({ where: { channel: 'ALLEGRO' }, data: { statusMode: 'PRACA' } })
+    const productId = await product(db, 'SHIPX-ALLEGRO', 10)
+    const paczka = { lengthCm: 30, widthCm: 20, heightCm: 7, weightG }
+    await zapiszProfilePaczek(db, [{ ...paczka, id: 'mala', nazwa: 'Karton', operator: 'shipx' }], 'u')
+    const email = 'test1234+abcdef1234@allegromail.pl'
+    for (const wybor of [{ recznaPaczka: paczka }, { gabaryt: 'profil_mala' }]) {
+      const { orderId } = await ingestOrder(db, order([{ productId, qty: 1 }], { channel: 'ALLEGRO', deliveryMethod, currency: 'PLN' }), { now: T0 })
+      const odbiorca = { ...ODBIORCA, dostawa: { ...ODBIORCA.dostawa!, email }, punktOdbioru: locker ? { kod: 'POZ08M', nazwa: null } : null }
+      await zapiszRekordKlienta(db, orderId!, rekordZOdbiorcy(odbiorca), { source: 'RECZNE', fetchedAt: T0, env })
+      expect(await utworzPrzesylke(db, { orderId: orderId!, userId: 'u', ...wybor }, d)).toMatchObject({ wynik: 'UTWORZONA' })
+      const body = shipx.shipments.at(-1)!.body
+      expect(body).toMatchObject({ service, receiver: { email } })
+      expect(body.custom_attributes).toMatchObject(locker ? { target_point: 'POZ08M' } : expect.not.objectContaining({ target_point: expect.anything() }))
+    }
+    expect(shipx.shipments).toHaveLength(2)
+  })
+
   it('automatyczne nadanie przypisuje jeden wydruk przy opóźnionej etykiecie. Sprawdza płatność i kompletność', async () => {
     const shipx = inpostAtrapa()
     const env = { ...ENV, INPOST_TOKEN }
@@ -861,6 +892,30 @@ describe('drobne z', () => {
     expect(await przesylkaZamowienia(db, s.id, id)).toBe(true)
     expect(await przesylkaZamowienia(db, s.id, inne)).toBe(false)
     expect(await przesylkaZamowienia(dbB, s.id, id)).toBe(false)
+  })
+})
+
+// konto firmy zawieszone przez dostawcę hostingu = nic do przewoźnika, komunikat z krokiem
+// „po odwieszeniu kliknij ponownie”, ta sama referencja po odwieszeniu (bez drugiej paczki).
+describe('konto firmy zawieszone (hosting)', () => {
+  const stanKonta = (stan: 'suspended' | 'active') =>
+    sys.hostingAccount.upsert({ where: { organizationId: ORG_A }, create: { organizationId: ORG_A, stan }, update: { stan } })
+
+  it('zawieszona: BLAD z komunikatem o ponowieniu po odwieszeniu, zero żądań; po odwieszeniu ten sam wiersz, jedna paczka', async () => {
+    await firma()
+    const id = await zamowienie()
+    await stanKonta('suspended')
+    const w = await utworz(id)
+    expect(w).toMatchObject({ wynik: 'BLAD', powod: KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ })
+    expect(KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ).toMatch(/Po odwieszeniu konta kliknij „Utwórz przesyłkę” ponownie/)
+    expect(atrapa.calls).toEqual([])
+    const s = await db.shipment.findFirstOrThrow({ where: { orderId: id } })
+    expect(s).toMatchObject({ state: 'BLAD', failureKind: 'PRZEJSCIOWY', lastError: KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ })
+    await stanKonta('active')
+    expect(await utworz(id)).toMatchObject({ wynik: 'UTWORZONA' })
+    expect(numery()).toBe(1)
+    expect(await db.shipment.count({ where: { orderId: id } })).toBe(1)
+    expect((await db.shipment.findFirstOrThrow({ where: { orderId: id } })).reference).toBe(s.reference)
   })
 })
 

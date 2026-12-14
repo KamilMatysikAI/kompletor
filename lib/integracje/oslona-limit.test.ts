@@ -227,3 +227,24 @@ describe('odczyt w tle zostawia rezerwę konta dla zapisów', () => {
     expect(c.z.sny).toEqual([])
   })
 })
+
+describe('zamówienie podjazdu kuriera', () => {
+  it('`zamowOdbior` idzie przez limit konta jak zapis z tła i jest na liście wstrzymań przy zawieszeniu', async () => {
+    const { WSTRZYMANE_PRZY_ZAWIESZENIU } = await import('./oslona')
+    expect(WSTRZYMANE_PRZY_ZAWIESZENIU.has('zamowOdbior')).toBe(true)
+    let wywolania = 0
+    const adapter = {
+      manifest: { adapterKey: 'atrapa.v1', rateLimit: RATE_30 },
+      testConnection: async () => ({ ok: true, message: 'ok' }),
+      zamowOdbior: async () => {
+        wywolania++
+        return { kind: 'OK' }
+      },
+    } as unknown as ChannelAdapter
+    const c = zegar()
+    pusty(c.z.teraz)
+    const a = (await oslonAdapter(db, adapter, konto, { now: c.now, sleep: c.sleep })) as ChannelAdapter & { zamowOdbior: (r: unknown, ref: string) => Promise<unknown> }
+    expect(await a.zamowOdbior({}, 'ref-1').catch((x: unknown) => x)).toBeInstanceOf(LimitTempaError)
+    expect(wywolania).toBe(0)
+  })
+})

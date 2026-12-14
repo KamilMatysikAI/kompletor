@@ -7,7 +7,7 @@
 import type { Order, OrderStatus } from '@prisma/client'
 import { dokumentPrzedWydaniem, parseUstawieniaDokumentow } from '../dokumenty/ustawienia'
 import { stanObieguZk } from '../fakturownia/obieg-zk'
-import { czekaNaPrzedsprzedaz, hintAllocate, mergeFlags } from './rezerwacja'
+import { czekaNaPrzedsprzedaz, flagsOf, hintAllocate, mergeFlags } from './rezerwacja'
 import { wydajZMagazynuWlasnegoInTx } from './rozchod'
 import { advisoryLock, type Db, DEFAULT_WAREHOUSE, orderLockKey, runTx, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
@@ -83,6 +83,12 @@ export interface FaktyPrzejscia {
    * true (dawna ścieżka). false w firmie bez programu do faktur albo bez ustawienia „Dokument przed wysyłką”.
    */
   dokumentWymagany?: boolean
+  /**
+   * zamówienie „ponowna wysyłka” bez pozycji (flaga `ponownaWysylkaZ`, lib/zamowienia/ponowna-wysylka.ts): paczka bez
+   * towaru w Kompletorze (towar należy do zamówienia źródłowego), więc idzie przez pakowanie, dokument i „Do wysyłki”
+   * jak paczka z towarem, a nie jak zamówienie bez wysyłki (e-book). Brak pola = false.
+   */
+  ponownaWysylka?: boolean
 }
 
 type DbLike = Db | Tx
@@ -99,6 +105,8 @@ export async function faktyPrzejscia(db: DbLike, o: Pick<Order, 'id' | 'packageN
   const ids = [...new Set(lines.flatMap((l) => l.productId ? [l.productId] : []))]
   const digital = new Set(ids.length ? (await db.product.findMany({ where: { id: { in: ids }, kind: 'DIGITAL' }, select: { id: true } })).map((p) => p.id) : [])
   const zasady = opts.zasady ?? (await zasadyWydania(db, o.id))
+  // ponowna wysyłka: tylko zamówienie bez żadnej nieusuniętej pozycji (jedno zapytanie więcej wyłącznie w takim przypadku)
+  const ponownaWysylka = !lines.length && (await ponownaWysylkaBezPozycji(db, o.id))
   // zamówienie w obcej walucie nie dostanie dokumentu z Kompletora (faktura ręcznie, waluta.ts), więc
   // „Dokument przed wysyłką” go nie zatrzymuje: wydanie i statusy idą jak w firmie bez programu do faktur
   // przy „Faktury w walucie zamówienia” (wFirma) obca waluta czeka na dokument jak PLN, poza zamówieniem
@@ -122,7 +130,15 @@ export async function faktyPrzejscia(db: DbLike, o: Pick<Order, 'id' | 'packageN
     ...(czekaNaDokument ? { blokadaWysylkiZk: true } : {}),
     ...(zk?.powod ? { blokadaZk: zk.powod } : {}),
     ...(bezDokumentu ? { dokumentWymagany: false } : {}),
+    ...(ponownaWysylka ? { ponownaWysylka: true } : {}),
   }
+}
+
+/** Zamówienie z flagą `ponownaWysylkaZ` i bez nieusuniętych pozycji (ten sam warunek co pakowanie w rozchodzie). */
+async function ponownaWysylkaBezPozycji(db: DbLike, orderId: string): Promise<boolean> {
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { flags: true } })
+  if (!o || !flagsOf(o).ponownaWysylkaZ) return false
+  return (await db.orderLine.count({ where: { orderId, removed: false } })) === 0
 }
 
 /**
@@ -165,7 +181,8 @@ export function powodOdmowy(o: Pick<Order, 'status' | 'carrier' | 'pendingAction
   if (o.pendingAction && to !== 'DO_REALIZACJI') return 'Anulowanie w toku (faktura w drodze) — poczekaj na rozstrzygnięcie'
   if ((to === 'DO_WYSLANIA' || to === 'WYSLANE') && f.blokadaWysylkiZk) return 'Obieg ZK czeka na dokument sprzedaży i przekazanie PDF'
   if ((to === 'ZBIERANIE' || to === 'ZEBRANE') && f.blokadaZk) return f.blokadaZk
-  if (to === 'ZBIERANIE' && !f.aktywne && !f.towarZk) {
+  // ponowna wysyłka: karta zbierania bez towaru (pakujący nadaje zwróconą paczkę), więc zbieranie nie odmawia
+  if (to === 'ZBIERANIE' && !f.aktywne && !f.towarZk && !f.ponownaWysylka) {
     if (bezPaczki(f)) return 'Zamówienie bez wysyłki: zostaje sama usługa (np. e-book), towaru nie ma albo odrzucono go w całości — bez zbierania, zamówienie przejdzie do faktury automatem'
     return 'Nic do zbierania: brak zarezerwowanych pozycji'
   }
@@ -173,13 +190,17 @@ export function powodOdmowy(o: Pick<Order, 'status' | 'carrier' | 'pendingAction
   const goods = f.towarZk || f.aktywne + f.wFakturze + f.wydane
   if (to === 'DO_WYSLANIA' || to === 'DO_ODBIORU') {
     if (f.wFakturze || (f.aktywne && !f.wydanieWlasne)) return 'Najpierw faktura (albo „wyślij bez faktury”): towar nie jest jeszcze wydany z magazynu'
-    if (!goods) return f.dokumentWymagany === false ? 'Zamówienie bez wysyłki (sama usługa, np. e-book): wybierz „Odebrane”' : 'Zamówienie bez wysyłki (sama usługa, np. e-book): po fakturze „Odebrane”'
+    // ponowna wysyłka bez towaru: dokument przed wysyłką jak przy paczce z towarem (lustro wFirmy: faktura zawsze przed)
+    if (f.ponownaWysylka) {
+      if (!f.fakturaWystawiona && f.dokumentWymagany !== false)
+        return f.wydanieWlasne ? 'Najpierw dokument sprzedaży: firma wymaga go przed wysyłką (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży)' : 'Najpierw faktura: ponowna wysyłka dostaje własną fakturę z samą pozycją dostawy'
+    } else if (!goods) return f.dokumentWymagany === false ? 'Zamówienie bez wysyłki (sama usługa, np. e-book): wybierz „Odebrane”' : 'Zamówienie bez wysyłki (sama usługa, np. e-book): po fakturze „Odebrane”'
     if (f.wydanieWlasne && f.aktywne && f.dokumentWymagany && !f.fakturaWystawiona) return 'Najpierw dokument sprzedaży: firma wymaga go przed wysyłką (Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży)'
     if (to === 'DO_ODBIORU' && o.carrier !== 'OSOBISTY') return '„Do odbioru” tylko dla odbioru osobistego'
     if (to === 'DO_WYSLANIA' && o.carrier === 'OSOBISTY') return 'Odbiór osobisty: wybierz „Do odbioru”'
   }
   if (to === 'ODEBRANE' && o.status === 'SPAKOWANE') {
-    if (goods) return '„Odebrane” zaraz po spakowaniu tylko dla zamówienia bez wysyłki (sama usługa, np. e-book)'
+    if (goods || f.ponownaWysylka) return '„Odebrane” zaraz po spakowaniu tylko dla zamówienia bez wysyłki (sama usługa, np. e-book)'
     if (!f.fakturaWystawiona && f.dokumentWymagany !== false) return 'Najpierw faktura: zamówienie bez wysyłki kończy się po jej wystawieniu'
   }
   return null

@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
+import { rejestracjaOtwarta } from '@/lib/hosting/rejestracja'
 import { currentSession } from '@/lib/panel/kontekst'
 import { FormularzLogowania } from './formularz'
 
@@ -23,6 +24,13 @@ export default async function Logowanie() {
       <p className="login-foot small muted">
         <Link href="/nie-pamietam-hasla">Nie pamiętam hasła</Link>
       </p>
+      {/* założenie firmy formularzem: tylko hosting z otwartą rejestracją (APP_MODE=hosted i REJESTRACJA_OTWARTA=1),
+          ten sam warunek co strona /rejestracja; self-host i zamknięta rejestracja bez linku */}
+      {rejestracjaOtwarta(process.env) && (
+        <p className="login-foot small muted">
+          Nie masz konta? <Link href="/rejestracja">Załóż konto</Link>
+        </p>
+      )}
     </main>
   )
 }

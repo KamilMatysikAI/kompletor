@@ -490,7 +490,7 @@ Liczby dzisiejszego dnia (Europe/Warsaw) jak pulpit „Dziś” w panelu, bez pa
 {
   "dzien": "2026-11-03",
   "stanNa": "2026-11-03T21:00:00.000Z",
-  "sprzedaz": { "zamowien": 12, "brutto": 1234.5, "konta": [{ "konto": "WOO:sd", "nazwa": "Sklep Demo", "zamowien": 8, "brutto": 900 }], "pozaRealizacja": { "przedStartem": 0, "nieprzyjete": 0, "pominiete": 0, "anulowane": 1 } },
+  "sprzedaz": { "zamowien": 12, "brutto": 1234.5, "konta": [{ "konto": "WOO:sd", "nazwa": "Sklep Demo", "zamowien": 8, "brutto": 900 }], "pozaRealizacja": { "przedStartem": 0, "sprzedPunktuCiecia": 0, "nieprzyjete": 0, "pominiete": 0, "anulowane": 1 } },
   "praca": { "doSpakowania": 5, "brakujePozycji": 1, "zamowienZBrakami": 1, "doWyjasnienia": 0, "nieoplaconeZRezerwacja": 2, "fakturaNieWystawiona": 0, "ruchyDoPoprawyWfirmie": 0, "nadmiaryRezerwacji": 0 },
   "wyslaneDzis": 7
 }

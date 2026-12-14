@@ -771,6 +771,7 @@ export class AllegroAdapter implements ChannelAdapter, OrderFeed, RecipientReade
           name: str(o['name']),
           qty: stock['available'] === null ? null : readInt(stock['available'], `stan oferty ${id}`),
           active: str(obiekt(o['publication'])['status']) === 'ACTIVE',
+          channelStatus: str(obiekt(o['publication'])['status']),
           // cena sprzedaży Allegro jest brutto (PLN); stawki VAT lista ofert nie podaje
           priceGross: allegroPrice(obiekt(obiekt(o['sellingMode'])['price'])),
           currency: str(obiekt(obiekt(o['sellingMode'])['price'])['currency']) ?? 'PLN',

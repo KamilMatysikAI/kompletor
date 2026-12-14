@@ -13,7 +13,8 @@ import { cookies, headers } from 'next/headers'
 import { notFound, redirect } from 'next/navigation'
 import { cache } from 'react'
 import type { MemberRole, PrismaClient } from '@prisma/client'
-import { prismaForOrg, systemPrisma } from '@/lib/db'
+import { prismaForOrg, prismaForOrgReadOnly, systemPrisma } from '@/lib/db'
+import { tylkoOdczyt } from '@/lib/hosting/konto'
 import { PASSWORD_PATH, PATH_HEADER } from '@/lib/auth/sesja-ciasteczko'
 import { resolveSession, SESSION_COOKIE, type SessionContext } from '@/lib/auth/sesje'
 import type { Permission } from '@/lib/auth/uprawnienia'
@@ -54,8 +55,16 @@ export const requireLayoutSession = cache(async (): Promise<PanelContext> => {
   const s = await requireLogin()
   // każdy ekran panelu wymaga podglądu (rola bez niego nie widzi niczego; przegląd, drobne 1)
   if (!s.permissions.has('panel.podglad')) notFound()
-  return { ...s, db: prismaForOrg(s.organization.organizationId) }
+  return { ...s, db: klientPanelu(s) }
 })
+
+/**
+ * klient bazy panelu. Firma z zawieszonym kontem hostingu dostaje klienta tylko do odczytu (każdy zapis
+ * z ekranu albo akcji serwera odrzuca Postgres; baner w layoucie mówi dlaczego). Firma bez konta hostingu — jak dotąd.
+ */
+export function klientPanelu(s: Pick<SessionContext, 'organization'>): PrismaClient {
+  return tylkoOdczyt(s.organization.hosting) ? prismaForOrgReadOnly(s.organization.organizationId) : prismaForOrg(s.organization.organizationId)
+}
 
 export const requireSession = cache(async (): Promise<PanelContext> => {
   const ctx = await requireLayoutSession()

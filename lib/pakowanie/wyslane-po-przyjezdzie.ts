@@ -35,6 +35,7 @@ import { automatyWysylki, regulyDrogiPrzewoznikow, sledzeniePrzewoznikow, type A
 import { adapterDlaPrzesylki, type DepsNadania, progZawieszenia, zrodloSekretow } from '../wysylka/nadanie'
 import { SledzenieDpdPrzebiegu } from '../wysylka/sledzenie-dpd'
 import { alert } from '../rdzen/stan'
+import { modulPayuGotowy } from '../platnosci-online/konfiguracja'
 import {
   AKTYWNE_PRZESYLKI,
   ALERT_PROBLEM_PRZESYLKI,
@@ -688,7 +689,11 @@ async function wykonajRegulyDrogi(db: Db, shipmentId: string, k: KontekstRegulDr
       if (sk.zamknijProblem) await tx.alert.updateMany({ where: { dedupeKey: kluczAlertuProblemu(s.id), closedAt: null }, data: { closedAt: k.now } })
       // zwrot tego zamówienia już przyjęty w magazynie (paczka wróciła przed odczytem): powiadomienie nic nie wnosi
       const zwrotPrzyjety = sk.alert === 'ZWROT' && (await tx.return.count({ where: { orderId: teraz.id, kind: { in: ['ZWROT', 'REKLAMACJA'] }, receivedAt: { not: null } } })) > 0
-      if (sk.alert === 'ZWROT' && !zwrotPrzyjety) await alert(tx, ALERT_ZWROT_PRZESYLKI, teraz.id, trescAlertuDrogi('ZWROT', { nr, numerNadania: s.trackingNumber, kod: ostatni.carrierCode }), kluczAlertuZwrotu(s.id))
+      if (sk.alert === 'ZWROT' && !zwrotPrzyjety) {
+        // A-572: zdanie o „Ponowna wysyłka” tylko, gdy przycisk na karcie zadziała (płatności online gotowe, nie Allegro)
+        const ponownaWysylka = teraz.channel !== 'ALLEGRO' && (await modulPayuGotowy(db).catch(() => false))
+        await alert(tx, ALERT_ZWROT_PRZESYLKI, teraz.id, trescAlertuDrogi('ZWROT', { nr, numerNadania: s.trackingNumber, kod: ostatni.carrierCode, ponownaWysylka }), kluczAlertuZwrotu(s.id))
+      }
       if (sk.alert === 'PROBLEM') await alert(tx, ALERT_PROBLEM_PRZESYLKI, teraz.id, trescAlertuDrogi('PROBLEM', { nr, numerNadania: s.trackingNumber, kod: ostatni.carrierCode }), kluczAlertuProblemu(s.id))
       let powod: string | null = null
       // „Odebrane” dopiero, gdy doręczone są wszystkie aktywne przesyłki bieżącej paczki (główna i dosyłki): dosyłka

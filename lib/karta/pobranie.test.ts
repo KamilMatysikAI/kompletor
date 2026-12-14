@@ -22,6 +22,7 @@ describe('powodZPol', () => {
     expect(powodZPol({ ...baza, status: 'ANULOWANE' }, 'NA_POBRANIE')).toBe(P.anulowane)
     expect(powodZPol({ ...baza, channel: 'ALLEGRO' }, 'NA_POBRANIE')).toBe(P.kanal)
     expect(powodZPol({ ...baza, channel: 'EMPIK' }, 'NA_POBRANIE')).toBe(P.kanal)
+    expect(powodZPol({ ...baza, channel: 'INPOST_BUY' }, 'NA_POBRANIE')).toBe(P.kanal)
     expect(powodZPol({ ...baza, carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO' }, 'NA_POBRANIE')).toBe(P.wysylamZAllegro)
     expect(powodZPol({ ...baza, carrier: 'OSOBISTY', shippingModule: 'BRAK' }, 'NA_POBRANIE')).toBe(P.osobisty)
     expect(powodZPol({ ...baza, carrier: 'BRAK', shippingModule: 'BRAK' }, 'NA_POBRANIE')).toBe(P.bezPrzewoznika)

@@ -25,6 +25,7 @@ import { accountsToPush, isNightSyncDue, runFanout, runNightlyFullSync, runRecov
 import { allocationGuard, processAllocateEvents } from '../rdzen/przydzial'
 import { przebiegDosylekPrzedsprzedazy } from '../rdzen/przedsprzedaz-split'
 import { runReservationExpiry } from '../rdzen/zamowienia'
+import { ostrzezNieoplaconePrzedAnulowaniem } from '../panel/ostrzezenie-nieoplacone'
 import { zrodloStanu } from '../rdzen/zrodlo-stanu'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import { defaultRegistry } from '../adaptery/domyslne'
@@ -41,6 +42,7 @@ import { REVIEW_JOB, reviewOpenOrders, reviewStaleMs } from '../cien/przeglad-ot
 import { alertOfficeItems, buildDailyReport, renderDailyReport, REPORT_CHECK, saveDailyReport } from '../cien/raport-dzienny'
 import { dayToClose, runDaySalesCheck, SALES_CHECK, warsawDay } from '../cien/sprzedaz-dnia'
 import { addDays, toWarsaw } from '../rdzen/kalendarz'
+import { stanHostinguFirmy, tylkoOdczyt } from '../hosting/konto'
 import { odczytZwrotowKanalow } from '../zwroty/z-kanalu'
 import type { FakturyWfirma } from '../rdzen/rozchod'
 import type { KorektyWfirma } from '../rdzen/zwroty'
@@ -55,6 +57,7 @@ import { zadaniePlanuAkcji } from '../akcje/silnik'
 import { przetworzCzas, przetworzZdarzenia, ZADANIE_AUTOMATOW, ZADANIE_AUTOMATOW_CZAS } from '../automaty/silnik'
 import { sprzatajDruk } from '../druk/zlecenia'
 import { sprzatajTokeny } from '../cyfrowe/dostarczenia'
+import { wygasLinki } from '../platnosci-online/link'
 import { zadanieTowarUzupelniony } from '../karta/towar-uzupelniony'
 import { TOWAR_UZUPELNIONY_JOB } from '../rdzen/towar-uzupelniony'
 import { ZDJECIA_Z_OFERTY_JOB, zadanieZdjecZOferty } from '../produkty/zdjecia'
@@ -65,6 +68,7 @@ import { zaleznosciPrzebieguOfert } from '../oferty/publikacja-serwer'
 import { FEED_JOB, feedNalezny, przebiegFeedow } from '../produkty/zdjecia-feed'
 import { zadaniePowiadomienZulip } from '../powiadomienia/zadanie'
 import { KANAL_OFERTY_JOB, KANAL_TEST_JOB, wykonajPobranieOfert, wykonajTestPolaczenia } from '../kanaly/zadania'
+import { CENY_ZAPIS_JOB, firmaWysylaCeny, wyslijCeny, zlecWysylkeCen } from '../ceny/zapis'
 import { PRZEPROWADZKA_JOB, wykonajPrzeprowadzkeZPanelu } from '../przeprowadzka/z-panelu'
 import { PRZEWOZNIK_TEST_JOB, wykonajTestKonta } from '../wysylka/konta'
 import { KLIENT_ZAPIS_JOB } from '../klienci/kolejka'
@@ -134,6 +138,32 @@ function cienWylaczony(env: Env, kind: string): boolean {
   }
 }
 
+/** Firmy, których konta hostingu nie udało się odczytać (log tylko przy pierwszym błędzie). */
+const kontoNieodczytane = new Set<string>()
+const dokumentyZawieszone = new Set<string>()
+
+/**
+ * r2: czy wystawianie dokumentów (KSeF) albo inny zapis do usługi zewnętrznej z tła (`co`, np. automatyczne
+ * zamawianie kuriera) jest wstrzymany zawieszeniem konta hostingu firmy. Błąd odczytu = bez blokady (jak osłona
+ * integracji: rozliczenia nie zatrzymują pracy), ślad w logu. Ślad wstrzymania raz na proces, firmę i rodzaj zapisu.
+ */
+async function dokumentyWstrzymane(db: PrismaClient, organizationId: string, co = 'faktury i korekty'): Promise<boolean> {
+  let stop = false
+  try {
+    stop = tylkoOdczyt(await stanHostinguFirmy(db))
+    kontoNieodczytane.delete(organizationId)
+  } catch (e) {
+    // jeden ślad na firmę i proces (trwały błąd odczytu nie zasypuje logu co przebieg)
+    if (!kontoNieodczytane.has(organizationId)) console.error(`[dokumenty] firma ${organizationId}: nie odczytano konta hostingu: ${e instanceof Error ? e.message : String(e)}`)
+    kontoNieodczytane.add(organizationId)
+  }
+  const klucz = `${organizationId}:${co}`
+  if (stop && !dokumentyZawieszone.has(klucz)) console.log(`[dokumenty] firma ${organizationId}: konto zawieszone — ${co} wstrzymane do odwieszenia`)
+  if (stop) dokumentyZawieszone.add(klucz)
+  else dokumentyZawieszone.delete(klucz)
+  return stop
+}
+
 /** Pełny odczyt stanów wFirmy w ciągu dnia: nie rzadziej niż co tyle od poprzedniego udanego. */
 export const PELNY_ODCZYT_CO_MS = 10 * 60_000
 
@@ -178,6 +208,15 @@ export async function doWyslaniaPoFakturze(db: PrismaClient, now = new Date(), o
     }
   }
   return przeniesione
+}
+
+/** Zlecenie wysyłki cen po odczycie (tylko firma z kontem z wyłącznikiem cen); błąd zlecenia nie psuje odczytu. */
+async function zlecCenyPoOdczycie(db: PrismaClient, zrodlo: string): Promise<void> {
+  try {
+    if (await firmaWysylaCeny(db)) await zlecWysylkeCen(db)
+  } catch (e) {
+    console.error(`[${zrodlo}] zlecenie wysyłki cen: ${e instanceof Error ? e.message : String(e)}`)
+  }
 }
 
 /** zamówienie, któremu rdzeń odmówił „Do wysłania”, wraca do kolejnych przebiegów po tym czasie. */
@@ -322,6 +361,13 @@ export const handlers: Record<string, Handler> = {
   },
   [KANAL_OFERTY_JOB]: async (db, payload, ctx) => {
     await wykonajPobranieOfert(db, payload, { registry, secrets: ctx.secrets })
+    await zlecCenyPoOdczycie(db, KANAL_OFERTY_JOB)
+  },
+  // wysyłka cen regularnych do kanałów (lib/ceny/zapis.ts): tylko konta z „Wysyłaj ceny z Kompletora”, bez nich zero
+  // żądań; zlecana po pełnym odczycie wFirmy, po „Pobierz oferty” i przyciskiem „Wyślij ceny teraz”
+  [CENY_ZAPIS_JOB]: async (db, _payload, ctx) => {
+    const r = await wyslijCeny(db, { registry, secrets: ctx.secrets })
+    if (r.wstrzymane || r.konta.length) console.log(`[${CENY_ZAPIS_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(r)}`)
   },
   // przeprowadzka z BaseLinkera z panelu (tryb próbny albo import; BL tylko get*, wynik w ImportRun)
   [PRZEPROWADZKA_JOB]: async (db, payload, ctx) => {
@@ -416,12 +462,25 @@ export const handlers: Record<string, Handler> = {
     } catch (e) {
       console.error(`[rdzen-wygasanie] samozamykanie alertów o fakturze BL: ${e instanceof Error ? e.message : String(e)}`)
     }
+    // ostrzeżenie dla biura: nieopłacone, które automat wkrótce anuluje (raz dziennie rano); błąd tylko w logu
+    try {
+      await ostrzezNieoplaconePrzedAnulowaniem(db, new Date())
+    } catch (e) {
+      console.error(`[rdzen-wygasanie] ostrzeżenie o nieopłaconych przed anulowaniem: ${e instanceof Error ? e.message : String(e)}`)
+    }
     // treść cyfrowa: szyfrogram tokenu znika z linków wygasłych i unieważnionych (nikt ich już nie wyśle), więc kopia
     // bazy nie niesie działających tokenów dłużej niż trzeba. Jedno zapytanie; błąd tylko w logu, jak krok wyżej
     try {
       await sprzatajTokeny(db, new Date())
     } catch (e) {
       console.error(`[rdzen-wygasanie] sprzątanie tokenów linków do pobrania: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    // linki do płatności PayU po terminie (A-572): status WYGASL, zdarzenie w historii, szyfrogram tokenu skasowany.
+    // Idempotentne (warunek AKTYWNY + termin w zapisie); strona /zaplac i tak liczy termin sama. Błąd tylko w logu
+    try {
+      await wygasLinki(db, new Date())
+    } catch (e) {
+      console.error(`[rdzen-wygasanie] wygaszanie linków do płatności: ${e instanceof Error ? e.message : String(e)}`)
     }
   },
   'rdzen-przydzial': async (db) => {
@@ -475,6 +534,9 @@ export const handlers: Record<string, Handler> = {
   // zamawianie kuriera przez automat (konto przewoźnika „Zamawiaj kuriera automatycznie”): najwyżej jedno żądanie na
   // przewoźnika i przebieg, ochrona przed drugim zleceniem na dzień w lib/wysylka/zamowienie-kuriera.ts
   [KURIER_AUTOMAT_JOB]: async (db, _payload, ctx) => {
+    // zawieszona albo zamknięta firma: automat nie zamawia podjazdu u przewoźnika (zapis do usługi zewnętrznej);
+    // po odwieszeniu następny przebieg zamawia jak dotąd. Firma bez konta hostingu bez zmian.
+    if (await dokumentyWstrzymane(db, ctx.organizationId, 'automatyczne zamawianie kuriera')) return
     await zamowKurieraAutomatycznie(db, { registry, secrets: ctx.secrets, env: ctx.secrets.env })
   },
   // dokończenie ścieżek zamówień; każde zamówienie osobno, błąd jednego = alert i odroczenie, nie przerwa
@@ -504,6 +566,8 @@ export const handlers: Record<string, Handler> = {
   // faktury i korekty do KSeF dla firm z programem „KSeF bezpośrednio” (bramka w lib/ksef/api/bramka.ts);
   // dokument po dokumencie, błąd jednego zostaje przy nim (lastError, lista faktur), ślad w logu tylko przy ruchu
   [KSEF_WYSYLKA_JOB]: async (db, _payload, ctx) => {
+    // zawieszona albo zamknięta firma nie wysyła do KSeF; dokumenty czekają na odwieszenie
+    if (await dokumentyWstrzymane(db, ctx.organizationId)) return
     // twardy limit czasu tylko tego zadania: KSeF „w toku” bez końca nie zawiesza workera
     const r = await przebiegKsefZLimitem(db, { secrets: ctx.secrets, env: ctx.secrets.env })
     if (r.wyslane + r.przyjete + r.bledy + r.porzucone + r.uzupelnione + r.ponowione + r.doRecznego || r.przerwany || r.logowanieNieudane) console.log(`[${KSEF_WYSYLKA_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(r)}`)
@@ -511,6 +575,8 @@ export const handlers: Record<string, Handler> = {
   [FAKTUROWNIA_JOB]: async (db, _payload, ctx) => {
     const r = await przebiegFakturowni(db, ctx)
     if (!r.pominiety) console.log(`[${FAKTUROWNIA_JOB}] firma ${ctx.organizationId}: ${JSON.stringify(r)}`)
+    // nowe ceny z cennika Fakturowni idą do kanałów jak po odczycie cen z wFirmy u źródła
+    if (r.katalog && !r.katalog.suchy && r.katalog.zmian.ceny > 0) await zlecCenyPoOdczycie(db, FAKTUROWNIA_JOB)
   },
   'rdzen-noc': async (db) => {
     const now = new Date()

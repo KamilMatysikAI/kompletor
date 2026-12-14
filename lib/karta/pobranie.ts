@@ -15,6 +15,7 @@ import { advisoryLock, runTx, type Tx } from '@/lib/rdzen/stan'
 import { cofnijPobraniePodBlokada, platnoscPodBlokada, ZDARZENIE_NA_POBRANIE } from '@/lib/rdzen/zamowienia'
 import { obslugujePobranie } from '@/lib/wysylka/zmiana-sposobu'
 import { bramkaKarty } from './bramka'
+import { bramkaOnline } from './bramka-online'
 import { AUDIT_PLATNOSC } from './platnosci'
 import { BEZ_UPRAWNIENIA, type WynikKarty } from './pozycje'
 
@@ -24,10 +25,10 @@ type Env = Record<string, string | undefined>
 export type KierunekZmiany = 'NA_POBRANIE' | 'NA_NIEOPLACONE'
 
 export const POWODY_ZMIANY_PLATNOSCI = {
-  anulowane: 'Zamówienie anulowane: najpierw je przywróć.',
+  anulowane: 'Zamówienie anulowane: płatności anulowanego zamówienia nie zmienisz.',
   oplacone: 'Zamówienie jest opłacone: pobrania nie ustawisz (klient już zapłacił).',
   czesciowo: 'Zamówienie częściowo opłacone: Kompletor nie policzy pobrania samej reszty. Ustal z klientem, co z wpłatą, i zapisz ją w sekcji „Płatność”.',
-  kanal: 'Płatność zamówień z Allegro i Empiku prowadzi kanał: zmień ją tam.',
+  kanal: 'Płatność zamówień z Allegro, Empiku i InPost Buy prowadzi kanał: zmień ją tam.',
   wysylamZAllegro: 'Przesyłka idzie przez „Wysyłam z Allegro”: płatność prowadzi Allegro.',
   osobisty: 'Odbiór osobisty: pobranie dotyczy przesyłki. Przy odbiorze osobistym zapisz wpłatę albo oznacz zamówienie jako opłacone.',
   bezPrzewoznika: 'Zamówienie nie ma przewoźnika paczki: najpierw ustal sposób wysyłki (sekcja „Przesyłka”).',
@@ -62,7 +63,7 @@ export function powodZPol(o: Omit<ZamowienieDoZmiany, 'id' | 'packageNo' | 'flag
     if (o.paymentState === 'PARTIAL') return P.czesciowo
     if (o.paymentState !== 'UNPAID') return null // pobranie: tę zmianę przycisk pokazuje w drugą stronę
   } else if (o.paymentState !== 'COD') return null
-  if (o.channel === 'ALLEGRO' || o.channel === 'EMPIK') return P.kanal
+  if (o.channel === 'ALLEGRO' || o.channel === 'EMPIK' || o.channel === 'INPOST_BUY') return P.kanal
   if (o.shippingModule === 'WYSYLAM_Z_ALLEGRO' || o.carrier === 'ALLEGRO') return P.wysylamZAllegro
   if (o.carrier === 'OSOBISTY') return kierunek === 'NA_POBRANIE' ? P.osobisty : null
   if (!o.carrier || o.carrier === 'BRAK' || o.carrier === 'BEZ_WYSYLKI') return kierunek === 'NA_POBRANIE' ? P.bezPrzewoznika : null
@@ -144,6 +145,8 @@ export async function zmienPlatnosc(db: Db, z: ZlecenieZmianyPlatnosci, env: Env
     const przed = { platnosc: o.paymentState, status: o.status }
     let status: OrderStatus
     if (z.kierunek === 'NA_POBRANIE') {
+      // stan bramki online sprzed pobrania (świeży wiersz pod blokadą): powrót na nieopłacone dalej wymaga wpłaty
+      const bramka = bramkaOnline(o)
       status = await platnoscPodBlokada(tx, o.id, 'COD', {
         actorId,
         now,
@@ -155,7 +158,7 @@ export async function zmienPlatnosc(db: Db, z: ZlecenieZmianyPlatnosci, env: Env
       })
       await tx.order.update({
         where: { id: o.id },
-        data: { flags: mergeFlags(fresh, { platnoscZKarty: 'COD' }) },
+        data: { flags: mergeFlags(fresh, { platnoscZKarty: 'COD', ...(bramka ? { bramkaPrzedPobraniem: bramka } : {}) }) },
       })
     } else {
       status = await cofnijPobraniePodBlokada(tx, o, { actorId, now })

@@ -42,6 +42,7 @@
     "uzytkownik": "tsx scripts/uzytkownik.ts",
     "demo:panel": "tsx scripts/demo-panel.ts",
     "smoke:panel": "tsx scripts/smoke-panel.ts",
+    "smoke:zawieszone": "tsx scripts/smoke-panel-zawieszone.ts",
     "postinstall": "prisma generate",
     "wydruki:przyklady": "tsx scripts/wydruki-przyklady.ts",
     "cien": "tsx scripts/cien.ts",

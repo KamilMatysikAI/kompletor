@@ -135,6 +135,21 @@ describe('stan 0 na Allegro przez host', () => {
     expect(await dziennik()).toEqual([['5006', 'zakonczona']])
   })
 
+  it('wyczerpany limit zakończeń i oferta, której nie ma w Allegro (OFFER_NOT_FOUND): odstawiona z alertem stanu, bez alertu limitu', async () => {
+    await konto({ limitZakonczenDoba: 1 })
+    fake.putOffer('5011', 'ACTIVE', 9)
+    fake.missingOffers.add('5012')
+    const a = await oferta('5011', { lastPushedQty: 9 })
+    const b = await oferta('5012', { lastPushedQty: 9 })
+    for (const o of [a, b]) await db.stockSyncJob.create({ data: { offerId: o.id, ...ACC, targetQty: 0, sourceVersion: 1, computedAt: T, firstChangeAt: T, nextAttemptAt: T } })
+    await wyslijStanyKonta(db, ACC, ctx(T))
+    expect(fake.pubActions('END')).toEqual(['5011'])
+    const job = await db.stockSyncJob.findUniqueOrThrow({ where: { offerId: b.id } })
+    expect(job.nextAttemptAt.getTime()).toBe(T.getTime() + PARKED_MS)
+    expect(job.lastError).toContain('OFFER_NOT_FOUND')
+    expect((await db.alert.findMany()).map((x) => x.kind).sort()).toEqual(['KANAL_STAN_BLAD'])
+  })
+
   it('odmowa Allegro przy zakończeniu: błąd z treścią, job odstawiony (jedna próba), bez znacznika', async () => {
     await konto()
     fake.putOffer('5008', 'ACTIVE', 9)

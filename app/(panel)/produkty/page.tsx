@@ -67,6 +67,8 @@ export default async function Produkty({ searchParams }: Props) {
     { klucz: 'fizycznie', etykieta: 'Fizycznie', prawo: true },
     { klucz: 'zarezerwowane', etykieta: 'Zarezerwowane', prawo: true },
     { klucz: 'dostepne', etykieta: 'Dostępne', prawo: true },
+    // sztuki do nadrobienia dla czekających zamówień (ta sama liczba co „Brakuje razem” na liście Braki towaru)
+    { klucz: 'brakuje', etykieta: 'Brakuje', prawo: true },
     { klucz: 'oferty', etykieta: 'Oferty', prawo: true },
   ]
   const ileZAdresu = /^\d{1,4}$/.test(one(sp.ile) ?? '') ? one(sp.ile)! : '' // liczba w komunikacie wyłączenia
@@ -151,7 +153,8 @@ export default async function Produkty({ searchParams }: Props) {
 
       <nav className="tabs" aria-label="Filtr produktów">
         {(Object.keys(PRODUCT_FILTERS) as ProductFilter[]).map((f) => (
-          <Link key={f} href={qs({ filtr: f, strona: undefined })} aria-selected={!brak && f === filter} role="tab">
+          // „Brakuje” od razu od największego braku (magazyn i produkcja); kolejność zmienia nagłówek kolumny
+          <Link key={f} href={qs({ filtr: f, strona: undefined, ...(f === 'brakuje' ? { sort: 'brakuje', kier: 'malejaco' } : {}) })} aria-selected={!brak && f === filter} role="tab">
             {PRODUCT_FILTERS[f]}
           </Link>
         ))}
@@ -307,6 +310,17 @@ export default async function Produkty({ searchParams }: Props) {
                         </td>
                       </>
                     )}
+                    {/* liczba tylko przy brakach; pusta komórka znika na telefonie (karta wiersza bez pustej etykiety) */}
+                    <td data-label="Brakuje" className={p.brakuje > 0 ? 'right num' : 'right num brakuje-0'}>
+                      {p.brakuje > 0 && (
+                        <>
+                          {p.presale && <span className="chip blue">Przedsprzedaż</span>}{' '}
+                          <Link className="brakuje" href={`/braki?lista=brakuje&q=${encodeURIComponent(p.sku)}`} title="Sztuki do nadrobienia dla czekających zamówień: lista Braki towaru dla tego produktu">
+                            <b>{qty(p.brakuje, p.unit)}</b>
+                          </Link>
+                        </>
+                      )}
+                    </td>
                     <td data-label="Oferty" className="right num">
                       {p.offers}
                     </td>

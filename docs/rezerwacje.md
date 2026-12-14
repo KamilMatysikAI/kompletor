@@ -83,13 +83,38 @@ Zamówienia przyjęte jako „Oczekujące na płatność” z bramką online, za
 
 Zamówienia z bramką online w statusie „Wstrzymane”, przyjęte, zanim Kompletor liczył te 2 godziny, poprawia jednorazowo polecenie `cien potwierdzanie-online-woo --firma <firma>` (w kontenerze: `kompletor cien potwierdzanie-online-woo --firma <firma>`). Kandydatów bierze z bazy (otwarte, nieopłacone, w sklepie „Wstrzymane”), a metodę płatności sprawdza świeżym odczytem każdego zamówienia ze sklepu (tylko odczyt), więc przelewu tradycyjnego w „Wstrzymane” nie rusza. Zamówienie starsze niż 2 godziny od złożenia od razu liczy się jak nieudana płatność online (towar wraca do sprzedaży, pytanie o płatność najbliższego ranka o 9:00 zwykłą drogą przypomnień); młodsze dostaje tylko początek liczenia i automat terminów oznaczy je po progu. Samo polecenie maili nie wysyła. Bez `--wykonaj` niczego nie zapisuje, powtórzone niczego nie zmienia. `--pomin <numer,numer>` zostawia wskazane zamówienia bez zmian. Konta w trybie pracy polecenie domyślnie pomija (bez odczytu sklepu) i wypisuje osobno: tam zapis planuje prawdziwy mail do klienta, więc wymaga dodatkowo `--takze-w-pracy`.
 
+## Ostrzeżenie przed anulowaniem nieopłaconego
+
+Wpłata przelewem tradycyjnym nie przychodzi sama ze sklepu: ktoś z biura musi ją oznaczyć. Żeby zamówienie, za które klient już zapłacił, nie anulowało się po cichu, Kompletor pokazuje biuru nieopłacone zamówienia, którym termin anulowania wypada wkrótce.
+
+- **Co trafia na listę:** zamówienia „Nowe”, bez żadnej wpłaty, którym termin płatności mija w ciągu progu (domyślnie 1 dzień roboczy, czyli o tej samej godzinie następnego dnia roboczego; w piątek obejmuje to też zamówienia z terminem w sobotę, niedzielę i poniedziałek do tej godziny). Lista jest ułożona od najbliższego terminu i pokazuje numer zamówienia, kwotę, sposób płatności i termin.
+- **Gdzie to widać:** na Pulpicie, w bloku „Nieopłacone, anulują się w ciągu …” pod kafelkami „Do zrobienia teraz” (najbliższe 10 zamówień, link do karty i przycisk „Oznacz jako opłacone”; blok znika, gdy lista jest pusta albo próg to 0), oraz w Zamówienia → „Wymaga działania”, gdzie przy takim zamówieniu stoi powód „anuluje się samo po terminie płatności”. Licznik „Wymaga działania” w menu je liczy.
+- **Czego na liście nie ma:** zamówień opłaconych częściowo (mają swój powód w „Wymaga działania”), zamówień z nieudaną płatnością online, którym towar już wrócił do sprzedaży (klient dostał pytanie o płatność, to osobna ścieżka), i zamówień z terminem dalej niż próg.
+- **Co zrobić:** sprawdź wpłatę na rachunku. Jeśli klient zapłacił, kliknij „Oznacz jako opłacone” w bloku na Pulpicie albo na karcie zamówienia w sekcji „Płatność” (to ta sama akcja; potrzebne uprawnienie „Ręczne «Oznacz jako opłacone»”, które rola Biuro dostaje od właściciela w ustawieniach zespołu; bez niego przycisk jest wyłączony z podpowiedzią). Po zapisie otwiera się karta zamówienia. Jeśli nie zapłacił, nic nie rób: po terminie zamówienie anuluje się samo.
+- **Powiadomienie:** w dzień roboczy od 8:00 biuro dostaje jedno powiadomienie z numerami zamówień z listy (grupa „Inne” w Ustawienia → Komunikacja i poczta → Powiadomienia). Tego samego dnia nie przychodzi drugie, także gdy na liście pojawi się kolejne zamówienie; następnego dnia roboczego przychodzi nowe, a poprzednie się zamyka. Gdy lista jest pusta, powiadomienia nie ma, a otwarte się zamyka.
+- **Próg:** Ustawienia → Magazyn i strefy → Zasady rezerwacji → karta „Ostrzeżenie przed anulowaniem”, pole „Ostrzeż biuro na … dni roboczych” (od 0 do 30). 0 wyłącza listę i powiadomienie.
+
 ## Tryb sezonowy
 
 Krótsze terminy na czas dużego ruchu, na przykład przed świętami. Włączasz go w Ustawienia → Magazyn i strefy → Zasady rezerwacji.
 
-Tryb obowiązuje zamówienia przyjęte **po** przełączeniu. Zamówienia przyjęte wcześniej zachowują swoje terminy.
+Tryb obowiązuje zamówienia przyjęte **po** przełączeniu. Zamówienia przyjęte wcześniej zachowują swoje terminy, chyba że skrócisz je w bloku „Nieopłacone już złożone” (niżej). Po przełączeniu na tryb z krótszym zwolnieniem ta lista otwiera się sama.
 
 Każde ustawienie przyjmuje od 0 do 30 dni roboczych. Przypomnienie nie może być później niż zwolnienie. Każda zmiana trafia do historii zmian na tym samym ekranie.
+
+## Krótsze terminy dla nieopłaconych już złożonych
+
+Zmiana zasad liczy nowe terminy tylko zamówieniom przyjętym po zapisie. Gdy skracasz zwolnienie rezerwacji, żeby towar szybciej wrócił do sprzedaży, starsze nieopłacone zamówienia dalej trzymałyby go do starego terminu. Dlatego pod formularzem zasad jest blok „Nieopłacone już złożone”.
+
+- **Kiedy się pokazuje:** po zapisie, który skraca obowiązujące zwolnienie rezerwacji (mniej dni w bieżącym trybie albo przełączenie na tryb dużego ruchu z krótszym zwolnieniem), lista otwiera się sama. Możesz ją też otworzyć w każdej chwili przyciskiem „Sprawdź, które skrócą terminy”. Nic się nie zmienia, dopóki nie klikniesz „Skróć terminy”.
+- **Co jest na liście:** zamówienia „Nowe”, nieopłacone, bez żadnej wpłaty, którym obecne zasady dają wcześniejszy termin anulowania. Przy każdym widać numer, datę złożenia, stary i nowy termin oraz ile sztuk trzyma. Każde zamówienie możesz odznaczyć, wtedy zachowa stary termin.
+- **Klient dostał już termin na piśmie:** gdy przypomnienie o płatności już wyszło, klient ma w mailu datę, do której ma zapłacić. Skrócenie anulowałoby zamówienie przed tą datą, a drugiej wiadomości z nowym terminem nie wysyłamy. Takie zamówienia mają oznaczenie „klient dostał termin DD.MM” i są na liście domyślnie odznaczone. Zaznacz je tylko świadomie, na przykład gdy wiesz, że klient nie zapłaci.
+- **Zamówienia bez towaru:** zamówienie, które nie trzyma żadnej sztuki (0 szt., na przykład po nieudanej płatności online towar już wrócił do sprzedaży), też jest domyślnie odznaczone: skrócenie nic nie zwolni, a klient straci czas na dopłatę.
+- **Jak liczymy nowy termin:** od złożenia zamówienia w kanale, według obecnych zasad razem z obecnym trybem (zwykły albo dużego ruchu). Termin nigdy się nie wydłuża, więc wyłączenie trybu dużego ruchu niczego nie przedłuża. Skrócone zamówienie liczy się dalej w obecnym trybie. Przypomnienie o płatności przesuwa się tak samo (tylko wcześniej, nigdy po nowym terminie anulowania), a wysłane przypomnienie zostaje. Po nieudanej płatności online pytanie o płatność dalej wychodzi rano, nie o dowolnej porze.
+- **Dzień zapasu:** zamówienie zawsze dostaje co najmniej jeden dzień roboczy od chwili skrócenia, żeby klient z przelewem w drodze zdążył. Zamówienia, które według nowych zasad są już po terminie, mają oznaczenie „po terminie”: bez wpłaty anulują się po tym dniu zapasu, u nas i w sklepie, tak jak każde nieopłacone po terminie. Przy progu ostrzeżenia co najmniej 1 dzień roboczy trafią też na listę „Ostrzeżenie przed anulowaniem” (wyżej).
+- **Czego nie zmieniamy:** zamówień opłaconych częściowo, z wpłatą zapisaną na karcie, z fakturą w drodze i z terminem liczonym od innej chwili niż złożenie (przywrócone po anulowaniu, pobranie zmienione na nieopłacone, nowy termin po wyjaśnieniu). Ich liczbę widać w jednej linii pod listą.
+- **Ślad:** każde skrócenie trafia do historii zamówienia (wpis „Terminy płatności skrócone do bieżących zasad rezerwacji”, ze starym i nowym terminem) i do dziennika zmian razem z osobą, która kliknęła. Ponowne kliknięcie niczego nie zmienia w zamówieniach już skróconych. Gdy ktoś zmieni zasady między podglądem a kliknięciem, Kompletor odmawia i prosi o ponowne sprawdzenie listy. Gdy zasady zmienią się w trakcie skracania, Kompletor przerywa: już skrócone zostają skrócone, reszta bez zmian, a komunikat prosi o ponowne sprawdzenie listy.
+- **Kto może:** te same osoby, które mogą zmieniać zasady rezerwacji (uprawnienie do ustawień firmy).
 
 ## Brak towaru
 
@@ -142,7 +167,10 @@ Zasada wspólna dla obu trybów: zamówienie z otwartym brakiem z przedsprzedaż
 - zamówienie ma fakturę wystawioną poza Kompletorem (z BaseLinkera);
 - w zamówieniu nie ma nic do wysłania od razu (wszystko czeka na towar);
 - w zamówieniu jest też zwykły brak towaru (najpierw decyzja o tym braku);
-- pozycja pochodzi z zamiany produktu.
+- pozycja pochodzi z zamiany produktu;
+- zamówienie ma rabat na całość liczony dopiero na fakturze (ceny pozycji są sprzed rabatu): po podziale fakturę zamówienia i dosyłki trzeba by wystawić ręcznie, a bez podziału faktura idzie sama.
+
+**Anulowanie zamówienia z dosyłką:** dosyłka, która nie weszła jeszcze do zbierania, anuluje się razem z zamówieniem głównym. Dosyłka już w zbieraniu albo pakowaniu trafia do „Do wyjaśnienia” z powodem „Zamówienie główne anulowane: zdecyduj, co z dosyłką.” Tak samo, gdy anulowanie czekało na fakturę w drodze: dosyłka zmienia się w chwili, gdy anulowanie się wykona.
 
 Tryb możesz zmienić dla jednego zamówienia na jego karcie ([Karta zamówienia](karta-zamowienia.md)). Ustawienie firmy obowiązuje pozostałe zamówienia.
 

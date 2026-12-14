@@ -8,7 +8,7 @@ Czcionki wydruków `lib/wydruki/fonty/NotoSans-Regular.ttf` i `NotoSans-Bold.ttf
 
 ## Simple Icons, CC0 1.0
 
-Logo marek na ekranie Ustawienia → Integracje pochodzą z Simple Icons (https://simpleicons.org, pakiet `simple-icons` 16.37.0), udostępnionych na licencji CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/). Do plików dodaliśmy tylko kolor marki z tego samego pakietu. Znaki towarowe należą do ich właścicieli; używamy ich wyłącznie do wskazania, z którym systemem Kompletor się łączy (wytyczne: `DISCLAIMER.md` pakietu Simple Icons). Pliki: `app/(panel)/ustawienia/integracje/loga/allegro.svg`, `woocommerce.svg`, `prestashop.svg`, `dpd.svg`, `claude.svg`. Pozostałe pliki w tym katalogu (`sklep.svg`, `paczka.svg`, `dokument.svg`, `koperta.svg`, `klucz.svg`) to własne ikony Kompletora.
+Logo marek na ekranie Ustawienia → Integracje pochodzą z Simple Icons (https://simpleicons.org, pakiet `simple-icons` 16.37.0), udostępnionych na licencji CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/). Do plików dodaliśmy tylko kolor marki z tego samego pakietu. Znaki towarowe należą do ich właścicieli; używamy ich wyłącznie do wskazania, z którym systemem Kompletor się łączy (wytyczne: `DISCLAIMER.md` pakietu Simple Icons). Pliki: `app/(panel)/ustawienia/integracje/loga/allegro.svg`, `woocommerce.svg`, `prestashop.svg`, `dpd.svg`, `claude.svg`. Pozostałe pliki w tym katalogu (`sklep.svg`, `paczka.svg`, `dokument.svg`, `koperta.svg`, `klucz.svg`, `platnosc.svg`) to własne ikony Kompletora.
 
 Układ ustawień w działach z zakładkami, ekranu Integracje i kafli kompletności produktów wzoruje się na TwojOMS (MIT, github.com/TwojOMS/twoj-oms); kod i style są napisane od nowa, bez fragmentów źródła.
 

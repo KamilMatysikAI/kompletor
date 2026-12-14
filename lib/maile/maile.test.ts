@@ -520,3 +520,62 @@ describe('„Nieudana płatność online”', () => {
     expect(`${m.temat}\n${m.tekst}`).not.toMatch(/[—!]/)
   })
 })
+
+describe('link do płatności online w mailach o płatności (A-572)', () => {
+  it('brak płatności z linkiem i rachunkiem: przycisk i dane do przelewu jako druga droga', () => {
+    const m = render('brak-platnosci', { numerWSklepie: '4711', odbiorcaPrzelewu: 'Pełna Nazwa sp. z o.o.' })
+    expect(m.html).toContain('Zapłać za zamówienie')
+    expect(m.tekst).toContain('Można też zapłacić zwykłym przelewem:')
+    expect(m.tekst).toContain('Odbiorca: Pełna Nazwa sp. z o.o.')
+    expect(m.tekst).toContain('Numer rachunku: 12 3456 7890 1234 5678 9012 3456')
+    expect(m.tekst).toContain('Tytuł przelewu: Zamówienie 4711')
+    expect(m.tekst).not.toContain('w sposób wybrany przy składaniu')
+    expect(`${m.temat}\n${m.tekst}`).not.toMatch(/[—!]/)
+  })
+  it('brak płatności: rachunek bez linku nie daje danych do przelewu (zachowanie bez modułu bez zmian)', () => {
+    const m = render('brak-platnosci', { linkPlatnosci: null })
+    expect(m.tekst).not.toContain('przelewem')
+    expect(m.tekst).not.toContain('Numer rachunku')
+    expect(m.tekst).toContain('Płatności można dokonać w sposób wybrany przy składaniu zamówienia.')
+  })
+  it('brak płatności: zły rachunek przy linku nie zatrzymuje maila, idzie sam przycisk', () => {
+    const m = render('brak-platnosci', { rachunek: '123' })
+    expect(m.html).toContain('Zapłać za zamówienie')
+    expect(m.tekst).not.toContain('Numer rachunku')
+  })
+  it('nieudana płatność z linkiem: przycisk ponownej płatności, a przelew zostaje obok', () => {
+    const m = render('nieudana-platnosc')
+    expect(m.tekst).toContain('Można spróbować zapłacić online jeszcze raz:')
+    expect(m.html).toContain('Zapłać za zamówienie')
+    expect(m.tekst).toContain('Można też zapłacić zwykłym przelewem:')
+    expect(m.tekst).toContain('12 3456 7890 1234 5678 9012 3456')
+  })
+  it('nieudana płatność bez linku: treść jak dotąd, bez przycisku', () => {
+    const m = render('nieudana-platnosc', { linkPlatnosci: null })
+    expect(m.html).not.toContain('Zapłać za zamówienie')
+    expect(m.tekst).not.toContain('jeszcze raz')
+    expect(m.tekst).toContain('Zamiast płatności online można zapłacić zwykłym przelewem:')
+  })
+  it('link w złym kształcie = błąd szablonu w obu mailach (jak dotąd w „Brak płatności”)', () => {
+    bladRenderu(() => render('nieudana-platnosc', { linkPlatnosci: 'javascript:alert(1)' }))
+    bladRenderu(() => render('brak-platnosci', { linkPlatnosci: 'ftp://x' }))
+  })
+})
+
+describe('ponowna wysyłka zwróconej paczki (A-572): zamówienie bez produktów', () => {
+  it('„Brak płatności”: bez listy produktów, treść o koszcie ponownej wysyłki zamówienia źródłowego, przycisk i przelew zostają', () => {
+    const m = render('brak-platnosci', { pozycje: [], ponownaWysylkaZ: 'SKLEP-1001' })
+    expect(m.tekst).toContain('koszt ponownej wysyłki zamówienia SKLEP-1001: przesyłka wróciła do nas')
+    expect(m.tekst).not.toContain('Zamówione produkty')
+    expect(m.html).not.toContain('Zamówione produkty')
+    expect(m.tekst).toContain('Zapłać za zamówienie')
+    // bez znacznika ponownej wysyłki akapitu nie ma
+    expect(render('brak-platnosci').tekst).not.toContain('ponownej wysyłki')
+  })
+
+  it('„Nieudana płatność online”: ten sam wariant treści, bez listy produktów', () => {
+    const m = render('nieudana-platnosc', { pozycje: null, ponownaWysylkaZ: 'SKLEP-1001' })
+    expect(m.tekst).toContain('koszt ponownej wysyłki zamówienia SKLEP-1001')
+    expect(m.tekst).not.toContain('Zamówione produkty')
+  })
+})

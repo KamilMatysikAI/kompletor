@@ -16,6 +16,7 @@ jest potrzebna: firma bez wFirmy i bez BaseLinkera zakłada w panelu towar ze st
 | Łączenie ofert z produktami (masowo) | **Ustawienia → Sprzedaż i kanały → Kanały sprzedaży** → konto → sekcja **„Łączenie ofert z produktami”** | `/ustawienia/kanaly/<konto>#laczenie` | `ustawienia` |
 | Produkty bez stanu | **Produkty** → przycisk **„Produkty bez stanu”** (także w menu pod „Produkty”) | `/produkty/bez-stanu` | `produkty.dodawanie` |
 | Sortowanie listy produktów | **Produkty** → kliknięcie nagłówka kolumny nad listą; na telefonie przyciski **„Sortuj:”** nad listą ([opis](#sortowanie-listy)) | `/produkty?sort=dostepne&kier=rosnaco` | każdy zalogowany |
+| Ile sztuk brakuje do czekających zamówień | **Produkty** → kolumna **„Brakuje”**; tylko produkty z brakiem: zakładka **„Brakuje”** nad listą (od największego braku) ([opis](#kolumna-brakuje)) | `/produkty?filtr=brakuje&sort=brakuje&kier=malejaco` | każdy zalogowany |
 | Kafle kompletności (braki danych) | **Produkty** → rząd kafli nad listą; kafel filtruje listę ([opis](#kafle-kompletnosci)) | `/produkty?filtr=bez_ean` (i `bez_wagi`, `bez_oferty`, `bez_strefy`) | każdy zalogowany |
 | Import i eksport CSV | **Produkty** → przycisk **„Import i eksport CSV”** (prawy górny róg) | `/produkty/csv` | `produkty.dodawanie` (także sam plik eksportu `/api/produkty/eksport`, bo zawiera ceny zakupu) |
 | Kategorie produktów | **Produkty** → przycisk **„Kategorie”** (prawy górny róg) | `/produkty/kategorie` | każdy zalogowany (podgląd); zmiany: `produkty.dodawanie` |
@@ -341,7 +342,7 @@ drugie kliknięcie tej samej kolumny malejąco. Strzałka przy nagłówku pokazu
 Na telefonie nagłówków nie widać, więc te same kolumny stoją nad listą jako przyciski po słowie „Sortuj:”.
 
 - Sortować można po kolumnach: Produkt (nazwa), Kategoria (gdy firma ma kategorie), Lokalizacja, Fizycznie,
-  Zarezerwowane, Dostępne i Oferty. Bez wybranej kolumny lista idzie po nazwie od A do Z.
+  Zarezerwowane, Dostępne, Brakuje i Oferty. Bez wybranej kolumny lista idzie po nazwie od A do Z.
 - „Dostępne” sortuje dokładnie tę liczbę, którą widać w kolumnie: fizycznie minus zarezerwowane, zsumowane ze
   wszystkich magazynów, a gdy rezerwacji jest więcej niż towaru, 0. Tak samo „Fizycznie” i „Zarezerwowane” (suma magazynów).
 - Zestawy, produkty bez stanu (e-booki, usługi) i produkty bez wiersza stanu nie mają liczby w tych kolumnach, więc
@@ -351,6 +352,25 @@ Na telefonie nagłówków nie widać, więc te same kolumny stoją nad listą ja
 - Sortowanie zostaje przy przechodzeniu między stronami, zmianie zakładki, kategorii i wyszukiwania; zmiana sortowania
   wraca na pierwszą stronę. Kafel kompletności zaczyna listę od nowa, tak jak wcześniej czyścił wyszukiwanie.
   Kolejność jest w adresie strony (`?sort=dostepne&kier=malejaco`), więc link do posortowanej listy można zapisać.
+
+## Kolumna „Brakuje”
+
+Kolumna **„Brakuje”** na liście **Produkty** mówi, ile sztuk produktu trzeba jeszcze dorobić albo dokupić, żeby
+wysłać zamówienia, które na niego czekają. To ta sama liczba co **„Brakuje razem”** na liście **Braki towaru**
+(zakładka „Brakuje”, widok po produkcie): suma braków w zamówieniach jeszcze nie wysłanych, nie odebranych i nie
+anulowanych, z przedsprzedażą i bez niej.
+
+- Liczba stoi tylko przy produktach, których brakuje; przy pozostałych komórka jest pusta, a na telefonie wiersz
+  „Brakuje” w ogóle się nie pokazuje.
+- Produkt z włączoną przedsprzedażą ma przy liczbie plakietkę **„Przedsprzedaż”**.
+- Zestaw nie ma własnej liczby: brak zestawu to brak jego składnika, więc liczba stoi przy składniku.
+- Kliknięcie liczby otwiera listę **Braki towaru** zawężoną do tego produktu (zamówienia, decyzje, „Towar uzupełniony”).
+- Zakładka **„Brakuje”** nad listą pokazuje tylko produkty z brakiem, od największego. Kolejność zmienisz nagłówkiem
+  kolumny jak przy innych kolumnach; produkty bez braku stoją przy sortowaniu po „Brakuje” na końcu.
+- Braki „do zwrotu” (paczka już wyszła bez towaru) i braki zamówień zamkniętych się nie liczą: tych sztuk nie ma już
+  komu wysłać. Lista ich pozycji jest na karcie produktu (sekcja „Rezerwacje i braki”) i na liście Braki towaru →
+  „Do zwrotu”.
+- Wyłączone produkty są tylko w zakładce „Wyłączone”, także gdy czegoś z nich brakuje.
 
 ## Kafle kompletności
 
@@ -512,6 +532,9 @@ Przykład: pula 100, stan 0, czeka 30 zamówionych sztuk. Kanały widzą 70.
 Nie maleje o czekające zamówienia: kanały widzą wolny stan plus tę liczbę. Ten tryb włączysz także przy stanie
 większym od zera. Nie wyłącza się po dostawie, wyłącza go człowiek. Każda dostawa idzie najpierw do najstarszych
 czekających zamówień.
+Sklep Woo, Allegro i Empik same zmniejszają stan przy zamówieniu (Woo dopiero przy wpłacie albo wstrzymaniu zamówienia).
+Kompletor po przyjęciu zamówienia z takiego kanału i po każdej jego nowej wersji odczytanej z kanału wysyła ponownie
+wolny stan plus tę liczbę, więc oferta nie znika ze sprzedaży, dopóki tryb jest włączony.
 
 Który tryb wybrać:
 

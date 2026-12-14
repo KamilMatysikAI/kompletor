@@ -9,18 +9,19 @@
 // zapytanie (`after: { cel: 'WYSZUKIWANIE', trafienia }`), bez szukanej frazy.
 import type { Channel, CustomerDataSource, PrismaClient } from '@prisma/client'
 import { permissionsOf, type Permission } from '../auth/uprawnienia'
-import { organizationIdOf } from '../db'
+import { klientTylkoDoOdczytu, organizationIdOf } from '../db'
 import { ODBIORCA_AUDIT_ENTITY } from '../odbiorca/pobierz'
 import type { Env } from '../sekrety'
+import { PODGLAD_AUDIT, zapiszWpisPodgladu } from './dziennik'
 import { KLIENT_ZAPIS_JOB, zapisKlientaWlaczony } from './kolejka'
 import { klientNaLiscie, odbiorcaDlaPaczki, skrotRekordu, type RekordKlienta, type SkrotKlienta } from './rekord'
 import { kluczSkrotowZEnv, rozpoznajFraze, skrot } from './skroty'
 import { BladSzyfruKlienta, BrakKluczaKlientow, kluczeKlientowZEnv, odszyfrujKlienta } from './szyfr'
 import { ZAPIS_AUDIT } from './zapis'
 
+export { PODGLAD_AUDIT }
 export { odbiorcaDlaPaczki }
 
-export const PODGLAD_AUDIT = 'KLIENT_PODGLAD'
 
 // POPRAWKA: odczyt do poprawy adresu i punktu odbioru przed nadaniem (osobny wpis w dzienniku podglądów)
 // MAIL: automat poczty (adres e-mail i imię do maila z planu akcji, lib/klienci/wejscia.ts kontaktDoMaila)
@@ -68,7 +69,7 @@ export async function zakresDla(db: PrismaClient, actorId: string, zakres: Zakre
 }
 
 async function slad(db: PrismaClient, orderId: string, actorId: string, after: Record<string, string | number>): Promise<void> {
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: orderId, actorId, after } })
+  await zapiszWpisPodgladu(db, { entityId: orderId, actorId, after })
 }
 
 /**
@@ -167,7 +168,8 @@ export async function klienciNaLiscie(db: PrismaClient, zamowienia: readonly { i
     const n = nazwy.get(z.id) ?? (z.parentOrderId ? nazwy.get(z.parentOrderId) : undefined)
     if (n) out.set(z.id, n)
   }
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'lista', actorId: o.actorId, after: { cel: 'PODGLAD', zakres: 'PELNY', lista: true, trafienia: out.size, zamowienia: [...out.keys()] } } })
+  // zawieszone konto hostingu: wpis klientem systemowym w firmie z sesji (lib/klienci/dziennik.ts), kolumna zostaje
+  await zapiszWpisPodgladu(db, { entityId: 'lista', actorId: o.actorId, after: { cel: 'PODGLAD', zakres: 'PELNY', lista: true, trafienia: out.size, zamowienia: [...out.keys()] } })
   return out
 }
 
@@ -193,9 +195,14 @@ export async function uwagiKlientaDoPakowania(
   if (!lista.length || typeof o.actorId !== 'string' || !o.actorId.trim() || o.actorId.startsWith('system:')) return out
   const slad = async (wiersze: { orderId: string; wynik?: string }[]) => {
     if (!wiersze.length) return
-    await db.auditLog.createMany({
-      data: wiersze.map((w) => ({ entity: PODGLAD_AUDIT, entityId: w.orderId, actorId: o.actorId, after: { cel: 'PAKOWANIE', zakres: 'UWAGI', miejsce: o.miejsce, ...(w.wynik ? { wynik: w.wynik } : {}) } })),
-    })
+    const after = (w: { wynik?: string }) => ({ cel: 'PAKOWANIE', zakres: 'UWAGI', miejsce: o.miejsce, ...(w.wynik ? { wynik: w.wynik } : {}) })
+    // zawieszone konto hostingu (klient tylko do odczytu): wpis po wpisie przez dziennik (klient systemowy z kontrolą
+    // autora i stanu konta); zwykła droga bez zmian, jednym createMany
+    if (klientTylkoDoOdczytu(db)) {
+      for (const w of wiersze) await zapiszWpisPodgladu(db, { entityId: w.orderId, actorId: o.actorId, after: after(w) })
+      return
+    }
+    await db.auditLog.createMany({ data: wiersze.map((w) => ({ entity: PODGLAD_AUDIT, entityId: w.orderId, actorId: o.actorId, after: after(w) })) })
   }
   if (!(await uprawnieniaOsoby(db, o.actorId)).has('pakowanie.stanowisko')) {
     await slad(lista.map((z) => ({ orderId: z.id, wynik: 'ODMOWA' })))
@@ -312,7 +319,7 @@ export async function szukajPoSkrocie(db: PrismaClient, rodzaj: 'email' | 'telef
     select: { orderId: true },
     take: Math.min(o.limit ?? 200, 500),
   })
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', trafienia: rows.length } } })
+  await zapiszWpisPodgladu(db, { entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', trafienia: rows.length } })
   return { stan: 'OK', orderIds: rows.map((r) => r.orderId), rodzaj }
 }
 

@@ -15,6 +15,7 @@ import type { PrismaClient } from '@prisma/client'
 import { clientIp, SlidingLimiter } from '@/lib/auth/limiter'
 import { tokenHash } from '@/lib/auth/sesje'
 import { prismaForOrg, systemPrisma } from '@/lib/db'
+import { KOMUNIKAT_ZAMKNIECIA, stanZWiersza, type StanHostingu } from '@/lib/hosting/konto'
 
 export const PREFIKS_TOKENU = 'kmd_'
 export const WZOR_TOKENU = /^kmd_[A-Za-z0-9_-]{43}$/
@@ -33,6 +34,8 @@ export interface StanowiskoTokenu {
   organizationId: string
   code: string
   name: string
+  /** r2: stan konta hostingu firmy (null = bez hostingu). */
+  hosting: StanHostingu | null
 }
 
 export interface KontekstStanowiska {
@@ -40,6 +43,9 @@ export interface KontekstStanowiska {
   organizationId: string
   stanowisko: StanowiskoTokenu
 }
+
+/** r2: zawieszona firma nie dostaje zleceń ani plików do druku (zlecenia czekają w kolejce). */
+export const KOMUNIKAT_DRUKU_WSTRZYMANEGO = 'Konto firmy jest zawieszone: druk jest wstrzymany do odwieszenia konta, zlecenia czekają w kolejce.'
 
 /** Token z nagłówka `Authorization: Bearer <token>` albo null. */
 export function bearerToken(authorization: string | null): string | null {
@@ -55,10 +61,10 @@ export async function znajdzStanowiskoTokenu(sys: PrismaClient, token: string | 
   if (!token || !WZOR_TOKENU.test(token)) return null
   const s = await sys.printStation.findUnique({
     where: { tokenHash: tokenHash(token) },
-    select: { id: true, organizationId: true, code: true, name: true, disabledAt: true, organization: { select: { active: true } } },
+    select: { id: true, organizationId: true, code: true, name: true, disabledAt: true, organization: { select: { active: true, hostingAccount: { select: { stan: true } } } } },
   })
   if (!s || s.disabledAt || !s.organization.active) return null
-  return { id: s.id, organizationId: s.organizationId, code: s.code, name: s.name }
+  return { id: s.id, organizationId: s.organizationId, code: s.code, name: s.name, hosting: stanZWiersza(s.organization.hostingAccount) }
 }
 
 class Limity {
@@ -113,7 +119,11 @@ export async function requireStationToken(req: Request, deps: ZaleznosciTokenu =
     }
     return nieautoryzowany()
   }
+  // r2: zamknięta firma = 403 z komunikatem (bez liczenia jako zła próba); zawieszona wstrzymuje wydawanie zleceń
+  // i plików w lib/druk/agent-api.ts (stan i raport wyniku działają)
+  // limit na stanowisko przed odpowiedzią „zamknięte”: obcy skrypt z tokenem zamkniętej firmy też ma limit tempa
   if (!limity.naStanowisko.hit(stanowisko.id, now)) return zaDuzo(60)
+  if (stanowisko.hosting === 'closed') return Response.json({ error: KOMUNIKAT_ZAMKNIECIA }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
   return { db: (deps.orgDb ?? prismaForOrg)(stanowisko.organizationId), organizationId: stanowisko.organizationId, stanowisko }
 }
 

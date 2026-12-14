@@ -679,9 +679,34 @@ którą pobierze kurier), a nie „Zapłacono”: pobranie nie jest wpłatą, do
   zapłacił całą kwotę zamówienia razem z dopłatami zapisanymi wcześniej na karcie: po dopłacie 30 zł do zamówienia
   na 50 zł karta pokaże „Zapłacono 50,00 z 50,00”, bez „Do zwrotu”. „Do zwrotu” zostaje tylko przy prawdziwej
   nadpłacie (dopłata większa niż brakująca kwota albo zamówienie zmniejszone po opłaceniu).
-- **Zapisz dopłatę**: kwota, data i metoda dopłaty klienta (to samo uprawnienie).
+- **Przywróć i oznacz jako opłacone**: zamówienie, które Kompletor anulował za brak wpłaty w terminie, a pieniądze
+  przyszły później (to samo uprawnienie co „Oznacz jako opłacone”). Towar rezerwuje się od nowa i zamówienie wraca do
+  realizacji; jeśli czegoś zabraknie, całe zamówienie trafia do „Do wyjaśnienia”. Obok aktywnego przywrócenia
+  „Zmień na pobranie” jest nieaktywne z powodem „Zamówienie anulowane: pobrania nie ustawisz.”. Gdy konto sklepu zapisuje statusy (tryb pracy, zapis
+  włączony) i rodzaj sklepu to przyjmuje (WooCommerce: „W trakcie realizacji”), Kompletor sam zmienia status w sklepie
+  z „Anulowano” na opłacone w realizacji; zdanie pod przyciskiem mówi, który przypadek dotyczy tego konta. Zamówienia
+  zwróconego albo usuniętego w sklepie Kompletor nie otwiera. W pozostałych przypadkach (i gdy sklep odrzuci zmianę)
+  karta pokazuje w „Płatność” ostrzeżenie „Zmień status w sklepie” z nazwą konta (jak w panelu) i jednym zdaniem
+  powodu. Gdy Kompletor zmienia status sam, „Płatność” pokazuje linię „Status w sklepie: zmiana czeka na wysłanie”, a po
+  przyjęciu przez sklep „Status w sklepie: zmieniony”. Dopóki sklep pokazuje „Anulowano”, kolejna zmiana
+  tego zamówienia w sklepie przestawi je w Kompletorze na „Do wyjaśnienia” (Kompletor nie odróżni starego stanu sklepu
+  od nowego anulowania tam). Dopóki zmiana statusu w sklepie czeka na wysłanie, odczyt „Anulowano” ze sklepu niczego
+  nie zmienia; po jej wysłaniu nowsze „Anulowano” w sklepie znaczy, że ktoś tam anulował, i anuluje też w Kompletorze.
+  Zamówienia anulowanego
+  w kanale sprzedaży albo przez obsługę karta nie przywraca: zwróć wpłatę albo otwórz zamówienie ponownie w kanale (Kompletor przywróci je przy kolejnym
+  odczycie tylko wtedy, gdy anulowanie przyszło z kanału).
+- **Zapisz dopłatę**: kwota, data i metoda dopłaty klienta (to samo uprawnienie), czyli tylko części kwoty. Pełną
+  wpłatę zapisuje się przez „Oznacz jako opłacone”, nie dopłatą na całą kwotę zamówienia: gdy sklep potem sam zgłosi
+  „opłacone”, Kompletor liczy wtedy całą kwotę ze sklepu i dopłatę razem, a karta pokaże fałszywe „Do zwrotu”.
 - **Zwrot różnicy**: kwota, data i metoda zwrotu, z potwierdzeniem (uprawnienie „Zwroty pieniędzy”). Zwrot czeka na
-  eksport przelewów; sam przelew robisz w banku.
+  eksport przelewów; sam przelew robisz w banku. Gdy „Do zwrotu” powstało z opłacenia w sklepie (albo na Allegro,
+  w Empiku) po dopłacie zapisanej wcześniej na karcie, okno zwrotu pokazuje ostrzeżenie „Nadpłata może być pomyłką:
+  dopłata zapisana na karcie i opłacenie w sklepie liczą się razem. Sprawdź wyciąg przed zwrotem.” i zapisze zwrot
+  dopiero po zaznaczeniu „Sprawdziłem wyciąg: klient naprawdę zapłacił dwa razy”. Kompletor nie odróżni pomyłki od
+  prawdziwej podwójnej wpłaty, więc rozstrzyga wyciąg. Ostrzeżenie podaje kwotę, której dotyczy (dopłata sprzed
+  opłacenia, bez części już zwróconej z potwierdzeniem). Gdy „Do zwrotu” jest wyższe, bo zamówienie zmniejszono po
+  opłaceniu, tę resztę zwrócisz bez zaznaczania; zaznaczenie jest potrzebne dopiero przy kwocie wchodzącej w dopłatę. Zwykłe nadpłaty (zamówienie zmniejszone po opłaceniu, dopłata
+  zapisana po opłaceniu, dopłata większa niż brak przy „Oznacz jako opłacone”) idą bez ostrzeżenia.
 
 - **Zmień na pobranie**: zamówienie nieopłacone, które klient chce opłacić przy odbiorze (to samo uprawnienie co
   „Oznacz jako opłacone”). Po potwierdzeniu zamówienie przechodzi do realizacji jak po wpłacie, przypomnienie

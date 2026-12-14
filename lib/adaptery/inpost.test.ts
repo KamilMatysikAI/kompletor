@@ -316,6 +316,18 @@ describe('zapis z włączonym wyłącznikiem (atrapa)', () => {
     if (pobranie) expect(a.calls[1]!.body).toMatchObject({ cod: { amount: 80, currency: 'PLN' }, insurance: { amount: 80, currency: 'PLN' } })
   })
 
+  it.each([true, false])('Allegro Paczkomat z COD sprawdza obsługę pobrania w punkcie (%s) także bez profilu', async (pobranie) => {
+    const a = inpostAtrapa()
+    a.reply(json({ name: 'KRA010', status: 'Operating', payment_available: pobranie }))
+    const email = 'test123+zamowienie456@allegromail.pl'
+    const parcel = { ...PARCEL, courierCode: 'inpost_locker_allegro', codAmount: 80 }
+    const wynik = await wlaczony(a).createShipment({ ...REQ, parcel, recipient: { ...REQ.recipient, email } }, 'cod-allegro')
+    expect(a.calls.map(c => c.method)).toEqual(pobranie ? ['GET', 'POST'] : ['GET'])
+    expect(wynik.kind).toBe(pobranie ? 'OK' : 'TRWALY')
+    if (pobranie) expect(a.calls[1]!.body).toMatchObject({ service: 'inpost_locker_allegro', receiver: { email }, cod: { amount: 80, currency: 'PLN' } })
+    expect(JSON.stringify(wynik)).not.toContain(email)
+  })
+
   it('profil opłacony dodaje darmowe ubezpieczenie bez COD', async () => {
     const a = inpostAtrapa()
     const ad = adapter(INPOST_SHIPX_ZAPIS_KEY, a.fetchImpl, { zapisWlaczony: true, bezplatneUbezpieczenie: 'inpost_locker_standard:PLN:100' })

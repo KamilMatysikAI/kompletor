@@ -40,6 +40,12 @@ export type Flags = {
    * nie zmienia. Schodzi przy każdym innym stanie płatności z kanału.
    */
   potwierdzanieOnlineOd?: string
+  /**
+   * Stan bramki online (`bramkaOnline` z lib/karta/bramka-online.ts) w chwili „Zmień na pobranie” z karty. Płatność
+   * pobraniem zdejmuje znaczniki bramki, a „Zmień na nieopłacone” ich nie przywraca, więc bez tego zapisu powrót z
+   * pobrania otwierałby „Oznacz jako opłacone” jednym kliknięciem bez wpłaty. Liczy się tylko przy nieopłaconym.
+   */
+  bramkaPrzedPobraniem?: 'NIEUDANA' | 'POTWIERDZA'
   /** Pozycje zmieniły się w kanale po wydruku karty (3.7): zebrać i spakować tylko z nowej karty; zdejmuje nowy wydruk. */
   kartaNieaktualna?: boolean
   /** gwiazdka zamówienia (krok „oznacz” automatycznych akcji, jak w BL). Opisowe: rdzeń na niej nic nie liczy. */
@@ -96,6 +102,26 @@ export type Flags = {
   przedsprzedazTryb?: TrybPrzedsprzedazy
   /** Dlaczego automat nie wydzielił dosyłki towaru z przedsprzedaży (tryb „SPLIT”); brak pola = nic nie wstrzymuje. */
   przedsprzedazPowod?: string
+  /**
+   * Po przywróceniu z karty jest otwarty alert „zmień status w sklepie” (lib/kanaly/zapis-host.ts, zapis atomowy jsonb ||).
+   * Pierwszy odczyt kanału z zamówieniem nieanulowanym zamyka alert i zdejmuje znacznik (`updateOrder`); dzięki
+   * znacznikowi zwykły odczyt nie pyta bazy o alerty.
+   */
+  otworzRecznie?: boolean
+  /**
+   * Rewizja kanału z pierwszego odczytu nieanulowanego po alercie „zmień status w sklepie” (sklep otwarty ręcznie albo
+   * zapis z niepewnym wynikiem jednak przeszedł). Późniejszy odczyt „anulowane” w nowszej rewizji to anulowanie w sklepie
+   * po otwarciu (lib/rdzen/otwarcie-przywroconego.ts).
+   */
+  sklepOtwartyRewizja?: string
+  /**
+   * Zamówienie ręczne „ponowna wysyłka” (lib/zamowienia/ponowna-wysylka.ts): id zamówienia, którego zwróconą paczkę
+   * nadaje się ponownie. Takie zamówienie nie ma pozycji towarowych (towar należy do źródła), więc pakowanie przechodzi
+   * bez rezerwacji, a faktura ma samą pozycję dostawy. To nie `parentOrderId` (paczka tego samego zamówienia).
+   */
+  ponownaWysylkaZ?: string
+  /** Numer zamówienia źródłowego widziany przez klienta (do karty i stanowiska bez dodatkowego odczytu). */
+  ponownaWysylkaNumer?: string
 }
 
 export type TrybPrzedsprzedazy = 'WAIT_ALL' | 'SPLIT'
@@ -168,6 +194,10 @@ export async function reserveUnits(
   let k = units
   for (const p of parts) k = Math.min(k, Math.floor(book.available(p.productId) / p.perUnit))
   if (entry.kind === 'BUNDLE' && parts.length === 0) k = 0
+  // Zestaw, którego brakuje wyłącznie przez składniki z przedsprzedaży: składnik, który sam jest na stanie, czeka razem
+  // z nimi (brak z przedsprzedaży), a nie jako zwykły brak do decyzji. Gdy brakuje też zwykłego składnika, bez zmian.
+  const zaMalo = parts.filter((p) => Math.floor(book.available(p.productId) / p.perUnit) < units)
+  const czekaNaPrzedsprzedaz = entry.kind === 'BUNDLE' && zaMalo.length > 0 && zaMalo.every((p) => p.presale)
   for (const p of parts) {
     if (k > 0) await addReservation(tx, book, { orderId, orderLineId, productId: p.productId, qty: k * p.perUnit })
     if (units - k > 0 && p.presale) book.presalePoolChanged(p.productId)
@@ -179,8 +209,8 @@ export async function reserveUnits(
           productId: p.productId,
           qtyBase: (units - k) * p.perUnit,
           state: opts.shortageState ?? 'OPEN',
-          // brak z przedsprzedaży: znacznik części w chwili tworzenia braku
-          presale: p.presale,
+          // brak z przedsprzedaży: znacznik części w chwili tworzenia braku (składnik zestawu: też gdy czeka na inne)
+          presale: p.presale || czekaNaPrzedsprzedaz,
         },
       })
   }

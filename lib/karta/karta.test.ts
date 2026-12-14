@@ -189,6 +189,9 @@ describe('akcje serwera karty: właściwe uprawnienie w pierwszej linii', () => 
       podpowiedzPodzialAkcja: 'klienci.dane', // propozycja podziału adresu przez asystenta AI
       zatwierdzPodzialAkcja: 'klienci.dane', // „Zatwierdź” podział = poprawka adresu
       zmienPlatnoscKarta: 'zamowienia.oznacz_oplacone',
+      // „Link do płatności” (PayU, A-572): utworzenie i anulowanie
+      utworzLinkPlatnosciKarta: 'zamowienia.oznacz_oplacone',
+      anulujLinkPlatnosciKarta: 'zamowienia.oznacz_oplacone',
       zmienSposobAkcja: 'klienci.dane', // drugie uprawnienie (pakowanie.stanowisko) sprawdza akcja zaraz po pierwszym
       // anulowanie przesyłki u przewoźnika (Wysyłam z Allegro)
       anulujPrzesylkeAkcja: 'pakowanie.stanowisko',

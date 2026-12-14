@@ -20,7 +20,8 @@
 // zaproszenie (lib/auth/zaproszenia.ts) po tych samych kontrolach, z odpowiedzią identyczną dla każdego adresu spoza
 // firmy. Self-host bez zmian. Lista pokazuje aktywność w TEJ firmie (`Membership.lastSeenAt`), nie globalne dane konta.
 import type { MemberRole, Prisma, PrismaClient } from '@prisma/client'
-import { appModeOf, systemPrisma, type AppMode } from '@/lib/db'
+import { appModeOf, KOMUNIKAT_ZAPISU_WSTRZYMANEGO, systemPrisma, type AppMode } from '@/lib/db'
+import { zapisFirmyWstrzymany } from '@/lib/hosting/konto'
 import { addPerson, endOtherSessions, isValidEmail, normalizeEmail, prepareStartPassword } from '@/lib/auth/sesje'
 import { copyLinkSender, createInvitation, invitationLink, markInvitationDelivered, panelBaseUrl, type InvitationSender } from '@/lib/auth/zaproszenia'
 import { attemptPasswordChange, safeError, type PasswordChangeAttempt } from '@/lib/auth/zmiana-hasla'
@@ -126,6 +127,12 @@ interface Locked {
 /** Tryb instalacji dla ekranu (ekrany nie importują lib/db): hosting = zaproszenia zamiast kont. */
 export const isHosted = (deps: Deps = {}): boolean => (deps.appMode ?? appModeOf(process.env)) === 'hosted'
 
+/**
+ * Firma rozliczana z dostawcą instalacji: tryb hostingu i konto hostingu firmy (stan z sesji). Tylko wtedy panel pokazuje
+ * „Rozliczenia”; firma bez konta hostingu (np. założona przed włączeniem hostingu) ich nie ma.
+ */
+export const maKontoHostingu = (stan: string | null | undefined, deps: Deps = {}): boolean => isHosted(deps) && !!stan
+
 function isRole(v: string): v is MemberRole {
   return (ROLES as string[]).includes(v)
 }
@@ -192,7 +199,9 @@ const snap = (m: { role: MemberRole; permissions: string[]; deniedPermissions: s
 
 /**
  * Transakcja pod blokadą członkostw firmy. `fn` dostaje zablokowane wiersze i osobę wykonującą — tylko gdy jej
- * członkostwo jest aktywne i (w tej chwili, z bazy) ma `uzytkownicy`.
+ * członkostwo jest aktywne i (w tej chwili, z bazy) ma `uzytkownicy`, a konto hostingu firmy nie jest zawieszone ani
+ * zamknięte (r2, każdy zapis tego modułu idzie przez `locked`; strażnik w
+ * lib/hosting/zawieszenie-straznik.test.ts).
  */
 async function locked<T>(actor: Actor, deps: Deps, fn: (tx: Tx, rows: Locked[], me: Locked & { perms: Set<Permission> }) => Promise<T>): Promise<T | { ok: false; message: string }> {
   const sys = deps.sys ?? systemPrisma()
@@ -207,6 +216,8 @@ async function locked<T>(actor: Actor, deps: Deps, fn: (tx: Tx, rows: Locked[], 
       const me = rows.find((r) => r.userId === actor.userId && r.active && r.userActive)
       const perms = me ? permissionsOf(me) : null
       if (!me || !perms?.has('uzytkownicy')) return { ok: false as const, message: MSG_NO_PERMISSION }
+      // r2: klient systemowy omija tryb tylko do odczytu, więc zawieszenie sprawdzamy tu, świeżo z bazy
+      if (await zapisFirmyWstrzymany(tx, actor.organizationId)) return { ok: false as const, message: KOMUNIKAT_ZAPISU_WSTRZYMANEGO }
       return fn(tx, rows, { ...me, perms })
     },
     { timeout: 20_000, maxWait: 20_000 },
@@ -442,7 +453,8 @@ export async function listInvitations(actor: Actor, deps: Deps = {}): Promise<In
     extra: normalizeExtra(i.role, i.permissions),
     denied: i.role === 'WLASCICIEL' ? [] : normalizeDenied(i.role, i.deniedPermissions),
     expiresAt: i.expiresAt,
-    invitedBy: i.invitedBy.name,
+    // zaproszenie od operatora nie ma zapraszającego z firmy
+    invitedBy: i.invitedBy?.name ?? 'obsługa Kompletora',
   }))
 }
 

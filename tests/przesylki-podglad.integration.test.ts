@@ -414,7 +414,7 @@ describe('podgladPrzesylki', () => {
 })
 
 describe('Wysyłam z Allegro', () => {
-  const ALLEGRO = 'Allegro Paczkomaty InPost'
+  const ALLEGRO = 'Allegro One Box'
   const allegro = (opts: Parameters<typeof zamowienie>[1] = {}, klient = db) => zamowienie(ALLEGRO, { channel: 'ALLEGRO', ...opts }, klient)
 
   it('podgląd: gabaryt Allegro, wymiary robocze, adapterKey w wierszu, bez kodu kuriera i bez problemu punktu', async () => {

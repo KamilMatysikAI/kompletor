@@ -15,6 +15,7 @@ import dpd from './loga/dpd.svg'
 import klucz from './loga/klucz.svg'
 import koperta from './loga/koperta.svg'
 import paczka from './loga/paczka.svg'
+import platnosc from './loga/platnosc.svg'
 import prestashop from './loga/prestashop.svg'
 import sklep from './loga/sklep.svg'
 import woocommerce from './loga/woocommerce.svg'
@@ -24,7 +25,7 @@ export const metadata = { title: 'Integracje' }
 
 const registry = defaultRegistry()
 
-const LOGA: Record<LogoIntegracji, { src: string } | string> = { allegro, claude, dokument, dpd, klucz, koperta, paczka, prestashop, sklep, woocommerce }
+const LOGA: Record<LogoIntegracji, { src: string } | string> = { allegro, claude, dokument, dpd, klucz, koperta, paczka, platnosc, prestashop, sklep, woocommerce }
 /** Next daje import obrazu jako obiekt z `src`, Vite (testy) jako sam adres. */
 const adresLogo = (l: { src: string } | string) => (typeof l === 'string' ? l : l.src)
 

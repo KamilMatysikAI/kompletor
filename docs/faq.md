@@ -71,6 +71,44 @@ Po 5 złych hasłach z rzędu konto jest zablokowane na 15 minut dla adresu, z k
 
 Bez limitu w kodzie. Każda osoba ma własne konto, rolę i uprawnienia. Opis ról w [Konfiguracji](konfiguracja.md).
 
+## Co oznacza baner „Okres próbny”, „Zaległa płatność” albo „Konto zawieszone”?
+
+Pojawia się tylko na instalacji, na której jeden administrator prowadzi wiele firm (hosting) i ustawił Twojej firmie konto hostingu. Na własnym serwerze bez takiego konta banera nie ma.
+
+- **Okres próbny** i **Zaległa płatność:** panel działa w pełni, baner podaje termin. Sprawy płatności wyjaśniasz z administratorem instalacji.
+- **Konto zawieszone: tylko odczyt:** zamówienia ze sklepów dalej wpadają, a stany dalej idą do sklepów, więc nic nie ginie. Panel pokazuje dane i pozwala je eksportować, ale zmiany, druk i nadawanie etykiet czekają do odwieszenia konta. Ten sam baner widać na stanowisku pakowania.
+  - Zespołu nie da się wtedy zmieniać (dodanie osoby, rola, zaproszenie), a zaproszona osoba przyjmie zaproszenie dopiero po odwieszeniu; zaproszenie nie przepada.
+  - Przesyłka, której nie udało się utworzyć przez zawieszenie, nie ponowi się sama: po odwieszeniu kliknij „Utwórz przesyłkę” jeszcze raz (nie powstanie druga paczka). Anulowanie przesyłki z panelu też czeka na odwieszenie; paczkę, którą trzeba wycofać od razu, anuluj w panelu przewoźnika.
+  - Faktury, korekty i dokumenty WZ czekają w kolejce i wyjdą same po odwieszeniu.
+- **Konto zamknięte:** logowanie pokazuje komunikat o zamknięciu, dane zostają zachowane. Klucze API, łącznik MCP i stanowiska druku przestają działać. Skontaktuj się z administratorem instalacji.
+- **Przekroczony limit pakietu:** tylko informacja, Kompletor działa dalej bez przerw.
+
+Administrator ustawia te stany przez API operatora (opis w dokumentacji repozytorium, `docs/api-operatora.md`).
+
+## Gdzie widzę pakiet, limity i zużycie w tym miesiącu?
+
+W Ustawienia → Dokumenty i faktury → Rozliczenia (adres `/ustawienia/rozliczenia`). Ekran jest tylko na serwerze
+prowadzonym dla wielu firm i tylko dla osób z uprawnieniem „Ustawienia”. Pokazuje stan konta i pakiet, zużycie
+w bieżącym miesiącu na tle limitów pakietu, dane do faktury (zmieniasz je w Ustawienia → Dokumenty i faktury → Dane
+firmy), właścicieli firmy do kontaktu i zaakceptowane dokumenty. Płatności, faktur za usługę ani cen pakietów tu nie ma:
+pyta się o nie dostawcę Kompletora. Na własnym serwerze tej pozycji w menu nie ma.
+
+## Dlaczego przy wejściu muszę zaakceptować regulamin i umowę powierzenia?
+
+Na serwerze prowadzonym dla wielu firm właściciel firmy akceptuje regulamin usługi i umowę powierzenia przetwarzania
+danych osobowych przy pierwszym wejściu do panelu, a potem przy każdej nowej wersji któregoś z nich. Zapisujemy, który
+dokument, w jakiej wersji, kiedy i kto zaakceptował; historię widać w Rozliczeniach. Pozostałe osoby w firmie pracują
+bez przerwy. Na własnym serwerze tego ekranu nie ma.
+
+Gdy zmiana dokumentu ma datę wejścia w życie, do tego dnia właściciel widzi tylko niebieski pasek „Nowa wersja
+dokumentów” nad ekranem i pracuje jak dotąd; po rozwinięciu „Przeczytaj i zaakceptuj” może przyjąć zmianę od razu.
+Od dnia wejścia w życie panel poprosi o akceptację przed dalszą pracą.
+
+## Dostałem zaproszenie do nowej firmy. Co dalej?
+
+Kliknij link z maila (ważny 7 dni, działa raz). Ustaw na nim własne hasło albo zaloguj się kontem, które już masz.
+Trafisz na pulpit z listą pierwszych kroków. Jeśli link wygasł, poproś dostawcę Kompletora o nowe zaproszenie.
+
 ## Jak zgłosić błąd?
 
 Zgłoś go w repozytorium projektu jako zgłoszenie (issue). Napisz, co zrobiłeś, czego oczekiwałeś i co się stało. Dołącz wynik `curl http://127.0.0.1:3000/api/health` i fragment logu (`docker compose logs web` albo `docker compose logs worker`).

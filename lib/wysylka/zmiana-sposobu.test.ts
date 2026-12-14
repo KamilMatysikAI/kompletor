@@ -124,7 +124,7 @@ describe('sprawdzDaneDlaSposobu', () => {
     for (const wpis of ['POP-TST1', 'pop-tst1']) {
       const w = sprawdzDaneDlaSposobu('PACZKOMATY', { ...BEZ_ADRESU, punkt: wpis }, allegro)
       expect(w).toEqual({ blad: expect.stringMatching(/punkt obsługi InPost, a nie paczkomat/) })
-      expect('blad' in w ? w.blad : '').toMatch(/Wysyłam z Allegro albo ustal z kupującym inny punkt albo adres/)
+      expect('blad' in w ? w.blad : '').toMatch(/ustal z kupującym inny punkt albo adres/)
     }
     // na DPD to po prostu inna sieć; inny punkt wpisany ręcznie przechodzi
     expect(sprawdzDaneDlaSposobu('DPD', { ...ADRES, punkt: 'POP-TST1' }, allegro)).toEqual({ blad: expect.stringMatching(/poprzedniego przewoźnika/) })

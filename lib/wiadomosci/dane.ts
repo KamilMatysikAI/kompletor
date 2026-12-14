@@ -12,7 +12,9 @@
 // (szablon użyty wprost nie obieca kwoty ani zwrotu przed decyzją).
 import type { PrismaClient } from '@prisma/client'
 import type { DaneKlienta } from '../klienci/odczyt'
-import { formatujKwote } from '../maile/formaty'
+import { parseProfilFirmy } from '../firma/profil'
+import { formatujKwote, formatujRachunek } from '../maile/formaty'
+import { aktywnyLink, type LinkNaKarcie } from '../platnosci-online/link'
 import { kontekstKontaKanalu, ustawieniaMarki } from '../poczta/marka'
 import { numerKlienta, zamowienieDoMaila } from '../poczta/wysylka'
 import { kwotyZwrotuBrakow } from '../zwroty/kwota-braku'
@@ -47,13 +49,16 @@ export interface KlientWiadomosci {
   pelnyTelefon?: boolean
 }
 
-export async function daneDoWiadomosci(db: Db, orderId: string, klient: KlientWiadomosci | null): Promise<DaneWiadomosci | null> {
+export async function daneDoWiadomosci(db: Db, orderId: string, klient: KlientWiadomosci | null, opts: { env?: Record<string, string | undefined>; now?: Date } = {}): Promise<DaneWiadomosci | null> {
   const o = await zamowienieDoMaila(db, orderId)
   if (!o) return null
-  const [konto, marka, braki] = await Promise.all([
+  const [konto, marka, braki, link, org] = await Promise.all([
     db.channelConfig.findFirst({ where: { channel: o.channel, channelAccountId: o.channelAccountId }, select: { name: true, config: true } }),
     ustawieniaMarki(db),
     db.shortage.findMany({ where: { orderId, state: { in: [...STANY_BRAKOW] } }, orderBy: { createdAt: 'asc' }, select: { id: true, orderId: true, orderLineId: true, productId: true, qtyBase: true, state: true } }),
+    // link zamówienia anulowanego albo za pobraniem = brak linku (jak strona /zaplac): szablon zatrzyma wysyłkę z powodem
+    aktywnyLink(db, orderId, opts.env ?? process.env, opts.now ?? new Date()),
+    db.organization.findFirst({ select: { settings: true } }),
   ])
   const { kontekst } = await kontekstKontaKanalu(db, marka, o.channel, o.channelAccountId)
   const numer = numerKlienta(o, konto)
@@ -105,15 +110,47 @@ export async function daneDoWiadomosci(db: Db, orderId: string, klient: KlientWi
       imieKlienta: klient?.imie?.trim() || null,
       telefon: wartoscTelefonu(klient),
       telefonZamaskowany: maskujTelefon(klient?.telefon),
-      pozycje: o.pozycje.length ? o.pozycje.map((p) => linia(p.nazwa, p.ilosc)).join('\n') : null,
+      // ponowna wysyłka zwróconej paczki (zamówienie bez towaru): jedna linia zamiast pustej listy i luki w treści
+      pozycje: o.pozycje.length ? o.pozycje.map((p) => linia(p.nazwa, p.ilosc)).join('\n') : o.ponownaWysylkaZ ? `• Ponowna wysyłka zamówienia ${o.ponownaWysylkaZ} (koszt przesyłki)` : null,
       brakujacePozycje: brakujace,
       pozycjeBezKtorychWysylamy: bezKtorychWysylamy,
       brakiBezDecyzji: bezDecyzjiLista,
       kwotaDoZwrotu: kwota,
       pozycjeDoslane: doslane,
       zwrotPrzezKanal: zwrotPrzezKanal(o),
+      ...zmienneLinku(link),
+      rachunekFirmy: rachunekDoWiadomosci(parseProfilFirmy(org?.settings).rachunek),
     },
     sklep: { nazwa: kontekst.sklep.nazwa, odpowiedzDo: kontekst.sklep.odpowiedzDo },
+  }
+}
+
+/** Adres aktywnego linku, którego nie da się już odtworzyć (bez klucza głównego): luka z drogą naprawy. */
+export const LUKA_ADRESU_LINKU = 'adres aktywnego linku do płatności nie jest już dostępny: anuluj link i utwórz nowy na karcie zamówienia'
+
+/**
+ * Zmienne linku do płatności (lib/platnosci-online): adres, kwota i tytuł aktywnego linku zamówienia. Bez linku wszystkie
+ * puste (`{{linkPlatnosci}}` użyty wprost wstrzymuje wysyłkę powodem „Najpierw utwórz link…”). Link aktywny bez adresu
+ * do odtworzenia (instancja bez klucza głównego sekretów): luka z opisem, bo „utwórz link” byłoby nieprawdą.
+ */
+export function zmienneLinku(link: Pick<LinkNaKarcie, 'adres' | 'kwotaGr' | 'waluta' | 'tytul'> | null): Pick<WartosciWiadomosci, 'linkPlatnosci' | 'kwotaLinku' | 'tytulLinku'> {
+  if (!link) return { linkPlatnosci: null, kwotaLinku: null, tytulLinku: null }
+  let kwota: string | null
+  try {
+    kwota = formatujKwote(link.kwotaGr, link.waluta)
+  } catch {
+    kwota = null
+  }
+  return { linkPlatnosci: link.adres ?? { luka: LUKA_ADRESU_LINKU }, kwotaLinku: kwota, tytulLinku: link.tytul.trim() || null }
+}
+
+/** Rachunek firmy w czytelnych grupach; brak albo zły kształt = null (wiadomość idzie bez danych do przelewu). */
+export function rachunekDoWiadomosci(rachunek: string | null | undefined): string | null {
+  if (!rachunek?.trim()) return null
+  try {
+    return formatujRachunek(rachunek)
+  } catch {
+    return null
   }
 }
 
@@ -163,4 +200,8 @@ export const WARTOSCI_PRZYKLADOWE: WartosciWiadomosci = {
   kwotaDoZwrotu: formatujKwote(3990),
   pozycjeDoslane: linia('Notes w kratkę', 1),
   zwrotPrzezKanal: null,
+  linkPlatnosci: 'https://kompletor.example.com/zaplac/PRZYKLADOWYtoken',
+  kwotaLinku: formatujKwote(1590),
+  tytulLinku: 'Dopłata za ponowną wysyłkę',
+  rachunekFirmy: '12 3456 7890 1234 5678 9012 3456',
 }
