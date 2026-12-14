@@ -174,7 +174,8 @@ Wynik ostatniego zapisu i sprawy do decyzji zobaczysz w panelu: **Ustawienia →
    `npm run sekret -- --firma <twoja-firma> --konto WOO/<numer sklepu> --ustaw …`.
 2. **Allegro**: autoryzacja konta Allegro w Kompletorze (osobny krok, raz na konto).
 3. **Kurierzy**: klucze API kurierów. Do tego czasu reguły przewoźników mają moduł wysyłki „brak”, a etykiety
-   robisz jak dotąd w BL.
+   robisz jak dotąd w BL. Wyjątek: Paczkomaty i Kurier InPost z Allegro dostają od razu regułę ShipX (nadanie
+   z mailem Allegro, stawki Allegro), więc nadasz je dopiero po podaniu kluczy InPost ShipX.
 4. **Przełączenie**: każdy kanał przełączasz osobno i świadomie. Do tej chwili BL jest źródłem prawdy, a Kompletor
    porównuje w cieniu i pokazuje rozjazdy.
 

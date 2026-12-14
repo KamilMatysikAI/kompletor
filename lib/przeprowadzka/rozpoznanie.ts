@@ -16,7 +16,7 @@ import { DEFAULT_CHANNEL_ADAPTER } from '../adaptery'
 import type { AdapterRegistry } from '../adaptery/rejestr'
 import { channelOfOrder, type ChannelMap, type ChannelT } from '../import/normalizacja'
 import type { FetchIssue } from '../import/pobieranie'
-import { type CarrierRuleT, validateCarrierRule } from '../rdzen/przewoznicy'
+import { type CarrierRuleT, REGULY_SHIPX_ALLEGRO, validateCarrierRule } from '../rdzen/przewoznicy'
 import type { BaseLinkerReadOnly } from '../zrodla/baselinker'
 import { bezOgonkow, type BlStatus, type DecyzjaStatusu, type MapaCzlowieka, mapaStatusow, PUSTA_MAPA } from './statusy'
 import type { BlZamowienie } from './zamowienia'
@@ -329,6 +329,8 @@ export function planuj(w: PlanujWejscie): PlanKonfiguracji {
   const decyzjePrzewoznikow: DecyzjaPrzewoznika[] = []
   const kontoZam = (o: BlZamowienie) => konta.get(`${o.order_source}:${o.order_source_id}`)
   if (w.zamowienia.some((o) => kontoZam(o)?.channel === 'ALLEGRO')) {
+    // Paczkomaty i kurier InPost z Allegro idą przez ShipX z mailem Allegro (stawki Allegro), jak w regułach startowych
+    for (const r of REGULY_SHIPX_ALLEGRO) reguly.push({ ...r, adapterKey: r.adapterKey ?? null, metoda: null, pewnosc: 'PEWNE' })
     // moduł wysyłki bez klucza API Allegro: BRAK (podłączenie „Wysyłam z Allegro” to osobny krok człowieka)
     reguly.push({ priority: 10, channel: 'ALLEGRO', pattern: null, carrier: 'ALLEGRO', shippingModule: 'BRAK', adapterKey: null, metoda: null, pewnosc: 'PEWNE' })
   }

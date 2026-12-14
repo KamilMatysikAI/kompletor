@@ -114,7 +114,7 @@ describe('przeprowadzka z BL', () => {
     const w = await uruchomPrzeprowadzke(db, { firma: 'test-a', dane, mapa: MAPA, registry, zapisz: true, now: NOW })
     expect(w.zapis).not.toBeNull()
     const s1 = await stan()
-    expect(s1).toMatchObject({ konta: 4, produkty: 3, stany: 2, reguly: 4 })
+    expect(s1).toMatchObject({ konta: 4, produkty: 3, stany: 2, reguly: 6 })
     const konta = await db.channelConfig.findMany()
     expect(konta.filter((k) => k.active)).toEqual([])
     expect(konta.every((k) => k.stockMode === 'CIEN' && k.statusMode === 'CIEN' && k.trackingMode === 'CIEN' && k.publishMode === 'CIEN')).toBe(true)
@@ -132,7 +132,7 @@ describe('przeprowadzka z BL', () => {
     const z5001 = await db.order.findFirstOrThrow({ where: { externalId: '7001' } })
     expect(z5001).toMatchObject({ channel: 'WOO', channelAccountId: '9001', blOrderId: 5001, status: 'DO_REALIZACJI', carrier: 'DPD' })
     expect(await db.order.findFirstOrThrow({ where: { externalId: '7002' } })).toMatchObject({ status: 'DO_WYJASNIENIA' }) // oferta 502 bez powiązania
-    expect(await db.order.findFirstOrThrow({ where: { externalId: 'alg-1111' } })).toMatchObject({ channel: 'ALLEGRO', carrier: 'ALLEGRO' })
+    expect(await db.order.findFirstOrThrow({ where: { externalId: 'alg-1111' } })).toMatchObject({ channel: 'ALLEGRO', carrier: 'PACZKOMATY' }) // Allegro Paczkomaty InPost: ShipX z mailem Allegro
     expect(await db.order.findFirstOrThrow({ where: { externalId: 'bl:5006' } })).toMatchObject({ channel: 'BL_INNE', channelAccountId: 'tiktok:5', status: 'DO_WYJASNIENIA' })
     expect(await db.reservation.count()).toBeGreaterThan(0)
     // mapa statusów w ustawieniach firmy

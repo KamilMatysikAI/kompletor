@@ -36,7 +36,10 @@ describe('rozpoznanie konfiguracji BL', () => {
     expect(metody).toContainEqual(['ALLEGRO', null, 'ALLEGRO', 'BRAK'])
     expect(metody).toContainEqual([null, 'Kurier DPD', 'DPD', 'BRAK'])
     expect(metody).toContainEqual([null, 'Paczkomaty InPost', 'PACZKOMATY', 'BRAK'])
-    expect(plan.reguly.every((r) => r.shippingModule === 'BRAK' && !r.adapterKey)).toBe(true)
+    // Allegro InPost: ShipX z mailem Allegro; reszta bez modułu (podłączenie przewoźnika to osobny krok człowieka)
+    expect(metody).toContainEqual(['ALLEGRO', null, 'PACZKOMATY', 'INPOST_SHIPX'])
+    expect(metody).toContainEqual(['ALLEGRO', null, 'INPOST_KURIER', 'INPOST_SHIPX'])
+    expect(plan.reguly.filter((r) => r.shippingModule !== 'INPOST_SHIPX').every((r) => r.shippingModule === 'BRAK' && !r.adapterKey)).toBe(true)
     expect(plan.decyzjePrzewoznikow.map((d) => d.metoda)).toEqual(['Poczta Polska'])
     // decyzja człowieka zamienia sprawę w regułę
     const z = planuj({ konfiguracja: k, zamowienia: orders(), registry: defaultRegistry(), mapa: parseMapa({ przewoznicy: { 'Poczta Polska': 'BRAK' } }) })
