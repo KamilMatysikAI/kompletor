@@ -814,6 +814,10 @@ export type PowodNiepewnejKwoty = 'BRAKI' | 'BRAKI_SPAKOWANE' | 'PODZIAL' | 'ODR
 
 export interface ShipmentInput {
   carrier: Carrier
+  channel?: Channel
+  metodaDostawy?: string | null
+  /** Rzeczywiste wymiary wybranego kartonu: wysokość, szerokość i długość. */
+  rzeczywisteWymiaryCm?: readonly [number, number, number]
   /** Nadpisanie kodu kuriera z konfiguracji reguły przewoźnika; brak = domyślny dla przewoźnika. */
   courierCode?: unknown
   gabaryt: string | null

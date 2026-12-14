@@ -5,7 +5,7 @@
 // przychodzi w argumencie, bo system nie przechowuje adresów klientów. Pola oznaczone [NIEPEWNE] do potwierdzenia na
 // sandboxie (docs/integracje/inpost.md). Bez `reference`: to dokłada klient HTTP zapisu.
 import type { PreparedParcel } from '../adaptery/kontrakt'
-import { SZABLON_INPOST, USLUGI_SHIPX, type UslugaShipx } from './inpost'
+import { czyAllegroShipx, czyPunktShipx, czyWielePaczekShipx, ograniczeniaPaczkiAllegroShipx, problemPobraniaAllegroShipx, SZABLON_INPOST, USLUGI_SHIPX, type UslugaShipx } from './inpost'
 import { isGabaryt } from '../stanowisko/gabaryty'
 import type { OdbiorcaPrzesylki } from './zlecenie'
 import { odczytajTelefon } from './telefon'
@@ -22,6 +22,7 @@ export interface UstawieniaZleceniaInpost {
 }
 
 const isUsluga = (v: unknown): v is UslugaShipx => typeof v === 'string' && (USLUGI_SHIPX as readonly string[]).includes(v)
+const EMAIL_ALLEGRO = /^[a-z0-9]+\+[a-z0-9]+@(?:allegromail\.(?:pl|com)|user\.(?:allegromail|allegrogroup)\.pl)$/i
 
 /** „Jan Testowy” → imię i nazwisko osobno; jedno słowo = samo nazwisko [NIEPEWNE: czy ShipX przyjmuje puste imię]. */
 function imieINazwisko(pelne: string): { first_name: string; last_name: string } {
@@ -44,23 +45,46 @@ export function telefonShipx(telefon: string): string {
 export function buildShipmentPayload(parcel: PreparedParcel, recipient: OdbiorcaPrzesylki & { kraj?: string | null }, ustawienia: UstawieniaZleceniaInpost, potwierdzoneOstrzezenia: readonly string[] = []): Record<string, unknown> {
   const paczki = [parcel, ...(ustawienia.dodatkowePaczki ?? [])]
   if (paczki.length > 99) throw new Error('Przesyłka nie jest gotowa: ShipX obsługuje maksymalnie 99 paczek')
-  if (paczki.length > 1 && parcel.courierCode !== 'inpost_courier_standard') throw new Error('Przesyłka nie jest gotowa: ta usługa ShipX nie obsługuje wielu paczek w jednej przesyłce')
+  if (paczki.length > 1 && !czyWielePaczekShipx(parcel.courierCode)) throw new Error('Przesyłka nie jest gotowa: ta usługa ShipX nie obsługuje wielu paczek w jednej przesyłce')
   if (paczki.some(p => p.courierCode !== parcel.courierCode || p.pickupPoint !== parcel.pickupPoint)) throw new Error('Przesyłka nie jest gotowa: paczki mają różne usługi albo punkty odbioru')
   const bledy = paczki.flatMap(p => p.problems).filter((p) => p.poziom === 'BLAD' || !potwierdzoneOstrzezenia.includes(p.kod))
   if (bledy.length) throw new Error(`Przesyłka nie jest gotowa: ${bledy.map((p) => p.kod).join(', ')}`)
   if (recipient.kraj && recipient.kraj.trim().toUpperCase() !== 'PL') throw new Error('Przesyłka nie jest gotowa: kraj')
   const phone = telefonShipx(recipient.telefon)
   if (!isUsluga(parcel.courierCode)) throw new Error('Przesyłka nie jest gotowa: nieznana usługa ShipX')
-  const paczkomat = parcel.courierCode === 'inpost_locker_standard'
+  const paczkomat = czyPunktShipx(parcel.courierCode)
+  const allegro = czyAllegroShipx(parcel.courierCode)
+  if (allegro && !EMAIL_ALLEGRO.test(recipient.email)) throw new Error('Przesyłka nie jest gotowa: wymagany pełny maskowany e-mail transakcji Allegro')
   if (paczkomat && !parcel.pickupPoint) throw new Error('Przesyłka nie jest gotowa: punkt')
   const szablon = isGabaryt(parcel.gabaryt) ? SZABLON_INPOST[parcel.gabaryt] : undefined
   if (paczkomat && !szablon) throw new Error('Przesyłka nie jest gotowa: gabaryt')
   if (paczki.some(p => (!paczkomat || p.profilPaczkiId) && ![p.sideXCm, p.sideYCm, p.sideZCm, p.weightKg].every(v => typeof v === 'number' && Number.isFinite(v) && v > 0))) throw new Error('Przesyłka nie jest gotowa: wymiary')
+  if (allegro) {
+    for (const p of paczki) {
+      const boki = p.sideXCm !== null && p.sideYCm !== null && p.sideZCm !== null ? [p.sideXCm, p.sideYCm, p.sideZCm] : null
+      const [problem] = ograniczeniaPaczkiAllegroShipx(p.courierCode, p.gabaryt, boki, (p.weightKg ?? 0) * 1000)
+      if (problem) throw new Error(`Przesyłka nie jest gotowa: ${problem.tekst}`)
+    }
+    const problem = parcel.codAmount === null ? null : problemPobraniaAllegroShipx(parcel.courierCode, parcel.codAmount)
+    if (problem) throw new Error(`Przesyłka nie jest gotowa: ${problem.tekst}`)
+  }
   // pełny adres idzie zawsze, gdy jest; przy paczkomacie niepełny adres domowy pomijamy (FAQ integracji InPost:
   // adres niepotrzebny przy paczkomacie), zamiast wysyłać ulicę bez numeru albo zgadywać numer. Kurier: adres wymagany.
   const adresPelny = !!(recipient.ulica && recipient.numerDomu && recipient.kodPocztowy && recipient.miasto)
   if (!paczkomat && !adresPelny) throw new Error('Przesyłka nie jest gotowa: adres odbiorcy')
   const pln = (amount: number) => ({ amount, currency: 'PLN' })
+  const danePaczek = paczki.map((p, index) => {
+    if (paczkomat && !p.profilPaczkiId) return { template: szablon }
+    let [height, width, length] = p.profilPaczkiId ? [p.sideXCm!, p.sideYCm!, p.sideZCm!] : [p.sideZCm!, p.sideYCm!, p.sideXCm!]
+    // ShipX określa skrytkę jako length do 380 mm, width do 640 mm i height zależną od gabarytu.
+    if (allegro && paczkomat) [height, length, width] = [height, width, length].sort((a, b) => a - b) as [number, number, number]
+    return {
+      ...(allegro && paczki.length > 1 ? { id: String(index + 1) } : {}),
+      ...(paczkomat ? { template: szablon } : {}),
+      dimensions: { length: length * 10, width: width * 10, height: height * 10, unit: 'mm' },
+      weight: { amount: p.weightKg, unit: 'kg' },
+    }
+  })
   return {
     service: parcel.courierCode,
     receiver: {
@@ -80,14 +104,13 @@ export function buildShipmentPayload(parcel: PreparedParcel, recipient: Odbiorca
           }
         : {}),
     },
-    parcels: paczki.map(p => paczkomat && !p.profilPaczkiId
-      ? { template: szablon }
-      : { ...(paczkomat ? { template: szablon } : {}), dimensions: { length: (p.profilPaczkiId ? p.sideZCm! : p.sideXCm!) * 10, width: p.sideYCm! * 10, height: (p.profilPaczkiId ? p.sideXCm! : p.sideZCm!) * 10, unit: 'mm' }, weight: { amount: p.weightKg, unit: 'kg' } }),
+    parcels: allegro && danePaczek.length === 1 ? danePaczek[0] : danePaczek,
     ...(ustawienia.nadawca ? { sender: nadawcaShipx(ustawienia.nadawca) } : {}),
     ...(ustawienia.komentarz ? { comments: Array.from(ustawienia.komentarz).slice(0, 100).join('') } : {}),
     custom_attributes: { sending_method: ustawienia.sendingMethod, ...(paczkomat ? { target_point: parcel.pickupPoint } : {}) },
-    ...(parcel.codAmount !== null
-      ? { cod: pln(parcel.codAmount), insurance: pln(parcel.codAmount) }
+    ...(parcel.codAmount !== null ? { cod: pln(parcel.codAmount) } : {}),
+    ...(parcel.codAmount !== null && !allegro
+      ? { insurance: pln(parcel.codAmount) }
       : ustawienia.ubezpieczenie ? { insurance: pln(ustawienia.ubezpieczenie) } : {}),
   }
 }

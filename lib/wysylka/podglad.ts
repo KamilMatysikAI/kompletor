@@ -12,13 +12,14 @@ import { CARRIER_LABEL } from '@/lib/panel/format'
 import { dlugosciOdbiorcy, limityDlaMetody, ostrzezeniaLimitowPol, parsujLimityPol } from './allegro-pola'
 import { GABARYTY, gabarytyDla, isGabaryt, ocenaGabarytu, type Gabaryt } from '@/lib/stanowisko/gabaryty'
 import { wczytajZamowienia, type ZamowienieStanowiska } from '@/lib/stanowisko/zamowienia'
-import { czyPowodInnegoModulu, POWOD_REGULY_ZMIENIONE, regulaDlaZamowienia } from '@/lib/rdzen/przewoznicy'
+import { POWOD_BRAK_REGULY, regulaDlaZamowienia } from '@/lib/rdzen/przewoznicy'
 import { LICZENIE_PRZESYLKI, maLiczeniePrzesylki, type KluczPrzesylki } from './moduly'
 import { kwotyPobraniaRodziny } from './pobranie-paczek'
 import { POWOD_KWOTY, wagaZeSkladu } from './przesylka'
 import { konfiguracjaZKontem } from './ustawienia-konta'
 import { KOD_PROBLEMU_TELEFONU, problemTelefonu } from './telefon'
 import { DPD_PICKUP } from './dpd'
+import { czyPunktShipx } from './inpost'
 import { problemKraju } from './kraj'
 import { problemUbezpieczeniaPobrania } from './zlecenie'
 import { obiekt } from '../pomocniki/json'
@@ -97,7 +98,7 @@ export async function regulaPrzesylki(db: Db, z: Pick<ZamowienieStanowiska, 'cha
   const rules = await db.carrierRule.findMany({ orderBy: { priority: 'asc' }, select: { priority: true, channel: true, pattern: true, carrier: true, shippingModule: true, adapterKey: true, config: true } })
   // ten sam wybór reguły co nadanie (przewoźnik wybrany wprost, np. zamówienie ręczne, też dostaje regułę)
   const w = regulaDlaZamowienia(rules, z)
-  if (w.powod === POWOD_REGULY_ZMIENIONE || czyPowodInnegoModulu(w.powod)) return { powod: w.powod! }
+  if (w.powod && w.powod !== POWOD_BRAK_REGULY) return { powod: w.powod }
   const r = w.regula
   const adapterKey = r ? (r.adapterKey ?? DEFAULT_SHIPPING_ADAPTER[r.shippingModule]) : null
   if (!r || !maLiczeniePrzesylki(adapterKey)) return { powod: powodBezModulu(z.carrier, r ? adapterKey : null) }
@@ -172,7 +173,8 @@ export async function prepareForOrder(
     : profilId ? (await profilePaczki(db)).find((p) => p.id === profilId) : null
   if (profilId && !profil) throw new BladPrzesylki('Profil paczki nie istnieje albo jest niepoprawny.')
   if (profil && !profilDlaModulu(profil, regula.adapterKey)) throw new BladPrzesylki('Przycisk paczki jest ukryty lub niedostępny dla modułu wysyłki tego zamówienia.')
-  if (profil && regula.adapterKey.startsWith('inpost.shipx')) {
+  const shipx = regula.adapterKey.startsWith('inpost.shipx')
+  if (profil && shipx && z.channel !== 'ALLEGRO') {
     const metoda = (z.metodaDostawy ?? '').toLocaleLowerCase('pl-PL')
     const paczkomat = /paczkomat|automat|locker/.test(metoda)
     const kurier = metoda.includes('kurier')
@@ -196,6 +198,9 @@ export async function prepareForOrder(
   const licz = (pickupPoint: string | null) => LICZENIE_PRZESYLKI[regula.adapterKey](
     {
       carrier: z.carrier!,
+      channel: z.channel,
+      metodaDostawy: z.metodaDostawy,
+      ...(shipx && profil && { rzeczywisteWymiaryCm: [profil.heightCm, profil.widthCm, profil.lengthCm] }),
       courierCode: regula.config['courierCode'],
       gabaryt: wybrany.gabaryt,
       weightG: waga.gramy > 0 ? waga.gramy : null,
@@ -229,7 +234,7 @@ export async function prepareForOrder(
     parcel.sideYCm = profil.widthCm
     parcel.sideZCm = profil.lengthCm
     parcel.problems = parcel.problems.filter((p) => p.kod !== 'wymiary_domyslne').map((p) => {
-      if (p.kod === 'pobranie_punkt' && regula.adapterKey.startsWith('inpost.shipx')) return { ...p, poziom: 'INFO' as const, tekst: 'Przed nadaniem sprawdzimy w InPost, czy punkt przyjmuje pobrania.' }
+      if (p.kod === 'pobranie_punkt' && shipx && czyPunktShipx(parcel.courierCode)) return { ...p, poziom: 'INFO' as const, tekst: 'Przed nadaniem sprawdzimy w InPost, czy punkt przyjmuje pobrania.' }
       if (p.kod === 'pobranie_konto' && regula.adapterKey.startsWith('allegro.wysylam')) return { ...p, poziom: 'INFO' as const, tekst: 'Kwotę i walutę pobrania sprawdzimy w Allegro przed nadaniem.' }
       if (p.kod === 'pobranie_ubezpieczenie' && bezplatne !== null && bezplatne === parcel.codAmount) return { ...p, poziom: 'INFO' as const, tekst: 'Ubezpieczenie na kwotę pobrania mieści się w bezpłatnym limicie umowy.' }
       return ['nieoplacone', 'pobranie_z_metody', 'pobranie_limit_nieznany', 'pobranie_kilka_paczek'].includes(p.kod) ? { ...p, poziom: 'BLAD' as const } : p
@@ -256,7 +261,8 @@ export async function prepareForOrder(
   // odbiorca za granicą: moduł krajowy (albo punkt, pobranie, kraj spoza Unii w DPD) = BLAD z podpowiedzią, co zrobić,
   // widoczny na karcie i na stanowisku przed „Utwórz przesyłkę”. Kraj z odbiorcy nadania albo z jawnej kolumny kraju.
   const kraj = opcje.odbiorca !== undefined ? (opcje.odbiorca?.kraj ?? null) : await krajDostawyZBazy(db, z.id)
-  const kr = problemKraju(regula.adapterKey, kraj, { punkt: !!parcel.pickupPoint || parcel.courierCode === DPD_PICKUP || z.carrier === 'PACZKOMATY', pobranie: parcel.codAmount !== null, kodPocztowy: opcje.odbiorca?.kodPocztowy ?? null })
+  const punkt = shipx ? czyPunktShipx(parcel.courierCode) : !!parcel.pickupPoint || parcel.courierCode === DPD_PICKUP || z.carrier === 'PACZKOMATY'
+  const kr = problemKraju(regula.adapterKey, kraj, { punkt, pobranie: parcel.codAmount !== null, kodPocztowy: opcje.odbiorca?.kodPocztowy ?? null })
   if (kr) parcel.problems.push(kr)
   const ubezp = problemUbezpieczeniaPobrania(regula.adapterKey, parcel.codAmount, profil ? bezplatne : regula.config['ubezpieczenie'])
   if (ubezp) parcel.problems.push(ubezp)

@@ -56,7 +56,7 @@ describe('przewoźnicy z reguł firmy', () => {
   it('priorytet wygrywa niezależnie od kolejności w tablicy; filtr kanału; wielkość liter bez znaczenia', () => {
     const rules = [...ACME_CARRIER_RULES].reverse()
     expect(carrierFromRules(rules, 'WOO', 'KURIER DPD')).toEqual({ carrier: 'DPD', shippingModule: 'BASE_COURIER' })
-    expect(carrierFromRules(rules, 'ALLEGRO', 'Paczkomaty InPost')).toEqual({ carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO' })
+    expect(carrierFromRules(rules, 'ALLEGRO', 'Paczkomaty InPost')).toEqual({ carrier: 'BRAK', shippingModule: 'BRAK' })
     expect(carrierFromRules(rules, 'EMPIK', 'Dostawa do salonu Empik')).toEqual({ carrier: 'DPD_EMPIK', shippingModule: 'BASE_COURIER' })
   })
 

@@ -413,7 +413,7 @@ export async function testRegul(db: PrismaClient, limit = 300): Promise<{ channe
   organizationIdOf(db)
   const [orders, rules] = await Promise.all([
     db.order.findMany({ orderBy: { createdAtChannel: 'desc' }, take: limit, select: { channel: true, deliveryMethod: true } }),
-    db.carrierRule.findMany({ orderBy: { priority: 'asc' }, select: { priority: true, channel: true, pattern: true, carrier: true } }),
+    db.carrierRule.findMany({ orderBy: { priority: 'asc' }, select: { priority: true, channel: true, pattern: true, carrier: true, shippingModule: true, adapterKey: true } }),
   ])
   const grupy = new Map<string, { channel: Channel; metoda: string; zamowien: number }>()
   for (const o of orders) {

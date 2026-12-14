@@ -8,10 +8,14 @@ import { buildShipmentPayload, telefonShipx } from './zlecenie-inpost'
 
 const PACZKOMAT: ShipmentInput = { carrier: 'PACZKOMATY', gabaryt: 'INPOST_A', weightG: 500, weightComplete: true, paymentState: 'PAID', paymentMethod: 'Przelew', totalGross: 120, codAmountUncertain: null, pickupPoint: 'KRA010' }
 const KURIER: ShipmentInput = { ...PACZKOMAT, carrier: 'INPOST_KURIER', gabaryt: 'INPOST_KURIER', pickupPoint: null }
+const PACZKOMAT_ALLEGRO: ShipmentInput = { ...PACZKOMAT, channel: 'ALLEGRO', metodaDostawy: 'Allegro Paczkomaty InPost' }
+const MINI_ALLEGRO: ShipmentInput = { ...KURIER, channel: 'ALLEGRO', metodaDostawy: 'Allegro miniKurier24 InPost', rzeczywisteWymiaryCm: [8, 25, 50] }
+const KURIER_ALLEGRO: ShipmentInput = { ...MINI_ALLEGRO, metodaDostawy: 'Allegro Kurier24 InPost' }
 const COD = { paymentState: 'COD', paymentMethod: 'Za pobraniem' } as const
 const kody = (i: ShipmentInput, config: Record<string, unknown> = {}) => wyliczPrzesylkeInpost(i, ustawieniaInpost(config)).problems.map((p) => p.kod)
 
 const ODBIORCA = { imieNazwisko: PII_SENTINELS[0]!, ulica: PII_SENTINELS[3]!, numerDomu: '1', numerLokalu: '2', kodPocztowy: '00-001', miasto: 'Testowo', telefon: '600 100 200', email: PII_SENTINELS[1]! }
+const ODBIORCA_ALLEGRO = { ...ODBIORCA, email: 'test123+zamowienie456@allegromail.pl' }
 
 describe('wyliczPrzesylkeInpost', () => {
   it.each([
@@ -77,10 +81,86 @@ describe('wyliczPrzesylkeInpost', () => {
     expect(LICZENIE_PRZESYLKI['inpost.shipx.v1']!(PACZKOMAT, {})).toEqual(wyliczPrzesylkeInpost(PACZKOMAT, ustawieniaInpost({})))
     expect(LICZENIE_PRZESYLKI['inpost.shipx.zapis.v1']!(KURIER, { codLimit: 100 }).courierCode).toBe('inpost_courier_standard')
   })
+
+  it('Allegro: wybiera usługę z metody dostawy i blokuje nieznaną metodę lub niezgodnego przewoźnika', () => {
+    const config = ustawieniaInpost({})
+    expect(wyliczPrzesylkeInpost(PACZKOMAT_ALLEGRO, config)).toMatchObject({ courierCode: 'inpost_locker_allegro', pickupPoint: 'KRA010', problems: [] })
+    expect(wyliczPrzesylkeInpost({ ...MINI_ALLEGRO, pickupPoint: 'NIEISTOTNY' }, config)).toMatchObject({ courierCode: 'inpost_letter_allegro', gabaryt: 'INPOST_KURIER', pickupPoint: null, problems: [] })
+    expect(wyliczPrzesylkeInpost(KURIER_ALLEGRO, config)).toMatchObject({ courierCode: 'inpost_courier_allegro', pickupPoint: null, problems: [] })
+    expect(wyliczPrzesylkeInpost({ ...PACZKOMAT_ALLEGRO, channel: 'WOO' }, config).courierCode).toBe('inpost_locker_standard')
+    for (const input of [{ ...PACZKOMAT_ALLEGRO, metodaDostawy: null }, { ...MINI_ALLEGRO, metodaDostawy: 'InPost inna usługa' }, { ...PACZKOMAT_ALLEGRO, metodaDostawy: KURIER_ALLEGRO.metodaDostawy }]) {
+      expect(wyliczPrzesylkeInpost(input, config)).toMatchObject({ courierCode: null, problems: expect.arrayContaining([expect.objectContaining({ kod: 'kod_kuriera', poziom: 'BLAD' })]) })
+    }
+  })
+
+  it('Allegro: sprawdza limity wag, gabaryt paczkomatowy, 80 cm boku i 160 cm sumy boków kuriera', () => {
+    for (const [input, limit] of [[PACZKOMAT_ALLEGRO, 25_000], [MINI_ALLEGRO, 10_000], [KURIER_ALLEGRO, 30_000]] as const) {
+      expect(kody({ ...input, weightG: limit })).toEqual([])
+      expect(kody({ ...input, weightG: limit + 1 })).toEqual(['waga_limit'])
+    }
+    expect(kody({ ...MINI_ALLEGRO, rzeczywisteWymiaryCm: [40, 40, 80] })).toEqual([])
+    expect(kody({ ...MINI_ALLEGRO, rzeczywisteWymiaryCm: [40, 41, 80] })).toEqual(['wymiary_limit'])
+    expect(kody({ ...KURIER_ALLEGRO, rzeczywisteWymiaryCm: [5, 5, 81] })).toEqual(['wymiary_limit'])
+    expect(kody({ ...PACZKOMAT_ALLEGRO, rzeczywisteWymiaryCm: [9, 25, 65] })).toEqual(['wymiary_limit'])
+  })
+
+  it('Allegro: pobranie ma limit 5000 zł i respektuje niższy limit z ustawień', () => {
+    expect(kody({ ...MINI_ALLEGRO, ...COD, totalGross: 5000 })).toEqual([])
+    expect(kody({ ...KURIER_ALLEGRO, ...COD, totalGross: 5000.01 })).toEqual(['pobranie_limit'])
+    expect(kody({ ...KURIER_ALLEGRO, ...COD, totalGross: 200 }, { codLimit: 199 })).toEqual(['pobranie_limit'])
+    expect(kody({ ...PACZKOMAT_ALLEGRO, ...COD })).toEqual(['pobranie_punkt'])
+  })
 })
 
 describe('buildShipmentPayload', () => {
   const ust = { sendingMethod: 'dispatch_order' }
+
+  it('Allegro: Paczkomat wysyła szablon i punkt, a rzeczywisty karton ma fizyczne boki i wagę', () => {
+    const p = wyliczPrzesylkeInpost(PACZKOMAT_ALLEGRO, ustawieniaInpost({}))
+    const recipient = { ...ODBIORCA_ALLEGRO, numerDomu: null }
+    expect(buildShipmentPayload(p, recipient, ust)).toMatchObject({
+      service: 'inpost_locker_allegro',
+      receiver: { email: ODBIORCA_ALLEGRO.email },
+      parcels: { template: 'small' },
+      custom_attributes: { sending_method: 'dispatch_order', target_point: 'KRA010' },
+    })
+    expect(buildShipmentPayload({ ...p, profilPaczkiId: 'karton' }, recipient, ust)['parcels']).toEqual({
+      template: 'small', dimensions: { length: 380, width: 640, height: 80, unit: 'mm' }, weight: { amount: 0.5, unit: 'kg' },
+    })
+  })
+
+  it('Allegro: miniKurier wysyła pod adres, z fizycznymi wymiarami i z COD', () => {
+    const p = wyliczPrzesylkeInpost({ ...MINI_ALLEGRO, ...COD }, ustawieniaInpost({}))
+    const payload = buildShipmentPayload({ ...p, profilPaczkiId: 'karton' }, ODBIORCA_ALLEGRO, ust)
+    expect(payload).toMatchObject({
+      service: 'inpost_letter_allegro',
+      receiver: { email: ODBIORCA_ALLEGRO.email, address: { building_number: '1/2' } },
+      parcels: { dimensions: { length: 500, width: 250, height: 80, unit: 'mm' }, weight: { amount: 0.5, unit: 'kg' } },
+      cod: { amount: 120, currency: 'PLN' },
+    })
+    expect(payload['custom_attributes']).toEqual({ sending_method: 'dispatch_order' })
+    expect(payload).not.toHaveProperty('insurance')
+    expect(() => buildShipmentPayload(p, { ...ODBIORCA_ALLEGRO, numerDomu: null }, ust)).toThrow(/adres/)
+    expect(() => buildShipmentPayload(p, ODBIORCA_ALLEGRO, { ...ust, dodatkowePaczki: [p] })).toThrow(/wielu paczek/)
+  })
+
+  it('Allegro: wszystkie usługi wymagają pełnego maskowanego adresu transakcji', () => {
+    for (const input of [PACZKOMAT_ALLEGRO, MINI_ALLEGRO, KURIER_ALLEGRO]) {
+      const p = wyliczPrzesylkeInpost(input, ustawieniaInpost({}))
+      for (const email of [ODBIORCA.email, 'test123@allegromail.pl', 'test+transakcja@allegromail.pl.test']) {
+        expect(() => buildShipmentPayload(p, { ...ODBIORCA, email }, ust)).toThrow(/maskowany e-mail transakcji Allegro/)
+      }
+      const email = 'test+transakcja@user.allegrogroup.pl'
+      expect(buildShipmentPayload(p, { ...ODBIORCA, email }, ust)['receiver']).toMatchObject({ email })
+    }
+  })
+
+  it('Allegro: Kurier24 numeruje kartony przesyłki wielopaczkowej i sprawdza ostateczną kwotę COD', () => {
+    const p = wyliczPrzesylkeInpost(KURIER_ALLEGRO, ustawieniaInpost({}))
+    const payload = buildShipmentPayload(p, ODBIORCA_ALLEGRO, { ...ust, dodatkowePaczki: [p] })
+    expect(payload['parcels']).toMatchObject([{ id: '1' }, { id: '2' }])
+    expect(() => buildShipmentPayload({ ...p, codAmount: 5001 }, ODBIORCA_ALLEGRO, ust)).toThrow(/5000 zł/)
+  })
 
   it('paczkomat: szablon, punkt docelowy, sposób nadania, odbiorca tylko w treści', () => {
     const parcel = wyliczPrzesylkeInpost({ ...PACZKOMAT, gabaryt: 'INPOST_B' }, ustawieniaInpost({}))

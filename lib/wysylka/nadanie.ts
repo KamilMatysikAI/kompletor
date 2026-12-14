@@ -64,6 +64,7 @@ import { konfiguracjaZKontem } from './ustawienia-konta'
 import { problemTelefonu } from './telefon'
 import { profilePaczki } from './profile-paczki-baza'
 import { gabarytProfilu, odczytajProfile, poprawnaRecznaPaczka, profilDlaModulu, recznaDlaModulu, type ProfilPaczki, type RecznaPaczka } from './profil-paczki'
+import { czyWielePaczekShipx, uslugaShipx } from './inpost'
 import { obiekt } from '../pomocniki/json'
 import { CARRIER_LABEL, numerDoPokazaniaPelny } from '../panel/format'
 import { nazwyOsobFirmy } from '../panel/ustawienia-rezerwacji'
@@ -157,6 +158,7 @@ export interface BramkaNadania {
   nieDotyczy: boolean
   gabaryty: { kod: string; nazwa: string }[]
   recznaDostepna?: boolean
+  wielopaczka?: boolean
   carrier: Carrier | null
   regula: (RegulaNadania & { adapterKey: string }) | null
   /** Nazwa przewoźnika z manifestu adaptera (do przycisku). */
@@ -264,7 +266,10 @@ export async function bramkaNadania(db: Db, orderId: string, deps: DepsNadania =
   }
   const def = (deps.registry ?? defaultRegistry()).get(key)
   const modul = def?.manifest.displayName ?? key
-  const zRegula = (p: string | null) => wynik(p, { regula: { ...regula, adapterKey: key }, modul, recznaDostepna: recznaDlaModulu(key, z.carrier) })
+  const wielopaczka = key.startsWith('inpost.shipx')
+    ? czyWielePaczekShipx(uslugaShipx({ ...z, carrier: regula.carrier }))
+    : z.carrier === 'INPOST_KURIER'
+  const zRegula = (p: string | null) => wynik(p, { regula: { ...regula, adapterKey: key }, modul, recznaDostepna: recznaDlaModulu(key, z.carrier), wielopaczka })
   if (!def || !def.manifest.capabilities.includes('shipment.create') || def.manifest.readOnly)
     return zRegula(`Moduł „${modul}” tylko liczy przesyłkę, nie nadaje jej. Do nadawania z Kompletora potrzebna jest wersja modułu z tworzeniem przesyłek (Ustawienia → Wysyłka i druk → Przewoźnicy).`)
   if (WYSYLAM_KEY_RE.test(key) && z.channel !== 'ALLEGRO') return zRegula('Wysyłam z Allegro nadaje tylko zamówienia z Allegro: dla tego zamówienia ustaw innego przewoźnika w Ustawienia → Wysyłka i druk → Przewoźnicy.')
@@ -434,6 +439,9 @@ export async function utworzPrzesylke(db: Db, z: ZlecenieNadania, deps: DepsNada
     throw e
   }
   if (p.wynik !== 'przygotowane') return { wynik: 'ODMOWA', powod: p.powod }
+  const shipx = b.regula.adapterKey.startsWith('inpost.shipx')
+  if (dodatkoweGabaryty.length && shipx && p.parcel.courierCode && !czyWielePaczekShipx(p.parcel.courierCode))
+    return { wynik: 'ODMOWA', powod: 'Wybrana usługa InPost przyjmuje tylko jeden karton w przesyłce.' }
   if (auto && o.paymentState === 'COD' && (!p.parcel.codAmount || p.parcel.codAmount <= 0))
     return { wynik: 'ODMOWA', powod: 'Sprawdź kwotę pobrania przed nadaniem.' }
   if (p.parcel.profilPaczkiId && WYSYLAM_KEY_RE.test(b.regula.adapterKey)) {

@@ -6,7 +6,7 @@
 import { darmoweUbezpieczenie } from '../wysylka/ubezpieczenie'
 import { InpostZapis } from '../zrodla/inpost-zapis'
 import { INPOST_ID_RE, type InpostReadOnly } from '../zrodla/inpost'
-import { ustawieniaInpost, wyliczPrzesylkeInpost, type UstawieniaInpost } from '../wysylka/inpost'
+import { czyAllegroShipx, czyPunktShipx, ustawieniaInpost, wyliczPrzesylkeInpost, type UstawieniaInpost } from '../wysylka/inpost'
 import { sprawdzPunkt } from '../wysylka/punkt-inpost'
 import { parseNadawca } from '../wysylka/zlecenie-dpd'
 import { buildShipmentPayload } from '../wysylka/zlecenie-inpost'
@@ -245,7 +245,8 @@ class InpostShipxZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
    */
   async createShipment(req: ShipmentCreateRequest, reference: string): Promise<WriteOutcome> {
     if (!this.zapis) return { kind: 'TRWALY', reference, message: WYLACZONY }
-    const r = odbiorca(req.recipient, req.parcel.courierCode === 'inpost_locker_standard' || req.carrier === 'PACZKOMATY')
+    const paczkomat = czyPunktShipx(req.parcel.courierCode)
+    const r = odbiorca(req.recipient, paczkomat || req.carrier === 'PACZKOMATY')
     if ('brak' in r) return { kind: 'TRWALY', reference, message: r.brak.includes('kraj') ? powodKraju('inpost', req.recipient.kraj, { punkt: false, pobranie: false }) ?? `odbiorca za granicą: ${WYJSCIE_ZAGRANICA}` : `brak danych odbiorcy: ${r.brak.join(', ')}` }
     let payload: Record<string, unknown>
     try {
@@ -261,7 +262,7 @@ class InpostShipxZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
     } catch (e) {
       return { kind: 'TRWALY', reference, message: e instanceof Error ? e.message : String(e) }
     }
-    if (req.parcel.profilPaczkiId && req.parcel.codAmount !== null && req.parcel.courierCode === 'inpost_locker_standard') {
+    if (paczkomat && req.parcel.codAmount !== null && (req.parcel.profilPaczkiId || czyAllegroShipx(req.parcel.courierCode))) {
       const punkt = await sprawdzPunkt(this.api, req.parcel.pickupPoint!).catch(() => null)
       if (!punkt?.dziala || !punkt.pobranie) return { kind: 'TRWALY', reference, message: 'InPost nie potwierdził obsługi pobrania w wybranym punkcie.' }
     }

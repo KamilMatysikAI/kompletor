@@ -275,6 +275,37 @@ describe('izolacja firm', () => {
 })
 
 describe('InPost ShipX: numer nadania przychodzi po utworzeniu', () => {
+  it.each([
+    ['Allegro Paczkomaty InPost', 'inpost_locker_allegro', 500],
+    ['Allegro miniKurier InPost 24', 'inpost_letter_allegro', 500],
+    ['Allegro Kurier24 InPost', 'inpost_courier_allegro', 12000],
+  ] as const)('%s: ręcznie i z przycisku trafia do ShipX jako %s', async (deliveryMethod, service, weightG) => {
+    const shipx = inpostAtrapa()
+    const env = { ...ENV, INPOST_TOKEN }
+    const d: DepsNadania = { fetch: shipx.fetchImpl, env, secrets: { env, envFallback: true } }
+    const locker = service === 'inpost_locker_allegro'
+    await db.carrierRule.create({ data: {
+      priority: 99, channel: 'ALLEGRO', pattern: 'inpost', carrier: locker ? 'PACZKOMATY' : 'INPOST_KURIER',
+      shippingModule: 'INPOST_SHIPX', adapterKey: 'inpost.shipx.zapis.v1',
+      config: { baseUrl: INPOST_SANDBOX, organizationId: INPOST_ORG, zapisWlaczony: true },
+    } })
+    await db.channelConfig.updateMany({ where: { channel: 'ALLEGRO' }, data: { statusMode: 'PRACA' } })
+    const productId = await product(db, 'SHIPX-ALLEGRO', 10)
+    const paczka = { lengthCm: 30, widthCm: 20, heightCm: 7, weightG }
+    await zapiszProfilePaczek(db, [{ ...paczka, id: 'mala', nazwa: 'Karton', operator: 'shipx' }], 'u')
+    const email = 'test1234+abcdef1234@allegromail.pl'
+    for (const wybor of [{ recznaPaczka: paczka }, { gabaryt: 'profil_mala' }]) {
+      const { orderId } = await ingestOrder(db, order([{ productId, qty: 1 }], { channel: 'ALLEGRO', deliveryMethod, currency: 'PLN' }), { now: T0 })
+      const odbiorca = { ...ODBIORCA, dostawa: { ...ODBIORCA.dostawa!, email }, punktOdbioru: locker ? { kod: 'POZ08M', nazwa: null } : null }
+      await zapiszRekordKlienta(db, orderId!, rekordZOdbiorcy(odbiorca), { source: 'RECZNE', fetchedAt: T0, env })
+      expect(await utworzPrzesylke(db, { orderId: orderId!, userId: 'u', ...wybor }, d)).toMatchObject({ wynik: 'UTWORZONA' })
+      const body = shipx.shipments.at(-1)!.body
+      expect(body).toMatchObject({ service, receiver: { email } })
+      expect(body.custom_attributes).toMatchObject(locker ? { target_point: 'POZ08M' } : expect.not.objectContaining({ target_point: expect.anything() }))
+    }
+    expect(shipx.shipments).toHaveLength(2)
+  })
+
   it('automatyczne nadanie przypisuje jeden wydruk przy opóźnionej etykiecie. Sprawdza płatność i kompletność', async () => {
     const shipx = inpostAtrapa()
     const env = { ...ENV, INPOST_TOKEN }

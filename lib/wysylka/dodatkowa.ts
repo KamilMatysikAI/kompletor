@@ -70,7 +70,7 @@ export function walidujDodatkowa(
  * Moduł bez liczenia przesyłki = null.
  */
 export function paczkaDodatkowej(
-  z: Pick<ZamowienieStanowiska, 'carrier' | 'pozycje'>,
+  z: Pick<ZamowienieStanowiska, 'carrier' | 'pozycje' | 'channel' | 'metodaDostawy'>,
   adapterKey: string,
   config: Record<string, unknown>,
   gabaryt: Gabaryt,
@@ -81,6 +81,8 @@ export function paczkaDodatkowej(
   const parcel = LICZENIE_PRZESYLKI[adapterKey](
     {
       carrier: z.carrier,
+      channel: z.channel,
+      metodaDostawy: z.metodaDostawy,
       courierCode: config['courierCode'],
       gabaryt,
       weightG: waga.gramy > 0 ? waga.gramy : null,

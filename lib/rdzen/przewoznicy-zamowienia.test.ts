@@ -1,8 +1,41 @@
 // wybór reguły przewoźnika dla zamówienia (podgląd i nadanie przesyłki). Bez bazy.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CARRIER_RULES, POWOD_BRAK_REGULY, POWOD_REGULY_ZMIENIONE, powodInnegoModulu, regulaDlaZamowienia } from './przewoznicy'
+import { DEFAULT_CARRIER_RULES, POWOD_BRAK_REGULY, POWOD_INPOST_ALLEGRO_BRAK_REGULY, POWOD_INPOST_ALLEGRO_NIEZNANA_METODA, POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU, POWOD_REGULY_ZMIENIONE, WCZESNIEJSZE_DEFAULT_CARRIER_RULES, carrierFromRules, powodInnegoModulu, regulaDlaZamowienia } from './przewoznicy'
 
 const REGULY = DEFAULT_CARRIER_RULES.map((r) => (r.carrier === 'DPD' ? { ...r, shippingModule: 'DPD_BEZPOSREDNIO' as const } : r))
+
+describe('routing Allegro InPost', () => {
+  const stare = { channel: 'ALLEGRO', carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO', metodaDostawy: 'Allegro Paczkomaty InPost' } as const
+
+  it.each([
+    ['Allegro Paczkomaty InPost', 'PACZKOMATY'],
+    ['  ALLEGRO   Paczkomat InPost pobranie ', 'PACZKOMATY'],
+    ['Allegro miniKurier InPost 24', 'INPOST_KURIER'],
+    ['Allegro miniKurier 24 InPost pobranie', 'INPOST_KURIER'],
+    ['Allegro Kurier24 InPost', 'INPOST_KURIER'],
+  ] as const)('%s wybiera ShipX nawet za regułą Wysyłam z Allegro', (metoda, carrier) => {
+    const reguly = DEFAULT_CARRIER_RULES.map((r) => r.shippingModule === 'WYSYLAM_Z_ALLEGRO' ? { ...r, priority: 0 } : r)
+    expect(carrierFromRules(reguly, 'ALLEGRO', metoda)).toEqual({ carrier, shippingModule: 'INPOST_SHIPX' })
+  })
+
+  it('brak ShipX lub nieznana usługa InPost blokuje wybór i nadanie', () => {
+    const obcyAdapter = DEFAULT_CARRIER_RULES.map((r) => r.shippingModule === 'INPOST_SHIPX' ? { ...r, adapterKey: 'allegro.wysylam.zapis.v1' } : r)
+    for (const reguly of [WCZESNIEJSZE_DEFAULT_CARRIER_RULES, obcyAdapter]) {
+      expect(carrierFromRules(reguly, 'ALLEGRO', stare.metodaDostawy)).toEqual({ carrier: 'BRAK', shippingModule: 'BRAK' })
+      expect(regulaDlaZamowienia(reguly, stare)).toEqual({ regula: null, powod: POWOD_INPOST_ALLEGRO_BRAK_REGULY })
+    }
+    const nieznane = { ...stare, metodaDostawy: 'Allegro Kurier Ekspres InPost' }
+    expect(carrierFromRules(DEFAULT_CARRIER_RULES, 'ALLEGRO', nieznane.metodaDostawy)).toEqual({ carrier: 'BRAK', shippingModule: 'BRAK' })
+    expect(regulaDlaZamowienia(DEFAULT_CARRIER_RULES, nieznane)).toEqual({ regula: null, powod: POWOD_INPOST_ALLEGRO_NIEZNANA_METODA })
+  })
+
+  it('stare zamówienie wymaga zmiany sposobu, można świadomie wybrać DPD, a Allegro DPD nadal idzie przez WZA', () => {
+    expect(regulaDlaZamowienia(REGULY, stare)).toEqual({ regula: null, powod: POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU })
+    expect(regulaDlaZamowienia(REGULY, { ...stare, przewoznikRecznie: true })).toEqual({ regula: null, powod: POWOD_INPOST_ALLEGRO_ZMIANA_SPOSOBU })
+    expect(regulaDlaZamowienia(REGULY, { ...stare, carrier: 'DPD', shippingModule: 'DPD_BEZPOSREDNIO', przewoznikRecznie: true }).regula?.carrier).toBe('DPD')
+    expect(carrierFromRules(REGULY, 'ALLEGRO', 'Allegro Kurier DPD')).toEqual({ carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO' })
+  })
+})
 
 describe('regulaDlaZamowienia', () => {
   it('metoda dostawy wskazuje regułę tego przewoźnika: ta reguła (jak przy przyjęciu z kanału)', () => {
