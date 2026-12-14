@@ -251,7 +251,8 @@ describe('zamówienie po numerze z kontaktem', () => {
     await ev('PRZESYLKA_STATUS', { przesylka: s2.id, status: 'KOD-PRZEWOZNIKA-2', stan: 'PRZED_NADANIEM' }, '2026-10-15T11:00:00Z')
     await ev('PRZESYLKA_STATUS', { przesylka: s6.id, status: 'KOD-PRZEWOZNIKA-6', stan: 'PRZED_NADANIEM' }, '2026-10-15T11:00:00Z')
     await ev('PRZESYLKA_STATUS', { przesylka: s7.id, status: 'KOD-PRZEWOZNIKA-7', stan: 'PRZEKAZANA' }, '2026-10-16T08:00:00Z')
-    await sys.invoiceAttempt.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 1, attemptNo: 1, idExternal: `${z}/1/1`, state: 'ISSUED', number: 'FV 1/10/2026' } })
+    await sys.invoiceAttempt.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 1, attemptNo: 1, idExternal: `${z}/1/1`, state: 'ISSUED', number: 'FV 1/10/2026', updatedAt: new Date('2026-12-13T23:30:00Z') } }) // zima: 00:30 w Warszawie, już następny dzień
+    await sys.invoiceAttempt.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 2, attemptNo: 1, idExternal: `${z}/2/1`, state: 'ISSUED', number: 'FV 2/10/2026', updatedAt: new Date('2026-06-30T22:30:00Z') } }) // lato: 00:30 w Warszawie, już następny dzień
     await sys.invoiceAttempt.create({ data: { organizationId: ORG_A, orderId: z, packageNo: 1, attemptNo: 2, idExternal: `${z}/1/2`, state: 'FAILED', number: 'FV-NIEUDANA' } })
     const { token } = await kluczObslugi(a, ORG_A)
     const r = await postJedno(token, { numer: 'TEST-90010', email: ALA.email })
@@ -290,7 +291,7 @@ describe('zamówienie po numerze z kontaktem', () => {
     // oś przesyłki: stan, opis i chwila wejścia w stan z osi; stan końcowy nie jest już śledzony
     expect(p[5]).toMatchObject({ numerNadania: 'TESTNR0007', stan: 'DORECZONA', stanNazwa: 'Doręczona', stanOd: '2026-10-16T12:00:00.000Z', sledzona: false })
     expect(p[6]).toMatchObject({ numerNadania: 'TESTNR0008', stan: 'W_PUNKCIE', stanNazwa: 'Czeka na odbiór w punkcie', stanOd: '2026-10-16T13:00:00.000Z', sledzona: true })
-    expect(o.faktury).toEqual([{ numer: 'FV 1/10/2026', wystawiono: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }])
+    expect(o.faktury).toEqual([{ numer: 'FV 1/10/2026', wystawiono: '2026-12-14' }, { numer: 'FV 2/10/2026', wystawiono: '2026-07-01' }])
     for (const f of o.faktury as Record<string, unknown>[]) expect(Object.keys(f)).toEqual([...FAKTURA_FIELDS])
     for (const zakazane of ['osoba-tajna', 'notatka', 'FV-NIEUDANA', 'wydruk', 'Odbiorca-Tajny', 'Tajna 1', 'KOD-PRZEWOZNIKA', 'TESTNR-ANUL']) expect(text).not.toContain(zakazane)
   })
