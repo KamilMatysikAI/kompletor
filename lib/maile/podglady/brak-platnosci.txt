@@ -18,6 +18,13 @@ Zamówione produkty:
 
 Zapłać za zamówienie: https://platnosci.example.com/zaplac?zamowienie=ZAM-2026-00123&kwota=1234.50
 
+Można też zapłacić zwykłym przelewem:
+
+Odbiorca: Firma Testowa sp. z o.o.
+Numer rachunku: 12 3456 7890 1234 5678 9012 3456
+Kwota: 1 234,50 zł
+Tytuł przelewu: Zamówienie ZAM-2026-00123
+
 >> Jeśli płatność nie wpłynie do 30 października 2026, zamówienie zostanie anulowane.
 
 Jeśli płatność została już wysłana, prosimy zignorować tę wiadomość. W razie pytań wystarczy odpowiedzieć na ten e-mail.

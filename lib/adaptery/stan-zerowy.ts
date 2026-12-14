@@ -28,6 +28,9 @@ export const POLE_STANU_ZEROWEGO: ConfigField = {
   ],
 }
 
+/** Komunikat pozycji, której adapter nie zakończył, bo dobowy limit zakończeń konta jest wyczerpany (host liczy po nim alert). */
+export const LIMIT_ZAKONCZEN_WYCZERPANY = 'dobowy limit zakończeń ofert konta wyczerpany: oferta zostaje aktywna ze starą liczbą sztuk (ustawienie konta „limitZakonczenDoba”)'
+
 export const POLE_LIMITU_ZAKONCZEN: ConfigField = {
   key: KLUCZ_LIMIT_ZAKONCZEN,
   type: 'number',

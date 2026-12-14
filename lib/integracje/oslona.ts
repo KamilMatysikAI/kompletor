@@ -19,6 +19,8 @@ import { AdapterError, BladKontaSledzenia, type Capability, type ChannelAdapter,
 import { AdapterConfigError } from '../adaptery/rejestr'
 import { sprawdzLimit, zajmijMiejsce, zwolnijMiejsce } from './limity'
 import { type KontoIntegracji, stanKonta, zapiszPorazke, zapiszSukces } from './zdrowie'
+import { stanHostinguFirmy, tylkoOdczyt } from '../hosting/konto'
+import { ZapisWstrzymanyError } from '../db'
 
 /** Jak długo zadanie czeka, zanim host znowu sprawdzi wyłączone konto. */
 export const ODLOZENIE_WYLACZONEGO_MS = 15 * 60_000
@@ -54,6 +56,28 @@ export class IntegracjaWylaczonaError extends OdlozoneError {
   }
 }
 
+/** Stały fragment komunikatu zawieszenia: po nim miejsca wywołania (nadanie przesyłki) rozpoznają odłożenie. */
+export const ZNACZNIK_ZAWIESZENIA = 'konto firmy zawieszone'
+
+/**
+ * Firma z zawieszonym kontem hostingu — nadawanie, etykiety, faktury programu z rejestru i publikacja ofert
+ * wstrzymane, zanim cokolwiek wyjdzie do dostawcy. Co dalej z wywołaniem, decyduje miejsce wywołania: przesyłka zostaje
+ * wierszem w stanie błędu z referencją (bez dubla) do ręcznego „Utwórz przesyłkę” po odwieszeniu (lib/wysylka/nadanie.ts);
+ * faktury wFirmy i KSeF wstrzymuje osobno worker (lib/worker/zadania.ts), dokumenty czekają w kolejce. Odczyty kanałów
+ * (wejście zamówień) i stany idą jak dotąd. Anulowania przesyłki osłona nie wstrzymuje (zadanie workera zlecone przed
+ * zawieszeniem kończy się normalnie), ale z panelu zawieszonej firmy nie przejdzie: klient tylko do odczytu odrzuca żeton
+ * limitu, a panel pokazuje MSG_ANULOWANIE_WSTRZYMANE (lib/wysylka/nadanie.ts).
+ */
+export class KontoZawieszoneError extends OdlozoneError {
+  constructor(nazwa: string) {
+    super(`${nazwa}: ${ZNACZNIK_ZAWIESZENIA} przez dostawcę Kompletora. Nic nie wysłano do dostawcy integracji.`, ODLOZENIE_WYLACZONEGO_MS)
+    this.name = 'KontoZawieszoneError'
+  }
+}
+
+/** Metody wstrzymane przy zawieszonym koncie hostingu (nadawanie, etykiety i zamówienie podjazdu, dokumenty sprzedaży, publikacja ofert). */
+export const WSTRZYMANE_PRZY_ZAWIESZENIU: ReadonlySet<string> = new Set(['createShipment', 'getLabel', 'zamowOdbior', 'issueInvoice', 'correctInvoice', 'zapisOfert'])
+
 /** Klucz konta integracji adaptera w osłonie (`adapter[KLUCZ_KONTA]`); host grupuje po nim błędy konta. */
 export const KLUCZ_KONTA: unique symbol = Symbol('kluczKonta')
 
@@ -74,7 +98,10 @@ const METODY: Readonly<Record<string, { cap: Capability | null; zapis: boolean; 
   getOrder: { cap: 'orders.feed', zapis: false },
   getOrderZRabatem: { cap: 'orders.feed', zapis: false }, // Woo, odczyt do przeliczenia rabatu
   pushStock: { cap: 'stock.write', zapis: true },
+  pushPrices: { cap: 'price.write', zapis: true },
   getStockImportStatus: { cap: 'stock.import.status', zapis: false },
+  // wynik importu cen (Empik PRI02/PRI03): sam odczyt, tylko limit konta (nie zjada limitu wysyłki cen)
+  getPriceImportStatus: { cap: null, zapis: false },
   findByReference: { cap: 'reference.find', zapis: false },
   setOrderStatus: { cap: 'order.status.write', zapis: true },
   dokumentyZamowienia: { cap: 'order.status.write', zapis: false },
@@ -88,6 +115,7 @@ const METODY: Readonly<Record<string, { cap: Capability | null; zapis: boolean; 
   // etykieta po utworzeniu: tylko limit konta (nie zjada limitu tworzenia przesyłek)
   getLabel: { cap: null, zapis: false },
   cancelShipment: { cap: 'shipment.cancel', zapis: true },
+  zamowOdbior: { cap: 'shipment.pickup', zapis: true }, // zamówienie podjazdu kuriera: limit tempa i wstrzymanie przy zawieszeniu
   trackShipment: { cap: 'shipment.track', zapis: false },
   acceptOrder: { cap: 'order.accept', zapis: true },
   issueInvoice: { cap: 'invoice.issue', zapis: true },
@@ -165,6 +193,9 @@ const krotko = (e: unknown) => (e instanceof Error ? e.message : String(e)).slic
  * Adapter w osłonie hosta. Stan wyłączenia czytany raz przy tworzeniu (adapter żyje jeden przebieg), a wyłączenie w tym
  * przebiegu (próg osiągnięty) zatrzymuje kolejne wywołania od razu.
  */
+/** Konta integracji, przy których odczyt konta hostingu się nie udał (log tylko przy pierwszym błędzie). */
+const kontoNieodczytane = new Set<string>()
+
 export async function oslonAdapter<A extends ChannelAdapter>(db: PrismaClient, adapter: A, konto: KontoIntegracji, opts: OpcjeOslony = {}): Promise<A> {
   const now = opts.now ?? (() => new Date())
   const sleep = opts.sleep ?? domyslnySleep
@@ -173,6 +204,18 @@ export async function oslonAdapter<A extends ChannelAdapter>(db: PrismaClient, a
   const st = await stanKonta(db, konto.klucz)
   if (!opts.pomijajWylaczenie && st?.disabledAt) wylaczone = st.disabledReason || 'za dużo kolejnych błędów'
   let saPorazki = (st?.consecutiveFailures ?? 0) > 0
+  // stan konta hostingu raz na adapter; brak konta (self-host) = bez zmian. Błąd odczytu = bez blokady
+  // (rozliczenia nie mogą zatrzymać wysyłki), tylko log.
+  let zawieszone = false
+  try {
+    zawieszone = tylkoOdczyt(await stanHostinguFirmy(db))
+    kontoNieodczytane.delete(konto.klucz)
+  } catch (e) {
+    // jeden ślad na konto integracji i proces (trwały błąd odczytu nie zasypuje logu przy każdym adapterze)
+    if (!kontoNieodczytane.has(konto.klucz)) console.error(`[integracje] ${konto.klucz}: nie odczytano konta hostingu: ${krotko(e)}`)
+    kontoNieodczytane.add(konto.klucz)
+    if (kontoNieodczytane.size > 10_000) kontoNieodczytane.clear()
+  }
   const rate = adapter.manifest.rateLimit
 
   const porazka = async (powod: string) => {
@@ -206,7 +249,16 @@ export async function oslonAdapter<A extends ChannelAdapter>(db: PrismaClient, a
     let poprzedni: number | null = null
     for (;;) {
       const t = now()
-      const r = await sprawdzLimit(db, konto.klucz, rate, cap, t, { rezerwaKonta: !zapis && !opts.interaktywne })
+      let r: Awaited<ReturnType<typeof sprawdzLimit>>
+      try {
+        r = await sprawdzLimit(db, konto.klucz, rate, cap, t, { rezerwaKonta: !zapis && !opts.interaktywne })
+      } catch (e) {
+        // panel zawieszonej firmy ma klienta tylko do odczytu, a żeton limitu to zapis do
+        // bazy. Odczyt (śledzenie, PDF faktury, podgląd ofert) idzie wtedy bez żetonu: to pojedyncze kliknięcia osoby,
+        // nie przebieg workera (worker ma zwykłego klienta i liczy limit jak dotąd). Zapis dostaje odmowę bazy.
+        if (!zapis && e instanceof ZapisWstrzymanyError) return
+        throw e
+      }
       if (r.granted) return
       if (poprzedni !== null && t.getTime() <= poprzedni) zegarStoi = true
       const ktory = r.zakres === '*' ? `limit konta ${r.perMinute}/min` : `limit „${r.zakres}” ${r.perMinute}/min`
@@ -247,6 +299,7 @@ export async function oslonAdapter<A extends ChannelAdapter>(db: PrismaClient, a
       if (!meta) return (v as (...a: unknown[]) => unknown).bind(target)
       return async (...args: unknown[]) => {
         if (wylaczone) throw new IntegracjaWylaczonaError(konto.nazwa, wylaczone)
+        if (zawieszone && WSTRZYMANE_PRZY_ZAWIESZENIU.has(prop)) throw new KontoZawieszoneError(konto.nazwa)
         await limit(meta.cap, meta.zapis, prop)
         const max = meta.cap ? rate.perCapability?.[meta.cap]?.maxConcurrent : undefined
         if (meta.cap && !zajmijMiejsce(konto.klucz, meta.cap, max)) {

@@ -84,6 +84,9 @@ export async function crossOrgLeaks(sys: PrismaClient = testSystemDb()): Promise
     klient_zamowienia: `SELECT count(*) FROM "OrderCustomer" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     pozycja_archiwum: `SELECT count(*) FROM "ArchivedOrderLine" x JOIN "ArchivedOrder" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
     pozycja_zwrotu: `SELECT count(*) FROM "ReturnLine" x JOIN "Return" r ON r.id = x."returnId" JOIN "Product" p ON p.id = x."productId" WHERE r."organizationId" <> x."organizationId" OR p."organizationId" <> x."organizationId"`,
+    // link do płatności → zamówienie, próba płatności → link
+    link_platnosci: `SELECT count(*) FROM "PaymentLink" x JOIN "Order" o ON o.id = x."orderId" WHERE o."organizationId" <> x."organizationId"`,
+    proba_platnosci: `SELECT count(*) FROM "PaymentLinkAttempt" x JOIN "PaymentLink" l ON l.id = x."linkId" WHERE l."organizationId" <> x."organizationId"`,
   }
   const out: Record<string, number> = {}
   for (const [k, q] of Object.entries(checks)) {

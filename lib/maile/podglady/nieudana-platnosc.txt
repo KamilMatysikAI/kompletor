@@ -16,7 +16,11 @@ Zamówione produkty:
 - 2 × Kubek ceramiczny 300 ml
 - 1 × Zestaw <Prezent> „Jesień” & dzbanek
 
-Zamiast płatności online można zapłacić zwykłym przelewem:
+Można spróbować zapłacić online jeszcze raz:
+
+Zapłać za zamówienie: https://platnosci.example.com/zaplac?zamowienie=ZAM-2026-00123&kwota=1234.50
+
+Można też zapłacić zwykłym przelewem:
 
 Odbiorca: Firma Testowa sp. z o.o.
 Numer rachunku: 12 3456 7890 1234 5678 9012 3456

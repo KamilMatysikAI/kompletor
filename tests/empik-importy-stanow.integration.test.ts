@@ -6,7 +6,9 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Prisma } from '@prisma/client'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import { loadChannelAccounts } from '@/lib/adaptery/konta'
-import { wyczyscPamiecOfertEmpiku } from '@/lib/adaptery/mirakl-empik'
+import type { ChannelAdapter, StockImportStatusReader } from '@/lib/adaptery/kontrakt'
+import { MIRAKL_EMPIK_ZAPIS_DEFINITION, wyczyscPamiecOfertEmpiku } from '@/lib/adaptery/mirakl-empik'
+import { AdapterRegistry } from '@/lib/adaptery/rejestr'
 import { pollAccount } from '@/lib/cien/odczyt-zamowien'
 import { ALERT_IMPORT_BEZ_WYNIKU, ALERT_IMPORT_ODRZUCONE, IMPORTY_STANOW_JOB, KOLEJNY_ODCZYT_MS, przebiegImportowStanow, RETENCJA_MS, WSTRZYMANIE_MS } from '@/lib/kanaly/importy-stanow'
 import { ekranZapisu, wyslijStanyKonta, zmienRodzajKonta } from '@/lib/kanaly/zapis-host'
@@ -69,7 +71,7 @@ beforeEach(async () => {
 
 describe('Empik: wynik importu stanów (STO02/STO03)', () => {
   it('zadanie w harmonogramie co minutę i zarejestrowany handler', () => {
-    expect(HARMONOGRAM_RDZENIA).toContainEqual({ kind: IMPORTY_STANOW_JOB, everyMs: 60_000, requires: 'empik' })
+    expect(HARMONOGRAM_RDZENIA).toContainEqual({ kind: IMPORTY_STANOW_JOB, everyMs: 60_000, requires: 'import-stanow' })
     expect(typeof handlers[IMPORTY_STANOW_JOB]).toBe('function')
   })
 
@@ -191,6 +193,41 @@ describe('Empik: wynik importu stanów (STO02/STO03)', () => {
     expect(alerty[0]!.message).toContain('klucz API')
   })
 
+  // kanał nie zna już jednego importu (wynik przechowywany krótko): zamknięty sam ten import, bez wstrzymania konta
+  it('wynik importu wygasł w kanale (`WYGASL`) → tylko ten import nieodczytany, bez wstrzymania; kolejny import tego konta czytany normalnie', async () => {
+    const wygasle = new Set(['STO01:1001'])
+    const zWygaslym = new AdapterRegistry([
+      {
+        ...MIRAKL_EMPIK_ZAPIS_DEFINITION,
+        create: (c) => {
+          const a = MIRAKL_EMPIK_ZAPIS_DEFINITION.create(c) as ChannelAdapter & StockImportStatusReader
+          const czytaj = a.getStockImportStatus.bind(a)
+          a.getStockImportStatus = async (ref) => (wygasle.has(ref) ? { state: 'NIEDOSTEPNY', powod: 'WYGASL', message: 'kanał nie zna już tego importu' } : czytaj(ref))
+          return a
+        },
+      },
+    ])
+    const ctxW = (now: Date) => ({ ...ctx(now), registry: zWygaslym })
+    await konto('mirakl.empik.zapis.v1', { zapisWlaczony: true })
+    await oferty()
+    await wyslij()
+    const r = await przebiegImportowStanow(db, ctxW(at(M)))
+    expect(r).toMatchObject({ sprawdzone: 1, nieodczytane: 1, bledy: [] })
+    expect(await db.channelStockImport.findFirstOrThrow({ where: { externalRef: 'STO01:1001' } })).toMatchObject({ state: 'NIEODCZYTANY', odczytWstrzymanyDo: null })
+    const alerty = await db.alert.findMany({ where: { kind: ALERT_IMPORT_BEZ_WYNIKU } })
+    expect(alerty).toHaveLength(1)
+    expect(alerty[0]!.message).toContain('nie jest już dostępny')
+    expect(alerty[0]!.message).not.toMatch(/Empik|STO02|wstrzymane/) // identyfikator importu (np. STO01:1001) zostaje, podpowiedź kanału nie
+
+    // kolejny import tego samego konta: odczyt idzie do kanału (bez wstrzymania) i daje wynik
+    await db.channelOffer.updateMany({ where: EMPIK, data: { lastPushedQty: 50 } })
+    await wyslij(at(2 * M))
+    const odczyty = () => atr.zapytania.filter((z) => z.method === 'GET' && z.path.startsWith('/offers/stock/imports/')).length
+    const n = odczyty()
+    expect(await przebiegImportowStanow(db, ctxW(at(3 * M)))).toMatchObject({ sprawdzone: 1, gotowe: 1 })
+    expect(odczyty()).toBeGreaterThan(n)
+  })
+
   it('500 na STO02 → zostaje w toku z próbą za 5 min (nie NIEUDANE); na ekranie zdanie dla człowieka', async () => {
     await konto('mirakl.empik.zapis.v1', { zapisWlaczony: true })
     await oferty()
@@ -272,7 +309,7 @@ describe('Empik: rodzaj konta tylko odczyt ↔ z zapisem (pkt 2)', () => {
     expect(await zmienRodzajKonta(db, EMPIK, 'zapis', { registry, actorId: 'test' })).toBe('mirakl.empik.zapis.v1')
     let cfg = await db.channelConfig.findUniqueOrThrow({ where })
     expect(cfg.adapterKey).toBe('mirakl.empik.zapis.v1')
-    expect(cfg.config).toEqual({ baseUrl: MIRAKL_HOST, akceptacjaAlertGodzin: 6, envPrefix: 'EMPIK_MIRAKL', zapisWlaczony: false, wystawianieOfertWlaczone: false }) // zmiana rodzaju konta zeruje też wystawianie ofert
+    expect(cfg.config).toEqual({ baseUrl: MIRAKL_HOST, akceptacjaAlertGodzin: 6, envPrefix: 'EMPIK_MIRAKL', zapisWlaczony: false, wystawianieOfertWlaczone: false, cenyWlaczone: false }) // zmiana rodzaju konta zeruje też wystawianie ofert i wysyłkę cen
     // ustawienia z zapisem i włączony zapis: przy powrocie do odczytu zostają ustawienia, zapis wyłączony
     await db.channelConfig.update({ where, data: { config: { ...(cfg.config as Record<string, unknown>), zapisWlaczony: true, magazynEmpik: 'MAG1' } } })
     await poll(at(2 * M))

@@ -28,9 +28,9 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   { kind: 'rdzen-propagacja-cien', everyMs: 30_000 },
   // zapis statusów i numerów nadania do kanałów (nic nie wychodzi bez PRACA + `zapisWlaczony` konta)
   { kind: 'kanaly-zapis', everyMs: 30_000 },
-  // wynik importów stanów, które kanał przetwarza później (Empik STO02/STO03); tylko odczyt, alert przy
-  // odrzuceniach. Tylko firmy z aktywnym kontem Empik (dziś jedyny kanał z wynikiem importu).
-  { kind: 'kanaly-importy-stanow', everyMs: 60_000, requires: 'empik' },
+  // wynik importów stanów, które kanał przetwarza po przyjęciu (zdolność `stock.import.status`); tylko odczyt, alert przy
+  // odrzuceniach. Tylko firmy z aktywnym kontem, którego adapter tę zdolność deklaruje (lib/worker/petla.ts).
+  { kind: 'kanaly-importy-stanow', everyMs: 60_000, requires: 'import-stanow' },
   // status w BL (np. „Kompletor”) dla zamówień wysłanych w Kompletorze; nic bez wyłącznika firmy
   // `statusBl` (domyślnie wyłączony) i tokena BL. Nazwa = STATUS_BL_JOB z lib/kanaly/status-bl.ts (bez importu: lekki moduł).
   { kind: 'kanaly-status-bl', everyMs: 5 * 60_000, requires: 'baselinker' },
@@ -42,7 +42,8 @@ export const HARMONOGRAM_RDZENIA: ScheduleEntry[] = [
   // dokończenie ścieżek zamówień (trwały cel po CZEKA, etykieta bez domkniętego pakowania); firma bez
   // procedury i bez celów = dwa odczyty. Nazwa = KONTYNUACJA_SCIEZEK_JOB z lib/wysylka/po-etykiecie.ts (bez importu: lekki moduł).
   { kind: 'wysylka-kontynuacja-sciezek', everyMs: 2 * 60_000 },
-  // wygasanie rezerwacji, zamówienia bez wysyłki, sprzątanie tokenów linków do pobrania (lib/cyfrowe)
+  // wygasanie rezerwacji, zamówienia bez wysyłki, sprzątanie tokenów linków do pobrania (lib/cyfrowe) i linki do
+  // płatności PayU po terminie (lib/platnosci-online)
   { kind: 'rdzen-wygasanie', everyMs: 5 * 60_000 },
   { kind: 'rdzen-audyt', everyMs: 3600_000 },
   // nocna pełna synchronizacja kanałów (handler działa tylko

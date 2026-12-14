@@ -1,9 +1,9 @@
 'use client'
 // Karta produktu → Powiązania: przyciski z pytaniem i wynikiem w toaście. Dane i skutki liczy ekran
 // serwerowy (page.tsx + lib/produkty/powiazania.ts), tu tylko formularze akcji.
-import { useActionState } from 'react'
+import { startTransition, useActionState, useEffect, useRef, useState } from 'react'
 import { PoleTekstowe, Przycisk, PrzyciskPotwierdz, ToastPoAkcji, useToast } from '@/app/ui'
-import { odlaczAkcja, powiazAkcja, przepnijAkcja, type StanPowiazan } from './powiazania-akcje'
+import { odlaczAkcja, powiazAkcja, przepnijAkcja, wznawianieAkcja, type StanPowiazan } from './powiazania-akcje'
 
 const START: StanPowiazan = { ok: false, komunikat: null }
 
@@ -93,6 +93,93 @@ export function PrzepnijOferte({ produkt, powiazanie, cel, przelicznik, pytanie,
       >
         Przepnij na ten
       </PrzyciskPotwierdz>
+    </form>
+  )
+}
+
+/**
+ * „Wznawiaj automatycznie, gdy wróci stan” przy ofercie konta, które to potrafi (Allegro): jak konto / tak / nie.
+ * Zapis od razu po wyborze myszą albo dotykiem (jak „Wymagaj skanu koszyka” w pakowaniu), z klawiatury dopiero po
+ * zatwierdzeniu (Enter albo wyjście z listy), żeby strzałki nie zapisywały wartości pośrednich; wynik w toaście.
+ * Lista kontrolowana: po odmowie wraca do zapisanej wartości, a dopisek pod nią pokazuje zawsze to, co zapisane.
+ * Etykieta tylko dla czytników ekranu (nagłówek kolumny mówi to samo); przy „jak konto” dopisek z ustawieniem konta.
+ */
+type Wznawianie = 'konto' | 'tak' | 'nie'
+export function WznawianieOferty({ produkt, powiazanie, wartosc, kontoWlaczone, etykieta }: { produkt: string; powiazanie: string; wartosc: Wznawianie; kontoWlaczone: boolean; etykieta: string }) {
+  const [wybrane, setWybrane] = useState(wartosc)
+  const [zapisane, setZapisane] = useState(wartosc)
+  const zapisaneRef = useRef(wartosc)
+  // ostatnio wysłana (albo zapisana) wartość: ta sama nie idzie drugi raz (wyjście z listy po zapisie myszą)
+  const wyslane = useRef(wartosc)
+  const klawiatura = useRef(false)
+  useEffect(() => {
+    // nowa wartość z serwera (odświeżenie ekranu) wygrywa ze stanem listy
+    setWybrane(wartosc)
+    setZapisane(wartosc)
+    zapisaneRef.current = wartosc
+    wyslane.current = wartosc
+  }, [wartosc])
+  const [stan, akcja, pending] = useActionState(async (prev: StanPowiazan, form: FormData) => {
+    const w = form.get('wznawianie') as Wznawianie
+    const s = await wznawianieAkcja(prev, form)
+    if (s.ok) {
+      zapisaneRef.current = w
+      setZapisane(w)
+    } else {
+      wyslane.current = zapisaneRef.current
+      setWybrane(zapisaneRef.current)
+    }
+    return s
+  }, START)
+  const zapisz = (el: HTMLSelectElement) => {
+    if (el.value === wyslane.current) return
+    wyslane.current = el.value as Wznawianie
+    // akcja wołana wprost, nie przez `<form action>`: React po akcji formularza robi `form.reset()`, a to cofa listę
+    // do wartości z chwili otwarcia strony (przegląd r2 W1)
+    if (el.form) {
+      const dane = new FormData(el.form)
+      startTransition(() => akcja(dane))
+    }
+  }
+  const id = `pw-wzn-${powiazanie}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+  return (
+    <form className="pw-wzn" aria-label={`Wznawianie oferty ${etykieta}`} onSubmit={(e) => e.preventDefault()}>
+      <ToastPoAkcji stan={stan} />
+      <input type="hidden" name="produkt" value={produkt} />
+      <input type="hidden" name="powiazanie" value={powiazanie} />
+      <select
+        id={id}
+        name="wznawianie"
+        className="input"
+        aria-label={`Wznawiaj ofertę ${etykieta} automatycznie, gdy wróci stan`}
+        aria-describedby={`${id}-opis`}
+        value={wybrane}
+        aria-busy={pending}
+        onPointerDown={() => {
+          klawiatura.current = false
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            zapisz(e.currentTarget)
+          } else if (e.key !== 'Tab') klawiatura.current = true
+        }}
+        onChange={(e) => {
+          setWybrane(e.currentTarget.value as Wznawianie)
+          if (!klawiatura.current) zapisz(e.currentTarget)
+        }}
+        onBlur={(e) => {
+          zapisz(e.currentTarget)
+          klawiatura.current = false
+        }}
+      >
+        <option value="konto">jak konto</option>
+        <option value="tak">tak</option>
+        <option value="nie">nie</option>
+      </select>
+      <span className="muted small" id={`${id}-opis`}>
+        {zapisane === 'konto' ? `konto: ${kontoWlaczone ? 'włączone' : 'wyłączone'}` : zapisane === 'tak' ? 'zawsze' : 'nigdy'}
+      </span>
     </form>
   )
 }

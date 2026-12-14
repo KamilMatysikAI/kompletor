@@ -18,6 +18,7 @@ export type Policy = Pick<
   | 'failedOnlinePaymentHoldHours'
   | 'failedOnlinePaymentReminderDays'
   | 'presaleSplitMode'
+  | 'unpaidWarningBusinessDays'
 >
 
 /** Zamówienie z pozycją z przedsprzedaży: czeka w całości albo dostępna część wychodzi od razu. */
@@ -33,6 +34,7 @@ export const DEFAULT_POLICY: Policy = {
   failedOnlinePaymentHoldHours: 2,
   failedOnlinePaymentReminderDays: 1,
   presaleSplitMode: 'WAIT_ALL',
+  unpaidWarningBusinessDays: 1,
 }
 
 /** Górna granica krótkiej rezerwacji przy nieudanej płatności online (godziny zegarowe, `polityka-limity.ts`). */
@@ -116,6 +118,7 @@ function pick(p: Policy): Policy {
     failedOnlinePaymentHoldHours: p.failedOnlinePaymentHoldHours,
     failedOnlinePaymentReminderDays: p.failedOnlinePaymentReminderDays,
     presaleSplitMode: p.presaleSplitMode,
+    unpaidWarningBusinessDays: p.unpaidWarningBusinessDays,
   }
 }
 

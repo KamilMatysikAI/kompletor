@@ -11,6 +11,7 @@
 // ostatnia aktywność per firma (`Membership.lastSeenAt`) dotykana razem z sesją; hasło startowe
 // do zmiany przy pierwszym logowaniu (`User.mustChangePassword`); „Zakończ pozostałe sesje” bez hasła.
 import { createHash, randomBytes } from 'node:crypto'
+import { jestStanem, type StanHostingu } from '../hosting/konto'
 import type { MemberRole, Prisma, PrismaClient } from '@prisma/client'
 import { ArgonBusyError, dummyHash, generatePassword, hashPassword, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, verifyPassword } from './hasla'
 import { cleanIp, LOCK_MS, recordFailure, releaseLockedAttempt, releaseOpenCheck, reserveLockedAttempt, reserveOpenCheck, UNKNOWN_IP } from './blokada'
@@ -45,6 +46,11 @@ export interface OrgMembership {
   permissions: string[]
   /** odebrane z zestawu roli; uprawnienia sesji liczy `permissionsOf` (lib/auth/uprawnienia.ts) */
   deniedPermissions: string[]
+  /**
+   * stan konta hostingu firmy (lib/hosting/konto.ts); null/brak = firma bez hostingu (self-host), bez zmian.
+   * Firmy w stanie `closed` nie ma tu wcale (logowanie i sesja do niej wyłączone).
+   */
+  hosting?: StanHostingu | null
 }
 
 export interface SessionContext {
@@ -65,15 +71,33 @@ export interface SessionContext {
 
 export type LoginResult =
   | { ok: true; token: string; expiresAt: Date }
-  | { ok: false; reason: 'invalid' | 'locked' | 'no_org' }
+  | { ok: false; reason: 'invalid' | 'locked' | 'no_org' | 'closed' }
+
+// firma z kontem hostingu `closed` nie jest „aktywną przynależnością” (brak logowania i sesji, dane zostają);
+// firma bez konta hostingu — jak dotąd.
+const NIE_ZAMKNIETA = { OR: [{ hostingAccount: { is: null } }, { hostingAccount: { is: { stan: { not: 'closed' } } } }] }
 
 async function activeMemberships(sys: PrismaClient, userId: string): Promise<OrgMembership[]> {
   const rows = await sys.membership.findMany({
-    where: { userId, active: true, organization: { active: true } },
-    include: { organization: { select: { slug: true, name: true } } },
+    where: { userId, active: true, organization: { active: true, ...NIE_ZAMKNIETA } },
+    include: { organization: { select: { slug: true, name: true, hostingAccount: { select: { stan: true } } } } },
     orderBy: { createdAt: 'asc' },
   })
-  return rows.map((m) => ({ organizationId: m.organizationId, slug: m.organization.slug, name: m.organization.name, role: m.role, permissions: m.permissions, deniedPermissions: m.deniedPermissions ?? [] }))
+  return rows.map((m) => ({
+    organizationId: m.organizationId,
+    slug: m.organization.slug,
+    name: m.organization.name,
+    role: m.role,
+    permissions: m.permissions,
+    deniedPermissions: m.deniedPermissions ?? [],
+    hosting: m.organization.hostingAccount ? (jestStanem(m.organization.hostingAccount.stan) ? m.organization.hostingAccount.stan : 'suspended') : null,
+  }))
+}
+
+/** Osoba ma dostęp wyłącznie do firm z zamkniętym kontem hostingu (komunikat logowania zamiast „brak firmy”). */
+async function tylkoZamknieteFirmy(sys: PrismaClient, userId: string): Promise<boolean> {
+  const n = await sys.membership.count({ where: { userId, active: true, organization: { active: true, hostingAccount: { is: { stan: 'closed' } } } } })
+  return n > 0
 }
 
 /**
@@ -201,7 +225,7 @@ export async function login(sys: PrismaClient, emailRaw: string, password: strin
   const cred = await checkCredentials(sys, emailRaw, password, now, ctx.ip)
   if (!cred.ok) return cred
   const orgs = await activeMemberships(sys, cred.userId)
-  if (!orgs.length) return { ok: false, reason: 'no_org' }
+  if (!orgs.length) return { ok: false, reason: (await tylkoZamknieteFirmy(sys, cred.userId)) ? 'closed' : 'no_org' }
   if (!(await confirmLogin(sys, cred.userId, now, { evenIfLocked: cred.cleanIp }))) return { ok: false, reason: 'locked' }
   const s = await startSession(sys, { userId: cred.userId, organizationId: orgs[0]!.organizationId, now, userAgent: ctx.userAgent })
   return { ok: true, ...s }

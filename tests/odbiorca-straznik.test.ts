@@ -14,12 +14,13 @@ const RECIPIENT_ALLOWED = new Set([
   'lib/adaptery/woo.ts',
   'lib/adaptery/allegro.ts',
   'lib/adaptery/mirakl-empik.ts',
+  'lib/adaptery/inpost-buy.ts',
   'lib/adaptery/falszywy.ts', // atrapa do testów
   'lib/adaptery/suita-kontraktowa.ts', // suita kontraktowa (wołana z testów)
 ])
 
 // wywołanie albo definicja metody/parsera; komentarze nie są kodem
-const RECIPIENT_CALL = /\b(getOrderRecipient|wooRecipientFromApi|allegroRecipientFromApi|miraklRecipientFromApi)\s*\(/
+const RECIPIENT_CALL = /\b(getOrderRecipient|wooRecipientFromApi|allegroRecipientFromApi|miraklRecipientFromApi|inpostBuyRecipientFromApi)\s*\(/
 
 
 describe('strażnik kodu: odbiorca z kanału tylko przez pobierzOdbiorce', () => {

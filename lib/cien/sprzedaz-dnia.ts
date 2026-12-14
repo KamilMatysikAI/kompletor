@@ -53,7 +53,7 @@ export interface AccountDaySales {
   /** `count`/`cents` — wszystkie nasze zamówienia dnia (z anulowanymi: BL importuje opłacone i potem anulowane).
    *  Rozbicie jak pulpit (`OutsideCore`): `cancelled` — anulowane (rdzeń ANULOWANE, kopia CANCELLED);
    *  `beforeStart`/`notIngested`/`skipped` — spoza realizacji systemu, przy `SALES_COUNT_CANCELLED = false` bez anulowanych. */
-  ours: { count: number; cents: number; beforeStart: number; notIngested: number; skipped: number; cancelled: number }
+  ours: { count: number; cents: number; beforeStart: number; beforeCutoff: number; notIngested: number; skipped: number; cancelled: number }
   /** Nasze zamówienia dnia bez pary w BL, których BL zwykle nie importuje (Woo pending/failed nieopłacone, anulowane przez
    *  kanał bez płatności) — informacja, nie rozjazd. Liczą się w `ours`. */
   notImportedByBl: string[]
@@ -190,6 +190,7 @@ export function compareDaySales(input: {
         count: ours.length,
         cents: ours.reduce((s, o) => s + toCents(o.gross), 0),
         beforeStart: ours.filter((o) => counted(o) && o.outside === 'przed-startem').length,
+        beforeCutoff: ours.filter((o) => counted(o) && o.outside === 'sprzed-punktu').length,
         notIngested: ours.filter((o) => counted(o) && o.outside === 'nieprzyjete').length,
         skipped: ours.filter((o) => counted(o) && o.outside === 'pominiete').length,
         cancelled: ours.filter(isCancelled).length,

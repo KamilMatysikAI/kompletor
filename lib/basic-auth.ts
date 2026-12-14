@@ -19,10 +19,14 @@ export type BasicAuthDecision =
 // /api/mcp — serwer MCP; agent wysyła `Authorization: Bearer <klucz API agenta>`, trasa bez klucza = 401 sama
 // /api/kanaly/woo/klucze — POST z kluczami wysyła serwer sklepu WooCommerce (wc-auth), bez hasła Basic;
 // bramką jest podpisany jednorazowy `user_id` w samej trasie (lib/kanaly/woo-autoryzacja.ts)
+// r2: /api/operator — program operatora wysyła `Authorization: Bearer <OPERATOR_API_TOKEN>`
+// (nagłówek zajęty); bez tokenu w env każda trasa = 404, ze złym = 401 JSON, sama trasa (lib/operator/dostep.ts)
 // /pobierz/<token> i /api/pobierz/<token>/<plik> — link do pobrania pliku z maila do klienta sklepu, który hasła do
 // panelu nie zna; bramką jest sam link (losowy token z terminem i limitem pobrań, sprawdzany w lib/cyfrowe/pobranie.ts),
 // a strona i trasa bez ważnego tokenu odpowiadają jednym komunikatem „link nie działa”
-const OPEN_PATHS = [/^\/api\/health$/, /^\/api\/v1(\/|$)/, /^\/api\/mcp$/, /^\/api\/druk(\/|$)/, /^\/api\/kanaly\/woo\/klucze$/, /^\/pobierz\/[^/]+$/, /^\/api\/pobierz\/[^/]+\/[^/]+$/]
+// /zaplac/<token> i /api/zaplac/<token> — link do płatności online z maila do klienta sklepu (bramką token, jak wyżej);
+// /api/platnosci/payu/notify — POST serwera PayU, bramką podpis drugim kluczem firmy (lib/platnosci-online/link.ts)
+const OPEN_PATHS = [/^\/api\/health$/, /^\/api\/v1(\/|$)/, /^\/api\/mcp$/, /^\/api\/druk(\/|$)/, /^\/api\/kanaly\/woo\/klucze$/, /^\/api\/operator(\/|$)/, /^\/pobierz\/[^/]+$/, /^\/api\/pobierz\/[^/]+\/[^/]+$/, /^\/zaplac\/[^/]+$/, /^\/api\/zaplac\/[^/]+$/, /^\/api\/platnosci\/payu\/notify$/]
 
 /** Porównanie w czasie niezależnym od miejsca pierwszej różnicy (długość może wyciec, treść nie). */
 export function safeEqual(a: string, b: string): boolean {

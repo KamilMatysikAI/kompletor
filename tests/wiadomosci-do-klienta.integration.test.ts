@@ -110,13 +110,15 @@ const zlecenie = (orderId: string, over: Partial<ZlecenieWiadomosci> = {}): Zlec
 })
 
 describe('szablony wiadomości firmy', () => {
-  it('dwa szablony startowe dochodzą raz, wyłączony nie wraca, kolejność, nieznana zmienna = błąd zapisu', async () => {
+  it('szablony startowe dochodzą raz, wyłączony nie wraca, kolejność, nieznana zmienna = błąd zapisu', async () => {
     const s = await szablonyWiadomosci(a)
-    expect(s.map((x) => x.nazwa)).toEqual(['Błędny numer telefonu', 'Brak towaru, wysyłamy bez niego'])
-    expect(await szablonyWiadomosci(a)).toHaveLength(2)
+    // A-572: trzeci startowy „Prośba o dopłatę”; lista z STARTOWE, żeby kolejny startowy nie łamał testu
+    expect(s.map((x) => x.nazwa)).toEqual(STARTOWE.map((x) => x.nazwa))
+    expect(s.map((x) => x.nazwa).slice(0, 3)).toEqual(['Błędny numer telefonu', 'Brak towaru, wysyłamy bez niego', 'Prośba o dopłatę'])
+    expect(await szablonyWiadomosci(a)).toHaveLength(STARTOWE.length)
     expect(await ustawWlaczenie(a, s[0]!.id, false, biuro.id)).toBe(true)
-    expect((await szablonyWiadomosci(a, { tylkoWlaczone: true })).map((x) => x.nazwa)).toEqual(['Brak towaru, wysyłamy bez niego'])
-    expect(await szablonyWiadomosci(a)).toHaveLength(2)
+    expect((await szablonyWiadomosci(a, { tylkoWlaczone: true })).map((x) => x.nazwa)).toEqual(STARTOWE.slice(1).map((x) => x.nazwa))
+    expect(await szablonyWiadomosci(a)).toHaveLength(STARTOWE.length)
     await przesunSzablon(a, s[1]!.id, 'gora', biuro.id)
     expect((await szablonyWiadomosci(a)).map((x) => x.nazwa)[0]).toBe('Brak towaru, wysyłamy bez niego')
     await expect(zapiszSzablonWiadomosci(a, { nazwa: 'Zły', temat: 'Zamówienie {{numer}}', tresc: 'x' }, biuro.id)).rejects.toThrow(BladSzablonuWiadomosci)
@@ -149,7 +151,7 @@ describe('szablony wiadomości firmy', () => {
   it('RLS: firma B ma własne startowe i nie widzi szablonów firmy A', async () => {
     await zapiszSzablonWiadomosci(a, { nazwa: 'Tylko A', temat: 'Temat', tresc: 'Treść' }, biuro.id)
     expect((await szablonyWiadomosci(b)).map((x) => x.nazwa)).not.toContain('Tylko A')
-    expect(await sys.orderMessageTemplate.count({ where: { organizationId: ORG_B } })).toBe(2)
+    expect(await sys.orderMessageTemplate.count({ where: { organizationId: ORG_B } })).toBe(STARTOWE.length)
   })
 })
 
@@ -219,6 +221,9 @@ describe('wysyłka z karty', () => {
     await skonfiguruj()
     const bezMaila = await zamowienie({ rekord: { ...ODBIORCA, dostawa: { ...ODBIORCA.dostawa!, email: null } } })
     expect(await wyslijWiadomosc(a, zlecenie(bezMaila), { env: ENV })).toMatchObject({ blad: expect.stringMatching(/nie ma adresu e-mail/) })
+    // adres zastępczy Allegro: serwer poczty by go przyjął, Allegro odrzuca, więc odmowa przed wysyłką
+    const zastepczy = await zamowienie({ rekord: { ...ODBIORCA, dostawa: { ...ODBIORCA.dostawa!, email: 'a1b2c3+abc@AllegroMail.pl' } } })
+    expect(await wyslijWiadomosc(a, zlecenie(zastepczy), { env: ENV })).toMatchObject({ ok: false, stan: 'ODMOWA', blad: expect.stringMatching(/adres zastępczy.*wiadomość Allegro/) })
     expect(await wyslijWiadomosc(a, zlecenie(orderId, { tresc: 'Dzień dobry [uzupełnij: imię klienta]' }), { env: ENV })).toMatchObject({ blad: expect.stringMatching(/uzupełnij/) })
     expect(await wyslijWiadomosc(a, zlecenie(orderId), { env: { ...ENV, CUSTOMER_DATA_KEYS: '' } })).toMatchObject({ blad: expect.stringMatching(/klucza szyfrowania/) })
     expect(atrapa.maile).toHaveLength(0)

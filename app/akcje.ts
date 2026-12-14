@@ -157,7 +157,8 @@ export async function przyjmijZaproszenie(_prev: ZaproszenieState, form: FormDat
   } else if (current) {
     await switchOrganization(sys, current, r.organizationId)
   }
-  redirect('/pulpit')
+  // pierwszy właściciel firmy założonej przez operatora: pulpit z powitaniem i listą uruchomienia
+  redirect(r.pierwszeUruchomienie ? '/pulpit?firma=start' : '/pulpit')
 }
 
 // ───: reset hasła mailem ──────────────────────────────────────────

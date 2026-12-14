@@ -7,6 +7,7 @@
 import type { ReactNode } from 'react'
 import { cookies } from 'next/headers'
 import { ROLE_LABEL } from '@/lib/auth/uprawnienia'
+import { safeError } from '@/lib/auth/zmiana-hasla'
 import { accounts } from '@/lib/panel/dane'
 import { gestoscZ } from '@/lib/panel/gestosc'
 import { MOTYW_CIASTECZKO, motywZ } from '@/lib/panel/motyw'
@@ -18,8 +19,20 @@ import { asystentWlaczony } from '@/lib/asystent/wlacznik'
 import { wyloguj } from '../akcje'
 import { Asystent } from './_komponenty/asystent'
 import { Menu } from './_komponenty/menu'
+import { BanerHostingu } from './_komponenty/baner-hostingu'
+import { banerPanelu } from '@/lib/hosting/baner-dane'
+import { akceptacjaDotyczy, dokumentyInstancji, stanAkceptacji, type StanAkceptacji } from '@/lib/hosting/dokumenty'
+import { AkceptacjaDokumentow, NowaWersjaDokumentow } from './_komponenty/akceptacja-dokumentow'
+
+const DZIEN_PL = new Intl.DateTimeFormat('pl-PL', { timeZone: 'Europe/Warsaw', day: 'numeric', month: 'long', year: 'numeric' })
 
 export const dynamic = 'force-dynamic'
+
+// baner konta hostingu to dodatek: awaria odczytu = panel bez banera i wpis w logu serwera
+function bladBanera(e: unknown): null {
+  console.error(`[panel] baner konta hostingu: ${safeError(e)}`)
+  return null
+}
 
 export default async function PanelLayout({ children }: { children: ReactNode }) {
   // osoba bez podglądu panelu (rola bez `panel.podglad`) dostaje tylko informację i „Wyloguj” — inaczej
@@ -73,13 +86,53 @@ export default async function PanelLayout({ children }: { children: ReactNode })
     )
   }
   const ctx = await requireLayoutSession()
+  // Hosting z włączoną akceptacją dokumentów (lib/hosting/dokumenty.ts): właściciel firmy bez akceptacji bieżących
+  // wersji widzi tylko ekran akceptacji; nowa wersja przed dniem wejścia w życie = sam pasek (regulamin § 7 ust. 7).
+  // Self-host i wyłączony wyłącznik: zero zapytań, panel jak dotąd.
+  const dok = dokumentyInstancji()
+  let nowaWersja: StanAkceptacji['przedTerminem'] = []
+  if (akceptacjaDotyczy(dok, { rola: ctx.organization.role, hosting: ctx.organization.hosting })) {
+    const stan = await stanAkceptacji(ctx.db, dok.dokumenty).catch((e: unknown): StanAkceptacji => {
+      // awaria odczytu nie zamyka panelu właścicielowi (ślad w logu, akceptacja przy następnym wejściu)
+      console.error(`[dokumenty] odczyt akceptacji: ${safeError(e)}`)
+      return { blokujace: [], przedTerminem: [] }
+    })
+    nowaWersja = stan.przedTerminem
+    const brak = stan.blokujace
+    if (brak.length) {
+      const ponowna = (await ctx.db.documentAcceptance.count().catch(() => 0)) > 0
+      return (
+        <ToastProvider>
+          <div className="shell-haslo">
+            <div className="main">
+              <div className="banner blue" role="note">
+                <div>
+                  <b>Kompletor · {ctx.organization.name}</b>. Jeszcze jeden krok przed wejściem do panelu.
+                </div>
+                <form action={wyloguj}>
+                  <button className="btn small" type="submit">
+                    Wyloguj
+                  </button>
+                </form>
+              </div>
+              <main className="page" id="tresc">
+                <AkceptacjaDokumentow dokumenty={brak.map((d) => ({ rodzaj: d.rodzaj, nazwa: d.nazwa, wersja: d.wersja, url: d.url }))} ponowna={ponowna} />
+              </main>
+            </div>
+          </div>
+        </ToastProvider>
+      )
+    }
+  }
   // menu z licznikami (awaria liczników = menu bez nich) buduje `menuPanelu`, to samo co
-  // odświeżanie w otwartej karcie (GET /api/panel/menu, `_komponenty/menu-na-biezaco.ts`)
-  const [menu, accs, asystent] = await Promise.all([
+  // odświeżanie w otwartej karcie (GET /api/panel/menu, `_komponenty/menu-na-biezaco.ts`); konto hostingu z sesji
+  const [menu, accs, asystent, banerKonta] = await Promise.all([
     menuPanelu(ctx),
     accounts(ctx.db),
     // dymek „Zapytaj” tylko przy włączonym asystencie firmy; błąd odczytu = brak dymka, panel bez zmian
     asystentWlaczony(ctx.db),
+    // baner konta hostingu (firma bez konta: bez zapytań, null); awaria = bez banera, nie błąd panelu
+    banerPanelu(ctx.db, ctx.organization.hosting).catch(bladBanera),
   ])
   const gestosc = gestoscZ(ctx.gestosc)
   const active = accs.filter((a) => a.active && a.channel !== 'RECZNE')
@@ -105,6 +158,10 @@ export default async function PanelLayout({ children }: { children: ReactNode })
                 <b>Dane fikcyjne, demo Kompletora.</b> Produkty i zamówienia są zmyślone, a konta kanałów wyłączone.
               </div>
             </div>
+          )}
+          {banerKonta && <BanerHostingu baner={banerKonta} />}
+          {nowaWersja.length > 0 && (
+            <NowaWersjaDokumentow dokumenty={nowaWersja.map((d) => ({ rodzaj: d.rodzaj, nazwa: d.nazwa, wersja: d.wersja, url: d.url, od: d.od ? DZIEN_PL.format(d.od) : null }))} />
           )}
           {active.length > 0 && (
             <div className="tryb-kont" role="note">

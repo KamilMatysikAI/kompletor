@@ -192,6 +192,7 @@ Test `tests/stan-integracji-readme.test.ts` pilnuje, że tabela wymienia każdy 
 | Shoper | `shoper.rest.v1`, `shoper.rest.zapis.v1` | – | całość |
 | PrestaShop | `prestashop.ws.v1`, `prestashop.ws.zapis.v1` | – | całość |
 | IdoSell | `idosell.admin.v1`, `idosell.admin.zapis.v1` | – | całość |
+| InPost Buy | `inpost.buy.v1`, `inpost.buy.zapis.v1` | – | całość (zamówienia, odbiorca, oferty, stany ofert za wyłącznikiem) |
 | Base Courier | `basecourier.v1`, `basecourier.zapis.v1` | przesyłki, etykiety | – |
 | Wysyłam z Allegro | `allegro.wysylam.v1`, `allegro.wysylam.zapis.v1` | przesyłki, etykiety, zamawianie odbioru | protokół odbioru |
 | DPD bezpośrednio | `dpd.services.v1`, `dpd.services.zapis.v1` | przesyłki, etykiety, zamawianie kuriera | protokół odbioru |
@@ -376,6 +377,11 @@ wciąż mamy, więc nikt nie wpisuje sekretów od nowa – przeszyfrowujemy je n
    **sam** stary `APP_ENCRYPTION_KEY` zamiast `APP_ENCRYPTION_KEYS` też `error`, bo health i start workera porównują
    wersje wpisów w bazie z kluczami z env; w obu przypadkach worker nie wstaje).
    Stary klucz usunąć też z menedżera haseł / kopii kluczy (nie z bazy – tam go nigdy nie było).
+   **Linki do płatności (PayU) nie są przeszyfrowywane:** adres aktywnego linku (`PaymentLink.sealedToken`, do
+   ponownego pokazania na karcie i w mailu) zostaje zaszyfrowany kluczem z dnia utworzenia, a `--przeszyfruj` i kontrola
+   wersji w health go nie obejmują. Po usunięciu starego klucza link u klienta działa dalej (wyszukanie po skrócie), ale
+   karta i automaty maili nie pokażą jego adresu; trzeba wtedy utworzyć nowy link. Planową rotację można tego uniknąć,
+   trzymając stary klucz w env do wygaśnięcia linków sprzed rotacji (najdłużej 90 dni, ustawienie ważności linku).
 4. Kopie zapasowe bazy sprzed przeszyfrowania dalej otwiera stary klucz: kto ma kopię i stary klucz, ma sekrety. Po
    wycieku zatem także zmiana samych kluczy API u dostawców (BL, Fakturownia, Woo, Allegro…) i usunięcie starych kopii
    zgodnie z retencją – rotacja klucza głównego chroni bazę od teraz, nie przeszłe kopie.
@@ -718,6 +724,7 @@ woo.ts               woo.rest.v1 – zamówienia przez modified_after (tylko GET
 mirakl-empik.ts      mirakl.empik.v1 – OR11 po start_update_date (tylko GET, istniejący klucz)
 prestashop.ts        prestashop.ws.v1 – zamówienia, oferty i stany; zapis za wyłącznikiem (na atrapie)
 idosell.ts           idosell.admin.v1 – zamówienia, produkty z rozmiarami i stany; zapis za wyłącznikiem (na atrapie)
+inpost-buy.ts        inpost.buy.v1 – marketplace InPost Buy: zamówienia, odbiorca, oferty; stany za wyłącznikiem (na atrapie)
 falszywy.ts          fałszywy kanał w pamięci (testy, demo)
 suita-kontraktowa.ts wspólna suita, którą przechodzi każdy adapter (runAdapterContract)
 ```

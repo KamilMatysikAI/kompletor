@@ -6,6 +6,8 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { viewWhere } from '@/lib/panel/dane'
 import { powodNieoplaconego, warunekNieoplaconychCzekajacych } from '@/lib/panel/nieoplacone-wymaga'
 import { licznikiPanelu } from '@/lib/panel/zamowienia-lista'
+import { granicaOstrzezenia } from '@/lib/panel/nieoplacone-wymaga'
+import { savePolicy } from '@/lib/rdzen/polityka'
 import { ingestOrder, runReservationExpiry } from '@/lib/rdzen/zamowienia'
 import { testDb, truncateAll } from './db'
 import { order, product, seedBase } from './rdzen-fixtures'
@@ -38,6 +40,8 @@ describe('nieopłacone w „Wymaga działania”', () => {
     // termin minął 10 min temu: automat (co 5 min) ma jeszcze czas, człowiek nic nie robi
     await a.order.update({ where: { id: tuzPoTerminie }, data: { reservationDeadline: new Date(now.getTime() - 10 * 60_000) } })
     await a.order.update({ where: { id: bezTerminu }, data: { reservationDeadline: null } })
+    // termin daleko za progiem ostrzeżenia (niezależnie od dnia tygodnia, w którym idzie test)
+    await a.order.update({ where: { id: czeka }, data: { reservationDeadline: new Date(now.getTime() + 10 * 24 * GODZINA) } })
 
     const wszystkie = await a.order.findMany({ select: { id: true, status: true, paymentState: true, reservationDeadline: true } })
     expect(wszystkie.find((o) => o.id === czeka)).toMatchObject({ status: 'NOWE', paymentState: 'UNPAID' })
@@ -45,8 +49,13 @@ describe('nieopłacone w „Wymaga działania”', () => {
 
     const wymaga = (await a.order.findMany({ where: viewWhere('wymaga', now), select: { id: true } })).map((o) => o.id).sort()
     expect(wymaga).toEqual([niedoplata, poTerminie, bezTerminu].sort())
-    // licznik menu („Zamówienia” i „Wymaga działania”) = ten sam warunek
+    // licznik menu („Zamówienia” i „Wymaga działania”) = ten sam warunek z progiem ostrzeżenia z zasad rezerwacji:
+    // przy progu 0 jak wyżej, przy domyślnym 1 dniu roboczym dochodzi `tuzPoTerminie` (automat anuluje je za chwilę)
+    await savePolicy(a, { unpaidWarningBusinessDays: 0 }, 'test')
     expect((await licznikiPanelu(a)).grupy.wymaga).toBe(3)
+    await savePolicy(a, { unpaidWarningBusinessDays: 1 }, 'test')
+    expect((await licznikiPanelu(a)).grupy.wymaga).toBe(4)
+    expect((await a.order.findMany({ where: viewWhere('wymaga', now, granicaOstrzezenia(now, 1)), select: { id: true } })).map((o) => o.id).sort()).toEqual([niedoplata, poTerminie, tuzPoTerminie, bezTerminu].sort())
     // każdy wiersz z „Wymaga działania” ma powód, czekające go nie mają (ten sam warunek w kodzie listy)
     for (const o of wszystkie) expect(!!powodNieoplaconego(o, now)).toBe(wymaga.includes(o.id))
 

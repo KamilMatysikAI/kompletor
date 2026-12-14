@@ -76,10 +76,18 @@ const OPIS: Partial<Record<Channel, Omit<Platforma, 'channel' | 'adapterKey' | '
     skadKlucze: 'W panelu sprzedawcy Empiku: Ustawienia konta → Klucz API (użyj istniejącego klucza, nie generuj nowego, jeśli korzysta z niego inny program).',
     pomoc: '/pomoc/integracje-empik',
   },
+  INPOST_BUY: {
+    klucz: 'inpost-buy',
+    nazwa: 'InPost Buy',
+    opis: 'Marketplace InPost Buy.',
+    znak: 'IB',
+    skadKlucze: 'W Portalu Sprzedawcy InPost: Integracje → API. Skopiuj identyfikator organizacji, Client ID i Client Secret aplikacji API z zakresami odczytu i zapisu zamówień i ofert.',
+    pomoc: '/pomoc/integracje-inpost-buy',
+  },
 }
 
 /** Kolejność kafli. */
-const KOLEJNOSC: readonly Channel[] = ['WOO', 'SHOPER', 'PRESTASHOP', 'IDOSELL', 'ALLEGRO', 'EMPIK']
+const KOLEJNOSC: readonly Channel[] = ['WOO', 'SHOPER', 'PRESTASHOP', 'IDOSELL', 'ALLEGRO', 'EMPIK', 'INPOST_BUY']
 
 /** Platformy z rejestru (tylko te, które mają adapter kanału z odczytem zamówień), w stałej kolejności. */
 export function platformy(registry: AdapterRegistry): Platforma[] {
@@ -123,6 +131,7 @@ const ETYKIETY: Record<string, string> = {
   holdStockMinutes: 'Trzymanie stanu w sklepie (min)',
   zapisWlaczony: 'Zapis do sklepu',
   wystawianieOfertWlaczone: 'Wystawianie ofert',
+  cenyWlaczone: 'Wysyłaj ceny z Kompletora',
   wiadomosciWlaczone: 'Wiadomości do kupujących z Kompletora',
   cennikDostawId: 'Cennik dostaw (Allegro)',
   zwrotyId: 'Warunki zwrotów (Allegro)',
@@ -133,7 +142,12 @@ const ETYKIETY: Record<string, string> = {
   //
   stanZerowy: 'Przy stanie 0',
   limitZakonczenDoba: 'Limit zakończeń ofert na dobę',
+  wznawiajPoBrakuStanu: 'Wznawiaj oferty zakończone z braku stanu',
+  limitWznowienDoba: 'Limit automatycznych wznowień na dobę',
   magazynEmpik: 'Magazyn w Empiku',
+  organizationId: 'Identyfikator organizacji',
+  clientId: 'Client ID',
+  srodowisko: 'Środowisko API',
   nipMetaKey: 'Pole z NIP-em w zamówieniu',
   pickupPointMetaKey: 'Pole z punktem odbioru',
   invoiceMetaKey: 'Pole „chcę fakturę”',

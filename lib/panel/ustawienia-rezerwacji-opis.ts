@@ -26,8 +26,14 @@ export const HOURS_KEY = 'failedOnlinePaymentHoldHours' as const satisfies Polic
 /** Pole w dniach kalendarzowych: pytanie o płatność z danymi do przelewu po nieudanej płatności online. */
 export const REMINDER_DAYS_KEY = 'failedOnlinePaymentReminderDays' as const satisfies PolicyDaysKey
 
-/** Wszystkie pola liczbowe formularza i historii: dni robocze, potem pola nieudanej płatności online. */
-export const NUMBER_KEYS: readonly PolicyDaysKey[] = [...DAY_KEYS, HOURS_KEY, REMINDER_DAYS_KEY]
+/**
+ * Pole w dniach roboczych: ostrzeżenie dla biura przed automatycznym anulowaniem nieopłaconego (0 = bez ostrzeżenia,
+ * zob. lib/panel/nieoplacone-wymaga.ts). Brak pola w wysłanym formularzu = bez zmiany (formularz sprzed pola nie psuje zapisu).
+ */
+export const WARNING_DAYS_KEY = 'unpaidWarningBusinessDays' as const satisfies PolicyDaysKey
+
+/** Wszystkie pola liczbowe formularza i historii: dni robocze, potem pola nieudanej płatności online i ostrzeżenie. */
+export const NUMBER_KEYS: readonly PolicyDaysKey[] = [...DAY_KEYS, HOURS_KEY, REMINDER_DAYS_KEY, WARNING_DAYS_KEY]
 
 /** Zakres pola (dni robocze 0–30, godziny 0–72, dni kalendarzowe 1–7; walidacja i tak w `savePolicy`). */
 export const maxOf = (k: PolicyDaysKey) => (k === HOURS_KEY ? MAX_FAILED_ONLINE_HOLD_HOURS : k === REMINDER_DAYS_KEY ? MAX_FAILED_ONLINE_REMINDER_DAYS : 30)
@@ -43,6 +49,7 @@ export const FIELD_LABEL: Record<keyof Policy, string> = {
   failedOnlinePaymentHoldHours: 'Nieudana płatność online, trzymanie towaru',
   failedOnlinePaymentReminderDays: 'Nieudana płatność online, pytanie o płatność',
   presaleSplitMode: 'Zamówienie z przedsprzedażą',
+  unpaidWarningBusinessDays: 'Ostrzeżenie przed anulowaniem nieopłaconego',
 }
 
 /** Wartości formularza tak, jak je wpisano (tekst), żeby po błędzie niczego nie gubić. */
@@ -73,8 +80,10 @@ export function parsePolicyForm(form: { get(name: string): unknown }): { values:
   values.presaleSplitMode = presale == null ? '' : String(presale).slice(0, 20)
   if (presale != null) patch.presaleSplitMode = values.presaleSplitMode
   for (const k of NUMBER_KEYS) {
-    const raw = String(form.get(k) ?? '').trim().slice(0, 20)
+    const pole = form.get(k)
+    const raw = String(pole ?? '').trim().slice(0, 20)
     values[k] = raw
+    if (k === WARNING_DAYS_KEY && pole == null) continue // pole spoza starego formularza: bez zmiany
     patch[k] = raw === '' ? Number.NaN : Number(raw.replace(',', '.'))
   }
   return { values, patch }
@@ -120,6 +129,14 @@ const valid = (n: number) => Number.isInteger(n) && n >= 0 && n <= 30
 export function unpaidExample(reminder: number, release: number): string | null {
   if (!valid(reminder) || !valid(release)) return null
   return `nieopłacone: przypomnienie ${afterBusinessDays(reminder)}, zwolnienie rezerwacji ${afterBusinessDays(release)} od złożenia zamówienia`
+}
+
+/** Przykład słowami dla ostrzeżenia przed anulowaniem nieopłaconego; niepoprawna liczba = null. */
+export function unpaidWarningExample(n: number): string | null {
+  if (!valid(n)) return null
+  if (n === 0) return 'bez ostrzeżenia: nieopłacone anuluje się po terminie bez listy na pulpicie i powiadomienia'
+  const ile = n === 1 ? '1 dnia roboczego' : `${n} dni roboczych`
+  return `nieopłacone, które anulują się w ciągu ${ile}, są na pulpicie w „Wymaga działania”, a biuro dostaje rano jedno powiadomienie z ich numerami`
 }
 
 /** „1 godzinę”, „2 godziny”, „5 godzin” (biernik). */

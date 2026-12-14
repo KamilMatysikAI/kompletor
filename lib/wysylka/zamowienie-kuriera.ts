@@ -26,7 +26,8 @@ import { appModeOf } from '@/lib/organizacje'
 import { defaultRegistry } from '../adaptery/domyslne'
 import { AdapterError, hasPickupAvailability, hasPickupGrouping, hasPickupOrderer, type ChannelAdapter, type DostepnoscOdbioru, type GrupaOdbioru, type OdbiorPrzyjety, type PaczkaOdbioru, type PrzedzialDostepnosci, type PrzesylkaBezOdbioru, type WynikOdbioru } from '../adaptery/kontrakt'
 import { AdapterConfigError, deriveReference, type AdapterRegistry } from '../adaptery/rejestr'
-import { organizationIdOf } from '../db'
+import { klientTylkoDoOdczytu, organizationIdOf } from '../db'
+import { IntegracjaWylaczonaError, jestOdlozone, KontoZawieszoneError, LimitTempaError, type OdlozoneError } from '../integracje/oslona'
 import { firmaPrzechodziZBlWPanelu } from '../kanaly/firma'
 import { trybPracyInstancji } from '../praca/wlacznik'
 import { addDays, fromWarsaw, isBusinessDay, toWarsaw } from '../rdzen/kalendarz'
@@ -41,7 +42,7 @@ import { podjazdFirmy, propozycjaPodjazduFirmy, wybierzPodjazd, zamkniecieDnia }
 import { GDZIE_CZEKA_NA_KURIERA } from './stany-przesylki'
 import { konfiguracjaZKontem } from './ustawienia-konta'
 import { dzienPoLudzku, hm, nazwaGrupyOdbioru, powodPoLudzku, przesylekSlowo, ROZSTRZYGNIETE_RECZNIE, UWAGA_BEZ_LISTY, type DostepnoscOkna, type PrzedzialOdbioru, type ZlecenieKuriera } from './kurier-widok'
-import { AUTOMAT_ID, AUTOMAT_NAZWA, czyOdmowaGodzin, limitZamowien, ocenAutomatu, ocenAutomatuPoPrzesylkach, ocenPrzesylkePoOdmowach, paczkiCzekajace, przewoznicyBezOdbioruNaDzien, przewoznicyZZalegloscia, przewoznikZaleglosci, KOD_ZALEGLOSCI_RE, odmowaZaleglosci, wydzielPojedyncze, regulaPrzedzialu, STAN_AUTOMATU_PUSTY, START_DNIA_MIN, statusAutomatu, type DecyzjaAutomatu, type DecyzjaPoPrzesylkach, type OdbiorWczesniejszy, type PaczkaAutomatu, type PaczkiCzekajace, type ProbaDnia, type RegulaPrzedzialu, type StanAutomatuDnia, type WierszOdbioru } from './kurier-regula'
+import { AUTOMAT_ID, AUTOMAT_NAZWA, czyOdmowaGodzin, failureKindOslony, limitZamowien, ocenAutomatu, ocenAutomatuPoPrzesylkach, ocenPrzesylkePoOdmowach, paczkiCzekajace, przewoznicyBezOdbioruNaDzien, przewoznicyZZalegloscia, przewoznikZaleglosci, KOD_ZALEGLOSCI_RE, odmowaZaleglosci, odmowaOslonyZ, type OdmowaOslony, wydzielPojedyncze, regulaPrzedzialu, STAN_AUTOMATU_PUSTY, START_DNIA_MIN, statusAutomatu, type DecyzjaAutomatu, type DecyzjaPoPrzesylkach, type OdbiorWczesniejszy, type PaczkaAutomatu, type PaczkiCzekajace, type ProbaDnia, type RegulaPrzedzialu, type StanAutomatuDnia, type WierszOdbioru } from './kurier-regula'
 
 export { opisZlecenia, type ZlecenieKuriera } from './kurier-widok'
 
@@ -55,6 +56,11 @@ export interface DepsKuriera {
   env?: Env
   /** Odpytywanie komend przewoźnika (Wysyłam z Allegro; testy: bez czekania). */
   http?: { pollDelayMs?: number; minIntervalMs?: number }
+  /**
+   * Kliknięcie z panelu (czeka na nie człowiek): osłona integracji przy pustym kubełku limitu zapisu czeka do
+   * `CZEKANIE_ZAPISU_MS`, zanim odmówi (lib/integracje/oslona.ts, `interaktywne`). Brak = tło (automat kuriera).
+   */
+  interaktywne?: boolean
 }
 
 export const ALERT_KURIERA = 'KURIER_NIEJEDNOZNACZNY'
@@ -62,6 +68,7 @@ const AKTYWNE = ['TWORZENIE', 'ZAMOWIONY', 'NIEJEDNOZNACZNY'] as const
 /** Po tylu minutach bez zmiany wiersz TWORZENIE uznajemy za przerwany (żądanie do przewoźnika trwa najwyżej 60 s). */
 export const TWORZENIE_PRZERWANE_MIN = 5
 const envDeps = (d: DepsKuriera): Env => d.env ?? d.secrets?.env ?? process.env
+const oslonaKuriera = (d: DepsKuriera): { oslona?: { interaktywne: true } } => (d.interaktywne ? { oslona: { interaktywne: true } } : {})
 const zrodloSekretow = (d: DepsKuriera): SecretSource => d.secrets ?? { env: envDeps(d), envFallback: appModeOf(envDeps(d)) === 'self-host' }
 const teraz = (d: DepsKuriera) => (d.now ?? (() => new Date()))()
 const krotko = (m: string) => m.replace(/\s+/g, ' ').slice(0, 1000)
@@ -388,7 +395,7 @@ const powodKilkuKont = (opis: string) =>
 
 /** Adapter do zamówienia odbioru: Wysyłam z Allegro na koncie sprzedaży przesyłek (tokeny konta), reszta z reguły. */
 async function adapterOdbioru(db: Db, r: RegulaKuriera, konto: string | null, registry: AdapterRegistry, deps: DepsKuriera): Promise<ChannelAdapter> {
-  if (!WYSYLAM_KEY_RE.test(r.regula.adapterKey)) return adapterPrzewoznika(db, r.regula, registry, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now })
+  if (!WYSYLAM_KEY_RE.test(r.regula.adapterKey)) return adapterPrzewoznika(db, r.regula, registry, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, ...oslonaKuriera(deps) })
   if (!konto) throw new AdapterConfigError('brak konta Allegro przesyłek')
   const org = await db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } })
   const c = r.regula.config
@@ -397,7 +404,7 @@ async function adapterOdbioru(db: Db, r: RegulaKuriera, konto: string | null, re
   if (r.przewoznikOdbioru) config['przewoznikOdbioru'] = r.przewoznikOdbioru.wartosc
   const nadawca = nadawcaFirmy(org?.settings)
   if (nadawca) config['nadawca'] = nadawca
-  return createWysylamAdapter(db, registry, konto, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, adapterKey: r.regula.adapterKey, config, ...(deps.http ? { http: deps.http } : {}) })
+  return createWysylamAdapter(db, registry, konto, zrodloSekretow(deps), { fetch: deps.fetch, now: deps.now, adapterKey: r.regula.adapterKey, config, ...(deps.http ? { http: deps.http } : {}), ...oslonaKuriera(deps) })
 }
 
 /**
@@ -412,7 +419,9 @@ export async function stanZamawianiaKuriera(db: Db, deps: DepsKuriera = {}): Pro
   if (!reguly.size) return out
   const now = teraz(deps)
   const dzis = toWarsaw(now).day
-  await oznaczPrzerwane(db, now)
+  // klient tylko do odczytu (zawieszone konto hostingu): bez zapisu przy wyświetleniu kolejki pakowania; przerwane
+  // zlecenie zostaje „w toku” na pasku, a NIEJEDNOZNACZNY ustawi pierwszy odczyt po odwieszeniu
+  if (!klientTylkoDoOdczytu(db)) await oznaczPrzerwane(db, now)
   const praca = await bramkaPracy(db, deps)
   for (const [carrier, r] of reguly) {
     const [{ propozycja: prop, dzisOdbior }, paczkiZRegul, zlecenia, wp] = await Promise.all([
@@ -918,7 +927,15 @@ async function wyslijZamowienie(db: Db, r: RegulaKuriera, w: CourierPickupOrder,
     const paczki = wp ? wp.przesylki.map(() => ({ wagaKg: 0 })) : czekajace.length === z.liczba && czekajace.every((p) => p.wagaKg > 0) && Math.abs(sumaCzekajacych - z.wagaKg) < 0.01 ? czekajace : paczkiZOkna(z.liczba, z.wagaKg)
     out = await adapter.zamowOdbior({ data: z.data, odMin: z.odMin, doMin: z.doMin, paczki, ...(wp ? { przesylki: wp.przesylki } : {}) }, w.reference)
   } catch (e) {
-    // wyjątek modułu: odmowa trwała przed żądaniem albo stan nieznany (nie wiadomo, czy żądanie wyszło)
+    // odmowa osłony integracji (limit tempa, zajęta równoległość, integracja wyłączona po błędach, zawieszone konto
+    // firmy): żądanie nie wyszło do przewoźnika, więc to pewna odmowa (wiersz BLAD, ponawialny kliknięciem, bez alertu
+    // niewiadomej). Wyjątek modułu: odmowa trwała przed żądaniem albo stan nieznany (nie wiadomo, czy żądanie wyszło).
+    // Rodzaj odmowy osłony idzie do `failureKind` (klasa wyjątku, nie tekst): automat po limicie ponawia, po
+    // trwalszej odmowie staje z alertem o tym, co się stało (`ocenAutomatu`).
+    if (jestOdlozone(e)) {
+      const wynik: WynikOdbioru = { kind: 'PRZEJSCIOWY', reference: w.reference, message: e.message, odlozone: true, ...(e.retryAfterMs ? { retryAfterMs: e.retryAfterMs } : {}) }
+      return zapiszWynik(db, w, wynik, failureKindOslony(rodzajOdmowyOslony(e), e.retryAfterMs ? teraz(deps).getTime() + e.retryAfterMs : null))
+    }
     out = e instanceof AdapterError && e.kind === 'TRWALY' ? { kind: 'TRWALY', reference: w.reference, message: e.message } : { kind: 'NIEJEDNOZNACZNY', reference: w.reference, message: 'błąd modułu przewoźnika w trakcie zamawiania; nie wiadomo, czy kurier jest zamówiony' }
   }
   return zapiszWynik(db, w, out)
@@ -1074,7 +1091,16 @@ function wynikIstniejacego(w: CourierPickupOrder): WynikOdbioruGrupy {
   return { wynik: 'BLAD', zlecenie, powod: w.lastError ?? 'Przewoźnik nie przyjął zamówienia.' }
 }
 
-async function zapiszWynik(db: Db, w: CourierPickupOrder, out: WynikOdbioru): Promise<WynikOdbioruGrupy> {
+/** Rodzaj odmowy osłony po klasie wyjątku (lib/integracje/oslona.ts). */
+function rodzajOdmowyOslony(e: OdlozoneError): OdmowaOslony {
+  if (e instanceof LimitTempaError) return 'LIMIT'
+  if (e instanceof IntegracjaWylaczonaError) return 'WYLACZONA'
+  if (e instanceof KontoZawieszoneError) return 'ZAWIESZONA'
+  return 'INNA'
+}
+
+/** `failureKind` = rodzaj wyniku (`out.kind`), chyba że wołający podał własny (odmowa osłony: `failureKindOslony`). */
+async function zapiszWynik(db: Db, w: CourierPickupOrder, out: WynikOdbioru, failureKind?: string): Promise<WynikOdbioruGrupy> {
   // przesyłki odsiane przez moduł (inny przewoźnik u pośrednika): przewoźnik po zapisie wyniku, poza jego transakcją
   // (błąd tego zapisu nie cofa wyniku zlecenia)
   const zPrzewoznikami = async (zapis: (tx: Pick<Db, 'courierPickupOrder'>) => Promise<unknown>): Promise<void> => {
@@ -1107,7 +1133,7 @@ async function zapiszWynik(db: Db, w: CourierPickupOrder, out: WynikOdbioru): Pr
   }
   // odmowa terminu przewoźnika: zapis terminu, który faktycznie poszedł (inaczej ekran pokazuje okno z formularza)
   const wyslane = out.okno ? { fromMinute: out.okno.odMin, toMinute: out.okno.doMin } : {}
-  await zPrzewoznikami((tx) => tx.courierPickupOrder.updateMany({ where: { id: w.id, state: 'TWORZENIE' }, data: { state: 'BLAD', lastError: powod, failureKind: out.kind, ...wyslane } }))
+  await zPrzewoznikami((tx) => tx.courierPickupOrder.updateMany({ where: { id: w.id, state: 'TWORZENIE' }, data: { state: 'BLAD', lastError: powod, failureKind: failureKind ?? out.kind, ...wyslane } }))
   const z = await db.courierPickupOrder.findUniqueOrThrow({ where: { id: w.id } })
   return z.state === 'BLAD' ? { wynik: 'BLAD', zlecenie: naEkran(z), powod } : wynikIstniejacego(z)
 }
@@ -1198,7 +1224,20 @@ async function paczkiAutomatu(db: DbLubTx, carrier: Carrier, r: RegulaKuriera, n
 
 type DbLubTx = Pick<Db, 'carrierPickup' | 'carrierPickupEvent' | 'shipment' | 'courierPickupOrder'>
 
-const probyDnia = (w: readonly CourierPickupOrder[]): ProbaDnia[] => w.map((x) => ({ stan: x.state, odMin: x.fromMinute, doMin: x.toMinute, recznie: x.failureKind === RECZNIE, automat: x.requestedBy === AUTOMAT_ID, odmowaGodzin: czyOdmowaGodzin(x.lastError) }))
+const probyDnia = (w: readonly CourierPickupOrder[], now: Date): ProbaDnia[] =>
+  w.map((x) => {
+    const o = x.state === 'BLAD' ? odmowaOslonyZ(x.failureKind) : null
+    return {
+      stan: x.state,
+      odMin: x.fromMinute,
+      doMin: x.toMinute,
+      recznie: x.failureKind === RECZNIE,
+      automat: x.requestedBy === AUTOMAT_ID,
+      odmowaGodzin: czyOdmowaGodzin(x.lastError),
+      odmowaOslony: o?.rodzaj ?? null,
+      ponowZaMs: o?.ponowOdMs != null ? o.ponowOdMs - now.getTime() : null,
+    }
+  })
 
 interface OcenaReguly {
   decyzja: DecyzjaAutomatu
@@ -1221,7 +1260,7 @@ async function ocenRegule(db: DbLubTx, carrier: Carrier, r: RegulaKuriera, now: 
     dzienRoboczy: dzien ? isBusinessDay(dzien) : false,
     godzinaOdbioruMin: prop ? prop.odMin : null,
     paczki,
-    proby: probyDnia(wiersze),
+    proby: probyDnia(wiersze, now),
     kandydaci,
     regula: regulaPrzedzialu(r.regula.adapterKey),
   })
@@ -1304,6 +1343,13 @@ async function automatDlaReguly(db: Db, organizationId: string, carrier: Carrier
   const wynik = await wyslijZamowienie(db, r, w, { data: dzien, odMin: w.fromMinute, doMin: w.toMinute, liczba: w.parcels, wagaKg: Number(w.weightKg) }, registry, deps, null)
   if (wynik.wynik === 'BLAD') {
     const po = await ocenRegule(db, carrier, r, now, kandydaci)
+    // odmowa osłony (nic nie wyszło do przewoźnika): bez alertu „przewoźnik nie przyjął”; limit = cisza i ponowienie
+    // w kolejnym przebiegu, trwalsza odmowa albo wyczerpane ponowienia = jeden alert dnia z prawdziwym powodem
+    const zapis = await db.courierPickupOrder.findUnique({ where: { id: w.id }, select: { failureKind: true } })
+    if (odmowaOslonyZ(zapis?.failureKind)) {
+      await zakonczBezZamowienia(db, carrier, r, po)
+      return { carrier, decyzja: 'ZAMOW', powod: null, wynik: wynik.wynik }
+    }
     const ponowi = po.decyzja.decyzja === 'ZAMOW'
     const okno = `${dzienKrotko(dzien)} ${hm(w.fromMinute)}–${hm(w.toMinute)}`
     const powod = powodPoLudzku(wynik.powod)?.tekst ?? wynik.powod

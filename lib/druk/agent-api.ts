@@ -4,7 +4,8 @@
 // kontraktu (agent-druku/src/kontrakt.ts), bez danych klientów; nic z treści żądań nie trafia do logów.
 import type { PrintFileFormat } from '@prisma/client'
 import { jestRola } from './role'
-import { sprawdzKodStanowiska, type KontekstStanowiska } from './tokeny'
+import { tylkoOdczyt } from '../hosting/konto'
+import { KOMUNIKAT_DRUKU_WSTRZYMANEGO, sprawdzKodStanowiska, type KontekstStanowiska } from './tokeny'
 import { MAKS_KOMUNIKATU, plikDlaAgenta, zapiszStan, zapiszWynik, zleceniaDlaAgenta, type WynikAgenta } from './zlecenia'
 
 export const MAKS_TRESCI = 16 * 1024
@@ -47,6 +48,8 @@ const tekst = (v: unknown, max: number): string | undefined => (typeof v === 'st
 export async function obsluzListeZlecen(ctx: KontekstStanowiska, req: Request, now = new Date()): Promise<Response> {
   const zle = sprawdzKodStanowiska(ctx, new URL(req.url).searchParams.get('stanowisko'))
   if (zle) return zle
+  // r2: zawieszona firma = pusta lista w kształcie kontraktu (agent dalej pyta, nic nie drukuje, zlecenia czekają)
+  if (tylkoOdczyt(ctx.stanowisko.hosting)) return json({ zlecenia: [] })
   return json({ zlecenia: await zleceniaDlaAgenta(ctx.db, ctx.stanowisko.id, now) })
 }
 
@@ -55,6 +58,7 @@ const TYP_PLIKU: Record<PrintFileFormat, string> = { pdf: 'application/pdf', zpl
 /** GET /api/druk/pliki/<id> — plik zlecenia tego stanowiska; cudze albo zakończone id = 404. */
 export async function obsluzPlik(ctx: KontekstStanowiska, id: string, now = new Date()): Promise<Response> {
   if (!WZOR_ID.test(id)) return blad(404, 'Nie znaleziono')
+  if (tylkoOdczyt(ctx.stanowisko.hosting)) return blad(423, KOMUNIKAT_DRUKU_WSTRZYMANEGO)
   const p = await plikDlaAgenta(ctx.db, ctx.stanowisko.id, id, now)
   if (!p) return blad(404, 'Nie znaleziono')
   return new Response(new Uint8Array(p.data), {

@@ -9,6 +9,7 @@ const IMIE = { opis: 'imię klienta (powitanie)', wymagana: false }
 const NUMER_ZAMOWIENIA = { opis: 'numer zamówienia', wymagana: true }
 const POZYCJE = { opis: 'pozycje zamówienia, np. „2 × Kubek ceramiczny”', wymagana: false, lista: true }
 const ZWROCONE = { opis: 'zwrócone produkty, np. „1 × Kubek ceramiczny”', wymagana: false, lista: true }
+const PONOWNA_WYSYLKA_Z = { opis: 'numer zamówienia, którego zwróconą paczkę wysyłamy ponownie (jest tylko przy zamówieniu ponownej wysyłki, bez produktów)', wymagana: false }
 
 /** Po ilu dniach roboczych od złożenia wysyłamy przypomnienie o płatności (planuje to wysyłka, nie szablon). */
 export const PRZYPOMNIENIE_O_PLATNOSCI_PO_DNIACH_ROBOCZYCH = 2
@@ -22,9 +23,13 @@ export const SZABLONY_DOMYSLNE: Record<RodzajMaila, DefinicjaSzablonu> = {
       numerZamowienia: NUMER_ZAMOWIENIA,
       kwota: { opis: 'kwota do zapłaty, sformatowana', wymagana: true },
       linkPlatnosci: { opis: 'link do płatności online', wymagana: false },
+      rachunek: { opis: 'numer rachunku firmy do przelewu (jest tylko razem z linkiem do płatności online, gdy firma ma rachunek w Danych firmy)', wymagana: false },
+      odbiorcaPrzelewu: { opis: 'odbiorca przelewu (nazwa firmy z Danych firmy; jest razem z rachunkiem)', wymagana: false },
+      tytulPrzelewu: { opis: 'tytuł przelewu z numerem zamówienia, jaki klient zna ze sklepu (jest razem z rachunkiem)', wymagana: false },
       dniDoAnulowania: { opis: 'np. „5 dni roboczych” (w sezonie krócej)', wymagana: true },
       terminAnulowania: { opis: 'data anulowania, np. „30 października 2026”', wymagana: false },
       pozycje: POZYCJE,
+      ponownaWysylkaZ: PONOWNA_WYSYLKA_Z,
     },
     temat: 'Przypomnienie o płatności za zamówienie {{numerZamowienia}}',
     podglad: 'Czekamy na płatność {{kwota}} za zamówienie {{numerZamowienia}}.',
@@ -34,6 +39,12 @@ export const SZABLONY_DOMYSLNE: Record<RodzajMaila, DefinicjaSzablonu> = {
       {
         typ: 'akapit',
         tekst: 'dziękujemy za zamówienie w sklepie {{sklep.nazwa}}. Nie widzimy jeszcze płatności, dlatego uprzejmie o niej przypominamy.',
+      },
+      // zamówienie ponownej wysyłki zwróconej paczki (bez produktów): za co jest ta płatność
+      {
+        typ: 'akapit',
+        jesli: 'ponownaWysylkaZ',
+        tekst: 'To zamówienie obejmuje koszt ponownej wysyłki zamówienia {{ponownaWysylkaZ}}: przesyłka wróciła do nas, a po wpłacie nadamy ją ponownie.',
       },
       {
         typ: 'szczegoly',
@@ -47,6 +58,18 @@ export const SZABLONY_DOMYSLNE: Record<RodzajMaila, DefinicjaSzablonu> = {
       {
         typ: 'akapit',
         tekst: '{{^linkPlatnosci}}Płatności można dokonać w sposób wybrany przy składaniu zamówienia.{{/linkPlatnosci}}',
+      },
+      // przelew jako druga droga obok przycisku (dane tylko razem z linkiem do płatności online)
+      { typ: 'akapit', jesli: 'rachunek', tekst: 'Można też zapłacić zwykłym przelewem:' },
+      {
+        typ: 'szczegoly',
+        jesli: 'rachunek',
+        wiersze: [
+          { etykieta: 'Odbiorca', wartosc: '{{odbiorcaPrzelewu}}' },
+          { etykieta: 'Numer rachunku', wartosc: '{{rachunek}}' },
+          { etykieta: 'Kwota', wartosc: '{{kwota}}' },
+          { etykieta: 'Tytuł przelewu', wartosc: '{{tytulPrzelewu}}' },
+        ],
       },
       {
         typ: 'uwaga',
@@ -74,10 +97,12 @@ export const SZABLONY_DOMYSLNE: Record<RodzajMaila, DefinicjaSzablonu> = {
       kwota: { opis: 'kwota do zapłaty, sformatowana', wymagana: true },
       odbiorcaPrzelewu: { opis: 'odbiorca przelewu (nazwa firmy z Danych firmy)', wymagana: true },
       rachunek: { opis: 'numer rachunku firmy do przelewu', wymagana: true },
+      linkPlatnosci: { opis: 'link do ponownej płatności online (jest, gdy firma ma włączone płatności online PayU)', wymagana: false },
       tytulPrzelewu: { opis: 'tytuł przelewu z numerem zamówienia, jaki klient zna ze sklepu (bez przedrostka konta), np. „Zamówienie 2026-00123”', wymagana: true },
       terminAnulowania: { opis: 'data anulowania, np. „20 listopada 2026”', wymagana: true },
       towarZwolniony: { opis: 'jest, gdy towar nie jest już zarezerwowany (krótki termin po nieudanej płatności minął)', wymagana: false },
       pozycje: POZYCJE,
+      ponownaWysylkaZ: PONOWNA_WYSYLKA_Z,
     },
     temat: 'Czy był problem z płatnością za zamówienie {{numerZamowienia}}?',
     podglad: 'Płatność online za zamówienie {{numerZamowienia}} nie doszła do skutku. Poniżej dane do przelewu.',
@@ -90,6 +115,11 @@ export const SZABLONY_DOMYSLNE: Record<RodzajMaila, DefinicjaSzablonu> = {
           'dziękujemy za zamówienie w sklepie {{sklep.nazwa}}. Płatność online za to zamówienie nie doszła do skutku. Czy wystąpił jakiś problem z płatnością? Zamówienie nadal czeka na wpłatę.',
       },
       {
+        typ: 'akapit',
+        jesli: 'ponownaWysylkaZ',
+        tekst: 'To zamówienie obejmuje koszt ponownej wysyłki zamówienia {{ponownaWysylkaZ}}: przesyłka wróciła do nas, a po wpłacie nadamy ją ponownie.',
+      },
+      {
         typ: 'szczegoly',
         wiersze: [
           { etykieta: 'Numer zamówienia', wartosc: '{{numerZamowienia}}' },
@@ -97,7 +127,12 @@ export const SZABLONY_DOMYSLNE: Record<RodzajMaila, DefinicjaSzablonu> = {
         ],
       },
       { typ: 'lista', zmienna: 'pozycje', naglowek: 'Zamówione produkty', jesli: 'pozycje' },
-      { typ: 'akapit', tekst: 'Zamiast płatności online można zapłacić zwykłym przelewem:' },
+      { typ: 'akapit', jesli: 'linkPlatnosci', tekst: 'Można spróbować zapłacić online jeszcze raz:' },
+      { typ: 'przycisk', etykieta: 'Zapłać za zamówienie', url: '{{linkPlatnosci}}', jesli: 'linkPlatnosci' },
+      {
+        typ: 'akapit',
+        tekst: '{{#linkPlatnosci}}Można też zapłacić zwykłym przelewem:{{/linkPlatnosci}}{{^linkPlatnosci}}Zamiast płatności online można zapłacić zwykłym przelewem:{{/linkPlatnosci}}',
+      },
       {
         typ: 'szczegoly',
         wiersze: [

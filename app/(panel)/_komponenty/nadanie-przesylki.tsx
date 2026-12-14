@@ -389,10 +389,14 @@ export function NadaniePrzesylki({
               ? [
                 {
                   klucz: 'powod',
-                  etykieta: 'Powód',
+                  // nieudana próba zostaje na karcie obok nowego podglądu: z etykietą i godziną, żeby nie wyglądała na bieżący błąd
+                  etykieta: p.stan === 'BLAD' ? 'Powód poprzedniej próby' : 'Powód',
                   wartosc: (
                     <>
-                      <span className="small">{p.blad}</span>
+                      <span className="small">
+                        {p.stan === 'BLAD' && p.bladKiedy ? <span className="muted">{kiedyKrotko(p.bladKiedy)} · </span> : null}
+                        {p.blad}
+                      </span>
                       {/* odmowa wskazała pole odbiorcy: przycisk otwiera formularz poprawki na tym polu */}
                       {polePowodu && !poleWyniku && (
                         <div className="kz-odstep-gora">

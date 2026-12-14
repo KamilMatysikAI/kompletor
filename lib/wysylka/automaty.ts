@@ -182,14 +182,17 @@ async function zapiszMapeModulow(db: PrismaClient, pole: PoleModulow, nowe: Sled
   return wynik
 }
 
+type NoweAutomaty = Omit<AutomatyWysylki, Pozniejsze> & Partial<Pick<AutomatyWysylki, Pozniejsze>>
+
 /**
  * Zapis z panelu (Ustawienia → Przewoźnicy): blokada wiersza firmy, tylko pole `wysylkaAutomaty`, ślad w AuditLog.
  * Przełączniki dodane później (`sledzenieDoDoreczenia`, `odebranePoDoreczeniu`, `powiadomieniaODrodze`) pominięte =
- * bez zmiany (wołający sprzed ich dodania ich nie wyłączają).
+ * bez zmiany (wołający sprzed ich dodania ich nie wyłączają). `nowe` jako funkcja = zmiana liczona ze stanu
+ * przeczytanego pod blokadą (zmiana jednego przełącznika nie nadpisze równoległej zmiany innego).
  */
 export async function zapiszAutomatyWysylki(
   db: PrismaClient,
-  nowe: Omit<AutomatyWysylki, Pozniejsze> & Partial<Pick<AutomatyWysylki, Pozniejsze>>,
+  nowe: NoweAutomaty | ((przed: AutomatyWysylki) => NoweAutomaty),
   actorId: string,
 ): Promise<AutomatyWysylki> {
   const organizationId = organizationIdOf(db)
@@ -198,17 +201,18 @@ export async function zapiszAutomatyWysylki(
     const rows = await tx.$queryRaw<{ settings: Prisma.JsonValue }[]>`SELECT settings FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`
     const settings = obiekt(rows[0]?.settings)
     const przed = parseAutomatyWysylki(rows[0]?.settings ?? null)
+    const n = typeof nowe === 'function' ? nowe(przed) : nowe
     const czyste: AutomatyWysylki = {
-      wyslanePoPrzyjezdzie: nowe.wyslanePoPrzyjezdzie === true,
-      sledzenie: nowe.sledzenie === true,
-      anulowanieWKanale: nowe.anulowanieWKanale === true,
+      wyslanePoPrzyjezdzie: n.wyslanePoPrzyjezdzie === true,
+      sledzenie: n.sledzenie === true,
+      anulowanieWKanale: n.anulowanieWKanale === true,
       sledzenieDoDoreczenia: przed.sledzenieDoDoreczenia,
       odebranePoDoreczeniu: przed.odebranePoDoreczeniu,
       powiadomieniaODrodze: przed.powiadomieniaODrodze,
       linkSledzeniaDoSklepu: przed.linkSledzeniaDoSklepu,
       dodatkowaPrzesylka: przed.dodatkowaPrzesylka,
     }
-    for (const k of POZNIEJSZE) if (typeof nowe[k] === 'boolean') czyste[k] = nowe[k] === true
+    for (const k of POZNIEJSZE) if (typeof n[k] === 'boolean') czyste[k] = n[k] === true
     wynik = czyste
     const klucze = Object.keys(czyste) as (keyof AutomatyWysylki)[]
     if (klucze.every((k) => przed[k] === czyste[k]) && settings['wysylkaAutomaty'] !== undefined) return

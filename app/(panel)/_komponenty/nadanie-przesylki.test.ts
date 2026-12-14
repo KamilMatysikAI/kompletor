@@ -128,6 +128,25 @@ describe('przycisk „Popraw pole …” przy odmowie i ostrzeżeniu z polem odb
   })
 })
 
+describe('powód nieudanej próby z godziną, oznaczony jako poprzednia próba', () => {
+  it('BLAD z chwilą odmowy: etykieta „Powód poprzedniej próby” i godzina (czas polski)', () => {
+    const html = render(stan({ przesylka: { stan: 'BLAD', blad: 'HTTP 400 weight', bladKiedy: new Date('2026-11-23T08:16:00Z') } as unknown as StanNadania['przesylka'] }))
+    expect(html).toContain('Powód poprzedniej próby')
+    expect(html).toContain('23.11, 09:16')
+    expect(html).toContain('HTTP 400 weight')
+  })
+  it('BLAD bez znanej chwili: etykieta „poprzedniej próby” bez daty', () => {
+    const html = render(stan({ przesylka: { stan: 'BLAD', blad: 'HTTP 400 weight' } as unknown as StanNadania['przesylka'] }))
+    expect(html).toContain('Powód poprzedniej próby')
+    expect(html).toContain('HTTP 400 weight')
+  })
+  it('przesyłka do sprawdzenia: powód bieżący, bez „poprzedniej próby”', () => {
+    const html = render(stan({ przesylka: { stan: 'NIEJEDNOZNACZNA', blad: 'timeout', bladKiedy: new Date('2026-11-23T08:16:00Z') } as unknown as StanNadania['przesylka'] }))
+    expect(html).toContain('timeout')
+    expect(html).not.toContain('poprzedniej próby')
+  })
+})
+
 describe('przesyłka do sprawdzenia: „Rozstrzygnij ręcznie” widoczne jako akcja', () => {
   const przesylka = { id: 's2', stan: 'DO_SPRAWDZENIA', przewoznik: 'BASECOURIER', gabaryt: null, numer: null, etykieta: false, etykietaBlad: null, blad: 'HTTP 400', uwaga: null, moznaAnulowac: false, doSprawdzenia: true, referencja: 'r', rozstrzygniecie: { etykietaNumeru: 'Numer przesyłki', wskazowka: 'w' }, utworzono: new Date(), proba: 1, uKuriera: null } as const
 

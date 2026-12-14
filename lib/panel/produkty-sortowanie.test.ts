@@ -13,7 +13,7 @@ describe('productSortZ', () => {
       expect(productSortZ({ sort: k, kier: 'rosnaco' })).toEqual({ klucz: k, kierunek: 'rosnaco' })
       expect(productSortZ({ sort: k, kier: 'malejaco' })).toEqual({ klucz: k, kierunek: 'malejaco' })
     }
-    expect(PRODUCT_SORT_KEYS).toEqual(['produkt', 'kategoria', 'lokalizacja', 'fizycznie', 'zarezerwowane', 'dostepne', 'oferty'])
+    expect(PRODUCT_SORT_KEYS).toEqual(['produkt', 'kategoria', 'lokalizacja', 'fizycznie', 'zarezerwowane', 'dostepne', 'brakuje', 'oferty'])
   })
 
   it('nieznany kierunek = rosnąco; nieznany klucz albo próba SQL = kolejność domyślna', () => {

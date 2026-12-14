@@ -13,7 +13,8 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import type { Env } from '../sekrety'
 import { slowaFrazy } from './nazwa-szukania'
-import { PODGLAD_AUDIT, uprawnieniaOsoby } from './odczyt'
+import { zapiszWpisPodgladu } from './dziennik'
+import { uprawnieniaOsoby } from './odczyt'
 import { kluczSkrotowZEnv, normalizujKonto, odczytaniaFrazy, skrot } from './skroty'
 
 /** Najwięcej zamówień jednego wyszukania (najnowsze). */
@@ -55,7 +56,7 @@ export async function zamowieniaKlienta(db: PrismaClient, fraza: string, o: { ac
   const obciete = rows.length > limit
   const orderIds = rows.slice(0, limit).map((r) => r.orderId)
   if (odczytania.length || orderIds.length) {
-    await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', trafienia: orderIds.length, ...(slowa.length ? { zakres: 'NAZWA' } : {}) } } })
+    await zapiszWpisPodgladu(db, { entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', trafienia: orderIds.length, ...(slowa.length ? { zakres: 'NAZWA' } : {}) } })
   }
   return { stan: 'OK', orderIds, obciete, poNazwie: slowa.length > 0, rodzaje: odczytania.map((x) => x.rodzaj) }
 }
@@ -80,6 +81,6 @@ export async function zamowieniaKontaKupujacego(db: PrismaClient, login: string,
     select: { orderId: true },
   })
   const orderIds = rows.slice(0, limit).map((r) => r.orderId)
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', trafienia: orderIds.length, zakres: 'KONTO' } } })
+  await zapiszWpisPodgladu(db, { entityId: 'wyszukiwanie', actorId: o.actorId, after: { cel: 'WYSZUKIWANIE', trafienia: orderIds.length, zakres: 'KONTO' } })
   return { stan: 'OK', orderIds, obciete: rows.length > limit, poNazwie: false, rodzaje: [] }
 }

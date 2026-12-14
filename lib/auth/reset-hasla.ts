@@ -163,7 +163,8 @@ export async function ustawNoweHaslo(sys: PrismaClient, p: { token: string; next
 }
 
 /**
- * Sprzątanie (CLI `uzytkownik sprzataj` dla całej instancji, worker raz na dobę per firma): wygasłe linki tracą
+ * Sprzątanie (CLI `uzytkownik sprzataj` i worker raz na dobę przez `sprzatajKonta` dla całej instancji; mail resetu
+ * dodatkowo per firma w lib/poczta/zadanie.ts): wygasłe linki tracą
  * szyfrogram tokenu, linki wygasłe lub użyte starsze niż doba znikają. Zwraca liczbę usuniętych.
  */
 export async function sprzatajResety(sys: PrismaClient, now = new Date(), organizationId?: string): Promise<number> {

@@ -1,14 +1,14 @@
 'use server'
 // Ustawienia → Kanały sprzedaży → konto → „Zapis do sklepu”: mapa statusów, „Wypchnij teraz”, przełączenie
-// na wersję z zapisem. Tylko z uprawnieniem `ustawienia`; akcje, które wysyłają do sklepu albo otwierają drogę zapisu
-// („Wypchnij teraz”, „Wyślij stany ponownie”, „Przełącz na wersję z zapisem”), dodatkowo z `kanaly.tryb` (wyłącznik
+// na wersję z zapisem, „Wznów teraz” przy ofercie zakończonej w sklepie. Tylko z uprawnieniem `ustawienia`; akcje, które wysyłają do sklepu albo otwierają drogę zapisu
+// („Wypchnij teraz”, „Wyślij stany ponownie”, „Przełącz na wersję z zapisem”, „Wznów teraz”), dodatkowo z `kanaly.tryb` (wyłącznik
 // zapisu do sklepu), jak włączenie trybu pracy na pulpicie. Akcje zapisują wyłącznie w bazie Kompletora; do sklepu pisze
 // worker i tylko przy trybie „praca” i włączonym zapisie konta. Komunikaty błędów: tylko nasze teksty.
 import { revalidatePath } from 'next/cache'
 import { notFound, redirect } from 'next/navigation'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import { kodKonta, type KontoRef, parseKodKonta } from '@/lib/kanaly/konta'
-import { wypchnijTeraz, wyslijStanyPonownie, zapiszMapeStatusow, zapiszPelnyZapisStanow, zmienRodzajKonta } from '@/lib/kanaly/zapis-host'
+import { wypchnijTeraz, wyslijStanyPonownie, zapiszMapeStatusow, zapiszPelnyZapisStanow, zlecWznowienieReczne, WznowienieReczneError, zmienRodzajKonta } from '@/lib/kanaly/zapis-host'
 import { requirePermission } from '@/lib/panel/kontekst'
 
 const registry = defaultRegistry()
@@ -93,6 +93,23 @@ export async function wyslijStanyPonownieKonto(form: FormData): Promise<void> {
     back(ref, { blad: msgOf(e) })
   }
   back(ref, { zapisano: 'stany-ponownie' })
+}
+
+/**
+ * „Wznów teraz” przy ofercie z listy „Zakończone w sklepie, choć mają stan”: zlecenie dla workera (wznowienie przy
+ * najbliższym zapisie stanów, do minuty), wpis w dzienniku konta, dobowy limit. Panel do sklepu nie pisze.
+ */
+export async function wznowTerazOferte(form: FormData): Promise<void> {
+  const ctx = await requirePermission('kanaly.tryb')
+  wymagaUstawien(ctx.permissions)
+  const ref = refOf(form)
+  let wynik: 'ZLECONO' | 'JUZ_ZLECONE' = 'ZLECONO'
+  try {
+    wynik = (await zlecWznowienieReczne(ctx.db, ref, form.get('oferta'), { registry, actorId: ctx.user.id })).wynik
+  } catch (e) {
+    back(ref, { blad: e instanceof WznowienieReczneError ? e.message.slice(0, 300) : 'Nie udało się zlecić wznowienia, spróbuj ponownie' })
+  }
+  back(ref, { zapisano: wynik === 'ZLECONO' ? 'wznow-teraz' : 'wznow-teraz-juz' })
 }
 
 /** co ile godzin stany idą do sklepu mimo braku zmian (siatka bezpieczeństwa). */

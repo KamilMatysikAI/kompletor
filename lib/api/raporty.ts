@@ -28,7 +28,8 @@ export interface DayReportOut {
     brutto: number
     inneWaluty: WalutaApi[]
     konta: { konto: string; nazwa: string; zamowien: number; brutto: number; inneWaluty: WalutaApi[] }[]
-    pozaRealizacja: { przedStartem: number; nieprzyjete: number; pominiete: number; anulowane: number }
+    /** `sprzedPunktuCiecia` = złożone przed punktem cięcia konta (obsłużone poza systemem, niekoniecznie zrealizowane) */
+    pozaRealizacja: { przedStartem: number; sprzedPunktuCiecia: number; nieprzyjete: number; pominiete: number; anulowane: number }
   }
   praca: {
     doSpakowania: number
@@ -61,7 +62,7 @@ export async function dayReport(db: PrismaClient, now = new Date()): Promise<Day
       brutto: d.today.gross,
       inneWaluty: obceDoApi(d.today.foreign),
       konta: d.today.perAccount.map((a) => ({ konto: a.key, nazwa: a.name, zamowien: a.count, brutto: a.gross, inneWaluty: obceDoApi(a.foreign) })),
-      pozaRealizacja: { przedStartem: d.today.outside.beforeStart, nieprzyjete: d.today.outside.notIngested, pominiete: d.today.outside.skipped, anulowane: d.today.outside.cancelled },
+      pozaRealizacja: { przedStartem: d.today.outside.beforeStart, sprzedPunktuCiecia: d.today.outside.beforeCutoff, nieprzyjete: d.today.outside.notIngested, pominiete: d.today.outside.skipped, anulowane: d.today.outside.cancelled },
     },
     praca: {
       doSpakowania: d.work.toPack,

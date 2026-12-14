@@ -1,6 +1,6 @@
 // Reguła wyboru przedziału podjazdu i decyzja automatu „Zamawiaj kuriera automatycznie”: funkcje czyste, dane fikcyjne.
 import { describe, expect, it } from 'vitest'
-import { czyOdmowaGodzin, MAX_PROB_AUTOMATU, ocenAutomatu, paczkiCzekajace, REGULA_DPD, REGULA_OGOLNA, regulaPrzedzialu, wybierzPrzedzial, type OdbiorWczesniejszy, type PaczkaAutomatu, type ProbaDnia, type WejscieAutomatu } from './kurier-regula'
+import { czyOdmowaGodzin, failureKindOslony, MAX_ODLOZEN_AUTOMATU, MAX_PROB_AUTOMATU, ocenAutomatu, odmowaOslonyZ, paczkiCzekajace, REGULA_DPD, REGULA_OGOLNA, regulaPrzedzialu, wybierzPrzedzial, type OdbiorWczesniejszy, type PaczkaAutomatu, type ProbaDnia, type WejscieAutomatu } from './kurier-regula'
 
 const P = (od: string, dO: string) => {
   const m = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3))
@@ -86,6 +86,49 @@ describe('ocenAutomatu', () => {
     for (const automat of [true, false]) expect(ocen({ proby: [proba({ automat, odmowaGodzin: false })] })).toMatchObject({ decyzja: 'STOP', alert: true, powod: expect.stringContaining('innego niż godziny') })
     // pewna odmowa godzin automatu + inna odmowa ręczna tego dnia: dalej STOP
     expect(ocen({ proby: [proba({}), proba({ automat: false, odmowaGodzin: false, odMin: 660, doMin: 840 })] }).decyzja).toBe('STOP')
+  })
+  it('odmowa osłony LIMIT (automatu): nie jest odmową przewoźnika; czeka na retryAfter, potem ten sam przedział', () => {
+    const limit = (p: Partial<ProbaDnia> = {}) => proba({ odmowaGodzin: false, odmowaOslony: 'LIMIT', ponowZaMs: null, ...p })
+    // czas ponowienia jeszcze nie minął: CZEKA (bez alertu), nie STOP
+    expect(ocen({ proby: [limit({ ponowZaMs: 90_000 })] })).toMatchObject({ decyzja: 'CZEKA', powod: expect.stringContaining('limit zapytań') })
+    // minął: ZAMÓW ten sam przedział (wiersz osłony nie wyklucza przedziału), bez ponowienia po odmowie przewoźnika
+    expect(ocen({ proby: [limit({ ponowZaMs: -1 })] })).toEqual({ decyzja: 'ZAMOW', przedzial: P('09:00', '17:00'), ponowienie: false })
+    // wiersze osłony nie liczą się do MAX_PROB_AUTOMATU: po 2 limitach dalej zamawia
+    expect(ocen({ proby: [limit(), limit()] }).decyzja).toBe('ZAMOW')
+    // limit + pewna odmowa godzin przewoźnika: jedno ponowienie na inny przedział jak dotąd
+    expect(ocen({ proby: [limit(), proba({})] })).toEqual({ decyzja: 'ZAMOW', przedzial: P('11:00', '14:00'), ponowienie: true })
+    // limit z kliknięcia z panelu nie wpływa na automat
+    expect(ocen({ proby: Array.from({ length: MAX_ODLOZEN_AUTOMATU }, () => limit({ automat: false, ponowZaMs: 60_000 })) }).decyzja).toBe('ZAMOW')
+  })
+  it('odmowa osłony LIMIT: po MAX_ODLOZEN_AUTOMATU próbach automatu STOP z alertem o limicie (nie „przewoźnik odrzucił”)', () => {
+    expect(MAX_ODLOZEN_AUTOMATU).toBe(5)
+    const limity = (n: number) => Array.from({ length: n }, () => proba({ odmowaGodzin: false, odmowaOslony: 'LIMIT', ponowZaMs: -1 }))
+    expect(ocen({ proby: limity(MAX_ODLOZEN_AUTOMATU - 1) }).decyzja).toBe('ZAMOW')
+    const d = ocen({ proby: limity(MAX_ODLOZEN_AUTOMATU) })
+    expect(d).toMatchObject({ decyzja: 'STOP', alert: true, powod: expect.stringContaining('wstrzymane przez limit zapytań') })
+    expect(d).toMatchObject({ powod: expect.stringContaining('nic nie wysłano') })
+    expect(d).not.toMatchObject({ powod: expect.stringContaining('przewoźnik odrzucił') })
+  })
+  it('odmowa osłony trwalsza (wyłączona integracja, zawieszone konto, inna): STOP z alertem o tym, co się stało', () => {
+    for (const [rodzaj, fraza] of [['WYLACZONA', 'integracja przewoźnika jest wyłączona'], ['ZAWIESZONA', 'konto firmy w Kompletorze jest zawieszone'], ['INNA', 'wstrzymane w Kompletorze']] as const)
+      for (const automat of [true, false]) {
+        const d = ocen({ proby: [proba({ automat, odmowaGodzin: false, odmowaOslony: rodzaj })] })
+        expect(d).toMatchObject({ decyzja: 'STOP', alert: true, powod: expect.stringContaining(fraza) })
+        expect(d).toMatchObject({ powod: expect.stringContaining('nic nie wysłano') })
+        expect(d).not.toMatchObject({ powod: expect.stringContaining('przewoźnik odrzucił') })
+      }
+  })
+  it('prawdziwa odmowa przewoźnika i NIEJEDNOZNACZNY bez zmian przy wierszach osłony obok', () => {
+    const limit = proba({ odmowaGodzin: false, odmowaOslony: 'LIMIT', ponowZaMs: -1 })
+    expect(ocen({ proby: [limit, proba({ odmowaGodzin: false })] })).toMatchObject({ decyzja: 'STOP', alert: true, powod: expect.stringContaining('przewoźnik odrzucił') })
+    expect(ocen({ proby: [limit, proba({ stan: 'NIEJEDNOZNACZNY' })] })).toMatchObject({ decyzja: 'STOP', alert: false, powod: expect.stringContaining('nie wiadomo') })
+  })
+  it('failureKindOslony / odmowaOslonyZ: zapis i odczyt rodzaju bez tekstu komunikatu', () => {
+    expect(failureKindOslony('LIMIT', 1_700_000_000_000)).toBe('OSLONA_LIMIT@1700000000000')
+    expect(odmowaOslonyZ('OSLONA_LIMIT@1700000000000')).toEqual({ rodzaj: 'LIMIT', ponowOdMs: 1_700_000_000_000 })
+    expect(odmowaOslonyZ(failureKindOslony('LIMIT', null))).toEqual({ rodzaj: 'LIMIT', ponowOdMs: null })
+    for (const r of ['WYLACZONA', 'ZAWIESZONA', 'INNA'] as const) expect(odmowaOslonyZ(failureKindOslony(r, 123))).toEqual({ rodzaj: r, ponowOdMs: null })
+    for (const fk of [null, undefined, '', 'PRZEJSCIOWY', 'TRWALY', 'NIEJEDNOZNACZNY', 'RECZNE', 'OSLONA_COS']) expect(odmowaOslonyZ(fk)).toBeNull()
   })
   it('czyOdmowaGodzin: tylko odmowy przedziału podjazdu', () => {
     for (const p of ['DPD odrzucił zamówienie kuriera: HTTP 400 (VALIDATION_ERROR; pickupTimeFrom: INCORRECT_PICKUP_TIME: Incorrect pickup time)', 'VALIDATION_ERROR; pickupTimeTo: INCORRECT_VALUE: Time frame not allowed', 'There are no available time slots on the selected date'])

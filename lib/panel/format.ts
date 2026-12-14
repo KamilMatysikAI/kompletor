@@ -126,6 +126,7 @@ export const CHANNEL_LABEL: Record<Channel, string> = {
   SHOPER: 'Shoper',
   PRESTASHOP: 'PrestaShop',
   IDOSELL: 'IdoSell',
+  INPOST_BUY: 'InPost Buy',
 }
 
 export const SHORTAGE_LABEL: Record<ShortageState, string> = {
@@ -191,6 +192,8 @@ const EVENT_LABEL: Record<string, string> = {
   JEDNAK_W_PACZCE: 'Brak zamknięty: towar jednak był w paczce (bez zwrotu)',
   ODRZUCONE_PRZY_AKCEPTACJI: 'Pozycje odrzucone przy akceptacji',
   OPLACONE_PO_ANULOWANIU: 'Opłacone po anulowaniu',
+  ANULOWANIE_W_KANALE_PRZED_OTWARCIEM: 'Anulowanie w sklepie pominięte: stan sprzed otwarcia przywróconego zamówienia',
+  ANULOWANE_W_KANALE_PO_PRZYWROCENIU: 'Sklep pokazuje anulowane po przywróceniu: do wyjaśnienia',
   PLATNOSC_PO_ANULOWANIU: 'Płatność po anulowaniu',
   WPLATA_CZESCIOWA: 'Częściowa wpłata w sklepie', // kwota w danych zdarzenia
   NIEDOPLATA_PO_TERMINIE: 'Termin płatności minął przy wpłacie klienta: do wyjaśnienia (dopłata albo anulowanie i zwrot)',
@@ -242,8 +245,16 @@ const EVENT_LABEL: Record<string, string> = {
   PODZIAL: 'Podział zamówienia',
   PODZIAL_NOWA_PACZKA: 'Nowa paczka z podziału',
   DOPLATA_ZAPISANA: 'Dopłata zapisana',
+  // link do płatności online (lib/platnosci-online/link.ts)
+  LINK_PLATNOSCI_UTWORZONY: 'Link do płatności utworzony',
+  LINK_PLATNOSCI_ANULOWANY: 'Link do płatności anulowany',
+  LINK_PLATNOSCI_WYGASL: 'Link do płatności wygasł',
+  WPLATA_PAYU: 'Wpłata przez PayU zapisana',
+  // ponowna wysyłka zwróconej paczki (lib/zamowienia/ponowna-wysylka.ts), wpis na zamówieniu źródłowym
+  PONOWNA_WYSYLKA_ZALOZONA: 'Założono ponowną wysyłkę',
   PLATNOSC_NA_POBRANIE: 'Płatność zmieniona na pobranie na karcie',
   PLATNOSC_POBRANIE_COFNIETE: 'Pobranie zmienione na nieopłacone na karcie',
+  TERMINY_SKROCONE: 'Terminy płatności skrócone do bieżących zasad rezerwacji',
   ZWROT_ROZNICY: 'Zwrot różnicy zapisany',
   ZWROT_WPLATY: 'Zwrot wpłaty klienta zapisany',
   // przyjmowanie zamówień Empiku
@@ -282,6 +293,8 @@ export function channelPrefix(channel: Channel, accountName: string | null | und
       return 'ALG'
     case 'EMPIK':
       return 'EMP'
+    case 'INPOST_BUY':
+      return 'IPB'
     case 'EASYTOOLS':
       return 'ET'
     case 'RECZNE':
@@ -368,10 +381,13 @@ export const SALES_COUNT_CANCELLED = false
  * anulowane — „poza tym”, gdy nie liczą się do sprzedaży, „w tym”, gdy się liczą. `null`, gdy nie ma czego
  * dopisać.
  */
-export function outsideCoreNote(o: { beforeStart: number; notIngested: number; skipped: number; cancelled: number }, countCancelled = SALES_COUNT_CANCELLED): string | null {
+export function outsideCoreNote(o: { beforeStart: number; beforeCutoff?: number; notIngested: number; skipped: number; cancelled: number }, countCancelled = SALES_COUNT_CANCELLED): string | null {
   const parts: string[] = []
   if (o.notIngested > 0) parts.push(`${int(o.notIngested)} jeszcze ${plAdj(o.notIngested, 'nieprzyjęte', 'nieprzyjętych')} do realizacji`)
   if (o.skipped > 0) parts.push(`${int(o.skipped)} ${plAdj(o.skipped, 'pominięte', 'pominiętych')} przy przyjmowaniu`)
+  // złożone przed punktem cięcia konta: nie wiadomo, czy zrealizowane (obsłużone poza systemem)
+  const cutoff = o.beforeCutoff ?? 0
+  if (cutoff > 0) parts.push(`${int(cutoff)} ${plAdj(cutoff, 'złożone', 'złożonych')} przed chwilą, od której system czyta to konto`)
   // na końcu, bo zdanie z „zanim” zamyka się dopiero nawiasem
   if (o.beforeStart > 0) parts.push(`${int(o.beforeStart)} ${plAdj(o.beforeStart, 'zrealizowane', 'zrealizowanych')}, zanim system zaczął czytać konto`)
   const notes: string[] = []

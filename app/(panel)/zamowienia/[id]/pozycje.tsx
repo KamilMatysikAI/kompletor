@@ -400,9 +400,11 @@ export function Pozycje({
                   })}
                   {(() => {
                     // brak z przedsprzedaży: towar dopiero przyjdzie, zamówienie samo pójdzie do pakowania
-                    const pre = sh.find((s) => s.presale && (s.state === 'OPEN' || s.state === 'SHIP_LATER'))
-                    if (!pre) return null
-                    const od = comp.get(pre.productId)?.presaleShipFrom
+                    const pre = sh.filter((s) => s.presale && (s.state === 'OPEN' || s.state === 'SHIP_LATER'))
+                    if (!pre.length) return null
+                    // składnik zestawu ze stanu też ma brak z przedsprzedaży (czeka na resztę), ale bez daty: najpóźniejsza data
+                    const daty = pre.map((s) => comp.get(s.productId)?.presaleShipFrom).filter((d): d is NonNullable<typeof d> => !!d)
+                    const od = daty.length ? daty.reduce((a, b) => (new Date(b).getTime() > new Date(a).getTime() ? b : a)) : null
                     return (
                       <Odznaka ton="info" rozmiar="sm">
                         Przedsprzedaż{od ? ` · wysyłka od ${dzienKursu(new Date(od).toISOString())}` : ''}
@@ -768,7 +770,7 @@ export function Pozycje({
       {(mozna || (podzial && aktywne.length > 0)) && (
         <div className="kz-poz-akcje">
           {mozna && (
-            <DodajPozycje orderId={o.id} />
+            <DodajPozycje orderId={o.id} linkPlatnosci={d.linkPlatnosci.gotowy && d.linkPlatnosci.powodUkrycia === null} />
           )}
           {podzial && aktywne.length > 0 && (
             <details className="kz-dodaj" id="podzial">

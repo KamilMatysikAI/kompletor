@@ -12,7 +12,11 @@ import { int, qty, when } from '@/lib/panel/format'
 import { kodKonta, parseKodKonta } from '@/lib/kanaly/konta'
 import { PERMISSIONS } from '@/lib/auth/uprawnienia'
 import { maListeOfert, powiazaniaProduktu, STAN_POWIAZANIA, szukajOfert, szukajProduktowDoPrzepiecia, type ProduktDoPrzepiecia, type WierszPowiazania } from '@/lib/produkty/powiazania'
-import { OdlaczOferte, PowiazZOferta, PrzepnijOferte } from './powiazania'
+import { defaultRegistry } from '@/lib/adaptery/domyslne'
+import { opisWznawiania, poleWznawiania, wznawianieKont } from '@/lib/kanaly/wznawianie-ofert'
+import { OdlaczOferte, PowiazZOferta, PrzepnijOferte, WznawianieOferty } from './powiazania'
+
+const registry = defaultRegistry()
 
 type Parametry = Record<string, string | string[] | undefined>
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)
@@ -85,6 +89,9 @@ export async function SekcjaPowiazan({
   const domyslnyPrzelicznik = p.unit === 'KG' ? 1000 : 1
   const adres = `/produkty/${p.id}`
   const kanaly = accs.filter((a) => a.channel !== 'RECZNE')
+  // automatyczne wznawianie: tylko konta, których adapter to potrafi (Allegro); bez takich kont kolumny nie ma
+  const kontaWznawiania = wiersze.length ? await wznawianieKont(db, registry, wiersze) : new Map<string, { wlaczone: boolean }>()
+  const zWznawianiem = wiersze.some((w) => kontaWznawiania.has(kodKonta(w)))
 
   return (
     <Karta
@@ -102,6 +109,7 @@ export async function SekcjaPowiazan({
           { klucz: 'przelicznik', etykieta: 'Przelicznik', wyrownanie: 'prawo' },
           { klucz: 'wyslane', etykieta: 'Ostatnio wysłany stan', wyrownanie: 'prawo' },
           { klucz: 'zrodlo', etykieta: 'Źródło' },
+          ...(zWznawianiem ? [{ klucz: 'wznawianie', etykieta: 'Wznawianie po powrocie stanu' }] : []),
           ...(canEdit ? [{ klucz: 'akcje', etykieta: 'Akcje' }] : []),
         ]}
         wiersze={wiersze.map((w) => {
@@ -131,6 +139,18 @@ export async function SekcjaPowiazan({
               przelicznik: przelicznikTekst(w.qtyBasePerOffer, p.unit),
               wyslane: w.lastPushedQty === null ? '—' : `${w.lastPushedQty}${w.lastPushedAt ? ` · ${when(w.lastPushedAt, now)}` : ''}`,
               zrodlo: w.zrodlo,
+              wznawianie: (() => {
+                const k = kontaWznawiania.get(kod)
+                if (!k || w.stan !== 'AKTYWNA') return '—'
+                const opis = opisWznawiania(w.autoResume, k.wlaczone)
+                return canEdit ? (
+                  <WznawianieOferty produkt={p.id} powiazanie={w.id} wartosc={poleWznawiania(w.autoResume)} kontoWlaczone={k.wlaczone} etykieta={w.externalId} />
+                ) : (
+                  <Odznaka ton={opis.wynik ? 'sukces' : 'neutralny'} rozmiar="sm">
+                    {opis.tekst}
+                  </Odznaka>
+                )
+              })(),
               akcje: canEdit ? (
                 <div className="pw-akcje">
                   {w.stan === 'AKTYWNA' ? (

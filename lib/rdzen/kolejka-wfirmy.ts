@@ -15,6 +15,7 @@ import { organizationIdOf } from '../db'
 import { applyStockPage, applyStockRead } from './lustro'
 import { flagsOf } from './rezerwacja'
 import { finishWithoutShipping } from './przejscia'
+import { zrodloPonownejWysylki } from '../zamowienia/ponowna-wysylka-widok'
 import { parseUstawieniaDokumentow, statusyMomentu } from '../dokumenty/ustawienia'
 import { type CallBudget, checkFindFilter, type FakturyWfirma, issueDocument, issueInvoice, PackError, packOrder, resolveUnknownInvoices, resolveWzReads, WfirmaLimitError } from './rozchod'
 import { alert, type Db, DEFAULT_WAREHOUSE, type Tx } from './stan'
@@ -328,6 +329,8 @@ async function pendingInvoices(db: Db, take: number, konta: { channel: Channel; 
       OR: [
         { reservations: { some: { state: 'ACTIVE' } } },
         ...(digital.length ? [{ lines: { some: { removed: false, productId: { in: digital } } } }] : []),
+        // ponowna wysyłka bez pozycji (A-572 cz. 2c): faktura z samą pozycją dostawy (`beginInvoice` ją przepuszcza)
+        { lines: { none: { removed: false } }, totalGross: { gt: 0 }, flags: { path: ['ponownaWysylkaZ'], string_starts_with: '' } },
       ],
     },
     orderBy: { updatedAt: 'asc' },
@@ -511,9 +514,10 @@ async function finishAfterInvoice(db: Db, now: Date): Promise<void> {
     },
     orderBy: { updatedAt: 'asc' },
     take: 100,
-    select: { id: true },
+    select: { id: true, flags: true },
   })
-  for (const { id } of rows) {
+  // ponowna wysyłka zwróconej paczki (bez pozycji, ale z przesyłką) idzie przez „Do wysłania”, nie przez „Odebrane”
+  for (const { id } of rows.filter((r) => !zrodloPonownejWysylki(r))) {
     try {
       await finishWithoutShipping(db, id, { now, actorId: 'system:bez-wysylki' })
     } catch (e) {
@@ -556,10 +560,11 @@ export async function bezWysylkiPrzyStanieKompletora(db: Db, ctx: { now?: Date }
     },
     orderBy: { updatedAt: 'asc' },
     take: 100,
-    select: { id: true },
+    select: { id: true, flags: true },
   })
   let odebrane = 0
-  for (const { id } of rows) {
+  // ponowna wysyłka zwróconej paczki idzie przez „Do wysłania” (przesyłka), nie przez „Odebrane”
+  for (const { id } of rows.filter((r) => !zrodloPonownejWysylki(r))) {
     try {
       await finishWithoutShipping(db, id, { now, actorId: 'system:bez-wysylki' })
       odebrane++
@@ -912,9 +917,11 @@ async function fullReadPage(db: Db, reader: OdczytStanowWfirma, wfWh: string, s:
   // błąd cen z wcześniejszej strony tego samego pełnego odczytu (pierwsza strona zaczyna odczyt od nowa)
   const priorPriceError = page === 1 ? null : s.fullReadPriceErrorAt
   const groups = nazwyGrupCen(res.items, page === 1 ? [] : s.wfirmaPriceGroups)
-  // najpierw kursor (stany tej strony są zapisane), potem ceny: krok cen nie może zatrzymać ani cofnąć lustra
-  const next = res.last
-    ? await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadDueSince: null, fullReadPage: 0, fullReadSentAt: null, lastFullReadAt: ctx.now, fullReadPriceErrorAt: null, wfirmaPriceGroups: groups } })
+  // najpierw kursor (stany tej strony są zapisane), potem ceny: krok cen nie może zatrzymać ani cofnąć lustra.
+  // Ostatnia strona razem z kursorem stawia znacznik „ceny w toku”: gdy proces padnie między kursorem a zapisem cen,
+  // znacznik zostaje i wstrzymuje wysyłkę cen do kanałów (lib/ceny/zapis.ts), zamiast udawać, że ceny są aktualne.
+  let next = res.last
+    ? await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadDueSince: null, fullReadPage: 0, fullReadSentAt: null, lastFullReadAt: ctx.now, fullReadPriceErrorAt: null, fullReadPricesPendingAt: ctx.now, wfirmaPriceGroups: groups } })
     : await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadPage: page, fullReadSentAt: startedAt, fullReadPriceErrorAt: priorPriceError, wfirmaPriceGroups: groups } })
   if (res.last) stats.fullReadDone = true
   stats.prices ??= { changed: 0, errors: 0 }
@@ -922,6 +929,8 @@ async function fullReadPage(db: Db, reader: OdczytStanowWfirma, wfWh: string, s:
     stats.prices.changed += await zapiszCenyZOdczytuWfirmy(db, res.items, sentAt)
     // data odczytu cenników = początek pełnego odczytu, i tylko gdy żadna strona nie miała błędu zapisu cen
     if (res.last && !priorPriceError) await oznaczOdczytCennikow(db, startedAt, ctx.now)
+    // ceny zapisane (albo błąd z wcześniejszej strony ma już otwarty alert, który sam wstrzymuje wysyłkę cen)
+    if (res.last) next = await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadPricesPendingAt: null } })
   } catch (e) {
     stats.prices.errors++
     const message = (e instanceof Error ? e.message : String(e)).slice(0, 300)
@@ -930,6 +939,8 @@ async function fullReadPage(db: Db, reader: OdczytStanowWfirma, wfWh: string, s:
     try {
       await alert(db, 'WFIRMA_CENY_BLAD', 'ceny', `Ceny z odczytu wFirmy nie zapisały się do cenników (strona ${page}): ${message}. Stany są aktualne; cenniki z wFirmy nie dostaną daty odczytu, a raport cen pokaże nieodświeżone ceny jako „cena nieaktualna”.`, `ceny-blad:${ctx.now.toISOString().slice(0, 10)}`)
       if (!res.last) return await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadPriceErrorAt: ctx.now } })
+      // otwarty alert wstrzymuje wysyłkę cen; bez alertu znacznik zostaje i robi to samo
+      next = await db.wfirmaQueueState.update({ where: { organizationId: s.organizationId }, data: { fullReadPricesPendingAt: null } })
     } catch (e2) {
       console.error(`[ceny] zapis alertu o błędzie cen: ${(e2 instanceof Error ? e2.message : String(e2)).slice(0, 300)}`)
     }

@@ -16,6 +16,7 @@ import { numerZamowieniaTekst, sortujPoLokalizacji, type NumerZamowienia } from 
 import { kodZamowieniaKarty, numerKartyZamowienia, numerZKanalu } from './kod'
 import { MAX_ZAMOWIEN } from './stale'
 import { opcjeLinii, type OpcjaPozycjiWidok } from '@/lib/zamowienia/opcje-pozycji'
+import { zrodloPonownejWysylki } from '@/lib/zamowienia/ponowna-wysylka-widok'
 
 export { MAX_ZAMOWIEN }
 
@@ -125,6 +126,11 @@ export interface ZamowienieStanowiska {
   tylkoBezStanu: boolean
   /** pozycje z produktami bez stanu (e-book): poza zbieraniem, ale na wydruku informacyjnym. */
   pozycjeBezStanu: BrakujacaPozycja[]
+  /**
+   * Ponowna wysyłka zwróconej paczki (osobne zamówienie bez pozycji, flaga `ponownaWysylkaZ`): numer zamówienia źródłowego.
+   * Okno pokazuje tekst dla pakującego, a „Spakowano” działa bez zbierania towaru i bez koszyka. Brak = zwykłe zamówienie.
+   */
+  ponownaWysylka?: string | null
   pozycje: PozycjaZbierania[]
   /** Migawka pozycji do rejestru wydruku (porównanie „karta nieaktualna”). */
   migawka: MigawkaPozycji[]
@@ -404,6 +410,7 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
       przedsprzedaz: czekaNaPrzedsprzedaz.has(o.id),
       tylkoBezStanu: pozycje.length === 0 && brakujace.length === 0 && pozycjeBezStanu.length > 0,
       pozycjeBezStanu,
+      ponownaWysylka: !pozycje.length && !brakujace.length && !pozycjeBezStanu.length ? (zrodloPonownejWysylki(o)?.numer ?? null) : null,
       pozycje: sortujPoLokalizacji(pozycje.map((p) => ({ ...p, zdjecie: p.productId ? (zdj.get(p.productId) ?? null) : null }))),
       migawka: migawkaPozycji(o.lines, brakLinii),
       koszyk: koszyki.get(o.id) ?? null,

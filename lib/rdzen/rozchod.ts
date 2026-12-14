@@ -18,10 +18,11 @@ import { FAKTUROWNIA_BRAK_NADANIA, FAKTUROWNIA_KEY } from '../fakturownia/ustawi
 import { stanObieguZk } from '../fakturownia/obieg-zk'
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
 import { blokadaFakturyWaluta, FAKTURA_OBCA_WALUTA, FAKTURA_WALUTA_PONOWIONA, walutaCzekaNaPonowienie } from './waluta'
-import type { Ctx } from './zamowienia'
+import { type Ctx, dosylkiPoAnulowaniuGlownego, zablokujDosylki } from './zamowienia'
 import { BEZ_KOMPLETU_PO_FAKTURZE } from './komplet-po-fakturze'
 import { alertZwrotuWplaty, wplataKlienta } from './wplata-klienta'
 import { uniewaznij } from '../cyfrowe/dostarczenia'
+import { anulujLinkiZamowieniaTx, POWOD_ANULOWANIA_ZAMOWIENIA } from '../platnosci-online/anulowanie'
 
 export interface InvoiceLine {
   productId: string
@@ -172,8 +173,11 @@ export async function packOrderInTx(tx: Tx, orderId: string, ctx: Ctx = {}): Pro
   // OPEN i reszta „dośle później” (SHIP_LATER) — po spakowaniu paczka nie dostaje już towaru
   const open = await tx.shortage.findMany({ where: { orderId, state: { in: ['OPEN', 'SHIP_LATER'] } } })
   const zarezerwowane = active > 0 || zk?.stan === 'POTWIERDZONA'
+  // bez rezerwacji tylko zamówienie bez wysyłki: sama usługa (e-book) do faktury i żadnego braku
   const bezWysylki = !zarezerwowane && !open.length && (await serviceUnits(tx, orderId)) > 0
-  if (!zarezerwowane && !bezWysylki) throw new PackError('Nic do spakowania: brak zarezerwowanych pozycji')
+  // ponowna wysyłka (A-572 cz. 2c): zamówienie bez pozycji, pakujący nadaje zwróconą paczkę zamówienia źródłowego
+  const ponowna = !zarezerwowane && !open.length && !bezWysylki && (await ponownaBezPozycji(tx, o))
+  if (!zarezerwowane && !bezWysylki && !ponowna) throw new PackError('Nic do spakowania: brak zarezerwowanych pozycji')
   const target = o.paymentState === 'COD' ? 'COD_REDUCED' : 'REFUND_PENDING'
   if (open.length) await tx.shortage.updateMany({ where: { id: { in: open.map((s) => s.id) } }, data: { state: target, resolvedAt: now } })
   // braki zamknięte zwrotem oddają sztuki do puli przedsprzedaży
@@ -182,12 +186,27 @@ export async function packOrderInTx(tx: Tx, orderId: string, ctx: Ctx = {}): Pro
   await tx.order.update({ where: { id: orderId }, data: { status: 'SPAKOWANE', flags: mergeFlags(o, { brakuje: false, ...(invoiced ? { doKorekty: true } : {}) }) } })
   await zwolnijKoszykPoStatusie(tx, orderId, 'SPAKOWANE') // spakowane z karty też wychodzi z koszyka
   await zamknijAlertySciezki(tx, orderId, 'SPAKOWANE', now) // każda droga spakowania zamyka alert o pakowaniu
-  await tx.orderEvent.create({ data: { orderId, kind: 'SPAKOWANE', actorId: ctx.actorId ?? 'panel', data: { braki: open.length, tor: open.length ? target : null, ...(bezWysylki ? { bezWysylki: true } : {}) } } })
+  await tx.orderEvent.create({ data: { orderId, kind: 'SPAKOWANE', actorId: ctx.actorId ?? 'panel', data: { braki: open.length, tor: open.length ? target : null, ...(bezWysylki ? { bezWysylki: true } : {}), ...(ponowna ? { ponownaWysylka: true } : {}) } } })
   if (open.length) {
     const co = target === 'COD_REDUCED' ? 'pomniejsz kwotę pobrania o brakujące pozycje' : 'zwróć pieniądze za brakujące pozycje (lista „Do zwrotu”)'
     await alert(tx, 'BRAK_PRZY_PAKOWANIU', orderId, `Paczka wyszła bez ${open.length} poz.: ${co}${invoiced ? '; faktura była wcześniej: zrób korektę ręcznie' : ''}`, `brak-przy-pakowaniu:${orderId}:${o.packageNo}`)
   }
   return { status: 'SPAKOWANE' as OrderStatus, refund: target === 'REFUND_PENDING' ? open.length : 0, codReduced: target === 'COD_REDUCED' ? open.length : 0 }
+}
+
+/**
+ * Zamówienie „ponowna wysyłka” (flaga `ponownaWysylkaZ`, lib/zamowienia/ponowna-wysylka.ts) bez żadnej nieusuniętej
+ * pozycji: towar należy do zamówienia źródłowego, więc pakowanie przechodzi bez rezerwacji, a faktura ma samą pozycję
+ * dostawy. Dodana na karcie pozycja wraca do zwykłej drogi (rezerwacja, zbieranie).
+ */
+async function ponownaBezPozycji(tx: Tx, o: Pick<Order, 'id' | 'flags'>): Promise<boolean> {
+  if (!flagsOf(o).ponownaWysylkaZ) return false
+  return (await tx.orderLine.count({ where: { orderId: o.id, removed: false } })) === 0
+}
+
+/** Ponowna wysyłka bez pozycji do faktury z samą pozycją dostawy: tylko z kwotą większą od zera (koszt zmieniony na 0 zł = nic do faktury). */
+async function ponownaDoFaktury(tx: Tx, o: Pick<Order, 'id' | 'flags' | 'totalGross'>): Promise<boolean> {
+  return Number(o.totalGross.toString()) > 0 && (await ponownaBezPozycji(tx, o))
 }
 
 /** Sztuki pozycji bez stanu (DIGITAL) do faktury: nieusunięte, `qty − qtyRejected`. */
@@ -362,7 +381,8 @@ export async function beginInvoice(
     if (!res.length) {
       // zamówienie bez wysyłki: same usługi (e-book) — bez blokady stanu i bez ruchu magazynowego
       const lines = await buildInvoiceLines(tx, orderId, [])
-      if (!lines.length) return { outcome: 'NIC_DO_FAKTURY' as const }
+      // ponowna wysyłka bez pozycji: próba bez linii, treść (sama pozycja dostawy) składa program do faktur z zamówienia
+      if (!lines.length && !(await ponownaDoFaktury(tx, o))) return { outcome: 'NIC_DO_FAKTURY' as const }
       const attempt = await newAttempt(lines)
       return { outcome: 'START' as const, attemptId: attempt.id, idExternal, lines, paymentMethod }
     }
@@ -404,6 +424,17 @@ async function closeInvoiceAlerts(tx: Tx, orderId: string, now: Date, onlyAmbigu
   })
 }
 
+/**
+ * Anulowanie odłożone na czas faktury (`pendingAction` CANCEL*) zamówienia głównego: blokady jego dosyłek przed blokadą
+ * stanów (kolejność jak w `cancelOrder`: główne → dosyłki → Stock), zwraca ich produkty do blokady Stock. Odłożone
+ * anulowanie kończy się w `completeInvoice`/`failInvoice` i wtedy dosyłki idą tą samą drogą co przy zwykłym anulowaniu
+ * (`dosylkiPoAnulowaniuGlownego`); bez tego dosyłka przed zbieraniem zostawała do spakowania przy anulowanym głównym.
+ */
+async function dosylkiDoAnulowaniaOdlozonego(tx: Tx, o: Order): Promise<string[]> {
+  if (o.parentOrderId || o.status === 'ANULOWANE' || !o.pendingAction?.startsWith('CANCEL')) return []
+  return zablokujDosylki(tx, o)
+}
+
 /** Faktura wystawiona: rezerwacje CONSUMED, ruchy APPLIED z wzQty z odpowiedzi; brak/niepełny WZ → część MANUAL. */
 export async function completeInvoice(db: Db, attemptId: string, docId: string, wz: Record<string, number | null>, ctx: Ctx & { number?: string | null } = {}): Promise<void> {
   const now = ctx.now ?? new Date()
@@ -415,7 +446,8 @@ export async function completeInvoice(db: Db, attemptId: string, docId: string, 
     if (a.state === 'ISSUED') return
     if (a.state === 'FAILED') throw new Error(`faktura ${a.idExternal} już oznaczona jako nieudana`)
     const moves = await tx.pendingMovement.findMany({ where: { invoiceId: attemptId, state: 'IN_FLIGHT' } })
-    const book = await StockBook.lock(tx, wh, moves.map((m) => m.productId))
+    const dosylki = await dosylkiDoAnulowaniaOdlozonego(tx, o)
+    const book = await StockBook.lock(tx, wh, [...moves.map((m) => m.productId), ...dosylki])
     let withoutWz = 0
     for (const m of moves) {
       await tx.pendingMovement.update({ where: { id: m.id }, data: { state: 'APPLIED', effectiveAt: now, wfirmaDocId: docId } })
@@ -450,9 +482,12 @@ export async function completeInvoice(db: Db, attemptId: string, docId: string, 
     if (cancelAfter) {
       await zwolnijKoszykPoStatusie(tx, o.id, 'ANULOWANE')
       await uniewaznij(tx, o.id, now) // anulowanie odłożone wykonane: linki do pobrania gasną (jak w cancelInTx)
+      await anulujLinkiZamowieniaTx(tx, o.id, 'system:faktury', POWOD_ANULOWANIA_ZAMOWIENIA, now) // i linki do płatności online (jak w cancelInTx)
       const doZwrotu = await alertZwrotuWplaty(tx, o, now)
       await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANE', actorId: 'system:faktury', data: { poFakturze: true, ...doZwrotu } } })
       await forcePushForOrder(tx, o, now) // 6.1 pkt 4
+      // dosyłki przedsprzedaży jak przy zwykłym anulowaniu (`cancelInTx`): przed zbieraniem anulowane, w obróbce do wyjaśnienia
+      if (!o.parentOrderId) await dosylkiPoAnulowaniuGlownego(tx, book, o.id, 'system:faktury', now)
     }
     await book.flush(tx, now) // available bez zmian; flush tylko dla wersji
   })
@@ -583,7 +618,8 @@ export async function failInvoice(db: Db, attemptId: string, message: string, ct
     if (a.state === 'FAILED' || a.state === 'ISSUED') return
     const moves = await tx.pendingMovement.findMany({ where: { invoiceId: attemptId, state: 'IN_FLIGHT' } })
     const res = await tx.reservation.findMany({ where: { invoiceId: attemptId, state: 'CONSUMING' } })
-    const book = await StockBook.lock(tx, wh, [...moves.map((m) => m.productId), ...res.map((r) => r.productId)])
+    const dosylki = await dosylkiDoAnulowaniaOdlozonego(tx, o)
+    const book = await StockBook.lock(tx, wh, [...moves.map((m) => m.productId), ...res.map((r) => r.productId), ...dosylki])
     for (const m of moves) book.change(m.productId, { pending: -m.delta, reserved: -m.delta })
     await tx.pendingMovement.updateMany({ where: { id: { in: moves.map((m) => m.id) } }, data: { state: 'CANCELLED' } })
     await tx.reservation.updateMany({ where: { id: { in: res.map((r) => r.id) } }, data: { state: 'ACTIVE', invoiceId: null } })
@@ -627,10 +663,12 @@ export async function failInvoice(db: Db, attemptId: string, message: string, ct
       await tx.order.update({ where: { id: o.id }, data: { status: 'ANULOWANE', cancelReason: 'CANCELLED', pendingAction: null, flags: mergeFlags(fresh, { fakturaBlad: false }) } })
       await zwolnijKoszykPoStatusie(tx, o.id, 'ANULOWANE')
       await uniewaznij(tx, o.id, now) // anulowanie odłożone wykonane: linki do pobrania gasną (jak w cancelInTx)
+      await anulujLinkiZamowieniaTx(tx, o.id, 'system:faktury', POWOD_ANULOWANIA_ZAMOWIENIA, now) // i linki do płatności online (jak w cancelInTx)
       await closeInvoiceAlerts(tx, o.id, now) // anulowane: faktura nie jest już potrzebna
       const doZwrotu = await alertZwrotuWplaty(tx, o, now)
       await tx.orderEvent.create({ data: { orderId: o.id, kind: 'ANULOWANE', actorId: 'system:faktury', data: { poFakturze: false, ...doZwrotu } } })
       await forcePushForOrder(tx, o, now) // 6.1 pkt 4
+      if (!o.parentOrderId) await dosylkiPoAnulowaniuGlownego(tx, book, o.id, 'system:faktury', now) // jak w completeInvoice
     }
     await book.flush(tx, now)
   })
@@ -678,7 +716,7 @@ export async function beginDocument(db: Db, orderId: string, ctx: Ctx & { status
     }
     const res = await tx.reservation.findMany({ where: { orderId, state: { in: ['ACTIVE', 'CONSUMED'] }, warehouseId: wh } })
     const lines = await buildInvoiceLines(tx, orderId, res)
-    if (!lines.length) return { outcome: 'NIC_DO_FAKTURY' as const }
+    if (!lines.length && !(await ponownaDoFaktury(tx, o))) return { outcome: 'NIC_DO_FAKTURY' as const }
     const attemptNo = Math.max(0, ...attempts.map((a) => a.attemptNo)) + 1
     const idExternal = `${o.parentOrderId ?? orderId}/${n}/${attemptNo}`
     const attempt = await tx.invoiceAttempt.create({ data: { orderId, packageNo: n, attemptNo, idExternal, state: 'SENDING', documentOnly: true, program: ctx.program ?? 'wfirma', payload: lines as unknown as Prisma.InputJsonValue } })

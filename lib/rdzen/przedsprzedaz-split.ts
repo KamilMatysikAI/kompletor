@@ -1,6 +1,9 @@
 // Automat „dosyłka przedsprzedaży”: w trybie „SPLIT” pozycje czekające na towar z przedsprzedaży przechodzą
 // do jednej paczki dosyłki, a reszta zamówienia może iść do pakowania. Tryb konta (praca/cień) sprawdza wywołujący.
 import type { Order } from '@prisma/client'
+import { kosztWysylkiZamowienia, pozycjeZamowienia, rabatLiczonyNaDokumencie } from '../dokumenty/pozycje'
+import { rabatMaksProcent } from '../dokumenty/ustawienia'
+import { slowniki } from '../ksef/szkice'
 import { lockOrderById, ShortageActionError, shipLaterInTx } from './brakuje'
 import { dokumentSprzedazy } from './dokument-sprzedazy'
 import { fakturaZBl } from './faktura-bl'
@@ -29,6 +32,16 @@ async function ustawPowod(tx: Tx, order: Pick<Order, 'id' | 'flags'>, powod: str
   await tx.order.update({ where: { id: order.id }, data: { flags: flags as object } })
 }
 
+export const RABAT_NA_DOKUMENCIE = 'Zamówienie z rabatem na całość liczonym na fakturze czeka w całości: po podziale obie faktury trzeba by wystawić ręcznie.'
+
+/** Ta sama reguła co faktura (`rabatLiczonyNaDokumencie`, sufit rabatu firmy): ceny pozycji sprzed rabatu na całość. */
+async function rabatNaDokumencie(tx: Tx, orderId: string): Promise<boolean> {
+  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { lines: true } })
+  const sl = await slowniki(tx, [o])
+  const org = await tx.organization.findFirst({ select: { settings: true } })
+  return rabatLiczonyNaDokumencie({ totalGross: Number(o.totalGross), kosztWysylki: kosztWysylkiZamowienia(o), pozycje: pozycjeZamowienia(o, sl.products, sl.offers), rabatMaksProcent: rabatMaksProcent(org?.settings) })
+}
+
 /** Powód, dla którego zamówienie w trybie „SPLIT” czeka w całości; null = można wydzielić dosyłkę. */
 async function powodCzekania(tx: Tx, order: Order, liniePresale: string[]): Promise<string | null> {
   if (order.status !== 'NOWE' && order.status !== 'DO_REALIZACJI') return 'Zamówienie jest już w zbieraniu albo pakowaniu.'
@@ -48,6 +61,10 @@ async function powodCzekania(tx: Tx, order: Order, liniePresale: string[]): Prom
     return 'Zamówienie ma też zwykły brak towaru: najpierw decyzja o braku.'
   const linie = await tx.orderLine.findMany({ where: { id: { in: liniePresale } }, select: { externalLineId: true } })
   if (linie.some((l) => czyZamiennik(l.externalLineId))) return 'Pozycja z zamiany nie może iść dosyłką.'
+  // rabat na całe zamówienie liczony dopiero na dokumencie (na końcu, najdroższe sprawdzenie): po podziale faktura
+  // głównego (`paczkiDodatkowe`) i dosyłki (`rabatMatkiNaDokumencie`) staje z `rabat-niepewny-podzial`, a bez podziału
+  // faktura idzie sama
+  if (await rabatNaDokumencie(tx, order.id)) return RABAT_NA_DOKUMENCIE
   return null
 }
 

@@ -37,7 +37,7 @@ export function kontekstZ(statusy: readonly StatusFirmyT[]): KontekstWalidacji {
 
 export async function nazwyFirmy(db: Db, statusy: readonly StatusFirmyT[]): Promise<Nazwy & { szablon(s: string): string }> {
   const konta = await db.channelConfig.findMany({ select: { channel: true, channelAccountId: true, name: true, config: true } })
-  const kan: Record<string, string> = { WOO: 'Sklep internetowy', ALLEGRO: 'Allegro', EMPIK: 'Empik', SHOPER: 'Shoper', PRESTASHOP: 'PrestaShop', EASYTOOLS: 'EasyTools', BL_INNE: 'Inne (BaseLinker)', RECZNE: 'Zamówienia ręczne' }
+  const kan: Record<string, string> = { WOO: 'Sklep internetowy', ALLEGRO: 'Allegro', EMPIK: 'Empik', SHOPER: 'Shoper', PRESTASHOP: 'PrestaShop', INPOST_BUY: 'InPost Buy', EASYTOOLS: 'EasyTools', BL_INNE: 'Inne (BaseLinker)', RECZNE: 'Zamówienia ręczne' }
   return {
     status: (k) => statusy.find((s) => s.key === k)?.name ?? (k.startsWith('RDZEN:') ? (STATUS_ZAMOWIENIA[k.slice(6) as StatusFirmyT['baseStatus']]?.etykieta ?? k) : k),
     zrodlo: (v) => {
@@ -145,6 +145,11 @@ export async function ekranAutomatow(db: Db, now = new Date()): Promise<EkranAut
  * wiersza firmy, zmiana tylko tego klucza (reszta `akcje` zostaje), ślad w AuditLog; bez zmiany = bez zapisu.
  */
 export async function ustawPlanWbudowany(db: PrismaClient, wlaczony: boolean, userId: string): Promise<void> {
+  return ustawPlanWbudowanyJako(db, wlaczony, `user:${userId}`)
+}
+
+/** to samo z dowolnym autorem w historii (API operatora: `operator`). */
+export async function ustawPlanWbudowanyJako(db: PrismaClient, wlaczony: boolean, actorId: string): Promise<void> {
   const organizationId = organizationIdOf(db)
   await db.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<{ settings: Prisma.JsonValue }[]>`SELECT settings FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`
@@ -154,7 +159,7 @@ export async function ustawPlanWbudowany(db: PrismaClient, wlaczony: boolean, us
     if (przed === wlaczony) return
     const akcje = settings['akcje'] && typeof settings['akcje'] === 'object' && !Array.isArray(settings['akcje']) ? (settings['akcje'] as Record<string, Prisma.JsonValue>) : {}
     await tx.organization.update({ where: { id: organizationId }, data: { settings: { ...settings, akcje: { ...akcje, planWbudowany: wlaczony } } as Prisma.InputJsonValue } })
-    await tx.auditLog.create({ data: { entity: 'Organization.akcje.planWbudowany', entityId: organizationId, actorId: `user:${userId}`, before: { planWbudowany: przed }, after: { planWbudowany: wlaczony } } })
+    await tx.auditLog.create({ data: { entity: 'Organization.akcje.planWbudowany', entityId: organizationId, actorId, before: { planWbudowany: przed }, after: { planWbudowany: wlaczony } } })
   })
 }
 

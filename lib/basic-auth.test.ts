@@ -44,6 +44,14 @@ describe('bramka Basic Auth (do logowania)', () => {
     expect(basicAuthDecision('/api/cokolwiek', null, env)).toEqual({ kind: 'challenge' })
   })
 
+  it('r2: /api/operator otwarte dla bramki Basic (własny token Bearer w trasie), także na produkcji bez Basic', () => {
+    expect(basicAuthDecision('/api/operator/v1/firmy', 'Bearer xyz', env)).toEqual({ kind: 'pass' })
+    expect(basicAuthDecision('/api/operator', null, env)).toEqual({ kind: 'pass' })
+    expect(basicAuthDecision('/api/operator/v1/firmy', null, { NODE_ENV: 'production' })).toEqual({ kind: 'pass' })
+    expect(basicAuthDecision('/api/operatorx', null, env)).toEqual({ kind: 'challenge' })
+    expect(basicAuthDecision('/api/operator-v1', null, env)).toEqual({ kind: 'challenge' })
+  })
+
   it('link do pobrania z maila otwarty bez hasła (bramką jest token), reszta ścieżek pobierania nie', () => {
     const t = 'A'.repeat(43)
     expect(basicAuthDecision(`/pobierz/${t}`, null, env)).toEqual({ kind: 'pass' })
@@ -53,6 +61,16 @@ describe('bramka Basic Auth (do logowania)', () => {
     expect(basicAuthDecision(`/pobierz/${t}/x`, null, env)).toEqual({ kind: 'challenge' })
     expect(basicAuthDecision(`/api/pobierz/${t}`, null, env)).toEqual({ kind: 'challenge' })
     expect(basicAuthDecision('/pobierzx/abc', null, env)).toEqual({ kind: 'challenge' })
+  })
+
+  it('link do płatności z maila i powiadomienia PayU otwarte bez hasła; ścieżki obok nie', () => {
+    const t = 'A'.repeat(43)
+    for (const p of [`/zaplac/${t}`, `/api/zaplac/${t}`, '/api/platnosci/payu/notify']) {
+      expect(basicAuthDecision(p, null, env), p).toEqual({ kind: 'pass' })
+      expect(basicAuthDecision(p, null, { NODE_ENV: 'production' }), p).toEqual({ kind: 'pass' })
+    }
+    for (const p of ['/zaplac', `/zaplac/${t}/x`, '/api/zaplac', `/api/zaplac/${t}/x`, '/api/platnosci/payu', '/api/platnosci/payu/notify/x', '/api/platnosci/payu/notifyx'])
+      expect(basicAuthDecision(p, null, env), p).toEqual({ kind: 'challenge' })
   })
 
   it('401 z nagłówkiem WWW-Authenticate', () => {

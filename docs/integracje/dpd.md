@@ -83,6 +83,11 @@ Gdzie włączyć: Ustawienia → Wysyłka i druk → Przewoźnicy → „Konta p
   kolejna próba w innym przedziale. Każda inna odmowa tego dnia, także po kliknięciu przycisku (nieznany błąd DPD,
   usługa niedostępna, za dużo żądań, błąd danych), zatrzymuje automat na ten dzień z alertem. Gdy nie wiadomo,
   czy DPD przyjął, albo nie da się ustalić, które paczki czekają, automat nic nie zamawia i daje alert: zamów ręcznie.
+- Odmowa po stronie Kompletora, zanim cokolwiek wyjdzie do DPD, nie jest odmową DPD. Limit zapytań do DPD w Kompletorze
+  (za dużo zapytań na minutę albo naraz): automat czeka, ile trzeba, i ponawia ten sam przedział w kolejnych przebiegach,
+  bez alertu; po 5 takich próbach w jednym dniu staje z alertem „zamówienie kuriera wstrzymane przez limit zapytań,
+  nic nie wysłano”. Integracja DPD wyłączona po błędach albo zawieszone konto firmy: automat staje na ten dzień z
+  alertem, który mówi, co się stało (nic nie wysłano do DPD).
 - Pod paskiem kuriera widać, co automat zrobi albo dlaczego nie zamawia; zamówienie automatu ma dopisek „zamówiony
   automatycznie”.
 

@@ -101,6 +101,10 @@ describe('Odłącz', () => {
     const a = await product(db, 'A', 10)
     const offerId = await offer(db, 'WOO_SD', '501', a)
     await db.channelOffer.update({ where: { id: offerId }, data: { lastPushedQty: 7 } })
+    // zaległy, odstawiony po błędzie zapis stanu tej oferty (np. oferty nie ma w kanale) i zapis innej oferty
+    const inna = await offer(db, 'WOO_SD', '502', await product(db, 'C', 1))
+    const dalekoT = new Date(T0.getTime() + 30 * 24 * 3600_000)
+    for (const id of [offerId, inna]) await db.stockSyncJob.create({ data: { offerId: id, ...SD, targetQty: 5, sourceVersion: 1, computedAt: T0, firstChangeAt: T0, nextAttemptAt: dalekoT, attempts: 1, lastError: 'TRWALY: test' } })
     await odczyt(db, SD, '501', { sku: 'A', state: 'POWIAZANA' })
     const { orderId } = await ingestOrder(db, order([{ offerExternalId: '501', qty: 2 }]), { now: T0 })
     expect((await powiazaniaProduktu(db, a))[0]!.skutek).toMatchObject({ przedZbieraniem: 1, zarezerwowane: 2 })
@@ -108,6 +112,8 @@ describe('Odłącz', () => {
     const w = await odlaczOferte(db, { productId: a, offerId, actorId: 'user:u1' })
     expect(w.info).toContain('ostatnio wysłany stan (7)')
     expect(await db.channelOffer.findUniqueOrThrow({ where: { id: offerId } })).toMatchObject({ active: false, needsApproval: false, mappingSource: 'MANUAL', deactivatedByImportAt: null })
+    // zapis stanu odłączonej oferty zdjęty od razu, zapis innej oferty zostaje
+    expect((await db.stockSyncJob.findMany({ select: { offerId: true } })).map((j) => j.offerId)).toEqual([inna])
     expect((await powiazaniaProduktu(db, a))[0]!.stan).toBe('ODLACZONA')
     expect((await doPrzypisania(db, SD)).map((x) => x.externalId)).toEqual(['501'])
     const z = await db.order.findUniqueOrThrow({ where: { id: orderId! }, include: { lines: true, reservations: true } })

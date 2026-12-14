@@ -32,7 +32,7 @@ import { terminWysylki } from '@/lib/panel/termin-wysylki'
 import { sprawyObieguNaZadanie } from '@/lib/panel/sprawy-obiegu-dane'
 import { SprawyDrukarek, SzczegolySprawy } from './sprawy-obiegu'
 import { daneTerminowNaZadanie } from '@/lib/panel/termin-wysylki-dane'
-import { FAKTURA_FILTR, ileFiltrow, licznikiPanelu, PRZEWOZNICY, SORT_DOMYSLNY, SORTOWANIE, STATUSY, statusyFirmyNaZadanie, stronaListy, WIDOK_DOMYSLNY, type WierszListy } from '@/lib/panel/zamowienia-lista'
+import { FAKTURA_FILTR, granicaWymagaNaZadanie, ileFiltrow, licznikiPanelu, PRZEWOZNICY, SORT_DOMYSLNY, SORTOWANIE, STATUSY, statusyFirmyNaZadanie, stronaListy, WIDOK_DOMYSLNY, type WierszListy } from '@/lib/panel/zamowienia-lista'
 import { ostatnieAkcje } from '@/lib/zamowienia/masowo'
 import { szukaj } from './akcje-szukaj'
 import { AkcjeMasowe } from './_lista/akcje-masowe'
@@ -65,15 +65,17 @@ const KOLUMNY: KolumnaTabeli[] = [
   { klucz: 'kraj', etykieta: 'Kraj', ukrywalna: true, ukrytaDomyslnie: true, szerokosc: '4rem' },
 ]
 
-function znaczniki(o: WierszListy, now: Date): { ton: string; tekst: string }[] {
+/** `granica`: próg „anuluje się wkrótce” z zasad rezerwacji (null = wyłączony), jak w liczniku „Wymaga działania”. */
+function znaczniki(o: WierszListy, now: Date, granica: Date | null): { ton: string; tekst: string }[] {
   const out: { ton: string; tekst: string }[] = []
   if (o.invoice === 'FAILED') out.push({ ton: 'red', tekst: 'faktura się nie wystawiła' })
   if (o.status === 'DO_WYJASNIENIA') out.push({ ton: 'violet', tekst: o.clarify ? `do wyjaśnienia: ${o.clarify}` : 'do wyjaśnienia' })
   // zamówienia z fakturą z BaseLinkera po przełączeniu (Pomoc → Przejście z BaseLinkera)
   if (o.fakturaBl) out.push({ ton: 'amber', tekst: `faktura z BaseLinkera ${o.fakturaBl}: kończy BaseLinker, nie pakuj` })
   if (o.towarPoFakturzeBl) out.push({ ton: 'amber', tekst: 'zafakturowane w BaseLinkerze przy braku towaru: sprawdź, czy towar dojechał' })
-  // nieopłacone z ruchem człowieka (niedopłata, termin minął bez anulowania, brak terminu) mówi, co zrobić
-  const powod = powodNieoplaconego(o, now)
+  // nieopłacone z ruchem człowieka (niedopłata, termin minął bez anulowania, brak terminu, anuluje się w ciągu progu)
+  // mówi, co zrobić
+  const powod = powodNieoplaconego(o, now, granica)
   if (powod) out.push({ ton: 'red', tekst: powod })
   if (o.status === 'NOWE' && (o.paymentState === 'UNPAID' || o.paymentState === 'PARTIAL') && o.reservationDeadline && o.reservationDeadline.getTime() > now.getTime() - ZAPAS_PO_TERMINIE_MS) {
     // nieudana płatność online: towar wraca do sprzedaży wcześniej, zamówienie czeka do zwykłego terminu
@@ -98,13 +100,14 @@ export default async function Zamowienia({ searchParams }: Props) {
 
   // statusy firmy i liczniki raz na żądanie (`cache`): menu w layoucie i lista biorą te same
   const statusy = statusyFirmyNaZadanie(ctx.db)
-  const [liczniki, dane, kraje, akcje, terminy, dokumenty] = await Promise.all([
+  const [liczniki, dane, kraje, akcje, terminy, dokumenty, granica] = await Promise.all([
     licznikiPanelu(ctx.db),
     stronaListy(ctx.db, f, { sort, pomin, ile, statusy }),
     krajeKlientow(ctx.db),
     ostatnieAkcje(ctx.db, ctx.user.id),
     daneTerminowNaZadanie(ctx.db),
     ustawieniaDokumentowFirmy(ctx.db),
+    granicaWymagaNaZadanie(ctx.db),
   ])
   // kolumna „Klient” tylko z `klienci.dane`; ukryta w „Kolumny” = bez odszyfrowania i bez wpisu w dzienniku
   const ukryte = ukryteKolumny(ctx.kolumnyTabel, 'zamowienia')
@@ -118,7 +121,7 @@ export default async function Zamowienia({ searchParams }: Props) {
     daneAlertow(ctx.db, { poTerminie: liczniki.poTerminie }),
     czytajKlientow ? klienciNaLiscie(ctx.db, dane.wiersze, { actorId: ctx.user.id }) : Promise.resolve(new Map<string, string>()),
     // „Wymaga działania” mówi, gdzie są nieopłacone, które czekają na wpłatę (prowadzi je automat)
-    f.widok === 'wymaga' ? ctx.db.order.count({ where: warunekNieoplaconychCzekajacych(new Date()) }) : Promise.resolve(0),
+    f.widok === 'wymaga' ? ctx.db.order.count({ where: warunekNieoplaconychCzekajacych(new Date(), granica) }) : Promise.resolve(0),
     f.widok === 'wymaga' ? sprawyObieguNaZadanie(ctx.db) : undefined,
   ])
   // alert prowadzący do widoku, który już jest na ekranie, nic nie dodaje
@@ -207,7 +210,7 @@ export default async function Zamowienia({ searchParams }: Props) {
         status: (
           <>
             <StatusZamowienia status={o.status} przewoznik={o.carrier} firmy={defs.length ? etykietaStatusuFirmy(defs, o) : null} />
-            {znaczniki(o, now).map((m) => (
+            {znaczniki(o, now, granica).map((m) => (
               <span key={m.tekst} className={`z-mark ${m.ton}`}>
                 {m.tekst}
               </span>
@@ -262,7 +265,7 @@ export default async function Zamowienia({ searchParams }: Props) {
           <p className="small muted zl-wynik">
             Nieopłacone, które czekają na wpłatę klienta ({czekaNaWplate}), są w widoku <Link href="/zamowienia?widok=nieoplacone">„Nieopłacone z rezerwacją”</Link> (też kafel na Pulpicie): po terminie płatności Kompletor sam zwalnia
             towar i anuluje zamówienie u siebie. Wpłatę przelewem tradycyjnym zapisz na karcie zamówienia przed terminem, inaczej opłacone zamówienie też zostanie anulowane. Tutaj trafia nieopłacone dopiero wtedy, gdy trzeba coś zrobić
-            (niedopłata, termin minął bez anulowania).
+            (niedopłata, termin minął bez anulowania{granica ? ', anuluje się w ciągu progu z Zasad rezerwacji' : ''}).
           </p>
         )}
 

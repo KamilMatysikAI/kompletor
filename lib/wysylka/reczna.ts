@@ -109,7 +109,7 @@ export async function bramkaRecznej(db: Db, orderId: string, deps: DepsNadania =
   organizationIdOf(db)
   const [z] = await wczytajZamowienia(db, [orderId])
   if (!z) return null
-  if (powodNieDotyczy({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length })) return { powod: null, nieDotyczy: true, wStatusie: false, przewoznicy: [], domyslny: '', wymagaWyboru: false }
+  if (powodNieDotyczy({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length, ponownaWysylka: z.ponownaWysylka })) return { powod: null, nieDotyczy: true, wStatusie: false, przewoznicy: [], domyslny: '', wymagaWyboru: false }
   const przewoznicy = await przewoznicyRecznej(db, z.channel)
   const domyslny = przewoznicy.some((x) => x.carrier === z.carrier) ? (z.carrier ?? '') : ''
   const wymagaWyboru = z.carrier === 'ALLEGRO'

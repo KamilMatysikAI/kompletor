@@ -8,7 +8,7 @@ import { kluczKontaFakturowni } from '../fakturownia/klient'
 import { odczytajWskazanyDokument } from '../fakturownia/faktury'
 import { FAKTUROWNIA_KEY, SEKRETY_FAKTUROWNI } from '../fakturownia/ustawienia'
 import type { PrismaClient } from '@prisma/client'
-import { PODGLAD_AUDIT } from '../klienci/odczyt'
+import { zapiszWpisPodgladu } from '../klienci/dziennik'
 import { resolveSecrets, type SecretSource } from '../sekrety'
 import type { FetchLike } from '../zrodla/http'
 import { STATUSY_KSEF_WYSTAWIONE } from '../rdzen/dokument-sprzedazy'
@@ -109,7 +109,7 @@ export async function pdfFakturyZamowienia(db: PrismaClient, orderId: string, de
     if (f.program === 'wfirma') throw new BladPdfFaktury('Brak lokalnej kopii PDF tej faktury. Oryginał znajdziesz w archiwum wFirmy.', 409)
     throw new BladPdfFaktury('Program przypisany do tej faktury nie udostępnia PDF-u w Kompletorze.', 409)
   }
-  await db.auditLog.create({ data: { entity: PODGLAD_AUDIT, entityId: orderId, actorId: deps.actorId, after: { cel: CEL_PDF_FAKTURY, zakres: 'PELNY', docId: f.wfirmaDocId } } })
+  await zapiszWpisPodgladu(db, { entityId: orderId, actorId: deps.actorId, after: { cel: CEL_PDF_FAKTURY, zakres: 'PELNY', docId: f.wfirmaDocId } })
   return { nazwaPliku: nazwa(f.number, f.wfirmaDocId), contentType: pdf.contentType, bytes: new Uint8Array(Buffer.from(pdf.base64, 'base64')), numer: f.number }
 }
 

@@ -11,7 +11,7 @@ const a = testDb()
 const b = testDb({ organizationId: ORG_B })
 const sys = testSystemDb()
 const T = new Date('2026-11-02T10:00:00Z')
-const ACC: Record<Channel, string> = { WOO: 'sd', ALLEGRO: 'allegro', EMPIK: 'empik', EASYTOOLS: 'et', BL_INNE: 'bl', RECZNE: 'panel', AI: 'ai', SHOPER: 'shoper', PRESTASHOP: 'presta', IDOSELL: 'idosell' }
+const ACC: Record<Channel, string> = { WOO: 'sd', ALLEGRO: 'allegro', EMPIK: 'empik', EASYTOOLS: 'et', BL_INNE: 'bl', RECZNE: 'panel', AI: 'ai', SHOPER: 'shoper', PRESTASHOP: 'presta', IDOSELL: 'idosell', INPOST_BUY: 'inpostbuy' }
 
 afterAll(async () => {
   await a.$disconnect()

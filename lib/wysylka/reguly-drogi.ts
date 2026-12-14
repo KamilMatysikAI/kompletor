@@ -75,13 +75,22 @@ export function wznowicRegulyPaczki(stan: StanDrogi, u: UstawieniaRegulDrogi): b
   return stan === 'DORECZONA' && u.praca && u.odebrane && !u.przewoznikObjety
 }
 
-/** Treść powiadomienia dla biura: numer zamówienia, numer nadania i kod przewoźnika, bez danych odbiorcy. */
-export function trescAlertuDrogi(rodzaj: 'ZWROT' | 'PROBLEM', p: { nr: string; numerNadania: string | null; kod: string }): string {
+/** Podpowiedź w powiadomieniu o zwrocie, gdy firma ma gotowe płatności online (przycisk na karcie zamówienia). */
+export const PODPOWIEDZ_PONOWNEJ_WYSYLKI =
+  'Jeśli klient chce ponownej wysyłki na swój koszt, na karcie zamówienia kliknij „Link do płatności” → „Ponowna wysyłka”: Kompletor założy osobne zamówienie na koszt wysyłki z linkiem do zapłaty.'
+
+/**
+ * Treść powiadomienia dla biura: numer zamówienia, numer nadania i kod przewoźnika, bez danych odbiorcy.
+ * `ponownaWysylka` = firma ma gotowe płatności online, a zamówienie nie jest z Allegro: przy pewnym zwrocie zdanie
+ * o przycisku „Ponowna wysyłka” (A-572). Bez tego treść jak dotąd.
+ */
+export function trescAlertuDrogi(rodzaj: 'ZWROT' | 'PROBLEM', p: { nr: string; numerNadania: string | null; kod: string; ponownaWysylka?: boolean }): string {
   const paczka = `Paczka ${p.numerNadania ?? 'bez numeru'} zamówienia ${p.nr}`
   const kod = p.kod ? ` (kod przewoźnika: ${p.kod})` : ''
   if (rodzaj === 'PROBLEM')
     return `${paczka}: przewoźnik zgłasza problem${kod}, np. zaginięcie, reklamację albo odmowę przyjęcia. Sprawdź w panelu przewoźnika; status zamówienia się nie zmienił.`
   if (KODY_ZAPOWIEDZI_ZWROTU.has(p.kod))
     return `${paczka}: przewoźnik zapowiada zwrot do nadawcy${kod}. Paczka może jeszcze zostać odebrana przez klienta, zanim wyruszy w drogę powrotną. Status zamówienia się nie zmienił; gdy paczka wróci, przyjmij zwrot w „Zwroty i reklamacje”.`
-  return `${paczka} wraca do nadawcy${kod}. Status zamówienia się nie zmienił; gdy paczka dotrze, przyjmij zwrot w „Zwroty i reklamacje” (powiadomienie zamknie się samo).`
+  const ponowna = p.ponownaWysylka ? ` ${PODPOWIEDZ_PONOWNEJ_WYSYLKI}` : ''
+  return `${paczka} wraca do nadawcy${kod}. Status zamówienia się nie zmienił; gdy paczka dotrze, przyjmij zwrot w „Zwroty i reklamacje” (powiadomienie zamknie się samo).${ponowna}`
 }

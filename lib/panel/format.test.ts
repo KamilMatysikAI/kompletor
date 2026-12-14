@@ -89,6 +89,12 @@ describe('outsideCoreNote', () => {
     expect(outsideCoreNote(o({ beforeStart: 22, notIngested: 12 }))).toBe('w tym 12 jeszcze nieprzyjętych do realizacji i 22 zrealizowane, zanim system zaczął czytać konto (nie ma ich w realizacji systemu)')
     expect(outsideCoreNote(o({ notIngested: 3 }))).toBe('w tym 3 jeszcze nieprzyjęte do realizacji (nie ma ich w realizacji systemu)')
   })
+  it('złożone przed punktem cięcia konta — osobno, bez „zrealizowane” (mogły nie być zrealizowane)', () => {
+    expect(outsideCoreNote({ ...o({}), beforeCutoff: 1 })).toBe('w tym 1 złożone przed chwilą, od której system czyta to konto (nie ma ich w realizacji systemu)')
+    expect(outsideCoreNote({ ...o({ beforeStart: 2 }), beforeCutoff: 5 })).toBe(
+      'w tym 5 złożonych przed chwilą, od której system czyta to konto i 2 zrealizowane, zanim system zaczął czytać konto (nie ma ich w realizacji systemu)',
+    )
+  })
   it('pominięte z innego powodu — osobna kategoria', () => {
     expect(outsideCoreNote(o({ skipped: 1 }))).toBe('w tym 1 pominięte przy przyjmowaniu (nie ma ich w realizacji systemu)')
     expect(outsideCoreNote(o({ beforeStart: 2, notIngested: 1, skipped: 5 }))).toBe(

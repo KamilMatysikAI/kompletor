@@ -47,6 +47,8 @@ export class FakeAllegroZapis {
   readonly stock = new Map<string, number>()
   /** Oferty, które Allegro odrzuci w komendzie stanów (zadanie FAIL). */
   readonly rejectOffers = new Set<string>()
+  /** Oferty, których nie ma na koncie: zadanie FAIL jak w Allegro (komunikat + `errors[0].code` OFFER_NOT_FOUND). */
+  readonly missingOffers = new Set<string>()
   readonly orderShipments = new Map<string, { id: string; waybill: string; carrierId: string; carrierName?: string }[]>()
   readonly createCommands = new Map<string, ShipCommand>()
   readonly cancelCommands = new Map<string, { polls: number; outcome: 'SUCCESS' | 'ERROR'; shipmentId: string }>()
@@ -89,6 +91,18 @@ export class FakeAllegroZapis {
   aktywacjaZOpoznieniem = false
   /** ile odczytów wyniku nowej komendy publikacji zwróci „w toku”; null = jak `pendingPolls`. */
   pendingPollsPublikacji: number | null = null
+  /** ile pierwszych odczytów komendy publikacji zwróci `taskCount.total = 0` (tuż po PUT, zadania niepoliczone). */
+  pubZeroTotalReads = 0
+  /** kod odpowiedzi na powtórny PUT istniejącej komendy publikacji (domyślnie 409; Allegro bywa 400/422). */
+  repeatPutStatusPublikacji = 409
+
+  /** Allegro skończyło komendy publikacji „po czasie” (bez odczytu wyniku przez Kompletor): opóźniona aktywacja wchodzi. */
+  dokonczPublikacje(): void {
+    for (const c of this.pubCommands.values()) {
+      c.polls = 0
+      if (c.action === 'ACTIVATE') for (const o of c.offers) if (!c.failed.has(o) && this.publicationOf(o) === 'ACTIVATING') this.setPublication(o, { status: 'ACTIVE' })
+    }
+  }
   /** Odbiór przez kuriera: terminy proponowane dla przesyłki (brak wpisu = `domyslneTerminy`). */
   readonly pickupTimes = new Map<string, { date: string; minTime?: string; maxTime?: string }[]>()
   domyslneTerminy: { date: string; minTime?: string; maxTime?: string }[] = [
@@ -227,7 +241,7 @@ export class FakeAllegroZapis {
         for (const o of offers) {
           // jak Allegro: aktywna oferta nie przyjmuje ilości 0 (INVALID_OFFER_QUANTITY)
           if (value === 0 && this.publicationOf(o) === 'ACTIVE') this.zeroRejected.add(`${id}:${o}`)
-          else if (!this.rejectOffers.has(o)) {
+          else if (!this.rejectOffers.has(o) && !this.missingOffers.has(o)) {
             this.stock.set(o, value)
             const of = this.base.offers.get(o)
             if (of) of['stock'] = { available: value }
@@ -237,12 +251,14 @@ export class FakeAllegroZapis {
       }
       const c = this.qtyCommands.get(id)
       if (!c) return json(404, { errors: [{ code: 'NOT_FOUND' }] })
-      const failed = c.offers.filter((o) => this.rejectOffers.has(o) || this.zeroRejected.has(`${id}:${o}`))
+      const failed = c.offers.filter((o) => this.rejectOffers.has(o) || this.missingOffers.has(o) || this.zeroRejected.has(`${id}:${o}`))
       if (m[2]) {
         const all = c.offers.map((o) =>
           this.zeroRejected.has(`${id}:${o}`)
             ? { offer: { id: o }, status: 'FAIL', message: 'INVALID_OFFER_QUANTITY' }
-            : { offer: { id: o }, status: failed.includes(o) ? 'FAIL' : 'SUCCESS', message: failed.includes(o) ? 'Oferta zakończona' : '' },
+            : this.missingOffers.has(o)
+              ? { offer: { id: o }, status: 'FAIL', message: 'EXCEPTION_DURING_OFFER_QUANTITY_UPDATE', errors: [{ code: 'OFFER_NOT_FOUND' }] }
+              : { offer: { id: o }, status: failed.includes(o) ? 'FAIL' : 'SUCCESS', message: failed.includes(o) ? 'Oferta zakończona' : '' },
         )
         const off = Number(q.get('offset') ?? 0)
         const lim = Number(q.get('limit') ?? 100)
@@ -264,7 +280,7 @@ export class FakeAllegroZapis {
       const id = m[1]!
       if (method === 'PUT') {
         if (!scope(OFFERS_WRITE)) return json(403, { errors: [{ code: 'ACCESS_DENIED' }] })
-        if (this.pubCommands.has(id)) return json(409, { errors: [{ code: 'CONFLICT' }] })
+        if (this.pubCommands.has(id)) return json(this.repeatPutStatusPublikacji, { errors: [{ code: this.repeatPutStatusPublikacji === 409 ? 'CONFLICT' : 'VALIDATION_ERROR' }] })
         const action = String((body['publication'] as { action?: unknown } | undefined)?.action ?? '')
         if (action !== 'END' && action !== 'ACTIVATE') return json(422, { errors: [{ code: 'VALIDATION_ERROR' }] })
         const offers = ((body['offerCriteria'] as { offers: { id: string }[] }[])[0]?.offers ?? []).map((o) => o.id)
@@ -282,6 +298,10 @@ export class FakeAllegroZapis {
       const c = this.pubCommands.get(id)
       if (!c) return json(404, { errors: [{ code: 'NOT_FOUND' }] })
       if (m[2]) return json(200, { tasks: c.offers.map((o) => ({ offer: { id: o }, status: c.failed.has(o) ? 'FAIL' : 'SUCCESS', message: c.failed.get(o) ?? '' })) })
+      if (this.pubZeroTotalReads > 0) {
+        this.pubZeroTotalReads--
+        return json(200, { id, taskCount: { total: 0, success: 0, failed: 0 } })
+      }
       if (c.polls > 0) {
         c.polls--
         return json(200, { id, taskCount: { total: c.offers.length, success: 0, failed: 0 } })

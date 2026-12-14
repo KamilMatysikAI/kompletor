@@ -7,7 +7,7 @@ import { loadChannelAccounts } from '@/lib/adaptery/konta'
 import { FakeChannelState, fakeDefinition, fakeOrder } from '@/lib/adaptery/falszywy'
 import { AdapterRegistry } from '@/lib/adaptery/rejestr'
 import { pollAccount } from '@/lib/cien/odczyt-zamowien'
-import { dashboard } from '@/lib/panel/dane'
+import { dashboard, salesOrders } from '@/lib/panel/dane'
 import { outsideCoreNote, SALES_COUNT_CANCELLED } from '@/lib/panel/format'
 import { shipLater } from '@/lib/rdzen/brakuje'
 import { ORG_B, testDb, truncateAll } from './db'
@@ -95,14 +95,14 @@ describe('sprzedaż dnia z kopii kanału', () => {
     const d = await dashboard(db, NOW)
     expect(d.today.count).toBe(8)
     expect(d.today.gross).toBe(842.61)
-    expect(d.today.outside).toEqual({ beforeStart: 5, notIngested: 0, skipped: 0, cancelled: 0 })
+    expect(d.today.outside).toEqual({ beforeStart: 5, beforeCutoff: 0, notIngested: 0, skipped: 0, cancelled: 0 })
     const k = d.today.perAccount.find((p) => p.key === KEY)!
     expect(k).toMatchObject({ count: 8, gross: 842.61, outside: { beforeStart: 5, notIngested: 0, skipped: 0, cancelled: 0 } })
 
     // wykres miesiąca: 25.10 = 1 (23:59:59 w Warszawie), 26.10 = 8; dalsze dni puste
     expect(d.month.find((m) => m.day === 25)).toMatchObject({ count: 1, gross: 77 })
     expect(d.month.find((m) => m.day === 26)).toMatchObject({ count: 8, gross: 842.61 })
-    expect(d.monthTotals).toEqual({ count: 9, gross: 919.61, foreign: [], outside: { beforeStart: 6, notIngested: 0, skipped: 0, cancelled: 0 } })
+    expect(d.monthTotals).toEqual({ count: 9, gross: 919.61, foreign: [], outside: { beforeStart: 6, beforeCutoff: 0, notIngested: 0, skipped: 0, cancelled: 0 } })
 
     // powtórny odczyt bez zmian nie dubluje (deduplikacja po koncie + id zamówienia)
     await pollAccount(db, acc, { registry, secrets: SRC, now: () => new Date(NOW.getTime() + 60_000) })
@@ -172,6 +172,16 @@ describe('sprzedaż dnia z kopii kanału', () => {
     const d = await dashboard(db, NOW)
     expect(d.today).toMatchObject({ count: 0, gross: 0, outside: { beforeStart: 0, notIngested: 0, skipped: 0, cancelled: 1 } })
     expect(outsideCoreNote(d.today.outside)).toBe('poza tym 1 anulowane')
+  })
+
+  it('kopia sprzed punktu cięcia konta → osobno („złożone przed chwilą, od której system czyta to konto”), nie „zrealizowane” ani „pominięte”', async () => {
+    await db.channelOrderSnapshot.create({ data: { ...SNAP, externalId: '601', totalGross: '30.00', createdAtChannel: new Date('2026-10-26T08:00:00Z'), skipReason: 'sprzed-punktu-ciecia' } })
+    const d = await dashboard(db, NOW)
+    expect(d.today).toMatchObject({ count: 1, gross: 30, outside: { beforeStart: 0, beforeCutoff: 1, notIngested: 0, skipped: 0, cancelled: 0 } })
+    expect(outsideCoreNote(d.today.outside)).toBe('w tym 1 złożone przed chwilą, od której system czyta to konto (nie ma ich w realizacji systemu)')
+    expect(outsideCoreNote(d.today.outside)).not.toContain('zrealizowane')
+    const zam = await salesOrders(db, new Date('2026-10-26T00:00:00Z'), new Date('2026-10-27T00:00:00Z'))
+    expect(zam.find((o) => o.externalId === '601')?.outside).toBe('sprzed-punktu')
   })
 
   it('kopia bez zamówienia w rdzeniu z nieznanym powodem pominięcia → „pominięte”, nie „nieprzyjęte”', async () => {

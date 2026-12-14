@@ -240,7 +240,7 @@ export default async function Zamowienie({ params, searchParams }: Props) {
       <Pozycje d={d} stanZewnetrzny={await stanFakturowni(ctx.db)} obiegZk={!!(zk || etapFakturowni)} uprawnienia={ctx.permissions} edytuj={edytuj === 'pozycje'} sposobNowejPaczki={sposobNowejPaczki} />
       <div className="card kz-dwie kz-informacje">
         <Szczegoly d={d} />
-        <Platnosc d={d} uprawnienia={ctx.permissions} />
+        <Platnosc d={d} uprawnienia={ctx.permissions} napisz={mozeNapisac ? { cel: ID_NAPISZ, powod: powodWiadomosci } : undefined} />
       </div>
       <div className="kz-dane">
         <KartyKlienta d={d} klient={klient} powod={powod} pelne={pelne} edytuj={edytuj === 'klient' || edytuj === 'kupujacy' || edytuj === 'faktura' ? edytuj : null} />

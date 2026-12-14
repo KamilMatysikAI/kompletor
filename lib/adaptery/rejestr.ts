@@ -59,6 +59,10 @@ export function manifestProblems(m: AdapterManifest): string[] {
       if (typeof v !== 'string' || !v.trim()) p.push(`pusty status kanału dla ${k}`)
       else if (b.channelStatuses && !b.channelStatuses.some((s) => s.id === v)) p.push(`status kanału „${v}” spoza słownika (${k})`)
     }
+    if (b.reopenStatus !== undefined) {
+      if (typeof b.reopenStatus !== 'string' || !b.reopenStatus.trim()) p.push('pusty status otwarcia zamówienia (reopenStatus)')
+      else if (b.channelStatuses && !b.channelStatuses.some((s) => s.id === b.reopenStatus)) p.push(`status otwarcia „${b.reopenStatus}” spoza słownika`)
+    }
   }
   const r = m.rateLimit
   if (!(r.requestsPerMinute > 0) || !(r.maxConcurrent >= 1) || !(r.minPollIntervalMs >= 0)) p.push('zły limit tempa')

@@ -37,7 +37,7 @@ Stan oferty zawsze idzie do sklepu, gdy:
 Produkt z włączoną przedsprzedażą ([Produkty, „Przedsprzedaż”](produkty.md#przedsprzedaż)) wysyła do sklepów więcej niż wolny stan. Stan fizyczny w Kompletorze się nie zmienia.
 
 - **Jednorazowa pula:** sklepy widzą wolny stan plus pula minus sztuki już zamówione, które czekają na towar. Przykład: pula 100, stan 0, czeka 30 sztuk, sklepy widzą 70. Gdy pula się wyczerpie, sklepy widzą 0.
-- **Bez limitu:** sklepy widzą wolny stan plus ustawioną liczbę sztuk. Ta liczba nie maleje o czekające zamówienia.
+- **Bez limitu:** sklepy widzą wolny stan plus ustawioną liczbę sztuk. Ta liczba nie maleje o czekające zamówienia. Sklep Woo, Allegro i Empik same odejmują sprzedane sztuki (Woo dopiero przy wpłacie albo wstrzymaniu zamówienia, nie przy płatności w toku). Dlatego Kompletor wysyła wolny stan plus tę liczbę ponownie w najbliższym przebiegu synchronizacji: po przyjęciu zamówienia z takiego kanału i po każdej nowej wersji tego zamówienia odczytanej z kanału (wpłata, zmiana statusu, zmiana pozycji), dopóki zamówienie nie jest anulowane. Dotyczy też produktu jako składnika zamówionego zestawu. Bez tego sklep schodziłby do 0 i czekał na nocną synchronizację.
 - **Zestaw:** składnik w przedsprzedaży liczy się do dostępności zestawu ze swoim stanem powiększonym o pulę. Zestaw ma tyle, ile najmniej dostępny składnik.
 
 ## Jak to działa (dla administratora)

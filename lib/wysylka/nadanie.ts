@@ -29,6 +29,7 @@ import { executeWrite } from '../adaptery/zapis'
 import { organizationIdOf } from '../db'
 import { kluczAutomatycznejEtykiety, prefiksRecznejEtykiety } from '../druk/klucz-etykiety'
 import { stanObieguZk } from '../fakturownia/obieg-zk'
+import { ZNACZNIK_ZAWIESZENIA } from '../integracje/oslona'
 import { ETYKIETA_USUNIETA, zaszyfrujEtykiete } from '../klienci/etykieta'
 import { BladSzyfruKlienta, KOMUNIKAT_BRAK_KLUCZA } from '../klienci/szyfr'
 import { odbiorcaPrzesylki } from '../klienci/wejscia'
@@ -136,6 +137,8 @@ export function progZawieszenia(adapterKey: string, registry: AdapterRegistry = 
 const zawieszonaPrzesylka = (s: Pick<Shipment, 'state' | 'updatedAt' | 'adapterKey'>, now: Date, registry?: AdapterRegistry) =>
   s.state === 'TWORZENIE' && now.getTime() - s.updatedAt.getTime() > progZawieszenia(s.adapterKey, registry)
 export const ALERT_PRZESYLKI = 'PRZESYLKA_NIEJEDNOZNACZNA'
+export const KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ =
+  'Konto firmy jest zawieszone przez dostawcę Kompletora: nic nie wysłano do przewoźnika. Po odwieszeniu konta kliknij „Utwórz przesyłkę” ponownie (nie powstanie druga paczka).'
 /** Zdarzenie zamówienia „dodano przesyłkę dodatkową” (bez mapowania w automatach i bez pola `nadanie`). */
 export const PRZESYLKA_DODATKOWA = 'PRZESYLKA_DODATKOWA'
 /** Wpis AuditLog ręcznego rozstrzygnięcia przesyłki niejednoznacznej: kto, kiedy, wariant. */
@@ -253,7 +256,7 @@ export async function bramkaNadania(db: Db, orderId: string, deps: DepsNadania =
   if (!z) return null
   const gabaryty: { kod: string; nazwa: string }[] = gabarytyDla(z.carrier).map((kod) => ({ kod, nazwa: GABARYTY[kod] }))
   const wynik = (powod: string | null, extra: Partial<BramkaNadania> = {}): BramkaNadania => ({ powod, nieDotyczy: false, gabaryty, carrier: z.carrier, regula: null, modul: null, ...extra })
-  const nd = powodNieDotyczy({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length })
+  const nd = powodNieDotyczy({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length, ponownaWysylka: z.ponownaWysylka })
   if (nd) return wynik(nd, { nieDotyczy: true })
   const { regula, powod } = await regulaZamowienia(db, z)
   if (!regula) return wynik(powod)
@@ -707,6 +710,10 @@ async function zapiszWynik(db: Db, s: Shipment, adapter: ChannelAdapter & Shipme
     const co = out.message.replace(/;\s*(nic nie wysłano, )?ponowienie za .*$/, '')
     return zapiszBlad(db, s, { ...out, message: `Limit tempa przewoźnika: ${co}. Nic nie wysłano; kliknij „Utwórz przesyłkę” ponownie za ${za} s (nie powstanie druga paczka).` })
   }
+  // r2: konto firmy zawieszone (osłona integracji). Sam się nie ponowi: po odwieszeniu klik.
+  if (out.kind === 'PRZEJSCIOWY' && out.odlozone && out.message.includes(ZNACZNIK_ZAWIESZENIA)) {
+    return zapiszBlad(db, s, { ...out, message: KOMUNIKAT_PRZESYLKI_ZAWIESZONEJ })
+  }
   return zapiszBlad(db, s, out)
 }
 
@@ -868,7 +875,7 @@ export async function bramkaDodatkowej(db: Db, orderId: string, deps: DepsNadani
     )
   // wyłączony przełącznik blokuje nowe dodatkowe przesyłki; niejasną (wyżej) nadal da się sprawdzić i rozstrzygnąć
   if (!(await automatyWysylki(db)).dodatkowaPrzesylka) return { powod: KOMUNIKAT_DODATKOWA_WYLACZONA, nastepnyNumer: 0, moduly: [], gabaryty: [], doSprawdzenia: null }
-  const nd = powodNieDotyczy({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length })
+  const nd = powodNieDotyczy({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length, ponownaWysylka: z.ponownaWysylka })
   if (nd) return wynik(nd)
   if (!STATUSY_DODATKOWEJ.includes(z.status)) return wynik('Dodatkową przesyłkę dodaje się do zamówienia spakowanego albo wysłanego, które ma już utworzoną przesyłkę.')
   const glowna = await aktywnaPaczki(db, orderId, o.packageNo)
@@ -1414,6 +1421,9 @@ export type WynikAnulowania = { wynik: 'ANULOWANA' | 'ODMOWA' | 'BLAD'; komunika
  * jest ANULOWANA (następne „Utwórz przesyłkę” dostaje nową referencję), wpis w historii zamówienia i dzienniku zmian.
  * Status zamówienia zostaje (numer nadania mógł już trafić do kanału: zmienia go nowa przesyłka).
  */
+/** Anulowanie z panelu zawieszonej firmy: nic nie idzie do przewoźnika. */
+export const MSG_ANULOWANIE_WSTRZYMANE = 'Konto firmy jest zawieszone: anulowanie przesyłki z panelu jest wstrzymane. Paczkę anuluj w panelu przewoźnika.'
+
 export async function anulujPrzesylke(db: Db, shipmentId: string, o: { userId: string; deps?: DepsNadania }): Promise<WynikAnulowania> {
   const deps = o.deps ?? {}
   const s = await db.shipment.findUnique({ where: { id: shipmentId } })
@@ -1439,6 +1449,8 @@ export async function anulujPrzesylke(db: Db, shipmentId: string, o: { userId: s
   try {
     out = await adapter.cancelShipment(s.externalRef, reference)
   } catch (e) {
+    // zawieszone konto: panel tylko czyta, więc osłona nie zapisze żetonu limitu i nic nie idzie do przewoźnika
+    if (e instanceof Error && e.name === 'ZapisWstrzymanyError') return { wynik: 'BLAD', komunikat: MSG_ANULOWANIE_WSTRZYMANE }
     out = { kind: 'PRZEJSCIOWY', reference, message: krotko(e instanceof Error ? e.message : String(e)) }
   }
   if (out.kind !== 'OK') return { wynik: 'BLAD', komunikat: `Przewoźnik nie anulował przesyłki: ${krotko(out.message)}${out.kind === 'PRZEJSCIOWY' ? ' Spróbuj ponownie za chwilę.' : ''}` }
@@ -1520,6 +1532,8 @@ export interface WidokPrzesylki {
   etykieta: boolean
   etykietaBlad: string | null
   blad: string | null
+  /** chwila odmowy nieudanej próby (stan BLAD; karta pokazuje ją przy „Powód poprzedniej próby”); null w innych stanach. */
+  bladKiedy: Date | null
   /** informacja przewoźnika przy udanym nadaniu (np. zmieniony punkt odbioru) ze zdarzenia utworzenia. */
   uwaga: string | null
   /** pokazać „Anuluj przesyłkę” (utworzona u przewoźnika, który anuluje z Kompletora). */
@@ -1560,6 +1574,7 @@ export async function widokPrzesylki(db: Db, orderId: string, now = new Date(), 
     etykieta: !!s.labelCiphertext,
     etykietaBlad: s.labelError,
     blad: s.lastError,
+    bladKiedy: s.state === 'BLAD' ? s.updatedAt : null,
     uwaga: typeof uwaga === 'string' && uwaga ? uwaga : null,
     moznaAnulowac: moznaAnulowacPaczke(s, o) && przewoznikAnuluje(s.adapterKey, registry),
     doSprawdzenia: s.state === 'NIEJEDNOZNACZNA' || zawieszonaPrzesylka(s, now, registry),

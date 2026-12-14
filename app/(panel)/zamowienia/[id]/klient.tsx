@@ -95,7 +95,7 @@ function FormularzKupujacego({ orderId, r, wersja, anulujHref }: { orderId: stri
         {pole('firma', 'Firma', r?.nabywca?.firma ?? r?.dostawa?.firma)}
         {pole('telefon', 'Telefon', r?.telefon, { inputMode: 'tel', type: 'tel' })}
         {pole('email', 'E-mail', r?.email, { inputMode: 'email', type: 'email' })}
-        {allegro && <p className="muted small kz-bez-marginesu">E-mail z Allegro to adres zastępczy (…@allegromail.pl): wiadomości do klienta przekazuje Allegro.</p>}
+        {allegro && <p className="muted small kz-bez-marginesu">E-mail z Allegro to adres zastępczy (…@allegromail.pl): do kupującego pisz przez „Napisz do klienta” jako wiadomość Allegro, maili sprzedawcy na ten adres Allegro nie doręcza.</p>}
       </fieldset>
       <p className="muted small">Adres dostawy i punkt odbioru zmieniasz w bloku „Przesyłka”: „Popraw adres albo punkt odbioru przed nadaniem”. Telefon i e-mail zmienione po utworzeniu przesyłki nie trafiają już do przewoźnika.</p>
       <p className="muted small">Nazwisko na etykiecie i na fakturze osoby prywatnej pochodzi z adresu dostawy: zmienisz je w „Popraw adres albo punkt odbioru” przed nadaniem. Tu zmieniasz kupującego i kontakt do maili.</p>

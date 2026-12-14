@@ -47,6 +47,7 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   NOC_SYNC_BLAD: 'KANAL_STANY',
   WFIRMA_ODCZYT_BLAD: 'FAKTURY',
   WFIRMA_CENY_BLAD: 'FAKTURY',
+  CENY_ZAPIS_BLAD: 'INNE', // kanał nie przyjął ceny wysłanej z Kompletora
   FAKTURA_BL_BLAD: 'FAKTURY',
   FAKTURA_BL_TOWAR_W_PRACY: 'FAKTURY', // po przełączeniu, towar odłożony przy fakturze BL
   FAKTURA_BL_W_KOLEJCE: 'FAKTURY', // faktura BL po przełączeniu, zamówienie w kolejce pakowania
@@ -79,6 +80,7 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   POCZTA_LOGOWANIE: 'INNE',
   POCZTA_KONFIGURACJA: 'INNE',
   POCZTA_ODBICIE: 'INNE',
+  NIEOPLACONE_PRZED_ANULOWANIEM: 'INNE', // nieopłacone anulują się wkrótce, raz dziennie rano
   // link do pobrania treści cyfrowej nie odnowił się przy przywróceniu zamówienia
   CYFROWE_LINK_NIEPRZYWROCONY: 'INNE',
   // PDF z linku poszedł do klienta bez znaku wodnego (pliku nie da się oznaczyć)
@@ -90,6 +92,7 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   LACZENIE_OFERT_BLAD: 'KANAL_ZAMOWIENIA',
   // nieopłacone anulowane u nas, sklep nie przyjmie anulowania z Kompletora
   KANAL_ANULUJ_RECZNIE: 'KANAL_ZAMOWIENIA',
+  KANAL_OTWORZ_RECZNIE: 'KANAL_ZAMOWIENIA',
   // automatyczne akcje firmy (pętla reguł, błąd wykonania reguły)
   AUTOMAT_PETLA: 'INNE',
   AUTOMAT_BLAD: 'INNE',
@@ -127,6 +130,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   KANAL_ZAMOWIENIA_NIEDOSTEPNY: 'Kanał nie czyta zamówień',
   KANAL_ZAMOWIENIA_OSTRZEZENIE: 'Ostrzeżenie odczytu zamówień z kanału',
   KANAL_ANULUJ_RECZNIE: 'Nieopłacone zamówienie do anulowania ręcznie w sklepie',
+  KANAL_OTWORZ_RECZNIE: 'Przywrócone zamówienie do otwarcia ręcznie w sklepie',
   AUTOMAT_PETLA: 'Automatyczne akcje przestawiają status w kółko',
   AUTOMAT_BLAD: 'Automatyczna akcja nie wykonała się',
   AUTOMAT_PRZERWANY: 'Automatyczna akcja przerwała się w trakcie',
@@ -156,6 +160,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   NOC_SYNC_BLAD: 'Nocna synchronizacja stanów nieudana',
   WFIRMA_ODCZYT_BLAD: 'wFirma: odczyt stanu towaru nieudany',
   WFIRMA_CENY_BLAD: 'wFirma: ceny do cenników nie zapisały się',
+  CENY_ZAPIS_BLAD: 'Kanał nie przyjął ceny z Kompletora',
   FAKTURA_BL_BLAD: 'Błąd faktury BL',
   FAKTURA_BL_TOWAR_W_PRACY: 'Faktura z BaseLinkera, a towar nadal odłożony w Kompletorze',
   FAKTURA_BL_W_KOLEJCE: 'Faktura z BaseLinkera po przełączeniu: zamówienie w kolejce pakowania albo już spakowane',
@@ -181,6 +186,8 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   SPRZEDAZ_DNIA_ROZJAZD: 'Rozjazd sprzedaży dnia z BL',
   STAN_INNY_MAGAZYN: 'Stan w innym magazynie',
   PLATNOSC_PO_ANULOWANIU: 'Płatność po anulowaniu',
+  // link do płatności PayU (A-572): wpłata z niezgodną kwotą, z linku nieaktualnego, wstrzymana do ręcznego odbioru
+  PLATNOSC_ONLINE: 'Płatność online (PayU) do sprawdzenia',
   ZWROT_WPLATY: 'Zwrot wpłaty klienta po anulowaniu',
   REAKTYWACJA_PO_FAKTURZE: 'Reaktywacja po fakturze',
   USZKODZONE_DO_RW: 'Uszkodzone do RW',
@@ -198,12 +205,21 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   POCZTA_LOGOWANIE: 'Poczta: zły login albo hasło',
   POCZTA_KONFIGURACJA: 'Poczta: serwer nie przyjmuje maili przy tych ustawieniach',
   POCZTA_ODBICIE: 'Mail wrócił jako niedoręczony',
+  NIEOPLACONE_PRZED_ANULOWANIEM: 'Nieopłacone anulują się wkrótce: sprawdź wpłaty przelewem',
   CYFROWE_LINK_NIEPRZYWROCONY: 'Link do pobrania nie odnowił się po przywróceniu zamówienia',
   CYFROWE_ZNAK_WODNY: 'Plik do pobrania bez znaku wodnego',
   PRZEPIECIE_OFERTY_W_TOKU: 'Przepięcie oferty w toku',
   PRZEPIECIE_OFERTY_RESZTA: 'Przepięcie oferty: reszta',
   PRZEPIECIE_OFERTY_BLAD: 'Przepięcie oferty: zamówienie nie przeliczyło się',
   LACZENIE_OFERT_BLAD: 'Łączenie ofert z produktami: oferta nie połączyła się',
+}
+
+/** Rodzaje, których `ref` to id zamówienia: wiadomość i pulpit dają odnośnik prosto do karty zamówienia. */
+const REF_ZAMOWIENIA: ReadonlySet<string> = new Set(['PLATNOSC_ONLINE'])
+
+/** Ścieżka karty zamówienia z alertu (`/zamowienia/<id>`) albo null, gdy `ref` alertu nie jest zamówieniem. */
+export function sciezkaZamowieniaAlertu(kind: string, ref: string): string | null {
+  return REF_ZAMOWIENIA.has(kind) && /^[a-z0-9]{1,40}$/i.test(ref) ? `/zamowienia/${ref}` : null
 }
 
 export function kindLabel(kind: string): string {

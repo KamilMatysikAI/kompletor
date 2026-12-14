@@ -5,6 +5,7 @@
 import 'dotenv/config'
 import { writeFile } from 'node:fs/promises'
 import os from 'node:os'
+import { poraSprzatania, sprzatajKonta } from '../lib/auth/sprzatanie-kont'
 import { createSystemClient, verifyOrgClient } from '../lib/db'
 import type { OrgRef } from '../lib/organizacje'
 import { appModeOf } from '../lib/organizacje'
@@ -15,6 +16,7 @@ import { activeOrganizations, type JobOutcome, OrgClients, planSchedule, type Wo
 import { PulaZadan, pulaZEnv } from '../lib/worker/pula'
 import { handlers } from '../lib/worker/zadania'
 import { przeniesZdjeciaZDysku } from '../lib/produkty/zdjecia'
+import { firmyUspione, zakonczOkresyProbne } from '../lib/hosting/rejestracja'
 import { loopAlive } from './zycie'
 
 const POLL_MS = Number(process.env.WORKER_POLL_MS) || 2_000
@@ -72,6 +74,11 @@ async function main(): Promise<void> {
   console.log(`[worker] harmonogram: ${HARMONOGRAM.map((h) => `${h.kind} co ${Math.round(h.everyMs / 1000)} s`).join(', ')}`)
   const start = Date.now()
   let lastReap = 0
+  let lastSprzatanieKont = 0
+  let lastProby = 0
+  // firmy z rejestracji bez kanału i zamówień: bez zadań okresowych, dopóki nie podłączą pierwszego kanału
+  let uspione = new Set<string>()
+  const hosting = appModeOf(process.env) === 'hosted'
   let lastSprzatanie = 0
   const cykliczne = HARMONOGRAM.map((h) => h.kind)
   const pula = new PulaZadan(deps, PULA, logWyniku)
@@ -104,6 +111,7 @@ async function main(): Promise<void> {
       try {
         active = await activeOrganizations(deps)
         lastOrgs = Date.now()
+        if (hosting) uspione = await firmyUspione(system).catch((e: unknown) => (console.error('[worker] firmy uśpione:', msg(e)), new Set<string>()))
         for (const o of active) {
           if (verified.has(o.id)) continue
           // połączenie firmy musi mieć izolację (rola bez obejścia RLS) — inaczej firma nie dostaje zadań
@@ -133,6 +141,22 @@ async function main(): Promise<void> {
       if (n) console.warn(`[worker] przywrócono ${n} porzuconych zadań`)
       lastReap = Date.now()
     }
+    // raz na dobę (pierwszy raz po starcie): wygasłe sesje, wygasłe i cofnięte zaproszenia, stare linki resetu hasła
+    // i niepotwierdzone rejestracje starsze niż 30 dni, całej instalacji (lib/auth/sprzatanie-kont.ts); każdy krok
+    // osobno, błąd w logu, pora liczona także po błędzie
+    if (poraSprzatania(Date.now(), lastSprzatanieKont)) {
+      lastSprzatanieKont = Date.now()
+      const s = await sprzatajKonta(system)
+      if (s.sesje || s.zaproszenia || s.resety || s.rejestracje)
+        console.log(`[worker] sprzątanie kont: sesje ${s.sesje ?? '?'}, zaproszenia ${s.zaproszenia ?? '?'}, linki resetu ${s.resety ?? '?'}, rejestracje ${s.rejestracje ?? '?'}`)
+      for (const b of s.bledy) console.error(`[worker] sprzątanie kont: ${b}`)
+    }
+    // koniec okresu próbnego (hosting): trial firmy z rejestracji po dacie → active (rozliczanie z dołu), raz na godzinę
+    if (hosting && Date.now() - lastProby > 3600_000) {
+      lastProby = Date.now()
+      const n = await zakonczOkresyProbne(system, new Date()).catch((e: unknown) => (console.error('[worker] koniec okresu próbnego:', msg(e)), 0))
+      if (n) console.log(`[worker] koniec okresu próbnego: ${n} kont przeszło na rozliczanie (aktywne)`)
+    }
     // zakończone wiersze kolejki: ślad wykonania, nie dane (wynik przebiegów jest w tabelach danych)
     if (Date.now() - lastSprzatanie > SPRZATANIE_MS) {
       await sprzatajZadania(system, { cykliczne, doneDni: PULA.retencjaDni, failedDni: PULA.retencjaBledowDni }).then(
@@ -141,7 +165,7 @@ async function main(): Promise<void> {
       )
       lastSprzatanie = Date.now()
     }
-    const ready = active.filter((o) => verified.has(o.id))
+    const ready = active.filter((o) => verified.has(o.id) && !uspione.has(o.id))
     await planSchedule(deps, ready, harmonogramPoStarcie(HARMONOGRAM, Date.now() - start), lastPlanned).catch((e: unknown) => console.error('[worker] harmonogram:', msg(e)))
     if (stop) break
     await pula.dobierz(active)

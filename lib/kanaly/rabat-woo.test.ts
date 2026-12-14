@@ -288,6 +288,15 @@ describe('przeliczenie cen pozycji Woo', () => {
       seed = (seed * 1103515245 + 12345) % 2147483648
       return seed % n
     }
+    // Porównania zwykłym kodem, jedna asercja na końcu: 80 000 wywołań `expect` w pętli kosztowało ok. 2,8 s
+    // z 5 s testu (pomiar 09.12.2026) i przy pełnym `test:unit` przekraczało domyślny limit 5 s.
+    const rowne = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x, i) => x === b[i])
+    const bledy: { k: number; co: string; jest: unknown; ma_byc: unknown }[] = []
+    let liczbaBledow = 0
+    const blad = (k: number, co: string, jest: unknown, ma_byc: unknown) => {
+      liczbaBledow++
+      if (bledy.length < 5) bledy.push({ k, co, jest, ma_byc })
+    }
     let przeliczone = 0
     for (let k = 0; k < 20_000; k++) {
       const n = 1 + los(5)
@@ -305,15 +314,20 @@ describe('przeliczenie cen pozycji Woo', () => {
       przeliczone++
       const po = zastosuj(stan, plan)
       const f = faktura(po, { cod })
-      expect(f.problemy).toEqual([])
-      expect(f.bruttoGr).toBe(stan.totalGr)
+      if (f.problemy.length > 0) blad(k, 'problemy faktury', f.problemy, [])
+      if (f.bruttoGr !== stan.totalGr) blad(k, 'brutto faktury', f.bruttoGr, stan.totalGr)
       // zamówienie przyjęte już: te same ceny w zamówieniu, ten sam dokument
       const nowe = wooOrderFromApi(raw)
-      expect(po.linie.map((l) => l.cenaGr)).toEqual(nowe.lines.map((l) => Math.round(l.unitPriceGross * 100)))
-      expect(planPrzeliczenia(po, wooOrderZRabatem(raw)).zmiany).toEqual([])
+      const cenyPo = po.linie.map((l) => l.cenaGr)
+      const cenyPrzyjete = nowe.lines.map((l) => Math.round(l.unitPriceGross * 100))
+      if (!rowne(cenyPo, cenyPrzyjete)) blad(k, 'ceny po przeliczeniu', cenyPo, cenyPrzyjete)
+      const drugi = planPrzeliczenia(po, wooOrderZRabatem(raw)).zmiany
+      if (drugi.length > 0) blad(k, 'drugi przebieg', drugi, [])
     }
+    expect({ liczbaBledow, bledy }).toEqual({ liczbaBledow: 0, bledy: [] })
     expect(przeliczone).toBeGreaterThan(15_000)
-  })
+    // ok. 2,5 s samej pracy (cztery odczyty zamówienia, dwa plany i faktura na zamówienie); zapas na pełny przebieg
+  }, 15_000)
 })
 
 describe('runda 2 przeglądu: koszt wysyłki tylko dla zgodnych, przelicznik oferty, #dosle, stan mieszany', () => {

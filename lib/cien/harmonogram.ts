@@ -58,8 +58,9 @@ export async function planOrderPolls(db: PrismaClient, registry: AdapterRegistry
  * Kanały bez źródła w BL (`channelOfOrder`, lib/import/normalizacja.ts): w porównaniu z BL dałyby pusty wiersz
  * „nieczytane” albo fałszywy „brak w BL”, więc ich tu nie ma. EasyTools (wejście przez API, BL zapisuje te
  * zamówienia jako BL_INNE i zostają w „unpolled”)./083: sklepy Shoper i PrestaShop nie mają importu do BL. IdoSell tak samo (konto podłączone w Kompletorze).
+ * InPost Buy też: w BL te zamówienia były źródłem „inne” (BL_INNE), więc konto kanału nie ma odpowiednika w BL.
  */
-const KANALY_POZA_BL: readonly Channel[] = ['EASYTOOLS', 'SHOPER', 'PRESTASHOP', 'IDOSELL']
+const KANALY_POZA_BL: readonly Channel[] = ['EASYTOOLS', 'SHOPER', 'PRESTASHOP', 'IDOSELL', 'INPOST_BUY']
 
 /** Konta firmy z informacją, od kiedy nasz odczyt je pokrywa (do porównania z BL). */
 export async function accountsForComparison(db: PrismaClient, src?: SecretSource): Promise<AccountInfo[]> {

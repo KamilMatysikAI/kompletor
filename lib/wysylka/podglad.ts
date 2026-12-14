@@ -26,6 +26,7 @@ import { obiekt } from '../pomocniki/json'
 import { profilePaczki } from './profile-paczki-baza'
 import { darmoweUbezpieczenie } from './ubezpieczenie'
 import { gabarytProfilu, poprawnaRecznaPaczka, profilDlaModulu, recznaDlaModulu, type ProfilPaczki, type RecznaPaczka } from './profil-paczki'
+import { tekstWagiPonownej } from '../zamowienia/ponowna-wysylka-widok'
 
 type Db = PrismaClient
 
@@ -50,6 +51,8 @@ interface DaneOceny {
   carrier: Carrier | null
   tylkoBezStanu: boolean
   liczbaPozycji: number
+  /** Ponowna wysyłka zwróconej paczki (zamówienie bez pozycji, `ZamowienieStanowiska.ponownaWysylka`): przesyłka powstaje. */
+  ponownaWysylka?: string | null
 }
 
 /** Dlaczego zamówienie nie ma przesyłki; null = dotyczy. */
@@ -58,7 +61,7 @@ export function powodNieDotyczy(z: DaneOceny): string | null {
   if (z.carrier === 'BEZ_WYSYLKI' || z.tylkoBezStanu) return 'Zamówienie bez wysyłki (sama usługa, np. e-book).'
   if (z.carrier === 'OSOBISTY') return 'Odbiór osobisty: przesyłka nie powstaje.'
   if (!z.carrier || z.carrier === 'BRAK') return 'Przewoźnik nieustalony: najpierw wyjaśnij metodę dostawy.'
-  if (z.liczbaPozycji === 0) return 'Zamówienie nie ma pozycji do wysłania.'
+  if (z.liczbaPozycji === 0 && !z.ponownaWysylka) return 'Zamówienie nie ma pozycji do wysłania.'
   return null
 }
 
@@ -74,7 +77,7 @@ function powodKwoty(podzielone: boolean, kwotaPaczki: boolean, odrzucone: boolea
   return braki.length > 0 ? 'BRAKI_SPAKOWANE' : null
 }
 
-const daneOceny = (z: ZamowienieStanowiska): DaneOceny => ({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length })
+const daneOceny = (z: ZamowienieStanowiska): DaneOceny => ({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length, ponownaWysylka: z.ponownaWysylka })
 
 
 /**
@@ -240,6 +243,8 @@ export async function prepareForOrder(
       return ['nieoplacone', 'pobranie_z_metody', 'pobranie_limit_nieznany', 'pobranie_kilka_paczek'].includes(p.kod) ? { ...p, poziom: 'BLAD' as const } : p
     })
   }
+  // ponowna wysyłka zwróconej paczki: bez towaru waga nie wynika z produktów, więc tekst prosi o sprawdzenie paczki
+  if (z.ponownaWysylka) for (const p of parcel.problems) if (p.kod === 'waga_domyslna') p.tekst = tekstWagiPonownej(p.tekst)
   // powód, dla którego kwoty paczki nie da się wyliczyć, dopisany do problemu „Nieznana kwota pobrania” adaptera
   if (paczki?.powod) for (const p of parcel.problems) if (p.kod === 'pobranie' && p.tekst.includes(POWOD_KWOTY.PODZIAL)) p.tekst = `${p.tekst.replace(/\.$/, '')} (${paczki.powod}).`
   // limity długości pól odbiorcy z karty „Wysyłam z Allegro” (ustawienie firmy, bez limitów w kodzie);

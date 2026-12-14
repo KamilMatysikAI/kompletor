@@ -4,6 +4,7 @@
 import type { PrismaClient } from '@prisma/client'
 import { SlidingLimiter } from './limiter'
 import { login as realLogin, type LoginResult } from './sesje'
+import { KOMUNIKAT_ZAMKNIECIA } from '../hosting/konto'
 
 export const LOGIN_LIMIT_PER_IP = 20
 export const LOGIN_WINDOW_MS = 60_000
@@ -31,5 +32,7 @@ export async function attemptLogin(
     return { ok: false, message: MSG_DOWN }
   }
   if (r.ok) return r
+  // konto hostingu firmy zamknięte (dopiero po poprawnym haśle, więc nie zdradza istnienia konta)
+  if (r.reason === 'closed') return { ok: false, message: KOMUNIKAT_ZAMKNIECIA }
   return { ok: false, message: r.reason === 'no_org' ? MSG_NO_ORG : MSG_INVALID }
 }

@@ -5,7 +5,7 @@
 // `goBy`/`goAt`/`goRef` konta. Jedna funkcja warunków dla ekranu i dla akcji (ekran nie obiecuje tego, czego akcja
 // odmówi). (onboarding) używa tej samej funkcji; twarda blokada instancji: `blokadaInstancji`.
 import type { Channel, ChannelMode, Prisma, PrismaClient } from '@prisma/client'
-import { type AdapterManifest, WYSTAWIANIE_OFERT_KLUCZ, wystawianieOfertWlaczone } from '../adaptery/kontrakt'
+import { type AdapterManifest, CENY_KLUCZ, cenyWlaczone, WYSTAWIANIE_OFERT_KLUCZ, wystawianieOfertWlaczone } from '../adaptery/kontrakt'
 import type { AdapterRegistry } from '../adaptery/rejestr'
 import { trybPracyInstancji } from '../praca/wlacznik'
 import { KontoError, type KontoRef } from './konta'
@@ -209,7 +209,8 @@ export async function ustawZapisKonta(
     const stop = w.filter((x) => x.blokuje)
     if (stop.length) throw new KontoError(stop.map((x) => x.tekst).join(' '))
   }
-  const after = { ...config, zapisWlaczony: wlacz }
+  // wyłączenie zapisu gasi też wysyłkę cen: ponowne włączenie zapisu nie wznawia jej samo
+  const after = { ...config, zapisWlaczony: wlacz, ...(!wlacz && cenyWlaczone(config) ? { [CENY_KLUCZ]: false } : {}) }
   await db.$transaction(async (tx) => {
     await tx.channelConfig.update({
       where: { organizationId_channel_channelAccountId: { organizationId: row.organizationId, channel: ref.channel, channelAccountId: ref.channelAccountId } },
@@ -251,6 +252,39 @@ export async function ustawWystawianieOfertKonta(
     })
     await tx.auditLog.create({
       data: { entity: 'ChannelConfig', entityId: `${ref.channel}/${ref.channelAccountId}`, actorId: opts.actorId, before: { [WYSTAWIANIE_OFERT_KLUCZ]: wystawianieOfertWlaczone(config) }, after: { [WYSTAWIANIE_OFERT_KLUCZ]: wlacz, zrodlo: 'panel' } },
+    })
+  })
+  return 'ZMIENIONO'
+}
+
+/**
+ * Włączenie albo wyłączenie wysyłki cen regularnych na koncie („Wysyłaj ceny z Kompletora”, lib/ceny/zapis.ts).
+ * Włączyć można tylko na aktywnym koncie z zapisem, którego adapter zna ten przełącznik, z włączonym „Zapisem do
+ * sklepu”, prowadzącym zamówienia (nie w podglądzie) i na instancji, która pozwala tej firmie na tryb pracy (ta sama
+ * reguła co plan wysyłki cen, `powodKonta` w lib/ceny/zapis.ts). AuditLog. Idempotentne.
+ */
+export async function ustawCenyKonta(db: PrismaClient, ref: KontoRef, wlacz: boolean, opts: { actorId: string; registry: AdapterRegistry; env?: Env; firmaZBl?: boolean }): Promise<'ZMIENIONO' | 'BEZ_ZMIAN'> {
+  const row = await db.channelConfig.findFirst({ where: { channel: ref.channel, channelAccountId: ref.channelAccountId } })
+  if (!row) throw new KontoError('Nie ma takiego konta')
+  const config = row.config && typeof row.config === 'object' && !Array.isArray(row.config) ? (row.config as Record<string, unknown>) : {}
+  if (cenyWlaczone(config) === wlacz) return 'BEZ_ZMIAN'
+  if (wlacz) {
+    const manifest = opts.registry.get(row.adapterKey)?.manifest ?? null
+    if (!manifest || manifest.readOnly || !manifest.config.some((f) => f.key === CENY_KLUCZ)) throw new KontoError('Ten rodzaj konta nie wysyła cen: przełącz konto na wersję z zapisem w sekcji „Zapis do sklepu”.')
+    if (!row.active) throw new KontoError('Konto jest wyłączone: najpierw je włącz.')
+    if (!zapisWlaczony(config)) throw new KontoError('Zapis do sklepu jest wyłączony: najpierw włącz „Zapis do sklepu”.')
+    if (row.statusMode !== 'PRACA') throw new KontoError('Konto jest w trybie „Tylko podgląd”: ceny wyślesz po włączeniu trybu pracy.')
+    const inst = blokadaInstancji(opts.env ?? process.env, opts.firmaZBl ?? true)
+    if (inst) throw new KontoError(inst)
+  }
+  const after = { ...config, [CENY_KLUCZ]: wlacz }
+  await db.$transaction(async (tx) => {
+    await tx.channelConfig.update({
+      where: { organizationId_channel_channelAccountId: { organizationId: row.organizationId, channel: ref.channel, channelAccountId: ref.channelAccountId } },
+      data: { config: after as Prisma.InputJsonValue },
+    })
+    await tx.auditLog.create({
+      data: { entity: 'ChannelConfig', entityId: `${ref.channel}/${ref.channelAccountId}`, actorId: opts.actorId, before: { [CENY_KLUCZ]: cenyWlaczone(config) }, after: { [CENY_KLUCZ]: wlacz, zrodlo: 'panel' } },
     })
   })
   return 'ZMIENIONO'

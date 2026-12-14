@@ -86,8 +86,39 @@ ma). Dostęp powstaje dopiero wtedy, gdy zaproszona osoba sama je przyjmie.
     dostępu”. Wpis przyjęcia z nowym dostępem ma zapraszającego (`actorId`) i przyjmującego (`przyjalId`).
 - **Panel:** Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia, sekcja „Zaproszenia” (tylko w hostingu): otwarte zaproszenia i „Cofnij”.
   Zaproszenie na właściciela cofa tylko właściciel. Bez nowej pozycji w menu.
-- **Sprzątanie:** `npm run uzytkownik -- sprzataj` usuwa wygasłe sesje oraz wygasłe i cofnięte zaproszenia
-  (`purgeInvitations`). Harmonogramu w workerze nie ma: tak jak dla sesji.
+- **Sprzątanie:** worker raz na dobę (pierwszy raz zaraz po starcie) usuwa w całej instalacji wygasłe i porzucone
+  sesje (`purgeExpiredSessions`), wygasłe i cofnięte zaproszenia (`purgeInvitations`) oraz stare linki resetu hasła
+  (`sprzatajResety`), a w hostingu także niepotwierdzone rejestracje firm starsze niż 30 dni (`sprzatajRejestracje`;
+  potwierdzone zostają jako ślad założenia firmy); wspólna funkcja `sprzatajKonta` w `lib/auth/sprzatanie-kont.ts`, każdy krok osobno, błąd w logu
+  workera (`[worker] sprzątanie kont: …`). Na żądanie to samo: `npm run uzytkownik -- sprzataj` (kod 1 przy błędzie
+  kroku). Polityka prywatności hostingu obiecuje usunięcie tych danych najpóźniej po 30 dniach od wygaśnięcia.
+
+### Pierwszy właściciel firmy zakładanej przez operatora
+
+Operator instalacji zakłada firmę przez API (`POST /api/operator/v1/firmy`, [API operatora](api-operatora.md)) i od
+razu zaprasza jej pierwszego właściciela tą samą drogą zaproszeń. Różnice wobec zaproszenia z panelu:
+
+- Zaproszenie nie ma zapraszającego w firmie (`invitedById` puste) i ma znacznik `odOperatora`. Baza przyjmuje taki
+  wiersz wyłącznie z rolą właściciela i bez dodatkowych uprawnień (ograniczenie `Invitation_operator_check`), a kod
+  wystawia go tylko z API operatora. Kontrolę praw zapraszającego przy przyjęciu zastępuje ten warunek.
+- Mail wysyła poczta instancji (`POCZTA_INSTANCJI_*`), a nie poczta firmy (firma jeszcze jej nie ma). Bez niej link
+  wraca w odpowiedzi API do operatora; konto założone z takiego linku ma hasło do zmiany (jak wyżej).
+- Po przyjęciu właściciel trafia na pulpit z powitaniem i listą uruchomienia (`/pulpit?firma=start`). Konto z innej
+  firmy przyjmuje zaproszenie logowaniem i dostaje dostęp tylko do nowej firmy.
+- Ponowne zaproszenie (`POST /firmy/{firma}/zaproszenie`) unieważnia poprzedni link. Historia firmy dostaje wpisy
+  z autorem `operator` (bez linku i tokenu).
+- Operator zaprasza tylko do firmy bez aktywnego właściciela. Firma z właścicielem (także założona przed hostingiem,
+  bez konta hostingu) dostaje `409` i żadnego zaproszenia. Przy przyjęciu warunek sprawdza się jeszcze raz pod blokadą
+  wiersza firmy: z kilku zaproszeń operatora właścicielem zostaje tylko pierwszy przyjmujący, pozostałe przepadają
+  z komunikatem „Ta firma ma już właściciela”.
+- Przy włączonej akceptacji dokumentów (`DOKUMENTY_AKCEPTACJA=1`) właściciel przed wejściem do panelu akceptuje
+  regulamin i umowę powierzenia; zapis (dokument, wersja, chwila, osoba) w tabeli `DocumentAcceptance`, którą rola
+  aplikacji tylko czyta i uzupełnia (bez zmiany i usuwania). Inne role pracują bez przerwy. To ekran zgody w układzie
+  panelu, nie blokada każdej operacji: właściciel z otwartym panelem zobaczy nową wersję po przeładowaniu strony,
+  a akcje serwera i API akceptacji nie sprawdzają. Nowa wersja z datą wejścia w życie (`DOKUMENT_REGULAMIN_OD`,
+  `DOKUMENT_UMOWA_POWIERZENIA_OD`, RRRR-MM-DD, północ w Polsce): firma po akceptacji wcześniejszej wersji do tego dnia
+  widzi tylko pasek z formularzem po rozwinięciu, od tego dnia ekran akceptacji; firma bez żadnej akceptacji danego
+  dokumentu dostaje ekran od razu. Formularz zapisuje tylko dokumenty, które w nim widziała osoba.
 
 ### CLI w hostingu
 
@@ -243,3 +274,15 @@ wyłącz im dostęp.
 
 W praktyce: osobie, której ma zostać mało, lepiej dać węższą rolę (np. Magazyn) i dołożyć brakujące uprawnienia, niż
 dać szerszą rolę i odbierać. Dołożone uprawnienia przetrwają powrót do starszej wersji, a odebrane nie.
+
+## Rejestracja firmy przez formularz (hosting)
+
+Włącza się dopiero przy `APP_MODE=hosted` **i** `REJESTRACJA_OTWARTA=1`; inaczej `/rejestracja` i `/rejestracja/potwierdz` dają 404, a self-host i firmy od operatora działają bez zmian. Wymaga też poczty platformy (`RESET_SMTP_*`, ta sama co reset hasła), `PANEL_URL` i aktywnej akceptacji dokumentów (`DOKUMENTY_AKCEPTACJA=1` z wersjami i adresami); bez nich formularz pokazuje „Rejestracja chwilowo nie działa”. Wejście: przycisk na kompletor.pl albo link „Nie masz konta? Załóż konto” pod kartą logowania (`/logowanie`), widoczny przy tym samym warunku co strona `/rejestracja`. Opcjonalnie `REJESTRACJA_POWIADOMIENIE` = adres operatora (mail z nazwą firmy, NIP-em i e-mailem właściciela po każdym potwierdzeniu).
+
+- Formularz (`lib/hosting/rejestracja.ts`): nazwa, NIP (suma kontrolna), e-mail, zgody (regulamin i umowa powierzenia wymagane, maile o nowościach osobno, opcjonalnie, z datą zgody w `Registration.zgodaMarketingAt`), link do polityki prywatności (`DOKUMENT_POLITYKA_PRYWATNOSCI_URL`, domyślnie https://kompletor.pl/polityka-prywatnosci-aplikacji/). **Hasła formularz nie zbiera**: właściciel ustawia je na stronie potwierdzenia, więc przed potwierdzeniem w bazie nie ma żadnego skrótu hasła, a cudza próba z tym samym adresem nie przejmie konta. Ochrona przed botami bez zewnętrznej usługi: pole-pułapka i podpisany znacznik czasu (wysłanie szybciej niż 3 s = cicha odmowa).
+- Limity: 5 poprawnie wypełnionych formularzy na IP w 15 min (pamięć procesu; błędy pól się nie liczą). Każda próba kończąca się mailem (link, „masz już konto”, „NIP zajęty”) zapisuje wiersz `Registration` (`rodzaj` = `link` / `konto` / `nip`; odmowne od razu cofnięte, bez nazwy i dokumentów), a przed każdym mailem, pod blokadą adresu, liczą się: 3 maile na adres w godzinie i 6 na dobę. Przekroczenie = brak maila, ta sama odpowiedź. Limitu na sam NIP nie ma: NIP jest jawny, więc obcy mógłby nim blokować rejestrację cudzej firmy; dwie próby z jednym NIP-em rozstrzyga potwierdzenie (pierwsza zakłada firmę). Sufit instalacji: 200 maili rejestracji na godzinę; po jego osiągnięciu formularz pokazuje wprost „Rejestracja jest chwilowo przeciążona, spróbuj za kilkanaście minut” (stan instalacji, nic o adresie ani NIP-ie), w logu jest ostrzeżenie, a `REJESTRACJA_POWIADOMIENIE` dostaje najwyżej jeden mail na godzinę (licznik w pamięci procesu).
+- Odpowiedź zawsze ta sama („sprawdź skrzynkę”); rozgałęzienie zależne od bazy i mail idą po odpowiedzi (`after()`). Istniejący adres dostaje mail „masz już konto”, NIP z firmą mail „okres próbny raz na NIP”. Nowa próba niczego nie cofa: kilka linków na jeden adres (i jeden NIP) jest ważnych naraz, firmę zakłada pierwszy potwierdzony, a potwierdzenie zamyka pozostałe otwarte linki tego adresu i tego NIP-u. Druga firma na ten sam NIP nie powstanie (blokada NIP-u przy potwierdzeniu).
+- Tabela `Registration` (polityka „nikt” jak `PasswordReset`): bez hasła, token tylko jako SHA-256, ważny 24 h. Niepotwierdzone wiersze znikają po 30 dniach.
+- Potwierdzenie: strona GET niczego nie zakłada; formularz z hasłem (te same reguły co nowe hasło z linku resetu: 12–1024 znaki, dwa razy) i przycisk (POST) w jednej transakcji z blokadą NIP-u i wiersza rejestracji zakłada firmę z presetu, właściciela, konto hostingu `trial` (pakiet Start, 300 zamówień/mies., koniec próby +1 miesiąc kalendarzowy), akceptacje dokumentów z IP z formularza (`DocumentAcceptance.ip`) i wpisy w historii firmy, potem sesja i pulpit. Drugi klik i równoległe kliknięcia: „link już użyty”, jedna firma.
+- Worker (tylko hosting): co godzinę konta `trial` **firm z rejestracji** po dacie końca → `active` (rozliczanie z dołu; pola `komunikat` nie rusza, konta `trial` firm od operatora worker pomija, ich stan zmienia operator; `past_due` z terminem ustawia wyłącznie operator, dzień po terminie nieopłaconej faktury) (bez blokady zamówień; `suspended` tylko ręcznie przez operatora). Firmy z rejestracji bez żadnego konta kanału i bez zamówień nie dostają zadań okresowych, dopóki nie podłączą pierwszego kanału albo nie dodadzą zamówienia.
+- Baner: od 7 dni przed końcem próby ostrzeżenie z datą; po dacie informacyjny pasek „Okres próbny zakończony” (pierwsza faktura po końcu miesiąca, termin 7 dni) do końca miesiąca pierwszego płatnego okresu, czyli do wystawienia pierwszej faktury; bez przycisku zamknięcia (stan liczony z `koniecProby`, bez nowej kolumny).
