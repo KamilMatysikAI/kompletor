@@ -250,12 +250,15 @@ export async function wyslijDoKsef(db: Db, draftId: string, deps: ZaleznosciWysy
     let data = d.dataWystawienia
     // data wytworzenia XML zamrożona razem z numerem (wiersze dostają ją przy tej próbie)
     let wytworzona = d.wytworzonaAt ?? now
+    // kod serii, która dała numer (szkic przygotowany przed zmianą serii niesie jeszcze stary kod)
+    let seriaKod = d.seriaKod
     if (!numer) {
       const seria = kor ? cfg.seriaKorekt : cfg.seria
       if (!seria) return { kind: 'odmowa' as const, powod: kor ? 'Brak serii numeracji korekt: ustaw ją w Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży.' : 'Brak serii numeracji faktur: ustaw ją w Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży.' }
       data = toWarsaw(now).day
       wytworzona = now
       numer = (await przydzielNumer(tx, seria, data)).numer
+      seriaKod = seria.code
       if (await tx.ksefInvoiceDraft.findFirst({ where: { numer, id: { not: draftId } }, select: { id: true } })) throw new BladNumeru(`Numer ${numer} jest już zajęty (inna seria ma ten sam wzór): zmień wzór serii.`)
     } else if (cfg.dataPrzyPonowieniu === 'DZIEN_WYSYLKI' && d.hasheWyslane.length === 0 && !d.sesjaRef) {
       // wariant „dzień faktycznego przesłania”: tylko gdy żadna wcześniejsza wersja nie może być w KSeF (nic nie
@@ -267,7 +270,7 @@ export async function wyslijDoKsef(db: Db, draftId: string, deps: ZaleznosciWysy
     const ponowieniaAuto = deps.ponowienieAuto ? d.ponowieniaAuto + 1 : 0
     await tx.ksefInvoiceDraft.update({
       where: { id: draftId },
-      data: { numer, dataWystawienia: data, wytworzonaAt: wytworzona, seriaKod: d.seriaKod ?? (kor ? cfg.seriaKorekt?.code : cfg.seria?.code) ?? null, status: 'WYSYLANA', proby: d.proby + 1, ponowieniaAuto, nastepnaProbaOd: null, przyczyna: null, wysylkaOd: now, srodowisko: bramka.srodowisko, lastError: null },
+      data: { numer, dataWystawienia: data, wytworzonaAt: wytworzona, seriaKod: seriaKod ?? (kor ? cfg.seriaKorekt?.code : cfg.seria?.code) ?? null, status: 'WYSYLANA', proby: d.proby + 1, ponowieniaAuto, nastepnaProbaOd: null, przyczyna: null, wysylkaOd: now, srodowisko: bramka.srodowisko, lastError: null },
     })
     return { kind: 'start' as const, numer: numer!, data: data!, wytworzona, sesjaRef: d.sesjaRef, fakturaRef: d.fakturaRef, korygowanaId: d.korygowanaId, proby: d.proby + 1, probyOdczytu: d.probyOdczytu, ponowieniaAuto, hashe: d.hasheWyslane }
   }).catch((e) => {
