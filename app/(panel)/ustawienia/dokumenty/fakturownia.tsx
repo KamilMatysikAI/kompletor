@@ -55,7 +55,7 @@ export function PolaFakturowni({ u, wybrana, subdomena, token, cenniki }: {
       </div>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.stany" value="tak" defaultChecked={wybrana && u.stany} />
-        <span>Pobieraj stany produktów<span className="sub">Przy pełnym katalogu i aktywnym obiegu ZK w trybie zapisu dostępność pochodzi z Fakturowni. Przydział do kompletacji nie pomniejsza jej ponownie.</span></span>
+        <span>Pobieraj stany produktów<span className="sub">Przy pełnym katalogu w trybie zapisu, z obiegiem ZK albo rezerwacjami poza Kompletorem, dostępność pochodzi z Fakturowni. Przydział do kompletacji nie pomniejsza jej ponownie.</span></span>
       </label>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.ceny" value="tak" defaultChecked={wybrana && u.ceny} />
@@ -64,6 +64,12 @@ export function PolaFakturowni({ u, wybrana, subdomena, token, cenniki }: {
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.rezerwacje" value="tak" defaultChecked={wybrana && u.rezerwacje} />
         <span>Zakładaj i zwalniaj rezerwacje<span className="sub">Tylko dla nowych zamówień z aktywnych kont. Przed wyłączeniem rozlicz otwarte rezerwacje.</span></span>
+      </label>
+      <label className="checkrow">
+        <input type="checkbox" name="fakturownia.rezerwacjeZewnetrzne" value="tak" defaultChecked={wybrana && u.rezerwacjeZewnetrzne} />
+        <span>Rezerwacje zakłada Fakturownia poza Kompletorem
+          <span className="sub">Stan z Fakturowni ma już odjęte rezerwacje. Kompletor nie trzyma własnych rezerwacji i nie zakłada dokumentów REZ. Wymaga pobierania stanów pełnego katalogu w trybie zapisu.</span>
+        </span>
       </label>
       <label className="checkrow">
         <input type="checkbox" name="fakturownia.obiegZk" value="tak" defaultChecked={wybrana && u.obiegZk} />

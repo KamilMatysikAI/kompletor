@@ -75,7 +75,7 @@ export async function przebiegFakturowni(db: PrismaClient, deps: ZaleznosciPrzeb
   let indeks: Promise<Map<string, number>> | undefined
   const towary = () => indeks ??= api.wszystkie('/products.json').then((rows) => indeksTowarow(rows).poKodzie)
 
-  const konfiguracja = JSON.stringify([api.origin, u.magazynId, u.cennikId, u.cennikKlucz, u.pelnyKatalog ? null : u.produkty, u.stany, u.ceny, u.suchyPrzebieg])
+  const konfiguracja = JSON.stringify([api.origin, u.magazynId, u.cennikId, u.cennikKlucz, u.pelnyKatalog ? null : u.produkty, u.stany, u.ceny, u.suchyPrzebieg, !!u.rezerwacjeZewnetrzne])
   const poprzedni = ostatniKatalog.get(deps.organizationId)
   const ostatni = poprzedni?.konfiguracja === konfiguracja ? poprzedni : { konfiguracja }
   const konta = u.rezerwacje && u.rezerwacjeOd

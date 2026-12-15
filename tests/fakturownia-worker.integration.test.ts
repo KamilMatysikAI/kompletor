@@ -178,6 +178,32 @@ describe('Dokończenie integracji Fakturowni: ustawienia i okresowa synchronizac
     expect(api.dokumenty).toEqual([])
   })
 
+  it('rezerwacje poza Kompletorem: bez lokalnej rezerwacji i bez REZ, stan zarezerwowanego towaru z Fakturowni', async () => {
+    const stary = await product(db, 'BOMBKA-1', 10)
+    const nowy = await product(db, 'BOMBKA-2', 10)
+    await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'PRACA' } })
+    // zamówienie sprzed przełączenia trzyma lokalną rezerwację
+    await ingestOrder(db, order([{ productId: stary, qty: 2 }]), { now: start })
+    expect(await stockOf(db, stary)).toMatchObject({ physical: 10, reserved: 2 })
+    const pola = { 'fakturownia.zakres': 'pelny', 'fakturownia.stany': 'tak', 'fakturownia.tryb': 'zapis', 'fakturownia.rezerwacjeZewnetrzne': 'tak' }
+    await expect(zapisz(ustawienia({ ...pola, 'fakturownia.rezerwacje': 'tak' }))).rejects.toThrow('albo Kompletor, albo Fakturownia')
+    await zapisz(ustawienia(pola), krok(1))
+    expect(parseUstawieniaFakturowni((await db.organization.findFirst())!.settings)).toMatchObject({ rezerwacjeZewnetrzne: true, rezerwacje: false })
+
+    await ingestOrder(db, order([{ productId: nowy, qty: 3 }]), { now: krok(2) })
+    expect(await stockOf(db, nowy)).toMatchObject({ physical: 10, reserved: 0, available: 10 })
+    // Fakturownia ma już odjęte swoje rezerwacje: 8 i 7
+    const api = new AtrapaFakturowni()
+    api.towary = [{ id: 101, code: 'BOMBKA-1', warehouse_quantity: '8' }, { id: 102, code: 'BOMBKA-2', warehouse_quantity: '7' }]
+    const w = await uruchom(krok(3), api.fetch.bind(api))
+    expect(w).toMatchObject({ bledy: [], katalog: { zapisane: { stany: 2 }, pominiete: 0 } })
+    expect(w.rezerwacje).toBeUndefined()
+    expect(await stockOf(db, stary)).toMatchObject({ physical: 8, reserved: 0, available: 8 })
+    expect(await stockOf(db, nowy)).toMatchObject({ physical: 7, reserved: 0, available: 7 })
+    expect(api.dokumenty).toEqual([])
+    expect((await uruchom(krok(14), api.fetch.bind(api))).katalog?.zapisane).toEqual({ stany: 0, ceny: 0 })
+  })
+
   it('KOMP-11: odczyt 10 z Fakturowni nie przywraca wydanych 2 sztuk, gdy rezerwacja zewnętrzna nie jest rozliczona', async () => {
     const p = await product(db, 'BOMBKA-1', 10)
     await db.channelConfig.updateMany({ where: ACC.WOO_SD, data: { statusMode: 'PRACA' } })

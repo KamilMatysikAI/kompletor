@@ -29,6 +29,9 @@ export interface UstawieniaFakturowni {
   stany: boolean
   ceny: boolean
   rezerwacje: boolean
+  /** Rezerwacje zakłada Fakturownia poza Kompletorem (własny obieg firmy), a jej stan ma je już odjęte: Kompletor
+   *  nie trzyma lokalnych rezerwacji i bierze dostępność z Fakturowni (jak w obiegu ZK), bez własnych dokumentów REZ. */
+  rezerwacjeZewnetrzne?: boolean
   dokumenty: boolean
   korekty?: boolean
   obiegZk?: boolean
@@ -70,6 +73,7 @@ export function parseUstawieniaFakturowni(settings: Prisma.JsonValue | null | un
     stany: f['stany'] === true,
     ceny: f['ceny'] === true,
     rezerwacje: f['rezerwacje'] === true,
+    ...(f['rezerwacjeZewnetrzne'] === true ? { rezerwacjeZewnetrzne: true } : {}),
     dokumenty: f['dokumenty'] === true,
     ...(f['korekty'] === true ? { korekty: true } : {}),
     ...(f['obiegZk'] === true ? { obiegZk: true } : {}),
