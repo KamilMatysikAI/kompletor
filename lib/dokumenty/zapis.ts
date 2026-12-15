@@ -5,7 +5,8 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import type { AdapterManifest } from '../adaptery/kontrakt'
 import { organizationIdOf } from '../db'
 import { parseKonfiguracjaKsef, SRODOWISKA_FIRMY, type SrodowiskoFirmy, WZOR_FAKTUR, WZOR_KOREKT } from '../ksef/konfiguracja'
-import { normalizujWzor, OKRESY_RESETU, type OkresResetu, problemySerii } from '../ksef/numeracja'
+import { kluczOkresu, normalizujWzor, OKRESY_RESETU, type OkresResetu, problemySerii, type SeriaNumeracji } from '../ksef/numeracja'
+import { toWarsaw } from '../rdzen/kalendarz'
 import { requestFullReadInTx } from '../rdzen/kolejka-wfirmy'
 import { DEFAULT_WAREHOUSE, type Tx } from '../rdzen/stan'
 import { ETYKIETA_ZRODLA, type ZrodloStanu, ZRODLA_STANU, zrodloZMagazynu } from '../rdzen/zrodlo-stanu'
@@ -227,6 +228,114 @@ export async function zapiszUstawieniaDokumentow(db: PrismaClient, input: Formul
 
 type TxKlient = Prisma.TransactionClient
 
+const MIESIACE_DOPELNIACZ = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'września', 'października', 'listopada', 'grudnia']
+
+const ZNACZNIK = /\{(NR|MM|RRRR|DD|RR)\}/
+// klasy wspólne dla wyrażeń JS i Postgresa
+const GRUPA: Record<string, string> = { NR: '[1-9][0-9]*', MM: '[0-9]{2}', RRRR: '[0-9]{4}', DD: '[0-9]{2}', RR: '[0-9]{2}' }
+
+/**
+ * Wzór jako źródło wyrażenia. Dla JS numer i części daty to grupy nazwane, a powtórzony znacznik musi mieć tę samą
+ * wartość; dla bazy (operator ~) to luźniejszy filtr wstępny bez grup.
+ */
+function wzorJakoWyrazenie(pattern: string, dlaBazy = false): string {
+  const uzyte = new Set<string>()
+  const zrodlo = normalizujWzor(pattern).split(ZNACZNIK).map((c, i) => {
+    if (i % 2 === 0) return c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (dlaBazy) return GRUPA[c]
+    if (uzyte.has(c)) return `\\k<${c}>`
+    uzyte.add(c)
+    return `(?<${c}>${GRUPA[c]})`
+  })
+  return `^${zrodlo.join('')}$`
+}
+
+/** Czy części daty odczytane z numeru pasują do jakiegoś dnia od `dzien` wzwyż (nowa seria numeruje tylko naprzód). */
+function dataMozliwaOd(g: Record<string, string | undefined>, dzien: string): boolean {
+  const rok0 = Number(dzien.slice(0, 4))
+  // shortcut: rok dwucyfrowy i brak roku sprawdzane na 10 lat naprzód (jest w nich rok przestępny); kolizja dalsza niż
+  // za 10 lat się nie liczy, inaczej każdy stary numer z %y blokowałby zmiany na sto lat
+  const lata = (g.RRRR ? [Number(g.RRRR)] : Array.from({ length: 10 }, (_, i) => rok0 + i)).filter((r) => !g.RR || r % 100 === Number(g.RR))
+  const miesiace = g.MM ? [Number(g.MM)] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  return lata.some((r) => miesiace.some((m) => {
+    const ostatni = new Date(Date.UTC(r, m, 0)).getUTCDate()
+    const d = g.DD ? Number(g.DD) : ostatni
+    return m >= 1 && m <= 12 && d >= 1 && d <= ostatni && `${r}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` >= dzien
+  }))
+}
+
+/** Części numeru, jeśli seria o tym wzorze może go jeszcze wystawić (od `dzien`); inaczej null. */
+function trafienie(re: RegExp, numer: string, dzien: string): Record<string, string | undefined> | null {
+  const g = re.exec(numer)?.groups
+  return g && dataMozliwaOd(g, dzien) ? g : null
+}
+
+/**
+ * Szkielet numeru: znaczniki dają same cyfry, więc po zwinięciu każdego ciągu cyfr do # wszystkie numery serii mają
+ * ten sam szkielet. Serie o różnych szkieletach nigdy nie dadzą tego samego numeru. Celowo ostrzejsze niż minimum
+ * (%N/%M/%Y i %N/13/%Y też mają ten sam szkielet): w zamian reguła jest pewna i prosta do opisania w panelu.
+ */
+const szkielet = (pattern: string): string => normalizujWzor(pattern).replace(/\{(NR|MM|RRRR|DD|RR)\}/g, '0').replace(/\d+/g, '#')
+
+/** Czy numer o tych częściach daty przypada na bieżący okres licznika (po resecie licznik zaczyna od 1). */
+function wTymOkresie(g: Record<string, string | undefined>, reset: string, dzien: string): boolean {
+  if (reset === 'NIGDY') return true
+  const rokOk = g.RRRR ? g.RRRR === dzien.slice(0, 4) : g.RR === dzien.slice(2, 4)
+  return rokOk && (reset === 'ROK' || g.MM === dzien.slice(5, 7))
+}
+
+/**
+ * Pierwszy wystawiony numer (dowolnej serii, także tej samej przed zmianą wzoru), który nowa seria mogłaby jeszcze
+ * wystawić: wysyłka odmawia numeru zajętego w firmie, bez względu na okres. `ciag` to licznik, który seria ciągnie
+ * dalej; numerów do niego włącznie w bieżącym okresie już nie wystawi.
+ */
+async function zajetyNumer(tx: TxKlient, organizationId: string, nowa: SeriaNumeracji, dzien: string, ciag: number): Promise<{ numer: string; seriaKod: string | null } | undefined> {
+  const [re, filtr] = [new RegExp(wzorJakoWyrazenie(nowa.pattern)), wzorJakoWyrazenie(nowa.pattern, true)]
+  // partiami po indeksie (organizationId, numer), żeby długa historia faktur nie trafiła do pamięci naraz
+  for (let po = ''; ;) {
+    const partia = await tx.$queryRaw<{ numer: string; seriaKod: string | null }[]>`
+      SELECT numer, "seriaKod" FROM "KsefInvoiceDraft"
+      WHERE "organizationId" = ${organizationId} AND numer > ${po} AND numer ~ ${filtr} ORDER BY numer LIMIT 500`
+    const zajety = partia.find((k) => {
+      const g = trafienie(re, k.numer, dzien)
+      return !!g && !(Number(g.NR) <= ciag && wTymOkresie(g, nowa.resetPeriod, dzien))
+    })
+    const ostatni = partia.at(-1)
+    if (zajety || !ostatni || partia.length < 500) return zajety
+    po = ostatni.numer
+  }
+}
+
+type SeriaZapisana = { code: string; pattern: string; resetPeriod: string }
+
+const takaSamaSeria = (a: SeriaZapisana, b: SeriaZapisana): boolean =>
+  a.code === b.code && a.resetPeriod === b.resetPeriod && normalizujWzor(a.pattern) === normalizujWzor(b.pattern)
+
+/** Odmowa zmiany wzoru albo resetu kodu, którego licznik ma numery w tym okresie. */
+function odmowaZmianyLicznika(w: SeriaZapisana & { lastNo: number }, dzien: string): never {
+  const inaczej = `Możesz użyć serii ${w.code} z jej wzorem ${w.pattern} i resetem ${w.resetPeriod} albo od razu przejść na nowy kod serii z innym wzorem.`
+  if (w.resetPeriod === 'NIGDY') throw new UstawieniaDokumentowError(`Seria ${w.code} bez resetu ma już wystawione dokumenty (ostatni nr ${w.lastNo}), więc jej wzoru ani resetu nie zmienisz. ${inaczej}`)
+  const [rok, miesiac] = [Number(dzien.slice(0, 4)), Number(dzien.slice(5, 7))]
+  const od = w.resetPeriod === 'ROK' ? `1 stycznia ${rok + 1}` : `1 ${MIESIACE_DOPELNIACZ[miesiac % 12]} ${miesiac === 12 ? rok + 1 : rok}`
+  throw new UstawieniaDokumentowError(`Seria ${w.code} ma już numery w tym okresie (ostatni nr ${w.lastNo}). Jej wzór i reset zmienisz od ${od}, inaczej numer powtórzyłby się albo numeracja straciłaby ciągłość. ${inaczej}`)
+}
+
+/**
+ * Nowa albo zmieniona seria nie może ciągnąć licznika, który ma numery w tym okresie, z innym wzorem lub resetem,
+ * ani dawać numerów innej serii z numerami w tym okresie: numer powtórzyłby się albo numeracja straciłaby ciągłość
+ * (art. 106e ust. 1 pkt 2 ustawy o VAT). Przejście na nowy kod z innymi numerami jest dozwolone (kilka serii).
+ */
+async function sprawdzZmianeSerii(tx: TxKlient, organizationId: string, stara: SeriaNumeracji | null, nowa: SeriaNumeracji | null, dzien: string): Promise<void> {
+  if (!nowa || (stara && takaSamaSeria(stara, nowa))) return
+  const trwajace = await tx.invoiceNumberSeries.findMany({
+    where: { organizationId, code: nowa.code, periodKey: { in: [kluczOkresu('ROK', dzien), kluczOkresu('MIESIAC', dzien), kluczOkresu('NIGDY', dzien)] }, lastNo: { gt: 0 } },
+    select: { code: true, lastNo: true, resetPeriod: true, pattern: true },
+  })
+  for (const w of trwajace) if (!takaSamaSeria(w, nowa)) odmowaZmianyLicznika(w, dzien)
+  const zajety = await zajetyNumer(tx, organizationId, nowa, dzien, trwajace[0]?.lastNo ?? 0)
+  if (zajety) throw new UstawieniaDokumentowError(`Wzór numeru ${nowa.pattern} powtórzyłby numer ${zajety.numer} wystawiony już w serii ${zajety.seriaKod ?? 'bez kodu'}. Wybierz inny wzór.`)
+}
+
 /**
  * Walidacja formularza „Dokumenty sprzedaży” (rzuca UstawieniaDokumentowError) i zapis do wykonania w transakcji
  * wołającego (razem ze źródłem stanu jednym zapisem). Zapis zwraca `true`, gdy coś się zmieniło.
@@ -329,6 +438,20 @@ function planDokumentow(db: PrismaClient, input: FormularzDokumentow, actorId: s
     const wzOd = input.wzBezFaktury ? (f['wzBezFaktury'] === true && typeof f['wzBezFakturyOd'] === 'string' ? f['wzBezFakturyOd'] : (await teraz()).toISOString()) : null
     if (wzOd) faktury['wzBezFakturyOd'] = wzOd
     else delete faktury['wzBezFakturyOd']
+    const przedSerie = parseKonfiguracjaKsef(settings)
+    const dzienSerii = toWarsaw(await teraz()).day
+    const nowaFaktur = seriaKod ? { code: seriaKod, pattern: seriaWzor, resetPeriod: seriaReset } : null
+    // pola serii korekt pominięte w formularzu = seria korekt bez zmian
+    const nowaKorekt = korKod === undefined ? przedSerie.seriaKorekt : korKod ? { code: korKod, pattern: korWzor, resetPeriod: korReset } : null
+    const bezZmian = (x: SeriaNumeracji | null, y: SeriaNumeracji | null): boolean => (x && y ? takaSamaSeria(x, y) : x === y)
+    // obie serie dają numery bez kodu, więc po zmianie którejkolwiek muszą się różnić kodem i wyrenderowanym numerem
+    if (nowaFaktur && nowaKorekt && !(bezZmian(przedSerie.seria, nowaFaktur) && bezZmian(przedSerie.seriaKorekt, nowaKorekt))) {
+      if (nowaFaktur.code === nowaKorekt.code) throw new UstawieniaDokumentowError('Seria korekt musi mieć inny kod niż seria faktur')
+      if (szkielet(nowaFaktur.pattern) === szkielet(nowaKorekt.pattern)) throw new UstawieniaDokumentowError('Seria korekt musi mieć inny wzór numeru niż seria faktur, różny czymś poza cyframi (np. końcówką /K), inaczej numery mogłyby się powtórzyć')
+    }
+    await sprawdzZmianeSerii(tx, organizationId, przedSerie.seria, nowaFaktur, dzienSerii)
+    // brak pól serii korekt w formularzu = bez zmian
+    if (korKod !== undefined) await sprawdzZmianeSerii(tx, organizationId, przedSerie.seriaKorekt, nowaKorekt, dzienSerii)
     const ksef: Json = { ...k, konsumenciDoKsef: input.konsumenciDoKsef }
     if (seriaKod) Object.assign(ksef, { seriaKod, seriaWzor, seriaReset })
     else for (const key of ['seriaKod', 'seriaWzor', 'seriaReset']) delete ksef[key]
