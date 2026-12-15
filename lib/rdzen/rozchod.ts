@@ -9,7 +9,7 @@ import { rozpiszNaJednostkiBazowe, splitBundlePrice, wartoscPozycjiGr } from './
 import { type PrzelicznikiPozycji, przelicznikiPozycji, wartoscCzesciGr } from './zamiana'
 import { forcePushForOrder } from './propagacja'
 import { czekaNaPrzedsprzedaz, flagsOf, mergeFlags, ODMOWA_PRZEDSPRZEDAZ, releaseOrder } from './rezerwacja'
-import { alert, advisoryLock, type Db, DEFAULT_WAREHOUSE, orderLockKey, outbox, runTx, StockBook, type Tx } from './stan'
+import { alert, type Db, DEFAULT_WAREHOUSE, lockOrder, outbox, runTx, StockBook, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
 import { zamknijAlertySciezki } from './sciezka-alerty'
 import { blokadaPakowaniaFakturaBl, brakiJakoWydanePoFakturzeBlInTx, fakturaZBl, kontoWPodgladzie, odmowaPakowaniaFakturaBl, oznaczPominietaFaktureBl, PRZED_SPAKOWANIEM, zglosDwieFaktury, zglosFaktureBlPoSpakowaniu, zglosFaktureBlWKolejce, zglosTowarPoFakturzeBl } from './faktura-bl'
@@ -128,12 +128,6 @@ export const WZ_SCHEDULE_MS = FIND_SCHEDULE_MS
 export const LIMIT_ERROR_PREFIX = 'LIMIT:'
 /** Powód próby po trzech nieudanych `find` (niejednoznaczny: dokument nie powstał, ale wFirma nie odmówiła). */
 const INVOICE_NOT_FOUND = 'timeout: faktury nie znaleziono po 3 próbach'
-
-async function lockOrder(tx: Tx, orderId: string): Promise<Order> {
-  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
-  await advisoryLock(tx, orderLockKey(o))
-  return tx.order.findUniqueOrThrow({ where: { id: orderId } })
-}
 
 // ─── Spakowanie (T9) ─────────────────────────────────────────────────────────
 

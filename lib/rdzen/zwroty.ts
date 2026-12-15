@@ -15,10 +15,10 @@
 // historii (towar poza sprzedażą). Flaga `doKorekty` schodzi, chyba że zamówienie ma wystawiony dokument sprzedaży
 // (wtedy alert „Faktura do korekty”: korektę dokumentu robi się w programie do faktur). Anulowanie po wydaniu
 // (`cancelInTx`) zostawia `doKorekty`; zwrot całości jednym krokiem: `przyjmijZwrotPoAnulowaniu`.
-import type { Order, Prisma, Return, ReturnDisposition, ReturnKind } from '@prisma/client'
+import type { Prisma, Return, ReturnDisposition, ReturnKind } from '@prisma/client'
 import { mergeFlags } from './rezerwacja'
 import { FIND_SCHEDULE_MS, FindValidationError, type QueueCtx, validateFound, WfirmaLimitError } from './rozchod'
-import { advisoryLock, alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, orderLockKey, outbox, partsOf, runTx, StockBook, type Tx } from './stan'
+import { advisoryLock, alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, lockOrder, outbox, partsOf, runTx, StockBook, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
 import { ALERT_ZWROT_PRZESYLKI } from '../wysylka/reguly-drogi'
 import type { Ctx } from './zamowienia'
@@ -68,12 +68,6 @@ export interface ReturnItem {
 }
 
 export const correctionPrefix = (returnId: string) => `zwrot/${returnId}/`
-
-async function lockOrder(tx: Tx, orderId: string): Promise<Order> {
-  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
-  await advisoryLock(tx, orderLockKey(o))
-  return tx.order.findUniqueOrThrow({ where: { id: orderId } })
-}
 
 async function lockReturn(tx: Tx, returnId: string): Promise<Return & { lines: Prisma.ReturnLineGetPayload<object>[] }> {
   const r0 = await tx.return.findUniqueOrThrow({ where: { id: returnId } })

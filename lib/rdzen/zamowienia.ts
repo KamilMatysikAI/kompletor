@@ -56,6 +56,7 @@ import {
   type Db,
   DEFAULT_WAREHOUSE,
   loadCatalog,
+  lockOrder as lockOrderById,
   orderLockKey,
   partsOf,
   runTx,
@@ -1690,12 +1691,6 @@ async function applyPaymentInTx(
   await tx.orderEvent.create({ data: { orderId, kind: eventKind, actorId, data: { payment } } })
   if (wyjasnione) await tx.orderEvent.create({ data: { orderId, kind: 'WYJASNIONE', actorId, data: { status: upd.status, powod: 'pełna wpłata po niedopłacie' } } })
   return (upd.status ?? current.status) as OrderStatus
-}
-
-async function lockOrderById(tx: Tx, orderId: string): Promise<Order> {
-  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
-  await advisoryLock(tx, orderLockKey(o))
-  return tx.order.findUniqueOrThrow({ where: { id: orderId } })
 }
 
 async function bookForOrder(tx: Tx, orderId: string, wh: string, extra: readonly string[] = []): Promise<{ book: StockBook; cat: Map<string, CatalogEntry> }> {

@@ -4,7 +4,7 @@ import { fakturaZBl } from './faktura-bl'
 import { forcePushForOrder } from './propagacja'
 import { addReservation, flagsOf, hasOpenShortage, hintAllocate, mergeFlags, reserveUnits } from './rezerwacja'
 import { czyZamiennik, LINIA_ZAMIANY } from './zamiana'
-import { advisoryLock, alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, orderLockKey, outbox, partsOf, qtyChannelPodzamowienia, runTx, StockBook, type Tx } from './stan'
+import { advisoryLock, alert, type Db, DEFAULT_WAREHOUSE, loadCatalog, lockOrder as lockOrderById, orderLockKey, outbox, partsOf, qtyChannelPodzamowienia, runTx, StockBook, type Tx } from './stan'
 import type { Ctx } from './zamowienia'
 import { PRZEDROSTEK_KOMPLETU_PO_FAKTURZE, REZERWACJA_POZA_FAKTURA } from './komplet-po-fakturze'
 
@@ -65,11 +65,7 @@ export async function odmowaPodzialuPoEtykiecie(tx: Tx, o: { id: string; parentO
   return moduly.length ? komunikatPodzialuPoEtykiecie(await przewoznicyAnulujaZKompletora(moduly)) : null
 }
 
-export async function lockOrderById(tx: Tx, orderId: string) {
-  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
-  await advisoryLock(tx, orderLockKey(o))
-  return tx.order.findUniqueOrThrow({ where: { id: orderId } })
-}
+export { lockOrderById }
 
 async function lockLineOrder(tx: Tx, orderLineId: string) {
   const line = await tx.orderLine.findUniqueOrThrow({ where: { id: orderLineId }, include: { order: true } })
