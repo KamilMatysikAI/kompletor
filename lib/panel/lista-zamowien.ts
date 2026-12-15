@@ -2,10 +2,10 @@
 // Osobno od `ordersPage` (lib/panel/dane.ts), żeby nie ruszać wspólnego modelu wiersza: lista pokazuje przy KAŻDEJ
 // pozycji, czy brakuje do niej towaru (otwarte braki z `Shortage.orderLineId`), zamiast ogólnej plakietki
 // „brakuje: N poz.” przy zamówieniu.
-import type { Channel, PrismaClient } from '@prisma/client'
+import type { PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
 import { OPEN_SHORTAGE, productInfo, ZGLOSZONY_W_CIENIU } from './dane'
-import { bezpiecznyAdresZdjecia } from '@/lib/produkty/zdjecia-url'
+import { adresZdjeciaOferty, zdjeciaOfert } from '@/lib/produkty/zdjecia-ofert'
 import { buildListLines, type ListLine } from './lista-zamowien-linie'
 
 export { buildListLines, isMissing, type ListLine } from './lista-zamowien-linie'
@@ -33,14 +33,14 @@ export async function orderListLines(db: PrismaClient, orderIds: string[]): Prom
     return { ...l, shortages }
   })
   const ids = withFixes.flatMap((l) => [l.productId, ...l.shortages.map((s) => s.productId)]).filter((x): x is string => !!x)
-  const [info, zdjecia, oferty] = await Promise.all([
+  const [info, zdjecia, zdjecieOferty] = await Promise.all([
     productInfo(db, ids),
     db.productImage.findMany({
       where: { productId: { in: [...new Set(withFixes.flatMap((l) => l.productId ? [l.productId] : []))] } },
       orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
       select: { id: true, productId: true, sourceUrl: true },
     }),
-    zdjeciaOfert(db, withFixes),
+    zdjeciaOfert(db, withFixes.map((l) => ({ ...l.order, offerId: l.offerId }))),
   ])
   const glowne = new Map<string, string>()
   const lokalne = new Map<string, string>()
@@ -49,38 +49,12 @@ export async function orderListLines(db: PrismaClient, orderIds: string[]): Prom
     if (z.sourceUrl) lokalne.set(JSON.stringify([z.productId, z.sourceUrl]), z.id)
   }
   return buildListLines(withFixes.map((l) => {
-    const oferta = l.offerId && oferty.get(klucz(l.order, l.offerId))
+    const oferta = zdjecieOferty({ ...l.order, offerId: l.offerId })
     if (!oferta) return l
-    if (l.order.channel === 'ALLEGRO') {
-      const url = new URL(oferta.url)
-      return url.origin === 'https://a.allegroimg.com' ? { ...l, zdjecieOferty: url.href } : l
-    }
-    const zdjecie = lokalne.get(JSON.stringify([l.productId, oferta.url]))
-    return zdjecie ? { ...l, zdjecie } : { ...l, zdjecieOferty: `/api/produkty/oferty/${oferta.id}` }
+    // Woo: zdjęcie już pobrane do produktu z tego adresu = zdjęcie lokalne zamiast pośrednika
+    const zdjecie = l.order.channel === 'ALLEGRO' ? undefined : lokalne.get(JSON.stringify([l.productId, oferta.url]))
+    if (zdjecie) return { ...l, zdjecie }
+    const src = adresZdjeciaOferty(l.order.channel, oferta)
+    return src ? { ...l, zdjecieOferty: src } : l
   }), info, glowne)
-}
-
-type Konto = { channel: Channel; channelAccountId: string }
-const klucz = (konto: Konto, id: string) => JSON.stringify([konto.channel, konto.channelAccountId, id])
-
-async function zdjeciaOfert(db: PrismaClient, lines: { order: Konto; offerId: string | null }[]) {
-  const konta = new Map<string, Konto & { externalId: { in: string[] } }>()
-  for (const { order, offerId } of lines) {
-    if (!offerId || (order.channel !== 'ALLEGRO' && order.channel !== 'WOO')) continue
-    const key = klucz(order, '')
-    const konto = konta.get(key) ?? { ...order, externalId: { in: [] as string[] } }
-    konto.externalId.in.push(offerId)
-    konta.set(key, konto)
-  }
-  const out = new Map<string, { id: string; url: string }>()
-  if (!konta.size) return out
-  const rows = await db.channelOfferRead.findMany({
-    where: { OR: [...konta.values()] },
-    select: { id: true, channel: true, channelAccountId: true, externalId: true, imageUrls: true },
-  })
-  for (const row of rows) {
-    const url = row.imageUrls.find(bezpiecznyAdresZdjecia)
-    if (url) out.set(klucz(row, row.externalId), { id: row.id, url })
-  }
-  return out
 }

@@ -9,6 +9,7 @@ import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
 import { uwagiKlientaDoPakowania, type MiejsceUwag } from '../klienci/odczyt'
 import { koszykiZamowien } from '../koszyki/koszyki'
 import { glowneZdjecia } from '../produkty/zdjecia'
+import { zapasoweZdjeciaOfert } from '../produkty/zdjecia-ofert'
 import { organizationIdOf } from '@/lib/db'
 import { accountDisplayName, CARRIER_LABEL, channelPrefix } from '@/lib/panel/format'
 import { czekajaceNaPrzedsprzedaz, flagsOf } from '@/lib/rdzen/rezerwacja'
@@ -62,6 +63,8 @@ export interface PozycjaZbierania {
   jednostka: 'szt' | 'g'
   /** główne zdjęcie produktu (id do /api/produkty/zdjecia/<id>); brak = zaślepka. */
   zdjecie?: string | null
+  /** zdjęcie z oferty kanału, gdy pozycja nie ma zdjęcia produktu (adres do `<img>`). */
+  zdjecieOferty?: string
   /** waga jednej sztuki z karty produktu (g); podpowiedź wagi paczki. */
   wagaSztukiG?: number | null
   /** wymiary jednej sztuki z karty produktu (dł., szer., wys. w cm); podpowiedź gabarytu. */
@@ -296,6 +299,10 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
   const loc = new Map<string, string>()
   for (const s of stocks) if (s.location?.trim() && !loc.has(s.productId)) loc.set(s.productId, s.location.trim())
   const zdj = await glowneZdjecia(q, [...prod.keys()]) // miniatury na stanowisku i karcie zbierania
+  const zdjOfert = await zapasoweZdjeciaOfert(
+    q,
+    orders.flatMap((o) => o.lines.filter((l) => !l.removed && !(l.productId && zdj.has(l.productId))).map((l) => ({ id: l.id, offerId: l.offerId, channel: o.channel, channelAccountId: o.channelAccountId }))),
+  )
   const koszyki = await koszykiZamowien(q, orders.map((o) => o.id))
   // notatki biura dla pakującego; treść tylko do ekranu i karty (nie do logów)
   const notatki = await q.orderNote.findMany({ where: { orderId: { in: orders.map((o) => o.id) }, showOnCard: true }, orderBy: { createdAt: 'asc' }, select: { orderId: true, body: true } })
@@ -345,6 +352,10 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
       if (p.ilosc > brak) pozycje.push({ ...p, ilosc: p.ilosc - brak })
     }
     const pozycjeBezStanu: BrakujacaPozycja[] = []
+    // zdjęcie oferty tylko dla towaru samej oferty: składnik zestawu nie dostaje zdjęcia całego zestawu
+    const produktLinii = new Map(o.lines.map((l) => [l.id, l.productId]))
+    const zdjecieOfertyPozycji = (p: PozycjaZbierania) =>
+      p.productId && (zdj.has(p.productId) || p.productId !== produktLinii.get(p.orderLineId)) ? undefined : zdjOfert.get(p.orderLineId)
     for (const l of o.lines) {
       const q = l.qty - l.qtyRejected
       if (l.removed || q <= 0) continue
@@ -411,7 +422,7 @@ export async function wczytajZamowienia(db: Db, ids: string[], opcje: { tx?: Pri
       tylkoBezStanu: pozycje.length === 0 && brakujace.length === 0 && pozycjeBezStanu.length > 0,
       pozycjeBezStanu,
       ponownaWysylka: !pozycje.length && !brakujace.length && !pozycjeBezStanu.length ? (zrodloPonownejWysylki(o)?.numer ?? null) : null,
-      pozycje: sortujPoLokalizacji(pozycje.map((p) => ({ ...p, zdjecie: p.productId ? (zdj.get(p.productId) ?? null) : null }))),
+      pozycje: sortujPoLokalizacji(pozycje.map((p) => ({ ...p, zdjecie: p.productId ? (zdj.get(p.productId) ?? null) : null, zdjecieOferty: zdjecieOfertyPozycji(p) }))),
       migawka: migawkaPozycji(o.lines, brakLinii),
       koszyk: koszyki.get(o.id) ?? null,
     })

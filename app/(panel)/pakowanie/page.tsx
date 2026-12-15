@@ -16,7 +16,7 @@ import { requireSession } from '@/lib/panel/kontekst'
 import { sesjaZamowien } from '@/lib/stanowisko/cwiczenie'
 import { ustawieniaStanowiska } from '@/lib/stanowisko/ustawienia'
 import { idZamowien } from '@/lib/stanowisko/zamowienia'
-import { Miniatura } from '../_komponenty/miniatura'
+import { MiniaturaOferty } from '../_komponenty/miniatura-oferty'
 import { StanDrukarek } from '../_komponenty/stan-drukarek'
 import { KlikalneWiersze } from '../_komponenty/wiersze'
 import { przypnijDoKolejki, przyjechal } from './akcje'
@@ -48,7 +48,7 @@ function shortTitle(t: string): string {
 function Produkt({ l }: { l: QueueRow['lines'][number] }) {
   return (
     <span className="pi" title={[l.title, l.sku, l.lokalizacja ? `półka ${l.lokalizacja}` : null, opcjeTekst(l.opcje) || null].filter(Boolean).join(' · ')}>
-      <Miniatura title={l.title} zdjecie={l.zdjecie} />
+      <MiniaturaOferty title={l.title} zdjecie={l.zdjecie} src={l.zdjecieOferty} />
       <span className="pn">
         {l.lokalizacja && <span className="lok mono">{l.lokalizacja}</span>} {shortTitle(l.title)}{' '}
         <b className="nowrap">× {l.unit === 'SZT' ? l.qty : qty(l.qty, l.unit)}{l.bundle ? ' (zestaw)' : ''}</b>

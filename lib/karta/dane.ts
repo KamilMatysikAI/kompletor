@@ -24,6 +24,7 @@ import { ALERT_OTWORZ_RECZNIE, kanalBezSklepu, otwarcieWKanaleMozliwe } from '@/
 import { KLUCZ_OTWARCIA_PRZYWROCONEGO } from '@/lib/rdzen/otwarcie-przywroconego'
 import { type PowiazanieOferty, powiazaniaOfert } from './powiaz'
 import { glowneZdjecia } from '../produkty/zdjecia'
+import { zapasoweZdjeciaOfert } from '../produkty/zdjecia-ofert'
 import { TYLKO_RECZNE } from './pozycje'
 import { cyfroweKarty, type CyfroweKarty } from '../cyfrowe/karta'
 import { modulPayuGotowy } from '../platnosci-online/konfiguracja'
@@ -114,6 +115,8 @@ export interface DaneKarty {
   ostatniaZmiana: Date | null
   /** główne zdjęcie produktu pozycji (id produktu → id zdjęcia); brak w mapie = zaślepka. */
   zdjecia: Map<string, string>
+  /** zdjęcie z oferty kanału dla pozycji bez zdjęcia produktu (Order.lines[].id → adres do `<img>`). */
+  zdjeciaOfert: Map<string, string>
   /** stan produktów pozycji (suma magazynów): na półce i dostępne (bez rezerwacji); brak w mapie = bez stanu. */
   stanyProduktow: Map<string, { fizycznie: number; dostepne: number }>
   /** waluta zamówienia (`Order.currency`, lib/rdzen/waluta.ts); kwoty karty są w tej walucie. */
@@ -212,6 +215,11 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
   const sw = wierszOtwarcia?.state
   const otwarcieSklepu = sw === 'OCZEKUJE' || sw === 'WYSYLANIE' ? 'CZEKA' : sw === 'WYSLANE' ? 'ZMIENIONY' : null
   const waluta = await walutaZamowienia(db, o)
+  const zdjecia = await glowneZdjecia(db, o.lines.map((l) => l.productId).filter((x): x is string => !!x))
+  const zdjeciaOfert = await zapasoweZdjeciaOfert(
+    db,
+    o.lines.filter((l) => !l.removed && !(l.productId && zdjecia.has(l.productId))).map((l) => ({ id: l.id, offerId: l.offerId, channel: o.channel, channelAccountId: o.channelAccountId })),
+  )
   const now = opts.now ?? new Date()
   // linki zamówienia czytamy zawsze (aktywny link zostaje widoczny także po wyłączeniu modułu), numer tylko przy module
   const [gotowy, linki] = await Promise.all([modulPayuGotowy(db), linkiZamowienia(db, o.id, env, 6, now)])
@@ -250,7 +258,8 @@ export async function daneKarty(db: Db, id: string, osoba: { userId: string; upr
     powiazaniaPozycji,
     sasiedzi: { poprzednie: poprzednie?.id ?? null, nastepne: nastepne?.id ?? null },
     ostatniaZmiana: o.events[0]?.createdAt ?? null,
-    zdjecia: await glowneZdjecia(db, o.lines.map((l) => l.productId).filter((x): x is string => !!x)),
+    zdjecia,
+    zdjeciaOfert,
     stanyProduktow,
     waluta,
     cyfrowe: o.lines.some((l) => l.productId && o.products.get(l.productId)?.kind === 'DIGITAL') ? await cyfroweKarty(db, o, konto?.statusMode ?? null, { env, now: opts.now }) : null,

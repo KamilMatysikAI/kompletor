@@ -6,6 +6,7 @@ import type { Carrier, Channel, PaymentState, Prisma, PrismaClient, Unit } from 
 import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
 import { czekajaceNaPrzedsprzedaz } from '@/lib/rdzen/rezerwacja'
 import { glowneZdjecia } from '../produkty/zdjecia'
+import { zapasoweZdjeciaOfert } from '../produkty/zdjecia-ofert'
 import { plikLogo } from '../firma/logo'
 import { organizationIdOf } from '@/lib/db'
 import { accountName, accounts } from '@/lib/panel/dane'
@@ -64,6 +65,8 @@ export interface QueueLine {
   title: string
   /** główne zdjęcie produktu; brak = zaślepka. */
   zdjecie?: string | null
+  /** zdjęcie z oferty kanału, gdy produkt pozycji nie ma zdjęcia (adres do `<img>`). */
+  zdjecieOferty?: string
   sku: string | null
   qty: number
   unit: Unit
@@ -212,7 +215,7 @@ export async function queueRows(
         blOrderId: true,
         parentOrderId: true,
         flags: true,
-        lines: { where: { removed: false }, orderBy: { createdAt: 'asc' }, select: { productId: true, qty: true, channelName: true, channelSku: true, channelOptions: true } },
+        lines: { where: { removed: false }, orderBy: { createdAt: 'asc' }, select: { id: true, offerId: true, productId: true, qty: true, channelName: true, channelSku: true, channelOptions: true } },
         events: { where: { kind: 'SPAKOWANE' }, orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
       },
     }),
@@ -236,6 +239,10 @@ export async function queueRows(
     : []
   const byId = new Map(prods.map((p) => [p.id, { ...p, zone: productZone(p, rules).zone }]))
   const zdj = await glowneZdjecia(db, ids) // miniatury w kolejce pakowania
+  const zdjOfert = await zapasoweZdjeciaOfert(
+    db,
+    orders.flatMap((o) => o.lines.filter((l) => !(l.productId && zdj.has(l.productId))).map((l) => ({ id: l.id, offerId: l.offerId, channel: o.channel, channelAccountId: o.channelAccountId }))),
+  )
   // lokalizacja przy każdej pozycji i koszyk zamówienia
   const [stocks, koszyki, waluty, karty] = await Promise.all([
     ids.length ? db.stock.findMany({ where: { productId: { in: ids }, warehouseId: DEFAULT_WAREHOUSE, location: { not: null } }, select: { productId: true, location: true } }) : [],
@@ -285,7 +292,7 @@ export async function queueRows(
       cwiczenie: cwiczenia.get(o.id) ?? null,
       koszyk: koszyki.get(o.id) ?? null,
       karta: kartaZamowienia.get(o.id) ?? null,
-      lines: lines.map(({ l, p }) => ({ lokalizacja: p ? (lok.get(p.id) ?? null) : null, zdjecie: p ? (zdj.get(p.id) ?? null) : null, title: p?.title ?? l.channelName ?? l.channelSku ?? 'pozycja bez powiązania z produktem', sku: p?.sku ?? l.channelSku ?? null, qty: l.qty, unit: p?.unit ?? 'SZT', bundle: p?.kind === 'BUNDLE', ...opcjeLinii(l.channelOptions) })),
+      lines: lines.map(({ l, p }) => ({ lokalizacja: p ? (lok.get(p.id) ?? null) : null, zdjecie: p ? (zdj.get(p.id) ?? null) : null, zdjecieOferty: zdjOfert.get(l.id), title: p?.title ?? l.channelName ?? l.channelSku ?? 'pozycja bez powiązania z produktem', sku: p?.sku ?? l.channelSku ?? null, qty: l.qty, unit: p?.unit ?? 'SZT', bundle: p?.kind === 'BUNDLE', ...opcjeLinii(l.channelOptions) })),
     }
   })
   return { rows, truncated, hidden, konczyBl }

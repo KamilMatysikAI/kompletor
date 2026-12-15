@@ -110,9 +110,12 @@ export interface NastepneDoSpakowania {
   pozycji: number
 }
 
-function Miniatura({ zdjecie }: { zdjecie?: string | null }) {
-  // główne zdjęcie produktu; bez zdjęcia zaślepka „brak” w stałym miejscu
+function Miniatura({ zdjecie, zdjecieOferty }: { zdjecie?: string | null; zdjecieOferty?: string }) {
+  // główne zdjęcie produktu, bez niego zdjęcie z oferty kanału; bez obu zaślepka „brak” w stałym miejscu
+  const [blad, setBlad] = useState<string>()
   if (zdjecie) return <img className="st-thumb" src={zdjecieUrl(zdjecie, 'm')} alt="" width={96} height={96} loading="lazy" />
+  if (zdjecieOferty && zdjecieOferty !== blad)
+    return <img className="st-thumb" src={zdjecieOferty} referrerPolicy="no-referrer" alt="" width={96} height={96} loading="lazy" onError={() => setBlad(zdjecieOferty)} />
   return (
     <span className="st-thumb" aria-hidden="true">
       brak
@@ -1544,7 +1547,7 @@ function Pozycje({
           const gotowe = zeb + (b?.ilosc ?? 0) >= p.ilosc
           return (
             <li key={p.klucz} className={`st-poz ${gotowe ? (b ? 'brak' : 'gotowe') : ''}`}>
-              <Miniatura zdjecie={p.zdjecie} />
+              <Miniatura zdjecie={p.zdjecie} zdjecieOferty={p.zdjecieOferty} />
               <div className="st-poz-lok mono">{p.lokalizacja ?? '—'}</div>
               <div className="st-poz-opis">
                 <div className="st-poz-nazwa">
