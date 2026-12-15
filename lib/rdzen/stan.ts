@@ -3,7 +3,7 @@
 //   (1) blokada doradcza zamówienia → (2) wiersze Stock rosnąco po productId → (3) Order/OrderLine/Reservation/…
 // `db`/`tx` to zawsze klient jednej firmy (lib/db.ts, RLS) — surowe SQL widzi tylko jej wiersze, a
 // INSERT bez "organizationId" dostaje firmę z sesji. Klucze blokad doradczych zawierają firmę (blokady są globalne).
-import type { Prisma, PrismaClient } from '@prisma/client'
+import type { Order, Prisma, PrismaClient } from '@prisma/client'
 
 export type Tx = Prisma.TransactionClient
 export type Db = PrismaClient
@@ -62,6 +62,13 @@ export async function tryAdvisoryLock(tx: Tx, key: string): Promise<boolean> {
 
 export function orderLockKey(o: { organizationId: string; channel: string; channelAccountId: string; externalId: string }): string {
   return `order:${o.organizationId}:${o.channel}:${o.channelAccountId}:${o.externalId}`
+}
+
+/** Ładuje zamówienie, bierze jego blokadę doradczą i przeładowuje już pod blokadą (kolejność blokad: pkt (1) powyżej). */
+export async function lockOrder(tx: Tx, orderId: string): Promise<Order> {
+  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
+  await advisoryLock(tx, orderLockKey(o))
+  return tx.order.findUniqueOrThrow({ where: { id: orderId } })
 }
 
 export interface StockRow {

@@ -8,7 +8,7 @@ import type { Order, OrderStatus } from '@prisma/client'
 import { dokumentPrzedWydaniem, parseUstawieniaDokumentow } from '../dokumenty/ustawienia'
 import { czekaNaPrzedsprzedaz, flagsOf, hintAllocate, mergeFlags } from './rezerwacja'
 import { wydajZMagazynuWlasnegoInTx } from './rozchod'
-import { advisoryLock, type Db, DEFAULT_WAREHOUSE, orderLockKey, runTx, type Tx } from './stan'
+import { type Db, DEFAULT_WAREHOUSE, lockOrder, runTx, type Tx } from './stan'
 import { zrodloStanu } from './zrodlo-stanu'
 import { zamknijAlertySciezki } from './sciezka-alerty'
 import { zdejmijCelSciezkiTx, zdejmijOsiagnietyCelTx } from './sciezka-cel'
@@ -16,6 +16,8 @@ import { fakturyWWalucie, obcaWaluta, walutaCzekaNaPonowieniePoId, walutaZamowie
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
 import { assertTransition, TransitionError } from './statusy'
 import type { Ctx } from './zamowienia'
+
+export { lockOrder }
 
 export interface MoveCtx extends Ctx {
   /** Numer nadania (T12) — tylko do historii; dane przesyłki i etykiety to adapter przewoźnika (F2). */
@@ -37,12 +39,6 @@ export async function wznowRegulyDoreczonych(tx: Tx, w: { orderId: string; packa
     data: { trackRulesPending: true, trackRulesAt: null, trackRulesFailures: 0 },
   })
   return u.count
-}
-
-export async function lockOrder(tx: Tx, orderId: string): Promise<Order> {
-  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId } })
-  await advisoryLock(tx, orderLockKey(o))
-  return tx.order.findUniqueOrThrow({ where: { id: orderId } })
 }
 
 /**
