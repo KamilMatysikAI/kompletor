@@ -25,6 +25,7 @@ export interface FormularzFakturowni {
   stany: boolean
   ceny: boolean
   rezerwacje: boolean
+  rezerwacjeZewnetrzne?: boolean
   korekty?: boolean
   suchyPrzebieg: boolean
 }
@@ -39,7 +40,7 @@ export function fakturowniaZFormularza(form: FormData): FormularzFakturowni | un
     obiegZk: b('obiegZk'), dzialId: s('dzialId'), magazynId: s('magazynId'), cennikId: s('cennikId'), cennikKlucz: s('cennikKlucz'), klientRezerwacjiId: s('klientRezerwacjiId'),
     ...(form.has('fakturownia.wysylkaProduktId') ? { wysylkaProduktId: s('wysylkaProduktId') } : {}),
     produkty: s('produkty'), subdomena: s('subdomena'), token: s('token'), stany: b('stany'), ceny: b('ceny'), rezerwacje: b('rezerwacje'),
-    korekty: b('korekty'),
+    rezerwacjeZewnetrzne: b('rezerwacjeZewnetrzne'), korekty: b('korekty'),
     ...(form.has('fakturownia.zakres') ? { pelnyKatalog: s('zakres') === 'pelny' } : {}),
     suchyPrzebieg: s('tryb') !== 'zapis',
   }
@@ -85,6 +86,9 @@ export async function zapiszFakturownieTx(
   const obiegZk = input.obiegZk === true
   const korekty = input.korekty ?? przed.korekty ?? false
   if (obiegZk && !input.rezerwacje) throw new UstawieniaFakturowniError('Włącz rezerwacje dla obiegu ZK.')
+  const rezerwacjeZewnetrzne = input.rezerwacjeZewnetrzne === true
+  if (rezerwacjeZewnetrzne && input.rezerwacje) throw new UstawieniaFakturowniError('Rezerwacje zakłada albo Kompletor, albo Fakturownia poza Kompletorem: wybierz jedno.')
+  if (rezerwacjeZewnetrzne && !(input.stany && pelnyKatalog)) throw new UstawieniaFakturowniError('Rezerwacje poza Kompletorem wymagają pobierania stanów pełnego katalogu.')
   const magazynId = id(input.magazynId, 'Magazyn Fakturowni')
   const cennikId = id(input.cennikId, 'Cennik Fakturowni')
   const klientRezerwacjiId = id(input.klientRezerwacjiId, 'Klient rezerwacji')
@@ -131,7 +135,7 @@ export async function zapiszFakturownieTx(
     ...(pelnyKatalog ? { pelnyKatalog: true } : {}),
     ...(vatZKartySku.length ? { vatZKartySku } : {}),
     ...(paragonVat8Sku.length ? { paragonVat8Sku } : {}),
-    stany: input.stany, ceny: input.ceny, rezerwacje: input.rezerwacje, dokumenty: obiegZk, ...(obiegZk ? { obiegZk } : {}), ...(dzialId ? { dzialId } : {}),
+    stany: input.stany, ceny: input.ceny, rezerwacje: input.rezerwacje, ...(rezerwacjeZewnetrzne ? { rezerwacjeZewnetrzne } : {}), dokumenty: obiegZk, ...(obiegZk ? { obiegZk } : {}), ...(dzialId ? { dzialId } : {}),
     ...(korekty ? { korekty: true } : {}),
     ...(input.miejsceWystawienia ? { miejsceWystawienia: input.miejsceWystawienia } : {}),
     ...(wysylkaProduktId ? { wysylkaProduktId } : {}),
