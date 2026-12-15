@@ -27,7 +27,7 @@ import { VAT_LABEL, VAT_STAWKI } from '@/lib/produkty/karta'
 import { DECYZJE, ETYKIETA_DECYZJI } from '@/lib/stanowisko/decyzje'
 import { decyzjeNaKarcie } from '@/lib/stanowisko/decyzje-karta'
 import { opcjePozycjiZKolumny } from '@/lib/zamowienia/opcje-pozycji'
-import { Miniatura } from '../../_komponenty/miniatura'
+import { MiniaturaOferty } from '../../_komponenty/miniatura-oferty'
 import { odswiezOpisKarta, powiazKarta } from './akcje-opis'
 import { jednakJestKarta, podzielKarta, wyszedlKompletKarta, zapiszDecyzjeKarta, zapiszPozycjeKarta } from './akcje-pozycje'
 import { przedluzLinkKarta, wyslijLinkPonownieKarta } from './akcje-cyfrowe'
@@ -251,7 +251,7 @@ export function Pozycje({
             <tr key={l.id} className={l.removed ? 'removed' : sh.length ? 'row-alert' : ''}>
               <td data-label="Produkt" className="with-img kz-produkt">
                 <span className="pline kz-pline">
-                  <Miniatura title={title} size={40} zdjecie={product ? d.zdjecia.get(product.id) : null} />
+                  <MiniaturaOferty title={title} size={40} zdjecie={product ? d.zdjecia.get(product.id) : null} src={d.zdjeciaOfert.get(l.id)} />
                   <span className="kz-poz-opis">
                     {product ? <Link href={`/produkty/${product.id}`}>{title}</Link> : <b>{title}</b>}
                     {/* jedna szara linia pod nazwą (SKU · EAN · półka · oferta), wiersz zawsze tej samej wysokości */}

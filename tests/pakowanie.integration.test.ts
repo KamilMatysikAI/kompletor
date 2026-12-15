@@ -105,6 +105,36 @@ describe('kolejka pakowania na bazie', () => {
     expect(ids(await packingQueue(a, { tab: 'etykiety', zone: 'wszystkie' }, NOW))).toEqual([])
   })
 
+  it('pozycja Allegro bez produktu ma zdjęcie z oferty w kolejce i na stanowisku; produkt ze zdjęciem zostaje przy swoim', async () => {
+    const zZdjeciem = await prod(a, 'H1', 'Przyprawa ze zdjęciem')
+    await a.productImage.create({ data: { productId: zZdjeciem, position: 0, width: 10, height: 10, bytes: 100, actorId: 'test' } })
+    await a.channelOffer.create({ data: { channel: 'ALLEGRO', channelAccountId: 'allegro', externalId: '7002', productId: zZdjeciem, qtyBasePerOffer: 1 } })
+    const adres = 'https://a.allegroimg.com/original/test/7001.jpg'
+    for (const [externalId, url] of [['7001', adres], ['7002', 'https://a.allegroimg.com/original/test/7002.jpg']]) {
+      await a.channelOfferRead.create({ data: { channel: 'ALLEGRO', channelAccountId: 'allegro', externalId: externalId!, sku: null, imageUrls: [url!], state: 'BEZ_PRODUKTU', runId: 'run-test', seenAt: NOW } })
+    }
+    // obca firma z tą samą ofertą i innym zdjęciem: nie przecieka
+    await b.channelOfferRead.create({ data: { channel: 'ALLEGRO', channelAccountId: 'allegro', externalId: '7001', sku: null, imageUrls: ['https://a.allegroimg.com/original/obca.jpg'], state: 'BEZ_PRODUKTU', runId: 'run-test', seenAt: NOW } })
+    const r = await ingestOrder(a, order([{ offerExternalId: '7001', name: 'Wianek z oferty', qty: 1 }, { offerExternalId: '7002', qty: 1 }], { channel: 'ALLEGRO', createdAtChannel: new Date('2026-10-27T07:00:00Z') }))
+    await a.order.update({ where: { id: r.orderId! }, data: { carrier: 'ALLEGRO', status: 'DO_REALIZACJI' } })
+
+    const q = await packingQueue(a, { tab: 'na_sucho', zone: 'wszystkie' }, NOW)
+    const linie = q.groups.flatMap((g) => g.orders.flatMap((o) => o.lines))
+    expect(linie.map((l) => [l.title, l.zdjecieOferty, !!l.zdjecie])).toEqual(
+      expect.arrayContaining([
+        ['Wianek z oferty', adres, false],
+        ['Przyprawa ze zdjęciem', undefined, true],
+      ]),
+    )
+    const [z] = await wczytajZamowienia(a, [r.orderId!])
+    expect(z!.pozycje.map((p) => [p.nazwa, p.zdjecieOferty, !!p.zdjecie])).toEqual(
+      expect.arrayContaining([
+        ['Wianek z oferty', adres, false],
+        ['Przyprawa ze zdjęciem', undefined, true],
+      ]),
+    )
+  })
+
   it('spakowane sprzed okna 14 dni nie zajmują limitu kolejki — nowe zamówienie widoczne, nadmiar policzony', async () => {
     const p = await prod(a, 'H1', 'Przyprawa zielona')
     const old = new Date('2026-09-20T08:00:00Z')
