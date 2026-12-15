@@ -21,6 +21,7 @@ import { jestKoncowy, OPIS_STANU_DROGI, STANY_DROGI, type StanDrogi } from '@/li
 import { SLEDZENIE_PO_WYSYLCE_CO_MS } from '@/lib/pakowanie/wyslane-po-przyjezdzie'
 import { CHANNELS, money, ORDER_STATUSES, rodzajApi, trackingNumbers, type RodzajPrzesylkiApi } from './zamowienia'
 import { isObj } from '../pomocniki/json'
+import { toWarsaw } from '@/lib/rdzen/kalendarz'
 import { opcjePozycjiZKolumny } from '../zamowienia/opcje-pozycji'
 
 export const OBSLUGA_PER_MINUTE = 30
@@ -290,7 +291,7 @@ export async function fakturyZamowien(db: PrismaClient, orderIds: string[]): Pro
     const d = k.dataWystawienia && /^\d{4}-\d{2}-\d{2}/.test(k.dataWystawienia) ? k.dataWystawienia.slice(0, 10) : null
     add(k.orderId, { numer: k.numer!.slice(0, 60), wystawiono: d })
   }
-  for (const a of wf) add(a.orderId, { numer: a.number!.slice(0, 60), wystawiono: a.updatedAt.toISOString().slice(0, 10) })
+  for (const a of wf) add(a.orderId, { numer: a.number!.slice(0, 60), wystawiono: toWarsaw(a.updatedAt).day })
   return out
 }
 

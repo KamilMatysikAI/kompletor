@@ -710,7 +710,7 @@ Jedno zamówienie po numerze, jeśli e-mail albo telefon zamówienia pasuje do p
 `statusNazwa`, `kiedy`; same zmiany statusu, najwyżej 30 ostatnich), `platnosc`, `platnoscMetoda`, `sumaBrutto`,
 `przewoznik`, `sposobDostawy`, `numerNadania`, `pozycje[]` (`nazwa`, `ilosc`, `opcje[]`: wybory klienta przy produkcie w sklepie, np. mielenie kawy albo pojemność,
 jako `{ nazwa, wartosc }`; pusta lista, gdy ich nie ma), `przesylki[]` (niżej), `faktury[]`
-(`numer`, `wystawiono`, najwyżej 5).
+(`numer`, `wystawiono`: dzień wystawienia RRRR-MM-DD w czasie polskim, `null`, gdy nieznany; najwyżej 5).
 
 `przesylki[]`: przesyłki utworzone u przewoźnika (anulowane pomijamy), od pierwszej paczki, najwyżej 10:
 
