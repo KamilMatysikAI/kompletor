@@ -81,6 +81,10 @@ describe('NIP i VIES', () => {
     expect(numerVies('DE123456789', 'DE')).toEqual({ kraj: 'DE', numer: '123456789' })
     expect(numerVies('1234567890', 'PL')).toBeNull()
   })
+  it('numerVies: HU 8-1-2 → 8 cyfr', () => {
+    expect(numerVies('22625467-2-13', 'HU')).toEqual({ kraj: 'HU', numer: '22625467' })
+    expect(numerVies('HU22625467', 'HU')).toEqual({ kraj: 'HU', numer: '22625467' })
+  })
   it('viesAktywny: VALID/INVALID, reszta = BladVies', async () => {
     const f = (v: unknown, status = 200) => async () => new Response(JSON.stringify(v), { status })
     expect(await viesAktywny(f({ userError: 'VALID' }), 'DE', '1')).toBe(true)

@@ -135,7 +135,9 @@ export function numerVies(nip: string | undefined, kraj: string | undefined): { 
   const k = k0 === 'GR' ? 'EL' : k0
   const n = (nip ?? '').replace(/[^0-9A-Za-z+*]/g, '').toUpperCase()
   if (!KRAJE_VAT_UE.has(k) || !n) return null
-  return { kraj: k, numer: n.startsWith(k) ? n.slice(k.length) : n }
+  const numer = n.startsWith(k) ? n.slice(k.length) : n
+  // HU: VIES zna tylko 8 cyfr, reszta (np. -2-13) to kod podatnika i urzędu.
+  return { kraj: k, numer: k === 'HU' && /^[0-9]{11}$/.test(numer) ? numer.slice(0, 8) : numer }
 }
 
 export class BladVies extends Error {}
