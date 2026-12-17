@@ -8,7 +8,7 @@ Base Courier (dawniej BL Paczka, operator BL Logistics sp. z o.o.) to pośrednik
 - **Stanowisko pakowania** (Stanowisko): po „Spakowane” i wyborze gabarytu przycisk „Utwórz przesyłkę” z tym gabarytem.
 - **Anuluj przesyłkę**: karta zamówienia i stanowisko, sekcja „Przesyłka”, przy utworzonej przesyłce.
 - **Rozstrzygnij ręcznie**: karta zamówienia, sekcja „Przesyłka”, przy przesyłce „Do sprawdzenia u przewoźnika” (uprawnienie „Przesyłka niejasna u przewoźnika: ręczne rozstrzygnięcie”).
-- **Konto Base Courier i klucz**: e-mail konta (`BASE_COURIER_LOGIN`) i klucz API (`BASE_COURIER_API_KEY`) są sekretami firmy, zaszyfrowanymi w bazie. Dziś wpisuje się je poleceniem `kompletor sekret` ([Integracje](README.md), „Gdzie wpisujesz klucze”); ekran kont przewoźników w Ustawienia → Wysyłka i druk → Przewoźnicy jest w drodze. Moduł i jego ustawienia (wyłącznik nadawania, rachunek pobrań, płatność, rozmiar etykiety) są w regule przewoźnika. W instalacji na własnym serwerze klucze mogą przyjść ze zmiennych o tych samych nazwach (albo z przedrostkiem `envPrefix` reguły).
+- **Konto Base Courier i klucz**: e-mail konta (`BASE_COURIER_LOGIN`) i klucz API (`BASE_COURIER_API_KEY`) są sekretami firmy, zaszyfrowanymi w bazie. Wpisujesz je w panelu: Ustawienia → Wysyłka i druk → Przewoźnicy → przycisk „Konta przewoźników” (adres `/ustawienia/przewoznicy/konta`, uprawnienie „Ustawienia firmy”) → karta Base Courier → „Zapisz zmiany”, potem „Sprawdź połączenie”. Klucz po zapisie jest szyfrowany i nie wraca na ekran (widać tylko „ustawiony” albo „brak”). Z terminala to samo robi polecenie `kompletor sekret` ([Integracje](README.md), „Gdzie wpisujesz klucze”). Moduł wysyłki wybierasz w regule przewoźnika (ekran Przewoźnicy); ustawienia konta (rachunek pobrań, płatność, ubezpieczenie, podjazd kuriera, rozmiar etykiety) są na karcie konta i obowiązują wszystkie reguły tego konta, a przełącznik „Nadawanie z Kompletora” jest na tym samym ekranie, osobno dla każdej reguły (`lib/wysylka/konta.ts`, opis ekranu: [Konfiguracja](../konfiguracja.md), „Przewoźnicy”). W instalacji na własnym serwerze klucze mogą przyjść ze zmiennych o tych samych nazwach (albo z przedrostkiem `envPrefix` reguły).
 
 ## Co system robi
 
@@ -49,9 +49,9 @@ Gdy Base Courier nie zwróci „Zawartości przesyłki” w szczegółach, rozst
 
 ## Jak włączyć nadawanie
 
-1. Klucze Base Courier (e-mail konta i klucz API) poleceniem `kompletor sekret` jak wyżej. **Nie generuj nowego klucza**, skopiuj istniejący: czy nowy klucz unieważnia stary (używany przez BaseLinkera), nie wiadomo `[do potwierdzenia]` (pytanie do Base Courier otwarte).
+1. Klucze Base Courier (e-mail konta i klucz API) na ekranie Konta przewoźników (albo poleceniem `kompletor sekret`), jak wyżej. **Nie generuj nowego klucza**, skopiuj istniejący: czy nowy klucz unieważnia stary (używany przez BaseLinkera), nie wiadomo `[do potwierdzenia]` (pytanie do Base Courier otwarte).
 2. Reguła przewoźnika (paczkomat, DPD, salon Empik): moduł „Base Courier z tworzeniem przesyłek”, adres API `https://api.blpaczka.com/api` (albo `https://api.basecourier.com/api`, ten sam klucz; na próbę `https://sandbox.basecourier.com/api`), rachunek na zwrot pobrań, płatność. Stary adres sandboxu `sandbox.blpaczka.com` przekierowuje na `sandbox.basecourier.com`, a Kompletor za przekierowaniem nie idzie (klucz jest w treści zapytania), więc wpisz od razu nowy.
-3. Test na sandboxie z kontem testowym, potem `zapisWlaczony`: tak. Sandbox to osobne konto (zakłada się je na sandbox.basecourier.com, skarbonkę doładowuje testowa płatność bez pieniędzy); klucz produkcyjny tam nie działa. Konto sklepu musi być w trybie „praca”: w cieniu przesyłki nadaje BaseLinker.
+3. Test na sandboxie z kontem testowym, potem przełącznik „Nadawanie z Kompletora” przy regule (ekran Konta przewoźników; w konfiguracji `zapisWlaczony`: tak). Sandbox to osobne konto (zakłada się je na sandbox.basecourier.com, skarbonkę doładowuje testowa płatność bez pieniędzy); klucz produkcyjny tam nie działa. Konto sklepu musi być w trybie „praca”: w cieniu przesyłki nadaje BaseLinker.
 
 ## Czego nie robi
 

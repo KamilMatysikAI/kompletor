@@ -27,6 +27,8 @@ export interface CarrierChoice {
  * bez „kurier → DPD” — ogólny „kurier” nie mówi, który to przewoźnik, więc trafia do „Do
  * wyjaśnienia”, dopóki firma nie ustawi reguły w panelu. DPD tylko, gdy metoda dostawy nazywa DPD. Firmy z presetem mają własne
  * reguły z presetu (seed/presety), więc ta zmiana ich nie dotyczy.
+ * Ten zestaw (z podglądem `allegro.wysylam.v1`) to dziś tylko odcisk reguł firm założonych wcześniej (rozpoznanie
+ * „nietkniętych startowych” w przeprowadzce i presecie umów); nowe firmy dostają `DEFAULT_CARRIER_RULES`. Nie zmieniać.
  */
 export const WCZESNIEJSZE_DEFAULT_CARRIER_RULES: CarrierRuleT[] = [
   { priority: 10, channel: 'ALLEGRO', pattern: null, carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO', adapterKey: 'allegro.wysylam.v1' },
@@ -40,7 +42,19 @@ export const REGULY_SHIPX_ALLEGRO: CarrierRuleT[] = [
   { priority: 5, channel: 'ALLEGRO', pattern: '^(?=.*inpost)(?=.*(?:paczkomat|automat|locker)).*$', carrier: 'PACZKOMATY', shippingModule: 'INPOST_SHIPX', adapterKey: 'inpost.shipx.zapis.v1' },
   { priority: 6, channel: 'ALLEGRO', pattern: '^(?=.*inpost)(?=.*kurier).*$', carrier: 'INPOST_KURIER', shippingModule: 'INPOST_SHIPX', adapterKey: 'inpost.shipx.zapis.v1' },
 ]
-export const DEFAULT_CARRIER_RULES: CarrierRuleT[] = [...REGULY_SHIPX_ALLEGRO, ...WCZESNIEJSZE_DEFAULT_CARRIER_RULES]
+
+/** Poprzedni zestaw startowy (ShipX + Wysyłam z Allegro w podglądzie): tylko odcisk nietkniętych reguł starszych firm. */
+export const POPRZEDNIE_DEFAULT_CARRIER_RULES: CarrierRuleT[] = [...REGULY_SHIPX_ALLEGRO, ...WCZESNIEJSZE_DEFAULT_CARRIER_RULES]
+
+/**
+ * Reguły startowe poza ShipX: jak wcześniejsze, ale Wysyłam z Allegro z modułem nadawania `allegro.wysylam.zapis.v1`.
+ * Sama reguła nic nie nadaje: reguła startowa nie ma konfiguracji, więc `zapisWlaczony` jest wyłączony (przełącznik
+ * „Nadawanie z Kompletora” na ekranie Konta przewoźników), a host przesyłek wymaga jeszcze konta w trybie PRACA
+ * i funkcji „Nadawanie Wysyłam z Allegro” w autoryzacji konta Allegro.
+ */
+export const STARTOWE_BEZ_SHIPX: CarrierRuleT[] = WCZESNIEJSZE_DEFAULT_CARRIER_RULES.map((r) =>
+  r.shippingModule === 'WYSYLAM_Z_ALLEGRO' ? { ...r, adapterKey: 'allegro.wysylam.zapis.v1' } : r)
+export const DEFAULT_CARRIER_RULES: CarrierRuleT[] = [...REGULY_SHIPX_ALLEGRO, ...STARTOWE_BEZ_SHIPX]
 
 /** Zestaw startowy (z „kurier → DPD”): firmy z nim mają nadal „nietknięte startowe” reguły. */
 export const LEGACY_DEFAULT_CARRIER_RULES: CarrierRuleT[] = WCZESNIEJSZE_DEFAULT_CARRIER_RULES.map((r) => (r.priority === 40 ? { ...r, pattern: 'dpd|kurier' } : r))

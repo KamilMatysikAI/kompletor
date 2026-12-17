@@ -26,8 +26,13 @@ Dla sprzedawcy, który ma **własną umowę z InPost** i chce obsługiwać przes
 
 - **Moduł do podglądu nie tworzy przesyłek, nie pobiera etykiet, nie zamawia kuriera** (zlecenie odbioru), nie zakłada webhooków.
 - Przesyłki z etykietą i numerem nadania tworzy moduł „z tworzeniem przesyłek” z przycisku „Utwórz przesyłkę” ([Przesyłki](../przesylki.md)). Numer nadania InPost daje chwilę po utworzeniu; system dociąga go przy pobraniu etykiety.
-  Domyślny adapter `inpost.shipx.v1` jest tylko do odczytu: klient HTTP odmawia każdej innej operacji, zanim cokolwiek
-  wyśle. Każde utworzenie przesyłki w ShipX kosztuje, dlatego zapis jest osobno (niżej) i dziś nikt go nie woła.
+  Domyślny adapter modułu `inpost.shipx.v1` jest tylko do odczytu: klient HTTP odmawia każdej innej operacji, zanim
+  cokolwiek wyśle. Każde utworzenie przesyłki w ShipX kosztuje, dlatego zapis jest osobnym kluczem
+  `inpost.shipx.zapis.v1` za wyłącznikiem (niżej). Woła go host przesyłek `lib/wysylka/nadanie.ts` („Utwórz
+  przesyłkę”, nadanie z profilu paczki, paczki dodatkowe). Klucz zapisu mają reguły ShipX dla Allegro InPost
+  (`REGULY_SHIPX_ALLEGRO` w `lib/rdzen/przewoznicy.ts`): w regułach startowych nowej firmy, w planie przeprowadzki
+  z BaseLinkera (`lib/przeprowadzka/rozpoznanie.ts`, gdy konto BL ma zamówienia z Allegro) i w presecie umów
+  (`lib/wysylka/preset-umow.ts`).
 - **Nie przechowuje adresów klientów.** Podgląd przesyłki ma tylko parametry paczki (wymiary, waga, usługa, kwota
   pobrania, problemy). Imię, adres, telefon i e-mail odbiorcy nie trafiają do bazy, logów ani alertów.
 - Kod paczkomatu wybranego przez klienta podgląd bierze z zapisanych danych klienta. Gdy tych danych nie ma
@@ -55,8 +60,11 @@ Przewoźnika i moduł wysyłki zamówienia wyznaczają **reguły przewoźnika** 
 - **Paczkomat:** w regule z przewoźnikiem `PACZKOMATY` ustaw moduł `INPOST_SHIPX` (adapter domyślny modułu to
   `inpost.shipx.v1`, pole `adapterKey` może zostać puste).
 - **Kurier InPost:** dodaj regułę z przewoźnikiem `INPOST_KURIER`, modułem `INPOST_SHIPX` i wzorcem metody dostawy
-  (np. `kurier inpost`) z **niższym priorytetem niż reguła DPD**: domyślny wzorzec `dpd|kurier` łapie każde „kurier”
-  i daje DPD.
+  (np. `kurier inpost`) z **niższym priorytetem niż reguła DPD**, jeśli firma ma jeszcze dawny wzorzec `dpd|kurier`
+  (łapie każde „kurier” i daje DPD; obecne reguły startowe mają samo `dpd`).
+- **Allegro InPost:** reguły startowe nowej firmy i plan przeprowadzki z BaseLinkera mają już dwie reguły ShipX dla
+  kanału Allegro (paczkomat i kurier InPost, klucz `inpost.shipx.zapis.v1`, priorytety 5 i 6, przed regułą Wysyłam
+  z Allegro). Uzupełnij w nich konto InPost (token, `organizationId`) na ekranie Konta przewoźników.
 - W polu `config` reguły (albo konfiguracji adaptera):
 
 | Pole | Wymagane | Opis |
@@ -74,9 +82,18 @@ Przewoźnika i moduł wysyłki zamówienia wyznaczają **reguły przewoźnika** 
 Osobny klucz adaptera `inpost.shipx.zapis.v1` umie utworzyć przesyłkę (`POST /v1/organizations/:id/shipments`),
 odszukać ją po referencji i pobrać etykietę (PDF, ZPL, EPL). Przesyłka powstaje **tylko przy trzech warunkach naraz**:
 
-1. reguła przewoźnika firmy wskazuje klucz `inpost.shipx.zapis.v1`,
-2. konfiguracja ma `zapisWlaczony: true` (domyślnie brak = wyłączone; wtedy nie wychodzi żadne żądanie),
-3. host (tryb PRACA) wywoła utworzenie przesyłki: **dziś żaden kod tego nie robi**, pilnuje tego test.
+1. reguła przewoźnika firmy wskazuje klucz `inpost.shipx.zapis.v1` (reguły startowe ShipX dla Allegro już go mają),
+2. konfiguracja ma `zapisWlaczony: true` (przełącznik „Nadawanie z Kompletora” na ekranie Konta przewoźników;
+   domyślnie brak = wyłączone, wtedy nie wychodzi żadne żądanie; reguły startowe i z przeprowadzki go nie włączają),
+3. host przesyłek (`lib/wysylka/nadanie.ts`) wywoła utworzenie przesyłki, a konto sprzedaży zamówienia jest w trybie
+   PRACA (w trybie „Tylko podgląd” host odmawia przed wywołaniem adaptera).
+
+Allegro InPost (paczkomat, miniKurier24, Kurier24) idzie przez ShipX usługami `inpost_*_allegro` z maskowanym
+e-mailem kupującego z transakcji Allegro, czyli na stawkach Allegro, nie z umowy InPost. Nadanie tymi usługami jest
+sprawdzone testami na atrapie HTTP (`lib/wysylka/inpost.test.ts`, `lib/adaptery/inpost.test.ts`,
+`tests/przesylki-inpost.integration.test.ts`, `tests/przesylki-nadanie.integration.test.ts`). [NIEPEWNE] W repo
+nie ma śladu potwierdzenia na sandboksie ani pierwszej przesyłki produkcyjnej usługą `inpost_*_allegro`: sprawdź
+pierwszą przesyłkę każdego rodzaju (paczkomat, miniKurier, kurier), zanim włączysz nadawanie wszystkim regułom.
 
 Wynik niejednoznaczny (timeout, 5xx, pusta odpowiedź po wysłaniu) nie jest ponawiany w ciemno: system szuka przesyłki
 po referencji (`reference`). Znaleziona = OK. **Nieznaleziona też trafia do człowieka, nie do ponowienia**: ShipX nie
@@ -107,8 +124,9 @@ sandboxie ShipX (bezpłatnie).
 - [ ] Format telefonu `receiver.phone` (system wysyła 9 cyfr bez +48).
 - [ ] Etykieta PDF i ZPL wydrukowana na drukarce magazynu (143×100 mm; ZPL 203/300 dpi).
 - [ ] Ustalony `codLimit` z umowy i potwierdzone, czy pobranie wymaga ubezpieczenia.
-- [ ] Gotowy host trybu PRACA: dane odbiorcy pobierane z kanału w chwili użycia, tylko w pamięci; ostrzeżenia
-      (wartości robocze) potwierdza człowiek; referencja deterministyczna (`deriveReference`).
+- [x] Gotowy host trybu PRACA (`lib/wysylka/nadanie.ts`): dane odbiorcy pobierane z kanału w chwili użycia, tylko
+      w pamięci; ostrzeżenia (wartości robocze) potwierdza człowiek; referencja deterministyczna (`deriveReference`).
+      Sprawdzone testami na atrapie, nie na sandboksie.
 - [ ] Osobne GO właściciela na zapis u przewoźnika dla tej firmy.
 
 ## [NIEPEWNE]: do potwierdzenia na sandboxie

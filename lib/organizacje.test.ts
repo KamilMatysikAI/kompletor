@@ -53,6 +53,13 @@ describe('przewoźnicy z reguł firmy', () => {
     expect(carrierFromRules([], 'WOO', 'Paczkomaty').carrier).toBe('BRAK')
   })
 
+  it('startowa reguła Wysyłam z Allegro ma moduł nadawania, bez konfiguracji (wyłącznik nadawania wyłączony)', () => {
+    const allegro = DEFAULT_CARRIER_RULES.filter((r) => r.shippingModule === 'WYSYLAM_Z_ALLEGRO')
+    expect(allegro).toHaveLength(1)
+    expect(allegro[0]).toEqual({ priority: 10, channel: 'ALLEGRO', pattern: null, carrier: 'ALLEGRO', shippingModule: 'WYSYLAM_Z_ALLEGRO', adapterKey: 'allegro.wysylam.zapis.v1' })
+    expect(() => validateCarrierRule(allegro[0]!)).not.toThrow()
+  })
+
   it('priorytet wygrywa niezależnie od kolejności w tablicy; filtr kanału; wielkość liter bez znaczenia', () => {
     const rules = [...ACME_CARRIER_RULES].reverse()
     expect(carrierFromRules(rules, 'WOO', 'KURIER DPD')).toEqual({ carrier: 'DPD', shippingModule: 'BASE_COURIER' })

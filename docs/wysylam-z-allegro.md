@@ -28,6 +28,15 @@
 
 Moduł podglądu liczy przesyłkę zamówienia z Allegro i pokazuje ją w bloku „Przesyłka” na karcie zamówienia. Moduł z nadawaniem tworzy przesyłkę na koncie Allegro zamówienia.
 
+**Reguła startowa nowej firmy** (`DEFAULT_CARRIER_RULES` w `lib/rdzen/przewoznicy.ts`): zamówienia z Allegro poza
+InPost (te idą regułami ShipX) trafiają do modułu z nadawaniem `allegro.wysylam.zapis.v1`. Reguła nic nie nadaje sama:
+nie ma konfiguracji, więc `zapisWlaczony` jest wyłączony (przełącznik „Nadawanie z Kompletora” na ekranie Konta
+przewoźników), a host przesyłek wymaga jeszcze konta Allegro w trybie PRACA i funkcji „Nadawanie Wysyłam z Allegro”
+w autoryzacji konta (zakres `shipments:write`). Firmy założone wcześniej mają w tej regule podgląd `allegro.wysylam.v1`
+i Kompletor go nie podmienia: do nadawania zmień moduł reguły. Dawne zestawy startowe (`WCZESNIEJSZE_DEFAULT_CARRIER_RULES`,
+`POPRZEDNIE_DEFAULT_CARRIER_RULES`) zostają w kodzie jako odciski, po których przeprowadzka z BaseLinkera i preset umów
+rozpoznają nietknięte reguły startowe.
+
 ## Reguły usług Allegro
 
 W **Ustawienia → Wysyłka i druk → Przewoźnicy → Konta przewoźników** otwórz kartę **Wysyłam z Allegro**. Dodaj regułę dla dokładnego ID metody lub pełnej nazwy usługi z Allegro, razem z przecinkami. ID ma pierwszeństwo przed nazwą. Każda para metody i waluty ma jeden wpis.

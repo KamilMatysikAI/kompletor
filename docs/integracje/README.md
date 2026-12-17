@@ -57,7 +57,8 @@ Czego to nie robi: nie kasuje konta ani jego ustawień i nie zmienia trybu „Ty
 ## Gdzie wpisujesz klucze
 
 - Sklepy (WooCommerce, Shoper, PrestaShop, IdoSell, Allegro, Empik, InPost Buy): Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → „Dodaj sklep” (albo „Podłącz” na ekranie Integracje) → kafel platformy. Formularz pokazuje tylko adres i klucze, rzadkie ustawienia są w „Zaawansowane” z wartościami domyślnymi. Po zapisie Kompletor od razu sprawdza połączenie i pokazuje wynik na ekranie konta. Allegro zamiast kluczy konta ma przycisk „Połącz z Allegro”, a WooCommerce przycisk „Połącz z WooCommerce” (klucze zapisują się same, ręczne wklejenie zostaje jako druga droga).
-- BaseLinker i Base Courier: poleceniem w kontenerze. Wartość podajesz na wejściu polecenia, więc nie zostaje w historii powłoki:
+- Przewoźnicy z własnymi kluczami (Base Courier, DPD, InPost ShipX, Orlen Paczka, GLS, Poczta Polska): Ustawienia → Wysyłka i druk → Przewoźnicy → „Konta przewoźników” (adres `/ustawienia/przewoznicy/konta`); opis w [Konfiguracji](../konfiguracja.md), „Przewoźnicy”. Polecenie niżej działa dla nich jako druga droga.
+- BaseLinker: poleceniem w kontenerze. Wartość podajesz na wejściu polecenia, więc nie zostaje w historii powłoki:
 
   ```
   docker compose exec -T web kompletor sekret --firma <skrót firmy> --ustaw BASELINKER_TOKEN --ze-stdin < token.txt

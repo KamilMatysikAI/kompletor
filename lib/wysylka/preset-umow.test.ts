@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { describe, expect, it, vi } from 'vitest'
-import { DEFAULT_CARRIER_RULES, WCZESNIEJSZE_DEFAULT_CARRIER_RULES, dopasowanaRegula, type CarrierRuleT } from '../rdzen/przewoznicy'
+import { DEFAULT_CARRIER_RULES, POPRZEDNIE_DEFAULT_CARRIER_RULES, WCZESNIEJSZE_DEFAULT_CARRIER_RULES, dopasowanaRegula, type CarrierRuleT } from '../rdzen/przewoznicy'
 import { planPresetuUmow, presetUmow, zastosujPresetUmow } from './preset-umow'
 
 describe('preset umów przewoźników', () => {
@@ -33,6 +33,7 @@ describe('preset umów przewoźników', () => {
 
   it.each([
     ['poprzednie', WCZESNIEJSZE_DEFAULT_CARRIER_RULES, 5],
+    ['poprzednie z ShipX (Wysyłam z Allegro w podglądzie)', POPRZEDNIE_DEFAULT_CARRIER_RULES, 3],
     ['nowe', DEFAULT_CARRIER_RULES, 3],
   ] as const)('%s startowe reguły zostają, preset ma pierwszeństwo i ponowne zastosowanie nic nie dodaje', (_, startowe, nowe) => {
     const przed = structuredClone(startowe)

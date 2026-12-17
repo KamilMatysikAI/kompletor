@@ -53,11 +53,15 @@ Nowa firma dostaje reguły startowe:
 
 | Kiedy | Przewoźnik |
 |---|---|
-| zamówienie z Allegro | Allegro (Wysyłam z Allegro) |
+| zamówienie z Allegro, metoda InPost z „paczkomat”, „automat” albo „locker” | InPost Paczkomaty (InPost ShipX, moduł z nadawaniem) |
+| zamówienie z Allegro, metoda InPost z „kurier” | InPost Kurier (InPost ShipX, moduł z nadawaniem) |
+| pozostałe zamówienia z Allegro | Allegro (Wysyłam z Allegro, moduł z nadawaniem `allegro.wysylam.zapis.v1`) |
 | nazwa metody zawiera „paczkomat” | InPost Paczkomaty |
 | nazwa zawiera „salon empik” albo „salonu empik” | DPD do salonu Empik |
 | nazwa zawiera „dpd” | DPD |
 | nazwa zawiera „osobist” | Odbiór osobisty |
+
+Reguły startowe z modułem nadawania same niczego nie nadają: przełącznik „Nadawanie z Kompletora” (ekran Konta przewoźników) jest w nich wyłączony, a nadanie wymaga jeszcze konta sprzedaży w trybie pracy. Wysyłam z Allegro potrzebuje dodatkowo funkcji „Nadawanie Wysyłam z Allegro” w autoryzacji konta Allegro, InPost ShipX kluczy konta InPost. Firmy założone wcześniej mają w regule Allegro moduł podglądu (`allegro.wysylam.v1`): do nadawania zmień moduł w regule na wersję z nadawaniem. Kompletor nie zmienia reguł istniejących firm.
 
 Sam „kurier” bez nazwy przewoźnika nie wybiera nikogo: takie zamówienie trafia do „Do wyjaśnienia” z powodem „nieznana metoda dostawy”, dopóki nie dodasz reguły (np. słowo „kurier” → wybrany przewoźnik). Firmy z regułami sprzed tej zmiany mają swoje reguły bez zmian.
 

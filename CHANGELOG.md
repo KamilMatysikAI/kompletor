@@ -2,6 +2,40 @@
 
 Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
 
+## Zmiany forka (od wydania 2026.12.05)
+
+Zmiany tego forka, których nie ma w wydaniach upstreamu. Wydanie upstreamu 2026.12.13 scalone 2026-12-14 (PR #13). Daty to daty commitów; w nawiasie skrót commitu albo numer PR.
+
+### Wysyłka
+
+- **Domyślna reguła Wysyłam z Allegro z modułem nadawania** (niezacommitowane): nowa firma dostaje `allegro.wysylam.zapis.v1` zamiast podglądu `allegro.wysylam.v1`. Nadawanie dalej wymaga przełącznika „Nadawanie z Kompletora”, konta w trybie pracy i funkcji „Nadawanie Wysyłam z Allegro” w autoryzacji konta. Reguły istniejących firm bez zmian.
+- **InPost dla Allegro przez ShipX** (2026-12-14, `0fdb5cc`, `730bab1`, PR #13): paczkomat, miniKurier24 i Kurier24 z Allegro idą usługami `inpost_*_allegro` z mailem kupującego z Allegro; reguły ShipX mają pierwszeństwo przed ogólną regułą Allegro, także w planie przeprowadzki z BaseLinkera. Sprawdzone na atrapie, bez potwierdzenia na sandboksie ShipX.
+- **Profile kartonów i nadawanie według kartonu** (2026-12-11 – 2026-12-12, PR #9 KOMP-14, `dc5b37e`, `7b4bee7`, `ff21f25`, `e6c283d`): zapisane profile paczek dla BL Paczki, ShipX i Allegro, waga gabarytowa zaokrąglana w górę do pełnych kilogramów, podpowiedź gabarytu i kartonu z ostatniego nadania dla identycznego składu i dostawy.
+- Wielopaczki kurierskie, numery zamówień na etykietach i obsługa pobrań (2026-12-12, `f040943`); ręczne nadanie paczki z wyborem usługi, wymiarów i wagi (2026-12-12, `ded0921`); sprawdzanie pobrania, ubezpieczenia i wagi paczek w Wysyłam z Allegro (2026-12-12, `87abf43`).
+- Ujednolicony klucz etykiety przesyłki w druku (2026-12-09, `a8e680e`).
+
+### Fakturownia (zamiast wFirmy)
+
+- Synchronizacja i obsługa dokumentów Fakturowni (2026-12-08, `77f125f`): szyfrowane dane dostępowe, domyślnie próba bez zapisów, stany co 10 minut i ceny brutto co 90 minut dla wybranych SKU.
+- Fakturownia zastępuje wFirmę w katalogu, sprzedaży i zwrotach (2026-12-12, `cd254cb`, PR #12); obieg ZK z dokumentami Fakturowni dla WooCommerce i Allegro (2026-12-12, `0afcb41`); obsługa SKU Fakturowni (2026-12-12, `6610632`).
+- Dostępność z Fakturowni bez drugiego odjęcia rezerwacji w obiegu ZK (2026-12-12, `badf2f6`).
+- **Rezerwacje poza Kompletorem** (2026-12-15, `418d7be`, PR #15): przełącznik „Rezerwacje zakłada Fakturownia poza Kompletorem” wyłącza lokalne rezerwacje Kompletora, gdy firma rezerwuje towar w Fakturowni we własnym obiegu (ZK → REZ). Wymaga stanów pełnego katalogu i trybu zapisu.
+- Węgierski NIP do VIES wysyłany jako 8 cyfr (2026-12-16, `b928017`).
+
+### Zamówienia, oferty i kanały
+
+- **Miniatury ofert** (2026-12-15, `05eba97`, PR #14): pozycje bez zdjęcia produktu pokazują zdjęcie oferty Allegro/Woo także na karcie zamówienia, w kolejce pakowania i na stanowisku (wspólne `lib/produkty/zdjecia-ofert.ts`); zdjęcia Allegro z `a.allegroimg.com` bez nagłówka Referer (2026-12-12, `e197832`).
+- Numeracja Kompletora i kopiowanie numerów (2026-12-12, `6610632`, `747eeae`); numer Allegro ukryty na liście wszystkich zamówień (2026-12-12, `f15904b`).
+- Przyjmowanie zamówień Woo i Allegro do lokalnego ZK z dopasowaniem ofert (2026-12-12, `5954bff`); rozszerzony obieg zamówień, pakowanie i publikacja ofert Allegro (2026-12-12, `eed434a`).
+- Izolacja kont kanałów od automatycznych akcji (2026-12-11, PR #8 KOMP-13); aktywacja konta Allegro z automatycznymi akcjami (2026-12-12, `b396506`).
+- Logowanie do Allegro przez przeglądarkę (2026-12-11, PR #10).
+- Komunikat w banerze blokady integracji pokazuje aktualny wynik (2026-12-11, `c5d5119`, PR #11).
+
+### Dokumentacja, testy i CI
+
+- Diagnostyka i uzupełnianie punktu odbioru WooCommerce (2026-12-11, PR #7); instrukcja obiegu ZK w Pomocy (2026-12-12, `d9d86c1`).
+- Bramka PR w CI, osobna symulacja grudnia, pomiar czasów etapów (2026-12-09, `b367152`); stabilniejsze testy SMTP i zegara bazy (2026-12-08, `d028bdc`, `f534a3d`, `526f5e3`).
+
 ## 2026.12.13
 
 Zmiany od wydania 2026.12.05. Link do płatności PayU z karty zamówienia, nowy kanał InPost Buy, wysyłka cen do kanałów, ostrzeżenie przed anulowaniem nieopłaconych zamówień, „Wznów teraz” dla ofert Allegro oraz API operatora i rejestracja firm dla instalacji z wieloma firmami.

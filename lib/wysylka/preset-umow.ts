@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { WCZESNIEJSZE_DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES, REGULY_SHIPX_ALLEGRO, validateCarrierRule, type CarrierRuleT } from '../rdzen/przewoznicy'
+import { WCZESNIEJSZE_DEFAULT_CARRIER_RULES, LEGACY_DEFAULT_CARRIER_RULES, REGULY_SHIPX_ALLEGRO, STARTOWE_BEZ_SHIPX, validateCarrierRule, type CarrierRuleT } from '../rdzen/przewoznicy'
 
 export interface OpcjePresetuUmow {
   przedWlasnymi?: boolean
@@ -35,7 +35,7 @@ export function planPresetuUmow(obecne: readonly CarrierRuleT[], o: OpcjePresetu
   const reszta = obecne.filter((r) => !klucze.has(klucz(r)))
   const nowe = preset.filter((r) => !istniejace.some((x) => klucz(x) === klucz(r)))
   const odmowa = (powodOdmowy: string): PlanPresetuUmow => ({ nowe: [], istniejace: istniejace.length, powodOdmowy })
-  if (!o.przedWlasnymi && reszta.length && !tenSamZestaw(reszta, WCZESNIEJSZE_DEFAULT_CARRIER_RULES) && !tenSamZestaw(reszta, LEGACY_DEFAULT_CARRIER_RULES))
+  if (!o.przedWlasnymi && reszta.length && ![WCZESNIEJSZE_DEFAULT_CARRIER_RULES, STARTOWE_BEZ_SHIPX, LEGACY_DEFAULT_CARRIER_RULES].some((z) => tenSamZestaw(reszta, z)))
     return odmowa('Firma ma własne reguły. --przed-wlasnymi jawnie pozwala nadać presetowi pierwszeństwo; istniejące wiersze i konfiguracja pozostaną bez zmian.')
   const pierwszy = Math.min(100_001, ...reszta.map((r) => r.priority))
   if (istniejace.some((r) => r.priority >= pierwszy)) return odmowa('Istniejąca reguła presetu znajduje się za inną regułą. Uporządkuj pierwszeństwo w panelu Przewoźnicy.')
