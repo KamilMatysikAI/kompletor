@@ -8,6 +8,10 @@
 // ma wersji demo, dane demo by tam nie działały). Decyzja po `Shipment.carrier` i obecności konta, bez heurystyk po
 // nazwach. Brak konta, pusta lista zdarzeń albo błąd DPD = dotychczasowa droga (moduł przesyłki, np. Base Courier).
 //
+// Paczka przeadresowana (230402) dostaje u DPD nowy numer listu: odczyt dociąga zdarzenia kolejnych numerów, a błąd
+// przy nowym numerze jest błędem całego odczytu (odczyt 22.12.2026 dziesięciu łańcuchów: nowy numer niesie doręczenie
+// do odbiorcy, a zwrot ma własny kod 230403).
+//
 // Które konto: najpierw konto reguły przewoźnika przesyłki (gdy jej moduł to DPD bezpośrednio), potem konto główne DPD,
 // potem pozostałe konta DPD (reguły, „Dodaj konto”). `getEventsForWaybill` zwraca zdarzenia także paczek innego płatnika
 // (odczyt 20.11.2026), więc każde kompletne konto DPD firmy wystarcza.
@@ -180,7 +184,7 @@ export class SledzenieDpdPrzebiegu {
       this.klienci.set(konto.id, klient)
     }
     try {
-      const zdarzenia = await klient.zdarzenia(s.trackingNumber!)
+      const zdarzenia = await klient.zdarzeniaZPrzeadresowaniem(s.trackingNumber!)
       // pusta lista: DPD jeszcze nie zna paczki (albo numer nie jego); nie błąd, ale też nie stan: droga modułu
       if (!zdarzenia.length) return null
       this.odczyty++

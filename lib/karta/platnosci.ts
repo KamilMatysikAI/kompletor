@@ -248,6 +248,27 @@ export function wplataZFormularza(z: { kwota?: unknown; data?: unknown; metoda?:
   return { wplata: { gr, paidAt, metoda } }
 }
 
+/**
+ * Suma zapisanych wpłat (grosze, `zaplaconoGr`), gdy wpisy na nieopłaconym zamówieniu już pokrywają jego kwotę i jest
+ * wśród nich wpłata albo dopłata; 0 = nie (A-596 reszta W1, wariant a). Takie wpisy spełniają bramkę online przy
+ * „Oznacz jako opłacone”: wpłatę z linku PayU potwierdził PayU, dopłatę z karty zapisała osoba z tym samym uprawnieniem
+ * (`zamowienia.oznacz_oplacone`) z kwotą, datą i metodą. Opłacenie idzie wtedy bez formularza i bez nowego wpisu, inaczej
+ * powstałoby fałszywe „Do zwrotu”. Zwrot wpłaty liczy się przez `roznicaGr`: zwrócona wpłata bramki nie spełnia.
+ */
+export function wpisyPokrywajace(r: Pick<Rozliczenie, 'roznicaGr' | 'zaplaconoGr'>, wpisy: { kind: OrderPaymentKind }[]): number {
+  if (r.roznicaGr > 0 || r.zaplaconoGr <= 0) return 0
+  return wpisy.some((w) => w.kind === 'WPLATA' || w.kind === 'DOPLATA') ? r.zaplaconoGr : 0
+}
+
+/** Odmowa wpłaty z formularza bramki, gdy zapisane wpłaty już pokrywają zamówienie (druga wpłata = fałszywe „Do zwrotu”). */
+export const WPLATY_JUZ_POKRYWAJA =
+  'Wpłaty zapisane na zamówieniu już pokrywają jego kwotę, więc kolejnej nie dopisujemy. Odśwież kartę i kliknij „Oznacz jako opłacone” (albo „Przywróć i oznacz jako opłacone”) bez podawania kwoty: zapisane wpłaty wystarczą.'
+
+async function wpisyPokrywaja(db: Pick<Tx, 'orderPayment'>, o: { id: string; totalGross: Order['totalGross']; paymentState: PaymentState; flags: unknown }): Promise<boolean> {
+  const wpisy = await db.orderPayment.findMany({ where: { orderId: o.id }, select: { kind: true, amount: true } })
+  return wpisyPokrywajace(rozliczenie(o, wpisy), wpisy) > 0
+}
+
 /** Anulowane przez Kompletor za brak wpłaty w terminie: wpłata przywraca je do realizacji (`applyPaymentInTx` w rdzeniu). */
 export function anulowaneZaBrakWplaty(o: { status: string; cancelReason: string | null }): boolean {
   return o.status === 'ANULOWANE' && o.cancelReason === 'EXPIRED_UNPAID'
@@ -262,7 +283,9 @@ export function anulowaneZaBrakWplaty(o: { status: string; cancelReason: string 
  * Plan (konto, manifest) jest czytany przed transakcją; hak rdzenia odpala go tylko, gdy płatność naprawdę przywróciła
  * zamówienie (także gdy wygasło między odczytem karty a blokadą). Inne anulowane: odmowa z powodem.
  * Bramka online (`bramkaOnline`): bez wpłaty z formularza (kwota, data, metoda, „Sprawdziłem wpłatę…”)
- * odmowa; z wpłatą zapis wiersza `OrderPayment` WPLATA w tej samej transakcji co opłacenie. Wpłata z formularza przy
+ * odmowa, chyba że zapisane wpłaty albo dopłaty już pokrywają kwotę (`wpisyPokrywajace`: opłacenie bez nowego
+ * wpisu); z wpłatą zapis wiersza `OrderPayment` WPLATA w tej samej transakcji co opłacenie (odmowa, gdy wpisy już
+ * pokrywają kwotę: `WPLATY_JUZ_POKRYWAJA`). Wpłata z formularza przy
  * zamówieniu bez bramki (znacznik zszedł między wyświetleniem a zapisem) też się zapisuje: osoba ją sprawdziła.
  */
 export async function oznaczOplacone(
@@ -272,14 +295,14 @@ export async function oznaczOplacone(
   opts: { registry?: AdapterRegistry; now?: Date } = {},
 ): Promise<WynikKarty> {
   if (!z.uprawnienia.has('zamowienia.oznacz_oplacone')) return { blad: BEZ_UPRAWNIENIA, zmiana: false }
-  const b = await bramkaKarty(db, z.orderId, (id) => db.order.findUnique({ where: { id }, select: { id: true, channel: true, channelAccountId: true, externalId: true, paymentState: true, status: true, cancelReason: true, flags: true } }), env)
+  const b = await bramkaKarty(db, z.orderId, (id) => db.order.findUnique({ where: { id }, select: { id: true, channel: true, channelAccountId: true, externalId: true, paymentState: true, status: true, cancelReason: true, flags: true, totalGross: true } }), env)
   if (!b.ok) return { blad: b.blad, zmiana: false }
   if (isPaid(b.o.paymentState)) return { blad: null, zmiana: false } // podwójne kliknięcie
   if (b.o.status === 'ANULOWANE' && !anulowaneZaBrakWplaty(b.o)) return { blad: ANULOWANE_NIE_Z_KARTY, zmiana: false }
   const f = wplataZFormularza(z, opts.now ?? new Date())
   if ('blad' in f) return { blad: f.blad, zmiana: false }
   // szybka odmowa przed planem otwarcia; ten sam warunek jeszcze raz pod blokadą (`przedPlatnoscia`)
-  if (!f.wplata && bramkaOnline(b.o)) return { blad: BRAMKA_BEZ_POTWIERDZENIA, zmiana: false }
+  if (!f.wplata && bramkaOnline(b.o) && !(await wpisyPokrywaja(db, b.o))) return { blad: BRAMKA_BEZ_POTWIERDZENIA, zmiana: false }
   return oplacZPrzywroceniem(db, b.o, `user:${z.userId}`, { ...opts, wplata: f.wplata })
 }
 
@@ -314,11 +337,14 @@ export async function oplacZPrzywroceniem(
   const w = opts.wplata ?? null
   const przedPlatnoscia = async (tx: Tx, order: Order): Promise<'wplata-wpisana' | void> => {
     if (!w) {
-      if (bramkaOnline(order)) throw new OdmowaOplacenia(BRAMKA_BEZ_POTWIERDZENIA)
+      // zapisane wpłaty/dopłaty pokrywające kwotę spełniają bramkę: opłacenie bez nowego wpisu (podstawa pełnej wpłaty = 0)
+      if (bramkaOnline(order) && !(await wpisyPokrywaja(tx, order))) throw new OdmowaOplacenia(BRAMKA_BEZ_POTWIERDZENIA)
       return
     }
     const wpisy = await tx.orderPayment.findMany({ where: { orderId: order.id }, select: { kind: true, amount: true } })
     const r = rozliczenie(order, wpisy)
+    // wpisy już pokrywają kwotę (wpłata PayU do anulowanego, dopłaty z karty): kolejny wpis dałby fałszywe „Do zwrotu”
+    if (r.roznicaGr <= 0) throw new OdmowaOplacenia(WPLATY_JUZ_POKRYWAJA)
     if (w.gr < r.roznicaGr)
       throw new OdmowaOplacenia(`Kwota mniejsza niż do zapłaty (${money(r.roznicaGr / 100, await walutaZamowienia(tx, order))}). Jeśli klient zapłacił część, zapisz ją przyciskiem „Zapisz dopłatę”: zamówienie zostanie nieopłacone.`)
     const kwota = (w.gr / 100).toFixed(2)

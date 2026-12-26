@@ -129,7 +129,8 @@ firmy. Etykieta PDF na drukarce termicznej drukuje się 1:1 (bez skalowania), ja
 Wszystkie trzy: `organizationId` z `current_setting('app.org_id')`, RLS `org_isolation`, GRANT dla `logistyka_app`.
 Bajty plików zakończonych zleceń (karty i listy mają dane zamówień) usuwa zadanie workera **`druk-sprzatanie`**
 (co godzinę, `lib/worker/zadania.ts`) po **7 dniach**; wiersz `PrintJob` zostaje jako historia. To samo zadanie
-wygasza zlecenia bez agenta.
+wygasza zlecenia bez agenta. Karty i etykiety (adres klienta) oraz pliki produktów (`plik`, kopia z magazynu firmy)
+tracą bajty zaraz po wyniku i przy pierwszym sprzątaniu po zakończeniu.
 
 Kod: `lib/druk/`: `role.ts` (wzór ról, routing, zgodność), `tokeny.ts` (token, bramka, limity; jedyne miejsce
 z klientem systemowym), `zlecenia.ts` (kolejka, wynik, zapas, wygasanie, sprzątanie), `agent-api.ts` (logika tras
@@ -145,7 +146,7 @@ otwarta w `OPEN_PATHS` (`lib/basic-auth.ts`) i `PUBLIC` (`proxy.ts`): agent nie 
 
 | Trasa                                   | Co robi                                                                       |
 |-----------------------------------------|-------------------------------------------------------------------------------|
-| `GET /api/druk/zlecenia?stanowisko=`    | `OCZEKUJE`, niewygasłe, w kolejności tworzenia, najwyżej 50; tylko pola kontraktu; `plikUrl` = `/api/druk/pliki/<id>`; przy okazji oznacza przeterminowane `WYGASLO` |
+| `GET /api/druk/zlecenia?stanowisko=`    | `OCZEKUJE`, niewygasłe, najwyżej 50: najpierw karty, listy, spisy i etykiety, potem pliki produktów (`plik`), w grupie w kolejności tworzenia; tylko pola kontraktu; `plikUrl` = `/api/druk/pliki/<id>`; przy okazji oznacza przeterminowane `WYGASLO` |
 | `GET /api/druk/pliki/<id>`              | plik zlecenia tego stanowiska w formacie zlecenia, póki czeka; `Cache-Control: no-store`, bez przekierowań; cudze/zakończone = 404 |
 | `POST /api/druk/zlecenia/<id>/wynik`    | pierwszy wynik wygrywa, powtórzenie = 200 bez zmian; wygasłe też przyjmuje wynik; treść ≤ 16 KB; `komunikat` przycięty do 500 znaków; rola z raportu ignorowana (o awarii decyduje rola zlecenia) |
 | `POST /api/druk/stan`                   | `printers`, `agentVersion`, `lastReportAt` = czas serwera; brak raportu 3 min = „agent nie działa” |
@@ -230,8 +231,35 @@ na każdej roli nietermicznej, `rolaZapasowa` = kolejna działająca termiczna z
 nie zna. Brak raportu albo roli = czytelny komunikat w panelu, zlecenie nie powstaje. Wydruk testowy używa typów
 z istniejącego kontraktu (`lista` na zwykłej, `etykieta` na termicznej), więc przyjmie go także 0.1.0.
 
-Routing domyślny: `karta`, `lista`, `spis` → `A4`; `etykieta` → `TERMICZNA_1`; zmiana w Ustawienia → Wysyłka i druk → Druk (lista ról
+Routing domyślny: `karta`, `lista`, `spis` → `A4`; `etykieta` → `TERMICZNA_1`; `plik` → `ETYKIETY_1`; zmiana w Ustawienia → Wysyłka i druk → Druk (lista ról
 z raportu). Typ `spis` obsługuje kolejka i routing, ale przycisku w panelu nie ma (spis produktów nie ma dziś trasy).
+
+### Drukarki etykiet kolorowych i pliki produktów (program druku 0.3.0)
+
+Trzecia rodzina ról: `ETYKIETY_1`, `ETYKIETY_2`… (wzór `^A4(_[0-9]{1,2})?$|^TERMICZNA_[0-9]{1,2}$|^ETYKIETY_[0-9]{1,2}$`,
+ten sam w `lib/druk/role.ts` i `agent-druku/src/kontrakt.ts`; test obiegu sprawdza, że są identyczne). W programie
+druku rodzaj drukarki nazywa się „Etykiety kolorowe (PDF)”.
+
+- Typ zlecenia `plik`: PDF przypięty do produktu (karta produktu → „Pliki do druku”, lista produktów → „Drukuj pliki”,
+  [Produkty](produkty.md#pliki-do-druku-etykiety-instrukcje)). Jedno zlecenie na parę (produkt, rodzaj), kopie od 1 do 500.
+- Drukarka etykiet dostaje tylko PDF i drukuje go **bez skalowania** (`noscale`): strona PDF ma mieć wymiar etykiety,
+  a rozmiar etykiety ustawia się w sterowniku drukarki w Windows. ZPL na `ETYKIETY_n` agent odrzuca.
+- **Tylko pliki produktów**: `ETYKIETY_n` przyjmuje wyłącznie typ `plik`. Przypisania kart, list, spisów i etykiet do
+  tej roli odrzuca `ustawRouting` (`rolaDozwolonaDlaTypu` w `lib/druk/role.ts`, ta sama funkcja filtruje formularz),
+  zlecenie innego typu na tę rolę odrzuca `utworzZlecenie` (409), a program druku odsyła BLAD. Typ `plik` wolno
+  kierować także na A4 i termiczną.
+- **Obciążenie**: jedno żądanie druku plików kopiuje do zleceń najwyżej 200 MiB (suma rozmiarów plików); kolejne
+  pozycje dostają błąd „Za dużo danych w jednym zleceniu”. Program druku dostaje zlecenia `plik` po pozostałych
+  typach, więc druk masowy nie opóźnia etykiet kurierskich.
+- **Brak zapasu**: zlecenie `plik` nie ma drukarki zapasowej, a `ETYKIETY_n` nie jest zapasem dla innych drukarek.
+  Nieudany druk = komunikat w panelu, ponowny druk to świadomy klik.
+- **Brak wydruku testowego** dla `ETYKIETY_n` (wydruk testowy jest tylko dla A4 i termicznych); sprawdzenie to druk
+  prawdziwego pliku produktu w 1 sztuce.
+- **Wersja**: zlecenie `plik` i role `ETYKIETY_n` serwer daje tylko stanowisku z programem druku co najmniej 0.3.0
+  (`MIN_WERSJA_AGENTA_PLIK`; wersja przedpremierowa, np. `0.3.0-beta`, jest starsza niż 0.3.0); starsze dostaje
+  komunikat o aktualizacji, zlecenie nie powstaje.
+- **Kolejność wdrożenia**: najpierw serwer, potem program druku 0.3.0 na komputerach. Stary serwer odrzuciłby raport
+  stanu z rolą `ETYKIETY_n` (nieznana rola), więc stanowisko nie zgłosiłoby żadnej drukarki.
 
 ### Drukarki innych komputerów
 

@@ -12,6 +12,8 @@ Ten opis jest dla osoby, która sprzedaje na Allegro i chce podłączyć konto d
 | „Połącz z Allegro”, stan połączenia | **Ustawienia** → **Sprzedaż i kanały** → **Kanały sprzedaży** → kliknij konto Allegro → sekcja **Połączenie z Allegro** | `/ustawienia/kanaly/ALLEGRO.<identyfikator>#allegro` | jak wyżej |
 | Tryb konta (Tylko podgląd / Aktywny) | to samo konto → sekcja **Stan konta** | `/ustawienia/kanaly/ALLEGRO.<identyfikator>#stan` | jak wyżej |
 | Wyłącznik zapisu i tabela „Statusy w sklepie” | to samo konto → sekcja **Zapis do sklepu** | `/ustawienia/kanaly/ALLEGRO.<identyfikator>#zapis` | jak wyżej |
+| Wyłącznik „Wgrywaj faktury do zamówień” | to samo konto → sekcja **Ustawienia i klucze** → **Zaawansowane** | `/ustawienia/kanaly/ALLEGRO.<identyfikator>#ustawienia` | jak wyżej |
+| Stan faktury w Allegro i „Ponów wgranie” | **Zamówienia** → zamówienie z Allegro → sekcja **Dokument sprzedaży** → linia „Faktura w Allegro” | karta zamówienia `#dokument` | podgląd: każdy z dostępem do karty; „Ponów wgranie”: uprawnienie „Faktura na karcie zamówienia” |
 | Utwórz przesyłkę Wysyłam z Allegro | **Zamówienia** → zamówienie z Allegro → sekcja **Przesyłka** → „Utwórz przesyłkę: Allegro A”, „…B”, „…C”; albo **Stanowisko** → „Spakowane” → gabaryt → „Utwórz przesyłkę” | karta zamówienia, stanowisko pakowania | uprawnienie do stanowiska pakowania |
 | Anuluj przesyłkę, etykieta | ta sama sekcja **Przesyłka** (karta zamówienia i stanowisko): „Anuluj przesyłkę”, „Pobierz etykietę”, „Drukuj etykietę ponownie” | jak wyżej | jak wyżej |
 
@@ -177,6 +179,53 @@ zostawia wiadomości wyłączone. Zasady treści Allegro: bez faktur, statusu wy
 o ocenę, kopii powiadomień Allegro i kierowania poza Allegro. Zwrot przedpłaty idzie tylko przez Allegro Finanse, więc
 szablon „Brak towaru” przy takim zamówieniu nie prosi o numer konta.
 
+## Faktura w zamówieniu Allegro
+
+Kompletor może wgrać PDF faktury do zamówienia w Allegro. Kupujący widzi ją w szczegółach zakupu na Allegro, a biuro nie
+wgrywa pliku ręcznie.
+
+**Gdzie włączasz:** Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → konto Allegro → sekcja **Ustawienia i klucze** →
+**Zaawansowane** → pole **„Wgrywaj faktury do zamówień”** = „tak” → „Zapisz” (adres
+`/ustawienia/kanaly/ALLEGRO.<identyfikator>#ustawienia`, uprawnienie „Ustawienia”). Domyślnie wyłączone: puste pole albo
+„nie” znaczy, że nic nie wychodzi.
+
+**Kiedy faktura idzie do Allegro** (wszystkie warunki naraz):
+
+1. Konto Allegro jest w trybie „Aktywny” i ma włączony „Zapis do sklepu” (sekcja wyżej).
+2. Połączenie z Allegro ma funkcję **„Status i numer nadania”** (ta sama zgoda co numery nadania, osobne połączenie nie
+   jest potrzebne).
+3. Kupujący zaznaczył w Allegro, że chce fakturę (na karcie: „Faktura na firmę: tak”).
+4. Faktura powstała w Kompletorze (wFirma albo KSeF) w ciągu ostatnich 2 dób. Starszych faktur Kompletor sam nie
+   dosyła.
+
+Wgrywanie chodzi w tle co kilka minut, razem ze statusami i numerami nadania. Przed każdym wgraniem Kompletor sprawdza
+faktury, które zamówienie już ma w Allegro: plik z tym samym numerem faktury (także wgrany ręcznie) albo o tej samej nazwie
+zalicza jako wgrany i nie wysyła drugiego. Plik musi być PDF-em do 3 MB (limit Allegro), inaczej błąd bez wysyłki.
+
+**Na karcie zamówienia** (sekcja **Dokument sprzedaży**, linia **„Faktura w Allegro”** z numerem faktury):
+
+- „Czeka na wgranie”: faktura jest w kolejce, pójdzie w ciągu kilku minut.
+- „Wgrana <data>”: Allegro przyjęło plik.
+- „Podgląd” (z dopiskiem, że w trybie „Aktywny” faktura poszłaby do Allegro): konto jest w trybie „Tylko podgląd”, więc nic nie wychodzi; Kompletor pokazuje tylko, którą
+  fakturę by wgrał. Po przełączeniu konta na „Aktywny” faktury z ostatnich 2 dób wracają do kolejki same.
+- „Błąd wgrania” z linią **„Powód (Allegro)”** i czerwoną ramką: Allegro odrzuciło plik albo próby się skończyły. Gdy
+  przyczyna leży po stronie Kompletora albo programu do faktur (np. PDF się nie pobrał), linia nazywa się „Powód”.
+
+**Przy błędzie:** przeczytaj powód (np. zamówienie nie przyjmuje faktury, zły plik, brak zgody na funkcję), popraw
+przyczynę i kliknij **„Ponów wgranie”** w nagłówku sekcji. Przycisk widzą wszyscy z dostępem do karty, działa z
+uprawnieniem „Faktura na karcie zamówienia”; bez niego jest nieaktywny z powodem. Ponowienie wraca do kolejki, a
+kolejna próba znowu najpierw sprawdza Allegro, więc nie powstaje drugi plik. Możesz też wgrać PDF ręcznie w Allegro;
+potem też kliknij „Ponów wgranie”: Kompletor zobaczy plik po numerze faktury, zamknie błąd i nie wgra drugiego. Gdy w
+zamówieniu jest sam wpis faktury bez pliku albo tylko pliki odrzucone w skanie antywirusowym Allegro, Kompletor pokazuje
+błąd zamiast „Wgrana”: dograj plik ręcznie i kliknij „Ponów wgranie”. Błąd zostawia też alert dla biura (grupa
+„Faktury”) z numerem zamówienia i faktury i odnośnikiem do karty zamówienia. Przejściowe kłopoty (brak odpowiedzi, przeciążenie Allegro) Kompletor ponawia sam z rosnącym odstępem, do 8 prób.
+
+**Czego to nie robi:** nie wgrywa korekt faktur ani faktur dosyłek i paczek z podziału zamówienia (wgrywa tylko fakturę
+zamówienia głównego), nie dosyła faktur starszych niż 2 doby od wystawienia, nie wgrywa faktur do zamówień, w których
+kupujący nie prosił o fakturę, nie usuwa i nie podmienia pliku już wgranego w Allegro. Gdy faktura zostanie usunięta w
+programie do faktur i wystawiona ponownie pod tym samym numerem, Kompletor uzna plik w Allegro za wgrany i nowego PDF-u
+nie wyśle: podmień go ręcznie w szczegółach zamówienia w Allegro.
+
 ## Czego Kompletor nie robi w Allegro
 
 - Nie zakłada aplikacji w Allegro i nie wypełnia Client ID za Ciebie (krok 1 połączenia robisz na stronie Allegro).
@@ -198,4 +247,5 @@ szablon „Brak towaru” przy takim zamówieniu nie prosi o numer konta.
 - Odpowiedź Allegro na powtórne wysłanie tej samej komendy stanów (Kompletor przyjmuje „komenda istnieje”, a przy innej odmowie sprawdza, czy Allegro zna komendę, i czyta jej wynik).
 - Jak długo Allegro pamięta komendy utworzenia przesyłki (Kompletor przy każdym tworzeniu czyta wszystkie pięć prób tej samej przesyłki, więc zapomniana stara próba nie prowadzi do drugiej płatnej etykiety).
 - Wymiary gabarytów Allegro A/B/C i limit wagi (dziś wartości robocze jak paczkomat, z ostrzeżeniem do potwierdzenia).
+- Faktura w zamówieniu: sprawdzona na atrapie według specyfikacji Allegro (`POST /order/{id}/billing-documents/files`). Na żywym koncie do potwierdzenia: plik widoczny u kupującego, weryfikacja pliku po stronie Allegro (`ACCEPTED`) i drugi przebieg bez drugiego pliku.
 - Lista kodów przewoźników Allegro dla numerów nadania (InPost, DPD; inny przewoźnik idzie jako „inny” z nazwą, własne kody w ustawieniu `kodyPrzewoznikow` konta).

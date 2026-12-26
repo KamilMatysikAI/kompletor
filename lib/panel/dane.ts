@@ -11,6 +11,7 @@ import { kwotyZwrotuBrakow } from '@/lib/zwroty/kwota-braku'
 import { accountDisplayName, SALES_COUNT_CANCELLED } from './format'
 import { granicaOstrzezenia, granicaZPolityki, nieoplaconePrzedAnulowaniem, warunekAnulujaSieWkrotce, warunekNieoplaconychDoDecyzji, type NieoplacononePrzedAnulowaniem } from './nieoplacone-wymaga'
 import { getPolicy } from '@/lib/rdzen/polityka'
+import { kolejnoscSkladnikow } from '@/lib/produkty/etykieta-zestawu'
 import { czytajKursy } from '@/lib/kursy/nbp'
 import { naGrosze, sumaWalut, type KursyWalut, type ObcaKwota } from './sumy-walut'
 import { sortZ, type SortTabeli } from './tabela'
@@ -567,7 +568,7 @@ export async function productDetail(db: Db, id: string) {
     include: {
       stocks: { include: { warehouse: { select: { name: true } } } },
       offers: { orderBy: [{ channel: 'asc' }, { channelAccountId: 'asc' }] },
-      bundleComponents: { include: { component: { select: { id: true, title: true, sku: true, unit: true } } } },
+      bundleComponents: { include: { component: { select: { id: true, title: true, sku: true, unit: true, labelText: true } } } },
       usedInBundles: { include: { bundle: { select: { id: true, title: true, sku: true } } } },
       movements: { orderBy: { createdAt: 'desc' }, take: 20 },
     },
@@ -587,7 +588,8 @@ export async function productDetail(db: Db, id: string) {
       include: { order: { select: { id: true, channel: true, channelAccountId: true, externalId: true } } },
     }),
   ])
-  return { ...p, reservations, shortages }
+  // składniki zestawu w tej samej kolejności co na etykiecie zestawu (po SKU), zawsze takiej samej
+  return { ...p, bundleComponents: [...p.bundleComponents].sort(kolejnoscSkladnikow), reservations, shortages }
 }
 
 // ─── Braki i listy biura ─────────────────────────────────────────────────────

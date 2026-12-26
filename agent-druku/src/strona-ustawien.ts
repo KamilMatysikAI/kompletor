@@ -49,7 +49,15 @@ export function stronaUstawien(nonce: string): string {
         <h2 id="h-drukarki">Drukarki</h2>
         <button type="button" class="przycisk cichy" id="odswiez">Odśwież listę</button>
       </div>
-      <p class="szary wstep">Przy każdej drukarce wybierz, do czego służy. Gdy jest kilka drukarek do tego samego, pierwsza jest główna, a kolejne zapasowe. Nie wiesz, która to która? Kliknij „Wydruk próbny”: wyjdzie kartka z numerem z tej listy.</p>
+      <p class="szary wstep">Przy każdej drukarce wybierz, do czego służy. Gdy jest kilka drukarek do tego samego, pierwsza jest główna, a kolejne zapasowe (etykiety kolorowe nie mają zapasu: każda to osobna drukarka, wybierana przy rodzaju pliku w panelu). Nie wiesz, która to która? Kliknij „Wydruk próbny”: wyjdzie kartka z numerem z tej listy.</p>
+      <dl class="rodzaje" aria-label="Rodzaje drukarek">
+        <div><dt>${IKONA_A4}Kartki A4</dt>
+          <dd>Zwykła drukarka: karty zamówień, listy i spisy.</dd></div>
+        <div><dt>${IKONA_ETYKIETA}Etykiety kurierskie (termiczna)</dt>
+          <dd>Drukarka termiczna: etykiety przewozowe kurierów, także w formacie ZPL.</dd></div>
+        <div><dt>${IKONA_KOLOROWA}Etykiety kolorowe (PDF)</dt>
+          <dd>Drukarka etykiet na sterowniku Windows: pliki PDF produktów drukowane 1:1, bez skalowania. Rozmiar etykiety ustaw w sterowniku drukarki. Nie dostaje etykiet kurierskich.</dd></div>
+      </dl>
       <div id="brakujace" class="ostrzezenie male" hidden></div>
       <ol class="lista" id="lista"><li class="pusto">Wczytuję drukarki z Windows…</li></ol>
     </section>
@@ -92,6 +100,7 @@ export function stronaUstawien(nonce: string): string {
 }
 
 const IKONA_A4 = `<svg viewBox="0 0 16 20" aria-hidden="true"><path d="M1.5 1.5h9l4 4v13h-13z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 9h7M4.5 12h7M4.5 15h5" stroke="currentColor" stroke-width="1.2"/></svg>`
+const IKONA_KOLOROWA = `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M1.5 3.5a2 2 0 0 1 2-2h9l5.5 6.5-5.5 6.5h-9a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12.5" cy="8" r="1.6" fill="currentColor"/><path d="M4.5 5.5h5M4.5 8h4M4.5 10.5h5" stroke="currentColor" stroke-width="1.2"/></svg>`
 const IKONA_ETYKIETA = `<svg viewBox="0 0 20 16" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 5v6M7 5v6M8.5 5v6M11 5v6M12.5 5v6M15 5v6" stroke="currentColor" stroke-width="1.2"/></svg>`
 
 const CSS = `
@@ -143,8 +152,15 @@ p{margin:0}
 .karta-gora{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .wstep{margin-top:4px;max-width:78ch}
 
+/* Legenda rodzajów: do czego służy każdy wybór przy drukarce. */
+.rodzaje{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin:12px 0 0}
+.rodzaje div{background:var(--karta-2);border:1px solid var(--linia);border-radius:var(--r);padding:9px 12px}
+.rodzaje dt{display:flex;align-items:center;gap:7px;font-weight:650}
+.rodzaje svg{width:18px;height:18px;flex:none;color:var(--zielony-2)}
+.rodzaje dd{margin:3px 0 0;font-size:.9rem;color:var(--tekst-2)}
+
 /* Drukarki: wiersze jednej listy, numer z listy = numer na kartce próbnej. */
-.lista{list-style:none;margin:12px 0 0;padding:0;border-top:1px solid var(--linia)}
+.lista{list-style:none;margin:12px 0 0;padding:0;border-top:1px solid var(--linia);container-type:inline-size}
 .lista>li{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:6px 12px;padding:12px 0;border-bottom:1px solid var(--linia);align-items:center}
 .nr{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-size:1.35rem;font-weight:700;color:var(--tekst-2);text-align:right;align-self:start;line-height:1.3}
 .nazwa{font-weight:650;overflow-wrap:anywhere}
@@ -187,6 +203,11 @@ input[type=password]{font:inherit;font-family:Consolas,monospace;border:1px soli
 .komunikat{position:fixed;right:20px;bottom:76px;background:var(--tekst);color:#fff;padding:10px 14px;border-radius:var(--r);max-width:min(420px,calc(100vw - 40px))}
 .komunikat.zle{background:var(--czerwony)}
 
+/* Cztery wybory nie mieszczą się w jednym rzędzie w wąskiej liście: siatka 2 × 2 (linie z odstępu na tle). */
+@container (max-width:720px){
+  .wybor{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--linia-2);width:100%}
+  .wybor label{border-left:0;background:var(--karta-2);justify-content:center;text-align:center}
+}
 @media (max-width:900px){.kolumny{grid-template-columns:1fr}}
 @media (max-width:560px){
   html{font-size:15px}.w{padding:12px}.gora-w{padding:8px 12px}.marka .szary{display:none}
@@ -206,6 +227,9 @@ var klucz = location.pathname.split('/')[2] || '';
 var $ = function(id){ return document.getElementById(id); };
 var IKONA_A4 = ${JSON.stringify(IKONA_A4)};
 var IKONA_ET = ${JSON.stringify(IKONA_ETYKIETA)};
+var IKONA_KOL = ${JSON.stringify(IKONA_KOLOROWA)};
+var RODZAJE = [['A4', 'Kartki A4', IKONA_A4], ['TERMICZNA', 'Etykiety kurierskie (termiczna)', IKONA_ET], ['ETYKIETY', 'Etykiety kolorowe (PDF)', IKONA_KOL], ['POMIN', 'Nie używaj', '']];
+var RODZAJ_MALYMI = { A4: 'kartki A4', TERMICZNA: 'etykiety kurierskie', ETYKIETY: 'etykiety kolorowe' };
 var drukarki = [];      // z serwera
 var wybor = {};         // nazwa -> {rodzaj, kolejnosc}
 var zapisane = {};      // stan po ostatnim odczycie / zapisie
@@ -253,7 +277,8 @@ function pokazStan(s){
 function odswiezStan(){ return api('GET', 'stan').then(pokazStan, function(e){ $('stan').dataset.stan = 'blad'; $('stan-zdanie').textContent = 'Program nie odpowiada.'; var r = $('stan-rada'); r.textContent = e.message; r.hidden = false; }); }
 
 // ---------- drukarki ----------
-var NAZWY_KOLEJNOSCI = function(n){ return n === 1 ? 'Główna' : n === 2 ? 'Zapasowa' : 'Zapasowa ' + (n - 1); };
+// etykiety kolorowe nie mają zapasu: każda to osobna drukarka (Etykiety kolorowe 1, 2…) do wyboru w rodzaju pliku
+var NAZWY_KOLEJNOSCI = function(n, rodzaj){ if (rodzaj === 'ETYKIETY') return 'Etykiety kolorowe ' + n; return n === 1 ? 'Główna' : n === 2 ? 'Zapasowa' : 'Zapasowa ' + (n - 1); };
 function ilu(rodzaj){ return drukarki.filter(function(d){ return wybor[d.nazwa].rodzaj === rodzaj; }).length; }
 function ponumeruj(rodzaj, przesuwana, pozycja){
   var grupa = drukarki.filter(function(d){ return wybor[d.nazwa].rodzaj === rodzaj && d.nazwa !== przesuwana; })
@@ -277,7 +302,7 @@ function rysujDrukarki(){
     li.appendChild(el('span'));
     var ustaw = el('div', 'ustaw');
     var grupa = el('div', 'wybor'); grupa.setAttribute('role', 'radiogroup'); grupa.setAttribute('aria-label', 'Do czego służy drukarka ' + d.nazwa);
-    [['A4', 'Kartki A4', IKONA_A4], ['TERMICZNA', 'Etykiety', IKONA_ET], ['POMIN', 'Nie używaj', '']].forEach(function(o){
+    RODZAJE.forEach(function(o){
       var lab = el('label'); var inp = document.createElement('input'); inp.type = 'radio'; inp.name = 'd' + d.numer; inp.value = o[0]; inp.checked = w.rodzaj === o[0];
       inp.addEventListener('change', function(){ var stary = w.rodzaj; w.rodzaj = o[0]; w.kolejnosc = undefined; if (stary !== 'POMIN') ponumeruj(stary); if (o[0] !== 'POMIN') ponumeruj(o[0], d.nazwa, 99); zmiana(); });
       lab.appendChild(inp); if (o[2]){ var ik = el('span'); ik.innerHTML = o[2]; lab.appendChild(ik.firstChild); } lab.appendChild(el('span', '', o[1])); grupa.appendChild(lab);
@@ -287,10 +312,10 @@ function rysujDrukarki(){
       var n = ilu(w.rodzaj);
       if (n > 1){
         var sel = document.createElement('select'); sel.setAttribute('aria-label', 'Kolejność drukarki ' + d.nazwa);
-        for (var i = 1; i <= n; i++){ var op = document.createElement('option'); op.value = String(i); op.textContent = NAZWY_KOLEJNOSCI(i); op.selected = w.kolejnosc === i; sel.appendChild(op); }
+        for (var i = 1; i <= n; i++){ var op = document.createElement('option'); op.value = String(i); op.textContent = NAZWY_KOLEJNOSCI(i, w.rodzaj); op.selected = w.kolejnosc === i; sel.appendChild(op); }
         sel.addEventListener('change', function(){ ponumeruj(w.rodzaj, d.nazwa, Number(sel.value)); zmiana(); });
         ustaw.appendChild(sel);
-      } else ustaw.appendChild(el('span', 'szary', 'Główna'));
+      } else ustaw.appendChild(el('span', 'szary', NAZWY_KOLEJNOSCI(1, w.rodzaj)));
     }
     var b = el('button', 'przycisk cichy proba', 'Wydruk próbny'); b.type = 'button';
     b.addEventListener('click', function(){ b.disabled = true; b.textContent = 'Drukuję…';
@@ -308,7 +333,7 @@ function odswiezDrukarki(wymus){
     drukarki = j.drukarki || []; wybor = {}; zapisane = {};
     drukarki.forEach(function(d){ wybor[d.nazwa] = { rodzaj: d.rodzaj, kolejnosc: d.kolejnosc }; zapisane[d.nazwa] = { rodzaj: d.rodzaj, kolejnosc: d.kolejnosc }; });
     var br = $('brakujace'); br.textContent = '';
-    (j.brakujace || []).forEach(function(b){ br.appendChild(el('p', '', 'Drukarki „' + b.nazwa + '” (' + (b.rodzaj === 'A4' ? 'kartki A4' : 'etykiety') + ') nie ma teraz w Windows. Sprawdź, czy jest włączona i podłączona, albo wybierz inną drukarkę i zapisz.')); });
+    (j.brakujace || []).forEach(function(b){ br.appendChild(el('p', '', 'Drukarki „' + b.nazwa + '” (' + (RODZAJ_MALYMI[b.rodzaj] || 'drukarka') + ') nie ma teraz w Windows. Sprawdź, czy jest włączona i podłączona, albo wybierz inną drukarkę i zapisz.')); });
     br.hidden = !br.children.length;
     zmiana();
   }, function(e){ var l = $('lista'); l.textContent = ''; l.appendChild(el('li', 'pusto', e.message)); });

@@ -35,13 +35,25 @@ const ADAM7: [number, number, number, number][] = [
 ]
 
 /**
+ * Limity obrazu do wydruku. Domyślne = miniatura (karta zamówienia, tabela); większe dla plików firmy na etykiecie
+ * kolorowej (logo i tło w 600 dpi). `maksPikseli` ogranicza pamięć dekompresji PNG.
+ */
+export interface LimityObrazu {
+  maksBajtow: number
+  maksBokPx: number
+  maksPikseli: number
+}
+
+const LIMITY_MINIATURY: LimityObrazu = { maksBajtow: MAKS_ROZMIAR_MINIATURY, maksBokPx: MAKS_BOK_PX, maksPikseli: MAKS_BOK_PX * MAKS_BOK_PX }
+
+/**
  * Obraz gotowy do doc.image() albo null (= brak zdjęcia). Przyjmuje JPEG (pdfkit parsuje go synchronicznie,
  * błąd łapie try/catch w miejscu rysowania) i PNG po pełnej walidacji z `pngBezpieczny`.
  */
-export function obrazDoWydruku(obraz: Buffer | null | undefined): Buffer | null {
-  if (!obraz || obraz.length === 0 || obraz.length > MAKS_ROZMIAR_MINIATURY) return null
+export function obrazDoWydruku(obraz: Buffer | null | undefined, limity: LimityObrazu = LIMITY_MINIATURY): Buffer | null {
+  if (!obraz || obraz.length === 0 || obraz.length > limity.maksBajtow) return null
   if (obraz.length >= 3 && obraz[0] === 0xff && obraz[1] === 0xd8 && obraz[2] === 0xff) return obraz
-  if (obraz.subarray(0, 8).equals(SYGNATURA_PNG)) return pngBezpieczny(obraz) ? obraz : null
+  if (obraz.subarray(0, 8).equals(SYGNATURA_PNG)) return pngBezpieczny(obraz, limity) ? obraz : null
   return null
 }
 
@@ -54,7 +66,7 @@ function bajtyLinii(szerokosc: number, bitowNaPiksel: number): number {
  * Czy png-js zdekoduje ten PNG bez wyjątku. Sprawdza wszystko, co png-js robi asynchronicznie
  * (inflate + filtry), i to, czego nie obsługuje poprawnie (głębia < 8 bitów na ścieżce dekodowania).
  */
-export function pngBezpieczny(png: Buffer): boolean {
+export function pngBezpieczny(png: Buffer, limity: Pick<LimityObrazu, 'maksBokPx' | 'maksPikseli'> = LIMITY_MINIATURY): boolean {
   try {
     let pos = 8
     let ihdr: Buffer | null = null
@@ -88,7 +100,8 @@ export function pngBezpieczny(png: Buffer): boolean {
     const glebia = ihdr[8]!
     const typKoloru = ihdr[9]!
     const przeplot = ihdr[12]!
-    if (szerokosc < 1 || wysokosc < 1 || szerokosc > MAKS_BOK_PX || wysokosc > MAKS_BOK_PX) return false
+    if (szerokosc < 1 || wysokosc < 1 || szerokosc > limity.maksBokPx || wysokosc > limity.maksBokPx) return false
+    if (szerokosc * wysokosc > limity.maksPikseli) return false
     const kanaly = KANALY[typKoloru]
     if (!kanaly || !GLEBIE[typKoloru]!.includes(glebia)) return false
     if (ihdr[10] !== 0 || ihdr[11] !== 0 || (przeplot !== 0 && przeplot !== 1)) return false

@@ -116,6 +116,10 @@ export const NAWIGACJA: { sekcja: KluczSekcji; tytul?: string; wezly: WezelNawig
           { href: '/produkty/zdjecia-z-feedu', etykieta: 'Zdjęcia z feedu', uprawnienie: 'produkty.dodawanie', bezMenu: true },
           // raporty „Przygotuj oferty”, przycisk na liście produktów, bez pozycji w menu
           { href: '/produkty/przygotowanie-ofert', etykieta: 'Przygotowane oferty', uprawnienie: 'produkty.dodawanie', bezMenu: true },
+          // przycisk „Wgraj pliki do druku” na liście produktów, bez pozycji w menu
+          { href: '/produkty/pliki-druku', etykieta: 'Wgraj pliki do druku', uprawnienie: 'produkty.dodawanie', bezMenu: true },
+          // „Etykiety z szablonu” (nowa data na etykietach hurtem): odnośnik przy rodzaju z szablonu w ustawieniach, bez pozycji w menu
+          { href: '/produkty/pliki-druku/z-szablonu', etykieta: 'Etykiety z szablonu', uprawnienie: 'produkty.dodawanie', bezMenu: true },
         ],
       },
       { href: '/braki', etykieta: SLOWNIK.brakiTowaru, ikona: 'braki', licznik: 'braki' },
@@ -177,10 +181,16 @@ export const NAWIGACJA: { sekcja: KluczSekcji; tytul?: string; wezly: WezelNawig
             etykieta: 'Przewoźnicy',
             uprawnienie: 'ustawienia',
             dzial: 'wysylka',
-            // klucze i ustawienia kont przewoźników — przycisk na ekranie Przewoźników, bez własnej zakładki
-            dzieci: [{ href: '/ustawienia/przewoznicy/konta', etykieta: 'Konta przewoźników', uprawnienie: 'ustawienia', bezMenu: true }],
+            // klucze i ustawienia kont przewoźników — przycisk na ekranie Przewoźników, bez własnej zakładki;
+            // gabaryty paczek — przycisk na ekranie Konta przewoźników
+            dzieci: [
+              { href: '/ustawienia/przewoznicy/konta', etykieta: 'Konta przewoźników', uprawnienie: 'ustawienia', bezMenu: true },
+              { href: '/ustawienia/przewoznicy/gabaryty', etykieta: 'Gabaryty paczek', uprawnienie: 'ustawienia', bezMenu: true },
+            ],
           },
           { href: '/ustawienia/druk', etykieta: 'Druk', uprawnienie: 'ustawienia', dzial: 'wysylka' },
+          // rodzaje plików PDF przy produktach (etykiety, instrukcje) drukowanych z karty i listy produktów
+          { href: '/ustawienia/pliki-druku', etykieta: 'Pliki do druku', uprawnienie: 'ustawienia', dzial: 'wysylka' },
           { href: '/ustawienia/firma', etykieta: 'Dane firmy', uprawnienie: 'ustawienia', dzial: 'dokumenty' },
           { href: '/ustawienia/dokumenty', etykieta: 'Dokumenty sprzedaży', uprawnienie: 'ustawienia', dzial: 'dokumenty' },
           { href: '/ustawienia/rozliczenia', etykieta: 'Rozliczenia', uprawnienie: 'ustawienia', dzial: 'dokumenty', tylkoHosting: true },

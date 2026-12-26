@@ -27,6 +27,11 @@ jest potrzebna: firma bez wFirmy i bez BaseLinkera zakłada w panelu towar ze st
 | Publikacja: podgląd ofert i „Wystaw” | karta produktu → zakładka **„Publikacja”** ([Oferty](oferty.md)) | `/produkty/<id>/publikacja` | każdy zalogowany; „Wystaw”: `produkty.dodawanie` |
 | Przygotuj oferty (wiele produktów) | **Produkty** → pola wyboru przy produktach → **„Przygotuj oferty (N)”** na pasku nad listą; raporty: przycisk **„Przygotowane oferty”** (prawy górny róg) | `/produkty`, `/produkty/przygotowanie-ofert` | `produkty.dodawanie` |
 | Packshot (AI) | karta produktu → **Zdjęcia** → przycisk **„Packshot (AI)”** przy zdjęciu; włączenie: **Ustawienia → Integracje i agenci AI → Agenci AI → Dostawca AI** | `/produkty/<id>#zdjecia`, `/ustawienia/agenci-ai#dostawca-ai` | przycisk: `produkty.dodawanie`; włączenie: `ustawienia` |
+| Pliki do druku przy produkcie | karta produktu → sekcja **„Pliki do druku”** ([opis](#pliki-do-druku-etykiety-instrukcje)) | `/produkty/<id>` | sekcję widzi osoba z `produkty.dodawanie` (wgrywanie, podmiana, usuwanie) albo `pakowanie.stanowisko` (druk); inni jej nie widzą |
+| Wgraj pliki do druku (wiele naraz, po SKU) | **Produkty** → przycisk **„Wgraj pliki do druku”** (prawy górny róg, gdy firma ma rodzaj plików); także karta produktu → **„Pliki do druku”** → odnośnik **„Wgraj wiele plików”** | `/produkty/pliki-druku` | `produkty.dodawanie` |
+| Drukuj pliki (wiele produktów) | **Produkty** → pola wyboru przy produktach → **„Drukuj pliki (N)”** na pasku nad listą | `/produkty` | `pakowanie.stanowisko` |
+| Etykiety z szablonu (nowa data na wielu etykietach) | **Produkty** → przycisk **„Etykiety z szablonu”** (prawy górny róg, gdy firma ma rodzaj „Z szablonu (z datą)”); dla zaznaczonych: pola wyboru przy produktach → **„Etykiety z szablonu (N)”** na pasku nad listą; także **Ustawienia → Wysyłka i druk → Pliki do druku** → odnośnik pod rodzajem z szablonu ([opis](#etykiety-z-szablonu-z-data)) | `/produkty/pliki-druku/z-szablonu` | `produkty.dodawanie` |
+| Rodzaje plików do druku | **Ustawienia → Wysyłka i druk → Pliki do druku** | `/ustawienia/pliki-druku` | `ustawienia` |
 
 Właściciel ma uprawnienie z roli. Biuru i magazynowi nadaje się je jako dodatkowe w **Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia**
 (albo `npm run uzytkownik -- dodaj ... --uprawnienia produkty.dodawanie`). Bez uprawnienia przycisk „Dodaj produkt”
@@ -613,6 +618,227 @@ W grupie Magazyn ([Powiadomienia](powiadomienia.md)):
 Czego jeszcze nie ma: osobnego maila do klienta o drugiej paczce z przedsprzedażą
 ([Co jeszcze nie działa](co-jeszcze-nie-dziala.md)).
 
+## Pliki do druku (etykiety, instrukcje)
+
+Do produktu można przypiąć gotowe pliki PDF, które drukuje się razem z towarem: etykietę z kolorowym nadrukiem,
+instrukcję, ulotkę, kartę gwarancyjną. Plik leży w Kompletorze, więc przy pakowaniu nie trzeba go szukać na dysku:
+wybierasz liczbę sztuk i klikasz „Drukuj”.
+
+### Rodzaje plików
+
+Najpierw właściciel konta zakłada rodzaje w **Ustawienia → Wysyłka i druk → Pliki do druku**: nazwa (np. „Etykieta
+przednia”, „Instrukcja”), domyślna liczba sztuk, drukarka i (opcjonalnie) wymiar strony w milimetrach. Produkt ma
+najwyżej jeden aktywny plik każdego rodzaju. Usunięcie rodzaju odkłada go do archiwum: pliki przy produktach zostają,
+ale przestają się drukować.
+
+### Wgrywanie pojedynczo
+
+Karta produktu → sekcja **„Pliki do druku”** → przy rodzaju **„Wgraj PDF”** (do 20 MB; gdy plik już jest: **„Podmień plik”**). Nowy plik tego samego
+rodzaju zastępuje poprzedni, a poprzedni trafia do archiwum. „Usuń” też odkłada plik do archiwum (nie kasuje go).
+Przy pliku widać podgląd, liczbę stron i wymiar pierwszej strony.
+
+### Wgrywanie wielu plików naraz (nazwa pliku = SKU)
+
+**Produkty** → przycisk **„Wgraj pliki do druku”** (albo odnośnik „Wgraj wiele plików” w sekcji na karcie produktu).
+
+1. Nazwij pliki numerem SKU produktu, np. `AB-123.pdf`. Gdy nazwa nie pasuje do żadnego SKU, szukamy po kodzie EAN
+   (np. `5901234123457.pdf`). Wielkość liter nie ma znaczenia.
+2. Wybierz rodzaj (wszystkie pliki z jednego wgrania dostają ten sam rodzaj) i zaznacz pliki. Można wybrać
+   dowolnie wiele; panel wysyła je paczkami po kolei (do 20 plików i ok. 40 MB na paczkę) i pokazuje „Sprawdzono 40 z 231”.
+3. Na końcu jest raport: ile plików przypięto (w tym ile zastąpiło wcześniejsze), dla których nie znaleziono produktu,
+   które są niejednoznaczne i które mają błąd (np. plik nie jest PDF-em, jest pusty albo ma ponad 20 MB). Raport można skopiować
+   przyciskiem „Kopiuj raport” albo z pola tekstowego.
+
+Nic nie jest zgadywane. Plik jest pominięty jako „niejednoznaczny”, gdy jego nazwa pasuje do kilku produktów (np. ten
+sam kod EAN w dwóch produktach) albo gdy dwa wybrane pliki wskazują ten sam produkt. Przerwane wgrywanie (zamknięta
+karta, utracone połączenie) niczego nie psuje: wgrane paczki zostają, a ponowne wgranie tych samych plików tylko je
+podmienia. Pliki z paczki, która była w drodze, gdy zerwało się połączenie, raport opisuje „Nie wiadomo, czy wgrano:
+wgraj ponownie”. Dwa pliki na ten sam produkt (jeden nazwany SKU, drugi kodem EAN) w jednym wgraniu są wykrywane tylko
+wtedy, gdy trafią do tej samej paczki; w różnych paczkach drugi zastępuje pierwszy (raport liczy go jako zastąpiony).
+
+### Etykiety z szablonu (z datą)
+
+Etykiety spożywcze z datą przydatności nie muszą powstawać w programie graficznym. Rodzaj pliku „z szablonu” rysuje
+etykietę sam z danych produktu i przypina ją do produktu jako zwykły PDF. Nowa data na setkach etykiet to jedno
+kliknięcie, a druk działa tak samo jak przy wgranych plikach.
+
+**1. Rodzaj z szablonu.** **Ustawienia → Wysyłka i druk → Pliki do druku** → w wierszu rodzaju wybierz **„Z szablonu
+(z datą)”** zamiast „Gotowy plik PDF”. Pod wierszem pojawiają się pola etykiety:
+
+- **wymiar strony** w milimetrach (wymagany, co najmniej 20 × 15 mm): w tym rozmiarze powstaje etykieta,
+- **„Stały tekst na dole etykiety”**, np. dane producenta (taki sam na każdej etykiecie tego rodzaju),
+- **„Podpis daty”**, np. „Najlepiej spożyć przed”,
+- **„Data na etykiecie”**: dzień, miesiąc i rok (31.12.2027) albo sam miesiąc i rok (12.2027),
+- **„Numer partii na etykiecie”**: gdy zaznaczone, przy generowaniu wpisujesz numer partii.
+
+**2. Treść etykiety przy produkcie.** Karta produktu → formularz danych produktu (zapis przyciskiem „Zapisz zmiany”):
+
+- **„Tytuł na etykiecie”**: puste pole = nazwa produktu; nowa linia = tytuł w dwóch liniach,
+- **„Skład / opis na etykietę”**: bez niego etykieta nie powstanie (produkt jest pomijany). Każda linia to osobny akapit,
+  a początek akapitu do dwukropka (np. „Składniki:”) jest pogrubiony,
+- **„Sposób przygotowania na etykiecie”**: drukowany pod składem, te same zasady,
+- **„Masa netto na etykiecie”**.
+
+Wiele produktów naraz uzupełnisz plikiem CSV (**Produkty → „Import i eksport CSV”**): kolumny **„Tytuł na etykiecie”**,
+**„Skład na etykietę”**, **„Sposób przygotowania na etykiecie”** i **„Masa netto na etykiecie”**. Akapity w komórce to
+kolejne linie tej komórki (Excel: Alt+Enter). Pusta komórka albo brak kolumny niczego nie zmienia.
+
+**3. Jedna etykieta.** Karta produktu → sekcja **„Pliki do druku”** → przy rodzaju z szablonu wpisz datę (i partię),
+**„Podgląd”** otwiera PDF w nowej karcie, **„Wygeneruj i przypnij”** zapisuje etykietę przy produkcie. Przy pliku widać
+„z szablonu · data na etykiecie …”.
+
+**4. Nowa data na wielu etykietach.** **Produkty → „Etykiety z szablonu”** (albo zaznacz produkty na liście i kliknij
+**„Etykiety z szablonu (N)”** na pasku nad listą):
+
+1. Wybierz rodzaj etykiety i datę. Pole daty dopasowuje się do rodzaju (sam miesiąc albo pełna data). Data
+   z przeszłości jest odrzucana; data bliższa niż 30 dni (przy miesiącu: bieżący albo następny miesiąc) daje
+   ostrzeżenie, ale da się ją wygenerować.
+2. Wybierz, dla których produktów: wszystkie, które mają już etykietę tego rodzaju; zaznaczone na liście produktów
+   (gdy przyszły z listy); albo wpisz numery SKU, po jednym w wierszu albo po przecinku. Numer SKU przydaje się za
+   pierwszym razem, gdy żaden produkt nie ma jeszcze takiej etykiety. Nieznany SKU trafia do raportu i nie zatrzymuje
+   reszty. Gdy etykiety części produktów są nieaktualne, jest też opcja **„Tylko nieaktualne (N)”**.
+   **Własne PDF-y**: przy „wszystkie, które mają już etykietę” ekran podaje, ile z nich ma plik wgrany ręcznie
+   („w tym N z własnym plikiem PDF”), a opcja **„Pomiń produkty z własnym PDF”** jest domyślnie zaznaczona. Odznaczona,
+   albo przy zaznaczonych i wpisanych SKU, etykieta z szablonu zastępuje plik wgrany ręcznie (poprzedni trafia do
+   archiwum), a raport mówi przy produkcie „zastąpiono plik wgrany ręcznie”.
+3. **„Podgląd”** pokazuje etykietę pierwszego produktu. **„Wygeneruj”** robi etykiety po 50 naraz i pokazuje
+   „Przetworzono X z Y”. Nie zamykaj karty i nie przechodź na inny ekran do końca: przy zamykaniu karty przeglądarka
+   zapyta, a wyjście z ekranu przerywa kolejne paczki (gotowe zostają). Gdy w trakcie wygaśnie sesja, raport i wpisane
+   SKU zostają na ekranie: zaloguj się w nowej karcie (odnośnik w komunikacie) i kliknij „Wygeneruj” jeszcze raz.
+4. Na końcu jest raport: ile wygenerowano, co pominięto i dlaczego (np. brak składu), błędy, „z uwagą” (etykieta
+   powstała, ale ma bardzo małą czcionkę albo słowo podzielone w środku) i „nie wiadomo” (połączenie zerwało się
+   w trakcie paczki: wygeneruj ją ponownie). Przy każdym produkcie bez nowej etykiety raport mówi, co dalej się drukuje
+   (poprzedni plik z datą, plik wgrany ręcznie albo brak etykiety). Każdy wiersz prowadzi do karty produktu. Raport
+   skopiujesz przyciskiem **„Kopiuj raport”**.
+
+**Nieaktualna etykieta.** Gdy po wygenerowaniu zmienisz skład, tytuł, przygotowanie, masę albo szablon rodzaju, karta
+produktu i okno „Drukuj pliki” pokazują „Skład albo szablon zmienił się po wygenerowaniu etykiety” (w oknie z SKU,
+najwyżej 10). Druk nie jest blokowany; drukuje się poprzednia treść, dopóki nie wygenerujesz etykiety ponownie.
+Etykieta powstaje z **zapisanych** danych produktu: po zmianie składu na karcie najpierw „Zapisz zmiany”.
+
+Nowa etykieta zastępuje poprzednią tego rodzaju, a poprzednia trafia do archiwum (nic nie jest kasowane). Ponowne
+generowanie jest bezpieczne: gdy przerwie się połączenie, uruchom je jeszcze raz dla tych samych produktów.
+
+#### Wygląd kolorowy (logo, kolory, kroki)
+
+Rodzaj z szablonu ma pole **„Wygląd”**: **„prosty (czarny tekst)”** albo **„kolorowy (logo, kolory, kroki)”**.
+Kolorowy rysuje nagłówek z logo i napisem nad tytułem, pozycje z kolorową kropką i temperaturą oraz kroki przygotowania
+w ramce z numerowanymi kółkami. Po wybraniu „kolorowy” pod wierszem rodzaju pojawiają się:
+
+- **„Napis nad tytułem”**, np. „W tym pudełku” (puste = bez napisu),
+- **„Kolor akcentu”** (puste = szary) i **„Kolor tła”** (puste = białe; pod obrazem tła niewidoczny),
+- **„Wolne miejsce z prawej (mm)”**: pas przy prawej krawędzi, w który nie wchodzi nagłówek, np. na znak z obrazu tła
+  (0–200 mm, puste = brak; najwyżej połowa szerokości etykiety),
+- **„Kolory kółek kroków przygotowania”**: „Krok 1” … „Krok 4”; puste pole = odcień koloru akcentu dla tego kroku.
+  Kroki to linie „1. …”, „2. …” w polu „Sposób przygotowania” produktu.
+
+Kolory wpisuje się jako `#RRGGBB` albo wybiera z próbnika obok pola.
+
+**Logo i tło.** W tym samym miejscu są pola **„Logo”** i **„Tło”**: PNG albo JPG do 2 MB (najwyżej 4000 px na boku).
+Logo stoi w nagłówku po lewej, tło wypełnia całą etykietę (najlepiej w proporcjach strony). Przyciski: **„Wgraj logo”** /
+**„Wgraj tło”**, potem **„Podmień …”** i **„Odepnij”**. Wgranie i odpięcie zapisują się od razu, bez „Zapisz zmiany”,
+i nie ruszają innych, niezapisanych zmian na ekranie. Logo i tło da się dodać dopiero do zapisanego rodzaju „Z szablonu
+(z datą)”: nowy rodzaj najpierw zapisz. Gdy plik logo albo tła zniknie z magazynu albo zmieni się, przy polu jest
+czerwony komunikat „zniknął albo się zmienił: wgraj go ponownie”, a etykiety tego rodzaju się nie wygenerują (ani na
+karcie, ani hurtowo; ekran hurtowy mówi to jednym komunikatem przed startem). Gdy magazyn plików chwilowo nie odpowiada,
+ekran ustawień działa dalej i pokazuje „Nie udało się sprawdzić plików logo i tła”.
+
+**Kolor i krótka nazwa produktu.** Na karcie produktu, w danych etykiety:
+
+- **„Kolor na etykiecie”**: kolor kropki przy pozycji (tylko wygląd kolorowy); puste = bez kropki,
+- **„Krótka nazwa w zestawie”**: nazwa pozycji, gdy produkt jest składnikiem zestawu (puste = „Tytuł na etykiecie”,
+  a bez niego nazwa produktu).
+
+**Temperatura.** Wygląd kolorowy pokazuje przy pozycji (a etykieta zestawu w wyglądzie prostym: w nawiasie po
+składzie) temperaturę z pola „Sposób przygotowania”, np. „80°C”
+albo zakres „80-95°C” (także zapisy „80 do 95°C”, „80/95 °C”, „80 st. C”; od 1 do 100 stopni). Kilka różnych temperatur
+albo niejasny zapis = pozycja bez temperatury i uwaga z SKU w raporcie i na karcie (nic nie jest zgadywane).
+
+**Własny skład w wyglądzie kolorowym.** Produkt z własnym składem to jedna pozycja: akapity pola „Skład / opis na
+etykietę” łączą się w niej w jeden ciągły tekst, a początek „Składniki:” znika. Pogrubienie początku akapitu do
+dwukropka (np. „Alergeny:”) jest tylko w wyglądzie prostym. Gdy na etykiecie ma być osobny, pogrubiony akapit, wybierz
+wygląd prosty. Treść w polu zostaje bez zmian.
+
+#### Etykieta zestawu ze składu składników
+
+Zestaw (produkt typu zestaw) **bez własnego** „Skład / opis na etykietę” dostaje etykietę złożoną z jego składników:
+każdy składnik to jedna pozycja z krótką nazwą, składem (bez „Składniki:”), temperaturą i kolorem kropki. **Kolejność
+pozycji: po SKU składników**, tak jak na karcie zestawu (lista składników zestawu nie ma własnej kolejności). Karta
+zestawu bez własnego składu mówi to wprost przy polu składu. Wpisany skład samego zestawu ma pierwszeństwo: wtedy
+etykieta powstaje z niego, jak u zwykłego produktu.
+
+Etykieta zestawu powstaje tylko wtedy, gdy **każdy** składnik ma skład. Gdy któregoś brakuje, karta zestawu w sekcji
+„Pliki do druku” zamiast formularza „Wygeneruj i przypnij” wymienia SKU składników bez składu, a generowanie hurtowe
+pomija zestaw z tym samym powodem w raporcie. Uzupełnij skład na kartach tych składników albo wpisz skład zestawu.
+
+Gdy pozycje zestawu nie mieszczą się na etykiecie, etykieta nie jest przypinana: raport i karta pokazują błąd
+„przycięto”. Zmniejsz liczbę pozycji, skróć nazwy („Krótka nazwa w zestawie”) albo
+wybierz większy wymiar.
+
+**Nieaktualność po zmianie składnika.** Etykieta zestawu staje się nieaktualna („Skład albo szablon zmienił się po
+wygenerowaniu etykiety”) także wtedy, gdy zmienisz u składnika skład, krótką nazwę, tytuł, temperaturę w „Sposób
+przygotowania” albo kolor, albo gdy zmieni się lista składników zestawu. W wyglądzie kolorowym to samo dzieje się po
+zmianie napisu, kolorów, wolnego miejsca, logo albo tła rodzaju. Na ekranie hurtowym takie zestawy zbiera opcja
+„Tylko nieaktualne (N)”.
+
+**„Tekst nie mieści się na etykiecie”.** Etykieta nie jest przycinana po cichu. Gdy skład z przygotowaniem nie mieści
+się nawet najmniejszą dopuszczalną czcionką, nowa etykieta nie powstaje, a produkt **zostaje z poprzednią etykietą
+i starą datą** (albo bez etykiety, jeśli wcześniej jej nie miał). Raport pokazuje takie produkty na górze, na
+czerwono. Skróć skład na karcie produktu albo zwiększ wymiar rodzaju w ustawieniach i wygeneruj te produkty ponownie
+(najprościej: wklej ich SKU z raportu).
+
+### Drukowanie
+
+- **Z karty produktu**: przy pliku pole **„Sztuk”** (domyślnie liczba z rodzaju), wybór stanowiska i **„Drukuj”**.
+- **Z listy produktów**: zaznacz produkty → **„Drukuj pliki (N)”** na pasku nad listą → wybierz rodzaje, liczbę sztuk na
+  produkt i stanowisko. Produkty bez pliku danego rodzaju są pomijane i opisane w raporcie.
+- Jednym zleceniem można wydrukować od 1 do 500 sztuk jednego pliku.
+- **Daty na etykietach z szablonu**: w oknie „Drukuj pliki” przy rodzaju z szablonu widać „data na etykiecie: 06.2027”,
+  gdy wszystkie zaznaczone produkty mają tę samą datę. Przed drukiem okno ostrzega, gdy pliki do druku mają **różne
+  daty** (wypisuje daty z liczbą produktów) albo gdy **data minęła** (wypisuje SKU, najwyżej 10). Data miesięczna
+  mija po ostatnim dniu miesiąca. Ostrzeżenie nie blokuje druku. Liczą się tylko pliki, które naprawdę pójdą do druku
+  (wybrane rodzaje, produkty z plikiem). Nową datę ustawisz przyciskiem „Etykiety z szablonu” nad listą. Datę bierze
+  się z pliku, więc ostrzeżenie zostaje także po przełączeniu rodzaju na „Gotowy plik PDF”, dopóki przy produktach są
+  wygenerowane etykiety z datą.
+- Jedno żądanie druku z listy przenosi najwyżej 200 plików i ok. 200 MB danych. Większy wybór panel sam dzieli na kolejne
+  żądania; plik, który sam przekracza ten limit, trafia do raportu jako błąd.
+
+Przy jednym zleceniu (karta produktu albo lista z jednym plikiem) panel śledzi wynik i pokazuje, czy wydrukowano, czy był
+błąd. Przy wielu zleceniach z listy dostajesz potwierdzenie wysłania, a kłopot z drukarką widać w stanie drukarek na
+ekranie Pakowanie. Ponowny druk to świadomy klik: przy błędzie nie ma drukarki zapasowej.
+
+Gdy połączenie zerwie się w trakcie wysyłania, panel raz sam ponawia żądanie, a jeśli dalej nie ma odpowiedzi, okno
+pokazuje „Nie udało się potwierdzić wysłania N plików” i przycisk **„Ponów niewysłane”**. Powtórka (także ponowne
+„Drukuj” na karcie z tą samą liczbą sztuk i stanowiskiem) nie drukuje drugi raz tego, co już doszło do serwera. Zmiana
+liczby sztuk albo stanowiska to nowe zlecenie: karta przypomina wtedy, że poprzednie mogło dojść.
+
+### Ostrzeżenie o wymiarze
+
+Gdy rodzaj ma wpisany wymiar strony, a pierwsza strona PDF-u różni się od niego o więcej niż 1 mm w którymś boku,
+karta produktu pokazuje ostrzeżenie z oboma wymiarami. Plik i tak można wydrukować, ale drukarka drukuje go bez
+skalowania, więc na etykiecie innego rozmiaru wydruk wyjdzie ucięty albo przesunięty. Najlepiej poprawić plik.
+
+### Kto co może
+
+- Wgrywanie, podmiana i usuwanie plików oraz generowanie etykiet z szablonu: osoba, która edytuje produkty
+  (uprawnienie `produkty.dodawanie`).
+- Druk z karty i z listy: osoba ze stanowiskiem pakowania (uprawnienie `pakowanie.stanowisko`).
+- Rodzaje plików: właściciel konta albo osoba z uprawnieniem `ustawienia`.
+
+### Co jest potrzebne na komputerze z drukarką
+
+- Program druku w wersji **0.3.0** albo nowszej (starszy nie zna plików produktów; panel podpowie aktualizację).
+- W programie druku drukarka dodana jako rodzaj **„Etykiety kolorowe (PDF)”** (rola `ETYKIETY_1`, `ETYKIETY_2`…).
+  Ta drukarka drukuje wyłącznie pliki produktów: w **Ustawienia → Wysyłka i druk → Druk** jest do wyboru tylko w wierszu
+  „Pliki produktów”, a etykiety kurierskie, karty, listy i spisy nigdy na nią nie trafiają.
+- Rozmiar etykiety ustawiony w sterowniku drukarki w Windows (Preferencje drukowania).
+- PDF ze stroną dokładnie w rozmiarze etykiety: plik drukuje się 1:1, bez dopasowania do strony.
+
+Domyślnie pliki produktów idą na pierwszą drukarkę etykiet kolorowych stanowiska; inną drukarkę albo inny komputer
+wybiera się w **Ustawienia → Wysyłka i druk → Druk** (wiersz „Pliki produktów”) albo w rodzaju pliku. Rodzaj z własną
+drukarką drukuje się tylko na stanowisku, które ma tę drukarkę. Szczegóły
+techniczne dla osoby, która instaluje program druku: `docs/druk.md` w repozytorium.
+
 ## Ceny w kanałach
 
 Przycisk **„Ceny w kanałach”** nad listą: jaka cena powinna być w każdej ofercie (z cennika detalicznego, hurtowego
@@ -632,6 +858,11 @@ albo ceny ręcznej), skąd jest i kiedy odświeżona, oraz gdzie kanał ma inną
 - nie zapisują niczego w feedzie ani w sklepie i nie wymieniają zdjęć produktom, które już je mają („Zdjęcia z feedu”;
   zdjęcie zmienia się na karcie produktu → **Zdjęcia**),
 - nie robią zdjęć lifestyle (packshot tak, za wyłącznikiem, sekcja „Packshot (AI)”),
-- nie zmieniają powiązań w sklepie, w BaseLinkerze ani w wFirmie: powiązanie oferty i towaru jest tylko w Kompletorze.
+- nie zmieniają powiązań w sklepie, w BaseLinkerze ani w wFirmie: powiązanie oferty i towaru jest tylko w Kompletorze,
+- nie tworzą ani nie poprawiają gotowych plików do druku (PDF przygotowuje się w programie graficznym; sam system
+  rysuje tylko etykiety rodzaju „z szablonu”, ich układu ani czcionki nie da się zmienić) i nie wgrywają plików
+  z adresu albo z archiwum ZIP: tylko PDF z dysku, pojedynczo albo wiele naraz po SKU,
+- nie generują etykiet w chwili druku: drukuje się etykieta przypięta przy produkcie, z datą z dnia generowania
+  (ostrzeżenie o dacie w oknie „Drukuj pliki”, nowa data: „Etykiety z szablonu”).
 
 Stan zmienia się korektą na karcie produktu (firma bez wFirmy) albo w wFirmie; zestawy BaseLinkera zmienia się w BL.

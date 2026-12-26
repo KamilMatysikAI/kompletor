@@ -100,13 +100,18 @@ export async function instaluj(o: OpcjeInstalatora): Promise<number> {
       pisz('Drukarki w Windows:')
       nazwy.forEach((n, i) => pisz(`  ${String(i + 1).padStart(2)}. ${n}`))
       pisz()
-      pisz('Dla każdej drukarki wpisz: A = zwykła (kartki A4), T = termiczna (etykiety), Enter = pomiń (np. „Microsoft Print to PDF”).')
+      pisz('Dla każdej drukarki wpisz, do czego służy:')
+      pisz('  A = Kartki A4: karty zamówień, listy i spisy na zwykłym papierze.')
+      pisz('  T = Etykiety kurierskie (termiczna): etykiety przewozowe, także w formacie ZPL.')
+      pisz('  K = Etykiety kolorowe (PDF): pliki PDF produktów drukowane 1:1 przez sterownik Windows.')
+      pisz('      Drukarce kolorowej nie wybieraj T: dostałaby etykiety kurierskie w ZPL.')
+      pisz('  Enter = Nie używaj (np. „Microsoft Print to PDF”).')
       pisz('Nie wiesz, która to drukarka? Wpisz P: wydrukuje się na niej kartka z numerem z tej listy.')
       const wybory: { nazwa: string; rodzaj: RodzajDrukarki }[] = []
       for (const [i, nazwa] of nazwy.entries()) {
         let rodzaj: RodzajDrukarki | null = null
         while (!rodzaj) {
-          const odp = await rl.question(`  ${i + 1}. ${nazwa} [A/T/P/Enter]: `)
+          const odp = await rl.question(`  ${i + 1}. ${nazwa} [A/T/K/P/Enter]: `)
           if (czyWydrukProbny(odp)) {
             if (!o.sumatraPdf) {
               pisz('     Kartki próbnej nie da się wydrukować (brak programu SumatraPDF). Sprawdź drukarkę w Windows.')
@@ -122,7 +127,7 @@ export async function instaluj(o: OpcjeInstalatora): Promise<number> {
             continue
           }
           rodzaj = rodzajZOdpowiedzi(odp)
-          if (!rodzaj) pisz('     Wpisz A, T, P albo naciśnij Enter.')
+          if (!rodzaj) pisz('     Wpisz A, T, K, P albo naciśnij Enter.')
         }
         wybory.push({ nazwa, rodzaj })
       }
@@ -140,7 +145,7 @@ export async function instaluj(o: OpcjeInstalatora): Promise<number> {
       pisz()
       pisz(`Podsumowanie — stanowisko „${kod.stanowisko}”:`)
       for (const l of opis) pisz(`  ${l}`)
-      if (!opis.some((l) => l.startsWith('A4 '))) pisz('  UWAGA: bez drukarki zwykłej karty i listy nie wydrukują się, a etykiety nie mają zapasu na A4.')
+      if (!opis.some((l) => l.startsWith('A4 '))) pisz('  UWAGA: bez drukarki zwykłej karty i listy nie wydrukują się, a etykiety kurierskie nie mają zapasu na A4.')
       const ok = (await rl.question('Zapisać? [T = tak / N = wybierz jeszcze raz]: ')).trim().toLowerCase()
       if (ok === '' || ok === 't' || ok === 'tak') break
     }

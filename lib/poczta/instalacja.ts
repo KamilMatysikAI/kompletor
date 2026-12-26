@@ -1,6 +1,6 @@
 // Poczta instalacji: serwer SMTP ustawiany wyłącznie przez operatora serwera (zmienne RESET_SMTP_* w env), używany
-// TYLKO do linków odzyskiwania konta („Nie pamiętam hasła”). Audyt bezpieczeństwa 13.11.2026: konta są
-// wspólne dla instalacji, a serwer poczty firmy (Ustawienia → Poczta) zmienia każdy z uprawnieniem `ustawienia`.
+// TYLKO do linków dających dostęp do konta: reset hasła, zaproszenia do firmy, rejestracja.
+// Audyt bezpieczeństwa 13.11.2026: konta są wspólne dla instalacji, a serwer poczty firmy (Ustawienia → Poczta) zmienia każdy z uprawnieniem `ustawienia`.
 // Link resetu wysłany pocztą firmy trafiał więc na serwer wybrany przez tę osobę (przejęcie konta właściciela, przy
 // kontach w kilku firmach także cudzej firmy). Dlatego reset nigdy nie czyta MailSettings firmy: bez poczty instalacji
 // link nie powstaje, a hasło startowe nadaje właściciel firmy albo administrator poleceniem z docs/instalacja.md.
@@ -25,6 +25,9 @@ export interface PocztaInstalacji {
 export type WynikPocztyInstalacji = { ok: true; poczta: PocztaInstalacji } | { ok: false; brak: string }
 
 const wartosc = (env: Env, k: string) => (env[k] ?? '').trim()
+
+/** Operator podał serwer poczty instalacji (choćby resztę źle): brak hosta = świadomie bez poczty instalacji. */
+export const pocztaInstalacjiPodana = (env: Env): boolean => wartosc(env, 'RESET_SMTP_HOST') !== ''
 
 /** Konfiguracja poczty instalacji z env albo opis, czego brakuje (bez wartości sekretów). */
 export function pocztaInstalacji(env: Env): WynikPocztyInstalacji {

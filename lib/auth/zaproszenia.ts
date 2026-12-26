@@ -18,8 +18,8 @@
 //
 // Wysyłka: port `InvitationSender`. Domyślny `copyLinkSender` niczego nie wysyła — link wraca raz do osoby
 // zapraszającej (jak hasło startowe: nie w adresie, nie w logu, nie w AuditLog). Panel podaje
-// `zaproszeniaPoczta` (lib/poczta/zaproszenia.ts) — przy gotowej poczcie firmy link idzie mailem tylko do zaproszonej
-// osoby i nie wraca do zapraszającego; bez poczty albo przy błędzie wysyłki zostaje kopiowanie linku.
+// `zaproszeniaPoczta` (lib/poczta/zaproszenia.ts) — przy gotowej poczcie instalacji link idzie mailem tylko do
+// zaproszonej osoby i nigdy nie wraca do zapraszającego; bez poczty instalacji zostaje kopiowanie linku.
 import { randomBytes } from 'node:crypto'
 import type { MemberRole, Prisma, PrismaClient } from '@prisma/client'
 import { hashPassword, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './hasla'
@@ -61,9 +61,17 @@ export interface InvitationMessage {
   expiresAt: Date
 }
 
-/** Dostawca wysyłki zaproszeń (przyszły transport maili). `delivered: false` = link trzeba przekazać ręcznie. */
+export interface WynikZaproszenia {
+  delivered: boolean
+}
+
+/**
+ * Dostawca wysyłki zaproszeń. `delivered: false` = link trzeba przekazać ręcznie, chyba że `tylkoMail`: wtedy link nie
+ * może wrócić do zapraszającego (posiadanie linku ma dowodzić, że ktoś czyta tę skrzynkę), więc niewysłane przepada.
+ */
 export interface InvitationSender {
-  send(m: InvitationMessage): Promise<{ delivered: boolean }>
+  tylkoMail?: boolean
+  send(m: InvitationMessage): Promise<WynikZaproszenia>
 }
 
 /** Domyślnie: bez wysyłki. Link wraca raz w stanie akcji do skopiowania i przekazania osobie. */
@@ -98,16 +106,18 @@ export const isTokenShape = (t: string | null | undefined): t is string => typeo
 
 /**
  * Nowe zaproszenie; otwarte zaproszenie tej firmy na ten adres zostaje cofnięte (nowy link zastępuje stary). Token
- * wraca raz — do linku; w bazie tylko skrót.
+ * wraca raz — do linku; w bazie tylko skrót. `zastapione`: cofnięte tu zaproszenia (dla `withdrawUnsent`).
  */
 export async function createInvitation(
   tx: Db,
   p: { organizationId: string; email: string; role: MemberRole; permissions: string[]; deniedPermissions?: string[]; invitedById: string | null; now: Date; odOperatora?: boolean },
-): Promise<{ id: string; token: string; expiresAt: Date }> {
+): Promise<{ id: string; token: string; expiresAt: Date; zastapione: string[] }> {
   // zaproszenie bez zapraszającego wystawia wyłącznie operator instalacji i wyłącznie na właściciela (CHECK w bazie)
   if ((p.invitedById === null) !== !!p.odOperatora || (p.odOperatora && p.role !== 'WLASCICIEL')) throw new Error('Zaproszenie bez zapraszającego tylko od operatora i tylko na właściciela')
   const email = normalizeEmail(p.email)
-  await tx.invitation.updateMany({ where: { organizationId: p.organizationId, email, acceptedAt: null, revokedAt: null }, data: { revokedAt: p.now } })
+  const otwarte = { organizationId: p.organizationId, email, acceptedAt: null, revokedAt: null }
+  const zastapione = (await tx.invitation.findMany({ where: otwarte, select: { id: true } })).map((i) => i.id)
+  await tx.invitation.updateMany({ where: otwarte, data: { revokedAt: p.now } })
   const token = randomBytes(32).toString('base64url')
   const expiresAt = new Date(p.now.getTime() + INVITATION_TTL_MS)
   const inv = await tx.invitation.create({
@@ -125,7 +135,24 @@ export async function createInvitation(
     },
     select: { id: true },
   })
-  return { id: inv.id, token, expiresAt }
+  return { id: inv.id, token, expiresAt, zastapione }
+}
+
+/**
+ * Mail z nowym zaproszeniem nie wyszedł, a link nie może wrócić do zapraszającego: nowe traci ważność (mail mógł mimo
+ * błędu dojść), a zastąpione przez nie wraca, więc link z poprzedniego maila dalej działa. Gdy ktoś w międzyczasie
+ * nowe cofnął, przyjął albo zastąpił kolejnym, nic nie wraca.
+ */
+export async function withdrawUnsent(sys: PrismaClient, p: { id: string; organizationId: string; actorId: string; zastapione: string[]; now: Date }): Promise<void> {
+  await sys.$transaction(async (tx) => {
+    const r = await tx.invitation.updateMany({ where: { id: p.id, organizationId: p.organizationId, acceptedAt: null, revokedAt: null }, data: { revokedAt: p.now } })
+    if (!r.count) return
+    if (p.zastapione.length)
+      await tx.invitation.updateMany({ where: { id: { in: p.zastapione }, organizationId: p.organizationId, acceptedAt: null, expiresAt: { gt: p.now } }, data: { revokedAt: null } })
+    await tx.auditLog.create({
+      data: { organizationId: p.organizationId, entity: 'Invitation', entityId: p.id, actorId: p.actorId, after: { cofniete: true, powod: 'mail nie wyszedł' } },
+    })
+  })
 }
 
 /** Dostawca wysyłki potwierdził doręczenie linku zaproszonej osobie. Wołane po `send`, poza blokadą firmy. */

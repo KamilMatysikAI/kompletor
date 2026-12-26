@@ -9,6 +9,7 @@ import {
   ALERT_PLATNOSC_ONLINE,
   aktywnyLink,
   anulujLink,
+  kluczBleduZapisu,
   linkiZamowienia,
   obsluzPowiadomieniePayu,
   STARTY_NA_IP,
@@ -272,7 +273,7 @@ describe('powiadomienie PayU i rozliczenie wpłaty', () => {
   it('opłacone zamówienie: DOPLATA; częściowa wpłata nieopłaconego nie opłaca', async () => {
     await wlacz()
     const oplacone = await zamowienie(50, 'PAID')
-    const p = await start((await link(oplacone, 1350, 'WYSYLKA')).token)
+    const p = await start((await link(oplacone, 1350, 'DOPLATA')).token)
     expect(await powiadom(p)).toMatchObject({ body: { wynik: 'doplata' } })
     expect((await wpisy(oplacone))[0]).toMatchObject({ kind: 'DOPLATA', method: 'PayU' })
     const nieoplacone = await zamowienie(50)
@@ -335,16 +336,18 @@ describe('powiadomienie PayU i rozliczenie wpłaty', () => {
     const id = await zamowienie(50)
     const stary = await link(id, 5000)
     const p = await start(stary.token)
-    await link(id, 4000) // nowy link anuluje stary, klient płaci ze starej karty przeglądarki
+    const nowy = await link(id, 4000) // nowy link anuluje stary, klient płaci ze starej karty przeglądarki
     expect(await powiadom(p)).toMatchObject({ status: 200, body: { ok: true } })
     expect(await wpisy(id)).toHaveLength(1)
     expect((await db.paymentLink.findUniqueOrThrow({ where: { id: stary.id } })).status).toBe('ANULOWANY')
     expect(await db.alert.count({ where: { kind: ALERT_PLATNOSC_ONLINE, ref: id } })).toBe(1)
+    // wpłata ze starego linku opłaciła zamówienie: nowy link na całą kwotę przestaje działać (A-596 W1)
+    expect((await db.paymentLink.findUniqueOrThrow({ where: { id: nowy.id } })).status).toBe('ANULOWANY')
 
     const id2 = await zamowienie(30)
     const l2 = await link(id2, 3000)
     const q = await start(l2.token)
-    expect(await wygasLinki(db, new Date(Date.now() + 15 * 86_400_000))).toBe(2)
+    expect(await wygasLinki(db, new Date(Date.now() + 15 * 86_400_000))).toBe(1)
     expect((await db.paymentLink.findUniqueOrThrow({ where: { id: l2.id } })).status).toBe('WYGASL')
     expect(await powiadom(q)).toMatchObject({ status: 200, body: { ok: true } })
     expect(await wpisy(id2)).toHaveLength(1)
@@ -594,7 +597,7 @@ describe('DROBNE: termin, waluta, gotowość modułu, limity, alerty, sprawdzeni
   it('wpłata do anulowanego zamówienia opłaconego wcześniej: alert z kwotą wpłaty i sumą wpłat', async () => {
     await wlacz()
     const id = await zamowienie(50, 'PAID')
-    const p = await start((await link(id, 1350, 'WYSYLKA')).token)
+    const p = await start((await link(id, 1350, 'DOPLATA')).token)
     await cancelOrder(db, id, { actorId: AKTOR, now: new Date() })
     expect(await powiadom(p)).toMatchObject({ body: { wynik: 'po-anulowaniu' } })
     const a = await db.alert.findFirstOrThrow({ where: { kind: ALERT_PLATNOSC_PO_ANULOWANIU, ref: id, closedAt: null } })
@@ -642,7 +645,7 @@ describe('DROBNE: termin, waluta, gotowość modułu, limity, alerty, sprawdzeni
 })
 
 describe('łączenie: zawężone łapanie unikalności i zdarzenie wygaśnięcia w rozliczeniu', () => {
-  it('naruszenie unikalności inne niż identyfikator PayU wraca jako błąd (500, PayU ponowi), bez wpisu i bez alertu', async () => {
+  it('naruszenie unikalności inne niż identyfikator PayU wraca jako błąd (500, PayU ponowi), bez wpisu; alert o nieudanym zapisie zamknięty po rozliczeniu (A-596 W2)', async () => {
     await wlacz()
     const id = await zamowienie(60)
     const p = await start((await link(id, 5137)).token)
@@ -656,11 +659,16 @@ describe('łączenie: zawężone łapanie unikalności i zdarzenie wygaśnięcia
       await sys.$executeRawUnsafe(`DROP FUNCTION IF EXISTS test_a572_unikalnosc()`)
     }
     expect(await wpisy(id)).toHaveLength(0)
-    expect(await alertyOnline(id)).toHaveLength(0)
+    // PayU potwierdza wpłatę, a zapis padł: biuro widzi alert (A-596 W2), otwarty do rozliczenia
+    const bladZapisu = () => db.alert.findMany({ where: { kind: ALERT_PLATNOSC_ONLINE, dedupeKey: kluczBleduZapisu(p.ext) } })
+    expect(await bladZapisu()).toMatchObject([{ closedAt: null }])
     expect(await sys.paymentLinkAttempt.findUniqueOrThrow({ where: { extOrderId: p.ext } })).toMatchObject({ settledAt: null })
-    // po usunięciu przyczyny ponowienie PayU rozlicza wpłatę
+    // po usunięciu przyczyny ponowienie PayU rozlicza wpłatę i zamyka alert o nieudanym zapisie
     expect(await powiadom(p)).toMatchObject({ status: 200, body: { ok: true, wynik: 'czesciowa' } })
     expect(await wpisy(id)).toHaveLength(1)
+    const poRozliczeniu = await bladZapisu()
+    expect(poRozliczeniu).toHaveLength(1)
+    expect(poRozliczeniu[0]?.closedAt).not.toBeNull()
   })
 
   it('link po terminie przestawiony przez wygaszanie w trakcie rozliczenia: bez drugiego zdarzenia wygaśnięcia', async () => {

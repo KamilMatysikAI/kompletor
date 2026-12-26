@@ -21,7 +21,7 @@ import type { PonownaWysylkaNaKarcie } from '@/lib/karta/link-platnosci-widok'
 import type { LinkNaKarcie } from '@/lib/platnosci-online/link'
 import { POWODY_ZMIANY_PLATNOSCI } from '@/lib/karta/pobranie'
 import { bramkaOnline, ostrzezenieBramki, POLE_POTWIERDZENIA_BRAMKI } from '@/lib/karta/bramka-online'
-import { anulowaneZaBrakWplaty, METODY_PLATNOSCI, opisPrzywrocenia, OSTRZEZENIE_NADPLATY, POWOD_POBRANIA_PRZY_PRZYWROCENIU, RODZAJ_LABEL, STATUS_W_SKLEPIE } from '@/lib/karta/platnosci'
+import { anulowaneZaBrakWplaty, METODY_PLATNOSCI, opisPrzywrocenia, OSTRZEZENIE_NADPLATY, POWOD_POBRANIA_PRZY_PRZYWROCENIU, RODZAJ_LABEL, STATUS_W_SKLEPIE, wpisyPokrywajace } from '@/lib/karta/platnosci'
 import { jednostkaWaluty, money, when } from '@/lib/panel/format'
 import { toWarsaw } from '@/lib/rdzen/kalendarz'
 import { anulujLinkPlatnosciKarta, oznaczOplaconeKarta, zapiszDoplateKarta, zmienPlatnoscKarta, zwrotRoznicyKarta } from './akcje-platnosc'
@@ -297,6 +297,8 @@ export function Platnosc({ d, uprawnienia, napisz }: { d: DaneKarty; uprawnienia
   const etykietaOplacone = przywroc ? 'Przywróć i oznacz jako opłacone' : 'Oznacz jako opłacone'
   // bramka online w sklepie nieudana albo niepotwierdzona: „opłacone” tylko z wpłatą i potwierdzeniem
   const stanBramki = bramkaOnline(o)
+  // zapisane wpłaty/dopłaty pokrywają kwotę (np. PayU po anulowaniu, dopłaty z karty): bramka spełniona, bez formularza
+  const pokryteGr = stanBramki ? wpisyPokrywajace(p, p.wpisy.map((w) => ({ kind: w.rodzaj }))) : 0
   const naDoplate = o.paymentState !== 'COD'
   const naZwrot = p.zwrotMaxGr > 0
   // anulowane z wpłatą klienta: wpłata jest do zwrotu, nie „do dopłaty”
@@ -400,6 +402,12 @@ export function Platnosc({ d, uprawnienia, napisz }: { d: DaneKarty; uprawnienia
         {naOplacone &&
           (powodOplacone ? (
             <Nieaktywny etykieta={etykietaOplacone} powod={powodOplacone} />
+          ) : pokryteGr > 0 ? (
+            <form action={oznaczOplaconeKarta}>
+              <input type="hidden" name="zamowienie" value={o.id} />
+              <Przycisk type="submit">{etykietaOplacone}</Przycisk>
+              <p className="muted small">Wpłaty zapisane na zamówieniu ({money(pokryteGr / 100, d.waluta)}) pokrywają jego kwotę: kolejnej wpłaty nie dopiszemy.</p>
+            </form>
           ) : stanBramki ? (
             <FormularzOplaceniaBramki orderId={o.id} etykieta={etykietaOplacone} kwota={Math.max(0, p.roznicaGr)} ostrzezenie={ostrzezenieBramki(stanBramki, o.paymentMethod)} waluta={d.waluta} />
           ) : (

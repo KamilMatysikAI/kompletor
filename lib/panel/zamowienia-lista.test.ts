@@ -1,6 +1,6 @@
 // czyste części listy zamówień v2 — liczniki panelu statusów i filtry z adresu.
 import { describe, expect, it } from 'vitest'
-import { filtryZ, ileFiltrow, nazwaWidoku, warunkiNumeru, widokZ, zlozLiczniki } from './zamowienia-lista'
+import { filtryZ, ileFiltrow, nazwaWidoku, przedrostkiKont, warunekListy, warunkiNumeru, widokZ, zlozLiczniki } from './zamowienia-lista'
 
 describe('zlozLiczniki', () => {
   it('grupy etapu dostają liczniki per przewoźnik, null liczy się jako „bez przewoźnika”', () => {
@@ -68,6 +68,41 @@ describe('szukanie po obu numerach (numer na liście i na karcie oraz numer w ka
   it('numer z przedrostkiem kanału przepisany z listy', () => {
     expect(warunkiNumeru('EMP 165103969')).toContainEqual({ blOrderId: 165103969 })
     expect(warunkiNumeru('EMP 165103969')).toContainEqual({ externalId: { contains: 'EMP 165103969', mode: 'insensitive' } })
+  })
+
+  it('przedrostek zdejmowany tylko, gdy jest przedrostkiem konta (przegląd D-1)', () => {
+    // słowo z nazwy produktu nie jest przedrostkiem: „Kawa 250” nie szuka numeru 250
+    expect(warunkiNumeru('Kawa 250')).toEqual([
+      { externalId: { contains: 'Kawa 250', mode: 'insensitive' } },
+      { channelNumber: { contains: 'Kawa 250', mode: 'insensitive' } },
+    ])
+    // sklep o nazwie z cyfrą („K2”) i jednoliterowej („X”): numer przepisany z listy jest rozpoznany
+    const p = przedrostkiKont([
+      { channel: 'WOO', name: 'K2' },
+      { channel: 'WOO', name: 'X' },
+    ])
+    expect(p).toEqual(expect.arrayContaining(['EMP', 'ALG', 'SKL', 'K2', 'X']))
+    expect(warunkiNumeru('K2 10457', p)).toContainEqual({ externalId: { contains: '10457', mode: 'insensitive' } })
+    expect(warunkiNumeru('x 10457', p)).toContainEqual({ channelNumber: { contains: '10457', mode: 'insensitive' } })
+    // ten sam zapis bez konta K2 w firmie: bez zdejmowania
+    expect(warunkiNumeru('K2 10457')).toHaveLength(2)
+  })
+
+  it('wyszukiwarka listy (warunekListy) zdejmuje przedrostek kont firmy, a nie słowo z frazy', async () => {
+    const db = {
+      product: { findMany: async () => [] },
+      shipment: { findMany: async () => [] },
+    } as unknown as Parameters<typeof warunekListy>[0]
+    const accs = [{ channel: 'WOO', channelAccountId: '1', name: 'K2', stockMode: 'PRACA', statusMode: 'PRACA', active: true }] as Parameters<typeof warunekListy>[2]
+    const numery = async (q: string) => {
+      const w = await warunekListy(db, filtryZ({ widok: 'wszystkie', q }), accs)
+      return JSON.stringify(w)
+    }
+    expect(await numery('K2 10457')).toContain('{"externalId":{"contains":"10457","mode":"insensitive"}}')
+    expect(await numery('EMP 165103969')).toContain('{"blOrderId":165103969}')
+    const kawa = await numery('Kawa 250')
+    expect(kawa).not.toContain('"contains":"250"')
+    expect(kawa).not.toContain('blOrderId')
   })
 
   it('liczba spoza zakresu Int, zero i pusta fraza nie trafiają w numer BL', () => {

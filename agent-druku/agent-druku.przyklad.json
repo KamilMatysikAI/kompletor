@@ -5,7 +5,8 @@
   "drukarki": {
     "A4": "Brother HL-L2350DW series",
     "TERMICZNA_1": "Termiczna 1",
-    "TERMICZNA_2": "Termiczna 2"
+    "TERMICZNA_2": "Termiczna 2",
+    "ETYKIETY_1": "Etykiety kolorowe 1"
   },
   "odpytywanieSekundy": 5,
   "stanSekundy": 60,

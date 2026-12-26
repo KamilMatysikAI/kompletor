@@ -58,8 +58,9 @@ export function PrzelacznikKuriera({ etykieta, ile }: { etykieta: string; ile: n
       </span>
       <b>{etykieta}</b>
       {ile > 0 && <span className="sr"> ({ile} na liście)</span>}
-      {/* widoczny napis: zamówienia są pod paskiem (prośba właściciela) */}
-      <span className="c-przel-napis">{s.otwarta ? 'Zwiń' : ile > 0 ? `Rozwiń (${ile})` : 'Rozwiń'}</span>
+      {/* widoczny napis: zamówienia są pod paskiem (prośba właściciela). Dla czytnika ekranu ukryty: stan niesie
+          `aria-expanded`, liczbę span `.sr` wyżej, więc nazwa przycisku nie ma liczby dwa razy. */}
+      <span className="c-przel-napis" aria-hidden="true">{s.otwarta ? 'Zwiń' : ile > 0 ? `Rozwiń (${ile})` : 'Rozwiń'}</span>
     </button>
   )
 }

@@ -18,6 +18,7 @@ import { korektaStanu } from '@/lib/kanaly/korekta-stanu'
 import { dodajKonto, KontoError, wylaczKonto, zapiszSekrety, zmienKonto } from '@/lib/kanaly/konta'
 import { doPrzypisania, przypiszOferte, utworzProduktZOferty } from '@/lib/kanaly/oferty'
 import { KANAL_OFERTY_JOB, KANAL_TEST_JOB, wykonajPobranieOfert, wykonajTestPolaczenia, zlecPobranieOfert, zlecTestPolaczenia } from '@/lib/kanaly/zadania'
+import { zmienRodzajKonta } from '@/lib/kanaly/zapis-host'
 import { listSecrets, resolveSecrets, setSecret } from '@/lib/sekrety'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { DEFAULT_WAREHOUSE } from '@/lib/rdzen/stan'
@@ -189,13 +190,63 @@ describe('konta z panelu', () => {
     await firma(db)
     const a = await dodajSklep()
     await db.channelConfig.update({ where: { organizationId_channel_channelAccountId: { organizationId: ORG_A, ...a } }, data: { config: { baseUrl: 'https://sklep.example', envPrefix: 'SD_WC' } } })
-    await zmienKonto(db, a, { name: 'Nowa nazwa', form: { baseUrl: 'https://inny.example', pollIntervalSec: '120' } }, OPTS)
-    expect((await db.channelConfig.findFirstOrThrow({ where: { channelAccountId: a.channelAccountId } })).config).toEqual({ baseUrl: 'https://inny.example', envPrefix: 'SD_WC', pollIntervalSec: 120 })
+    await zmienKonto(db, a, { name: 'Nowa nazwa', form: { baseUrl: 'https://sklep.example', pollIntervalSec: '120' } }, OPTS)
+    expect((await db.channelConfig.findFirstOrThrow({ where: { channelAccountId: a.channelAccountId } })).config).toEqual({ baseUrl: 'https://sklep.example', envPrefix: 'SD_WC', pollIntervalSec: 120 })
     expect(await zapiszSekrety(db, a, { WOO_CONSUMER_KEY: '', WOO_CONSUMER_SECRET: 'nowy-sekret' }, OPTS)).toEqual(['WOO_CONSUMER_SECRET'])
     expect(await resolveSecrets(db, ['WOO_CONSUMER_KEY', 'WOO_CONSUMER_SECRET'], SRC, a)).toEqual({ WOO_CONSUMER_KEY: CK, WOO_CONSUMER_SECRET: 'nowy-sekret' })
     await wylaczKonto(db, a, false, OPTS)
     expect((await db.channelConfig.findFirstOrThrow({ where: { channelAccountId: a.channelAccountId } })).active).toBe(false)
     expect((await listSecrets(db)).length).toBe(2)
+  })
+
+  it('inny serwer w adresie wymaga kompletu kluczy w tym samym zapisie; stare klucze nie zostają przy nowym adresie', async () => {
+    await firma(db)
+    const a = await dodajSklep()
+    const konfiguracja = async () => (await db.channelConfig.findFirstOrThrow({ where: { channelAccountId: a.channelAccountId } })).config as Record<string, unknown>
+    const klucze = () => resolveSecrets(db, ['WOO_CONSUMER_KEY', 'WOO_CONSUMER_SECRET'], SRC, a)
+    const niepelne: Record<string, string>[] = [
+      { baseUrl: 'https://inny.example' },
+      { baseUrl: 'https://sklep2.example/sklep' },
+      { baseUrl: 'https://inny.example', WOO_CONSUMER_KEY: 'ck_nowy' }, // połowa kompletu
+    ]
+    for (const form of niepelne)
+      await expect(zmienKonto(db, a, { name: 'Sklep', form }, OPTS)).rejects.toThrow(/Nowy adres sklepu to inny serwer/)
+    expect((await konfiguracja())['baseUrl']).toBe('https://sklep.example')
+    expect(await klucze()).toEqual({ WOO_CONSUMER_KEY: CK, WOO_CONSUMER_SECRET: CS }) // odmowa niczego nie zapisała
+    // ten sam serwer, inny katalog: klucze zostają
+    await zmienKonto(db, a, { name: 'Sklep', form: { baseUrl: 'https://sklep.example/sklep' } }, OPTS)
+    expect((await konfiguracja())['baseUrl']).toBe('https://sklep.example/sklep')
+    // komplet nowych kluczy: samo zmienKonto zapisuje klucze i adres
+    await zmienKonto(db, a, { name: 'Sklep', form: { baseUrl: 'https://inny.example', WOO_CONSUMER_KEY: 'ck_nowy', WOO_CONSUMER_SECRET: 'cs_nowy' } }, OPTS)
+    expect((await konfiguracja())['baseUrl']).toBe('https://inny.example')
+    expect(await klucze()).toEqual({ WOO_CONSUMER_KEY: 'ck_nowy', WOO_CONSUMER_SECRET: 'cs_nowy' })
+  })
+
+  it('klucze z pliku serwera (envPrefix): zmiana serwera bez wklejonych kluczy odrzucona', async () => {
+    await firma(db)
+    const a = await dodajSklep()
+    await db.integrationSecret.deleteMany({})
+    await db.channelConfig.update({ where: { organizationId_channel_channelAccountId: { organizationId: ORG_A, ...a } }, data: { config: { baseUrl: 'https://sklep.example', envPrefix: 'SD_WC' } } })
+    const zPliku = (over: Record<string, string>) => ({ ...OPTS, env: { ...ENV, ...over } })
+    const inny = { name: 'Sklep', form: { baseUrl: 'https://inny.example' } }
+    await expect(zmienKonto(db, a, inny, zPliku({ SD_WC_KEY: CK, SD_WC_SECRET: CS }))).rejects.toThrow(/Wklej razem z nim klucze/)
+    // klucz zapisu w pliku serwera, a konto w wersji tylko do odczytu: ekran nie ma na niego pola
+    const komplet = { ...inny, form: { ...inny.form, WOO_CONSUMER_KEY: 'ck_nowy', WOO_CONSUMER_SECRET: 'cs_nowy' } }
+    await expect(zmienKonto(db, a, komplet, zPliku({ SD_WC_WRITE_KEY: 'ck_w' }))).rejects.toThrow(/Usuwa go administrator/)
+    await zmienKonto(db, a, inny, OPTS) // przedrostek bez kluczy w pliku: nie ma czego chronić
+  })
+
+  it('klucz zapisu nie przechodzi na nowy serwer przez przełączenie konta na „tylko odczyt” i z powrotem', async () => {
+    await firma(db)
+    const a = await dodajKonto(db, { adapterKey: 'woo.rest.zapis.v1', name: 'Sklep', form: { baseUrl: 'https://sklep.example', WOO_CONSUMER_KEY: CK, WOO_CONSUMER_SECRET: CS, WOO_WRITE_KEY: 'ck_w', WOO_WRITE_SECRET: 'cs_w' } }, OPTS)
+    const acc = { ...a, organizationId: ORG_A } as unknown as Parameters<typeof zmienRodzajKonta>[1]
+    const ctx = { registry: OPTS.registry, actorId: OPTS.actorId }
+    await zmienRodzajKonta(db, acc, 'odczyt', ctx)
+    expect(await zmienKonto(db, a, { name: 'Sklep', form: { baseUrl: 'https://inny.example', WOO_CONSUMER_KEY: 'ck_nowy', WOO_CONSUMER_SECRET: 'cs_nowy' } }, OPTS)).toEqual(['WOO_CONSUMER_KEY', 'WOO_CONSUMER_SECRET'])
+    await zmienRodzajKonta(db, acc, 'zapis', ctx)
+    expect((await db.integrationSecret.findMany({ orderBy: { name: 'asc' } })).map((s) => s.name)).toEqual(['WOO_CONSUMER_KEY', 'WOO_CONSUMER_SECRET'])
+    const log = await db.auditLog.findMany({ where: { entity: 'ChannelConfig' } })
+    expect(log.some((l) => JSON.stringify(l.after).includes('"sekretyUsuniete":["WOO_WRITE_KEY","WOO_WRITE_SECRET"]'))).toBe(true)
   })
 
   it('dwie firmy: firma B nie widzi kont, sekretów, ofert ani wyników firmy A', async () => {

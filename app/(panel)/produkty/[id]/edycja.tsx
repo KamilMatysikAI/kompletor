@@ -4,6 +4,7 @@
 import Link from 'next/link'
 import { useActionState, useState, useTransition } from 'react'
 import { VAT_OPCJE } from '../nowy/formularz'
+import { KolorPole } from '@/app/(panel)/ustawienia/pliki-druku/wyglad-kolorowy'
 import { podpowiedzOpisKarty, zapiszKarte, zapiszSklad, type StanKarty } from './produkt-akcje'
 
 const START: StanKarty = { ok: false, error: null, field: null }
@@ -22,6 +23,21 @@ export interface DaneKarty {
   nameAccounting: string
   ean: string
   opis: string
+  /**
+   * pola etykiet z szablonu: tytuł (`etykieta_tytul`), skład / opis (`etykieta_sklad`), sposób przygotowania
+   * (`etykieta_przygotowanie`), masa netto (`etykieta_masa`)
+   */
+  etykietaTytul: string
+  etykietaSklad: string
+  etykietaPrzygotowanie: string
+  etykietaMasa: string
+  /** kolor kropki na etykiecie kolorowej `#RRGGBB` (`etykieta_kolor`) i krótka nazwa w składzie zestawu (`etykieta_krotka_nazwa`) */
+  etykietaKolor: string
+  etykietaKrotkaNazwa: string
+  /** zestaw: SKU składników bez składu na etykietę (pusta lista = wszystkie mają); null = produkt nie jest zestawem */
+  zestawBezSkladu: string[] | null
+  /** pokazać pola etykiety (firma ma rodzaj pliku z szablonu albo produkt ma już skład / masę) */
+  pokazEtykiete: boolean
   cena: string
   vat: string
   /** brak = osoba nie widzi ceny zakupu (lib/produkty/cena-zakupu.ts): pole nie trafia na kartę */
@@ -81,6 +97,14 @@ export function EdycjaKarty({ d, canEdit, ai }: { d: DaneKarty; canEdit: boolean
   const [state, action, pending] = useActionState(zapiszKarte, START)
   const [opis, setOpis] = useState(d.opis)
   const [nazwa, setNazwa] = useState(d.title)
+  // pola etykiety sterowane stanem jak opis: odmowa zapisu (zły EAN, znak sterujący) i reset formularza po akcji
+  // nie kasują wpisanego składu (S1 przeglądu r1)
+  const [etTytul, setEtTytul] = useState(d.etykietaTytul)
+  const [etSklad, setEtSklad] = useState(d.etykietaSklad)
+  const [etPrzyg, setEtPrzyg] = useState(d.etykietaPrzygotowanie)
+  const [etMasa, setEtMasa] = useState(d.etykietaMasa)
+  const [etKolor, setEtKolor] = useState(d.etykietaKolor)
+  const [etKrotka, setEtKrotka] = useState(d.etykietaKrotkaNazwa)
   const [aiMsg, setAiMsg] = useState<string | null>(null)
   const [aiPending, start] = useTransition()
   const ro = !canEdit
@@ -245,6 +269,113 @@ export function EdycjaKarty({ d, canEdit, ai }: { d: DaneKarty; canEdit: boolean
             {aiMsg ?? (ai ? 'Propozycja wpada do pola opisu; zapisujesz ją przyciskiem „Zapisz zmiany”.' : 'Wymaga dostawcy AI: ustawia go administrator instalacji (Pomoc → Konfiguracja).')}
           </span>
         </div>
+      )}
+      {d.pokazEtykiete && (
+        <>
+          <h3 className="pr-h" id="etykieta">
+            Na etykietę
+          </h3>
+          <div className="field">
+            <label htmlFor="k-etykieta-tytul">Tytuł na etykiecie</label>
+            <textarea
+              className="input"
+              id="k-etykieta-tytul"
+              name="etykieta_tytul"
+              rows={2}
+              maxLength={120}
+              value={etTytul}
+              onChange={(e) => setEtTytul(e.target.value)}
+              readOnly={ro}
+              placeholder={d.title}
+              aria-describedby="k-etykieta-tytul-pomoc"
+              {...inv(state, 'etykieta_tytul')}
+            />
+            <p className="muted small" id="k-etykieta-tytul-pomoc" style={{ margin: 0 }}>
+              Puste = nazwa produktu. Nowa linia = tytuł w dwóch liniach.
+            </p>
+          </div>
+          <div className="field">
+            <label htmlFor="k-etykieta-sklad">Skład / opis na etykietę</label>
+            <textarea
+              className="input"
+              id="k-etykieta-sklad"
+              name="etykieta_sklad"
+              rows={4}
+              maxLength={2000}
+              value={etSklad}
+              onChange={(e) => setEtSklad(e.target.value)}
+              readOnly={ro}
+              placeholder="np. Skład: składnik 1, składnik 2"
+              aria-describedby="k-etykieta-sklad-pomoc"
+              {...inv(state, 'etykieta_sklad')}
+            />
+            <p className="muted small" id="k-etykieta-sklad-pomoc" style={{ margin: 0 }}>
+              Drukowany na etykietach z szablonu. Każda linia to osobny akapit; początek akapitu do dwukropka (np. „Składniki:”) jest pogrubiony.
+            </p>
+            {d.zestawBezSkladu && !etSklad.trim() ? (
+              <p className={d.zestawBezSkladu.length ? 'ui-blad' : 'muted small'} style={{ margin: 0 }} data-sklad-ze-skladnikow="">
+                Zestaw bez własnego składu: etykieta z szablonu weźmie pozycje ze składników zestawu (krótka nazwa, skład, temperatura i kolor każdego, w kolejności SKU).
+                {d.zestawBezSkladu.length
+                  ? ` Bez składu na etykietę: ${d.zestawBezSkladu.join(', ')}. Dopóki ich nie uzupełnisz, etykieta zestawu się nie wygeneruje.`
+                  : ''}
+              </p>
+            ) : null}
+          </div>
+          <div className="field">
+            <label htmlFor="k-etykieta-przygotowanie">Sposób przygotowania na etykiecie</label>
+            <textarea
+              className="input"
+              id="k-etykieta-przygotowanie"
+              name="etykieta_przygotowanie"
+              rows={4}
+              maxLength={600}
+              value={etPrzyg}
+              onChange={(e) => setEtPrzyg(e.target.value)}
+              readOnly={ro}
+              placeholder={'np. Temperatura zaparzania: 80°C\n1. krok pierwszy\n2. krok drugi'}
+              aria-describedby="k-etykieta-przygotowanie-pomoc"
+              {...inv(state, 'etykieta_przygotowanie')}
+            />
+            <p className="muted small" id="k-etykieta-przygotowanie-pomoc" style={{ margin: 0 }}>
+              Drukowany pod składem. Każda linia to osobny akapit; początek akapitu do dwukropka jest pogrubiony.
+            </p>
+          </div>
+          <div className="field" style={{ maxWidth: 240 }}>
+            <label htmlFor="k-etykieta-masa">Masa netto na etykiecie</label>
+            <input className="input" id="k-etykieta-masa" name="etykieta_masa" maxLength={40} value={etMasa} onChange={(e) => setEtMasa(e.target.value)} readOnly={ro} placeholder="np. 50 g" {...inv(state, 'etykieta_masa')} />
+          </div>
+          <div className="pr-etykieta-kolorowa">
+            <KolorPole
+              id="k-etykieta-kolor"
+              name="etykieta_kolor"
+              etykieta="Kolor na etykiecie"
+              wartosc={etKolor}
+              onZmiana={setEtKolor}
+              domyslnie="puste = bez kropki"
+              readOnly={ro}
+              bladId="k-etykieta-kolor-pomoc"
+              aria={inv(state, 'etykieta_kolor')}
+            />
+            <div className="field">
+              <label htmlFor="k-etykieta-krotka-nazwa">Krótka nazwa w zestawie</label>
+              <input
+                className="input"
+                id="k-etykieta-krotka-nazwa"
+                name="etykieta_krotka_nazwa"
+                maxLength={60}
+                value={etKrotka}
+                onChange={(e) => setEtKrotka(e.target.value)}
+                readOnly={ro}
+                placeholder="puste = tytuł na etykiecie"
+                aria-describedby="k-etykieta-kolor-pomoc"
+                {...inv(state, 'etykieta_krotka_nazwa')}
+              />
+            </div>
+            <p className="muted small" id="k-etykieta-kolor-pomoc" style={{ margin: 0 }}>
+              Tylko w wyglądzie kolorowym: kolor kropki przy pozycji. Krótka nazwa zastępuje tytuł, gdy produkt jest pozycją na etykiecie zestawu.
+            </p>
+          </div>
+        </>
       )}
       {canEdit && (
         <div className="np-actions">

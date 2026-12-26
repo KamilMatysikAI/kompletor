@@ -113,6 +113,49 @@ describe('przydział ról drukarek', () => {
     expect(Object.keys(k.drukarki)).toEqual(['A4', 'A4_2', 'TERMICZNA_1', 'TERMICZNA_2', 'TERMICZNA_3', 'TERMICZNA_4'])
   })
 
+  it('odpowiedź K = etykiety kolorowe (PDF); T i „etykiety” zostają termiczną', () => {
+    expect(['k', ' K ', 'kolorowe', 'kolorowa', 'pdf', 't', 'etykiety', 'e'].map(rodzajZOdpowiedzi)).toEqual([
+      'ETYKIETY',
+      'ETYKIETY',
+      'ETYKIETY',
+      'ETYKIETY',
+      'ETYKIETY',
+      'TERMICZNA',
+      'TERMICZNA',
+      'TERMICZNA',
+    ])
+  })
+
+  it('trzy rodzaje: A4, termiczne i etykiety kolorowe z osobnymi licznikami (ETYKIETY_1, ETYKIETY_2)', () => {
+    const mapa = przydzielRole([
+      { nazwa: 'Kolorowa 1', rodzaj: 'ETYKIETY' },
+      { nazwa: 'Brother', rodzaj: 'A4' },
+      { nazwa: 'Zebra 1', rodzaj: 'TERMICZNA' },
+      { nazwa: 'Kolorowa 2', rodzaj: 'ETYKIETY' },
+      { nazwa: 'kolorowa 2', rodzaj: 'ETYKIETY' }, // ta sama drukarka drugi raz
+    ])
+    expect(mapa).toEqual({ ETYKIETY_1: 'Kolorowa 1', A4: 'Brother', TERMICZNA_1: 'Zebra 1', ETYKIETY_2: 'Kolorowa 2' })
+    const opis = opisPrzydzialu(mapa)
+    expect(opis[0]).toMatch(/^A4 .*zwykła.* = Brother$/)
+    expect(opis[1]).toMatch(/^TERMICZNA_1 .*\(termiczna\).* = Zebra 1$/)
+    expect(opis[2]).toMatch(/^ETYKIETY_1 .*\(etykiety kolorowe\).* = Kolorowa 1$/)
+    expect(opis[3]).toMatch(/^ETYKIETY_2 .*\(etykiety kolorowe\).* = Kolorowa 2$/)
+    const k = sprawdzKonfiguracje(zbudujKonfiguracje(undefined, KOD, mapa), '/opt/agent')
+    expect(Object.keys(k.drukarki)).toEqual(['A4', 'TERMICZNA_1', 'ETYKIETY_1', 'ETYKIETY_2'])
+  })
+
+  it('sama drukarka etykiet kolorowych wystarcza do zapisu konfiguracji', () => {
+    const mapa = przydzielRole([{ nazwa: 'Kolorowa 1', rodzaj: 'ETYKIETY' }])
+    expect(mapa).toEqual({ ETYKIETY_1: 'Kolorowa 1' })
+    expect(Object.keys(sprawdzKonfiguracje(zbudujKonfiguracje(undefined, KOD, mapa), '/opt/agent').drukarki)).toEqual(['ETYKIETY_1'])
+  })
+
+  it('najwyżej 99 etykiet kolorowych (wzór roli)', () => {
+    const duzo = Array.from({ length: 100 }, (_, i) => ({ nazwa: `Kolorowa ${i}`, rodzaj: 'ETYKIETY' as const }))
+    expect(() => przydzielRole(duzo)).toThrow(/Najwyżej 99/)
+    expect(Object.keys(przydzielRole(duzo.slice(0, 99)))).toContain('ETYKIETY_99')
+  })
+
   it('najwyżej 99 jednego rodzaju (wzór roli)', () => {
     const duzo = Array.from({ length: 100 }, (_, i) => ({ nazwa: `Zebra ${i}`, rodzaj: 'TERMICZNA' as const }))
     expect(() => przydzielRole(duzo)).toThrow(/Najwyżej 99/)

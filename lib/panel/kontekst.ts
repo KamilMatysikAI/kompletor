@@ -80,6 +80,16 @@ export async function requirePermission(p: Permission): Promise<PanelContext> {
   return ctx
 }
 
+/**
+ * Akcja serwera wołana z formularza, który trzyma na ekranie niezapisaną pracę (raport, wklejona lista): bez sesji
+ * zwraca null ZAMIAST przekierowania na /logowanie (przekierowanie z akcji przenosi całą kartę i gubi ekran).
+ * Z sesją: dokładnie requirePermission (hasło startowe, podgląd, brak uprawnienia = 404).
+ */
+export async function requirePermissionAkcji(p: Permission): Promise<PanelContext | null> {
+  if (!(await currentSession())) return null
+  return requirePermission(p)
+}
+
 export type InvitationPage = { state: 'ok'; organizationName: string; role: MemberRole } | { state: 'invalid' }
 
 /**

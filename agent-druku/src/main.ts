@@ -265,6 +265,7 @@ async function main() {
         katalogTymczasowy: join(sciezki.katalogDanych, 'tymczasowe'),
         maksBajtowPliku: k.maksRozmiarPlikuMb * 1024 * 1024,
         maksKolejkaTermicznej: k.maksKolejkaTermicznej,
+        limitCzasuDrukuSekundy: k.limitCzasuDrukuSekundy,
       },
     })
     agent = a

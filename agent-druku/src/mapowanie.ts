@@ -1,11 +1,11 @@
 // Role drukarek ↔ drukarki Windows: nazwa z konfiguracji, stan Windows → stan dla serwera, rola zapasowa.
 import type { RolaDrukarki, StanDrukarki, StanJednejDrukarki } from './kontrakt.js'
-import { jestTermiczna, porownajRole } from './kontrakt.js'
+import { jestEtykietowaKolorowa, jestTermiczna, porownajRole } from './kontrakt.js'
 
 /** Rola → nazwa drukarki Windows. Klucze sprawdza konfiguracja (WZOR_ROLI); dowolnie wiele ról. */
 export type MapaRol = Partial<Record<RolaDrukarki, string>>
 
-/** Role z konfiguracji z niepustą nazwą drukarki, w stałej kolejności (A4…, potem termiczne po numerze). */
+/** Role z konfiguracji z niepustą nazwą drukarki, w stałej kolejności (A4…, termiczne, etykiety kolorowe po numerze). */
 export function roleZKonfiguracji(mapa: MapaRol): RolaDrukarki[] {
   return Object.keys(mapa)
     .filter((r) => nazwaDrukarki(mapa, r))
@@ -114,7 +114,8 @@ export function stanyRol(mapa: MapaRol, stanyWindows: StanWindows[]): StanJednej
  * Propozycja dla serwera przy awarii drukarki termicznej (decyzja 2026-10-25: agent tylko proponuje, drukuje
  * dopiero nowe zlecenie od serwera). Kolejna termiczna z konfiguracji (po numerze, za tą, która zawiodła, potem od
  * początku), jeśli nie wiadomo, że leży; inaczej A4 (serwer musi wtedy dać etykietę w PDF), a bez `A4` pierwsza
- * inna drukarka nietermiczna (A4_2…). Dla drukarek nietermicznych nie ma zapasu.
+ * inna drukarka zwykła (A4_2…). Dla drukarek nietermicznych nie ma zapasu. Drukarka etykiet kolorowych
+ * (ETYKIETY_*) nigdy nie jest zapasem — inny nośnik, etykieta kurierska wyszłaby na etykiecie produktu.
  * Przy dwóch termicznych daje to samo co wersja 0.1.0: TERMICZNA_1 ↔ TERMICZNA_2, potem A4.
  */
 export function rolaZapasowa(
@@ -134,5 +135,5 @@ export function rolaZapasowa(
     if (stan === undefined || stan === 'DOSTEPNA') return r
   }
   if (nazwaDrukarki(mapa, 'A4')) return 'A4'
-  return role.find((r) => !jestTermiczna(r))
+  return role.find((r) => !jestTermiczna(r) && !jestEtykietowaKolorowa(r))
 }

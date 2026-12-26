@@ -22,6 +22,7 @@
 //   GET  /shipment-management/pickups/create-commands/{uuid}
 //   POST /sale/product-offers                                 wystawienie oferty (za `wystawianieOfertWlaczone`)
 //   POST /messaging/messages                                  wiadomość do kupującego (za `wiadomosciWlaczone`)
+//   POST /order/{id}/billing-documents/files                  PDF faktury w zamówieniu (multipart, za `fakturyDoKanaluWlaczone`)
 //
 // Zapis NIGDY nie jest ponawiany w tym kliencie: brak odpowiedzi (sieć, timeout) = SourceError, a o powtórce decyduje
 // adapter (komendy z tym samym commandId są bezpieczne, reszta po świeżym odczycie). Bez logowania treści żądań
@@ -57,6 +58,8 @@ const WRITE_PATHS: readonly { method: Method; re: RegExp }[] = [
   { method: 'POST', re: /^\/sale\/product-offers$/ },
   // wiadomość do kupującego przypięta do zamówienia (osobny wyłącznik konta `wiadomosciWlaczone`)
   { method: 'POST', re: /^\/messaging\/messages$/ },
+  // PDF faktury do zamówienia w jednym żądaniu (plik + numer); dwuetapowe `checkout-forms/{id}/invoices` Allegro wycofuje
+  { method: 'POST', re: new RegExp(`^/order/${FORM}/billing-documents/files$`) },
 ]
 
 /** Ścieżka do komunikatu: identyfikatory zamienione na {id}. */
@@ -171,14 +174,16 @@ export class AllegroWriter {
       Accept: o.binary ? 'application/octet-stream' : ALLEGRO_ACCEPT,
       'User-Agent': this.userAgent,
     }
-    if (method !== 'GET') headers['Content-Type'] = ALLEGRO_ACCEPT
+    // formularz z plikiem (faktura): Content-Type z granicą części ustawia fetch sam
+    const formularz = typeof FormData !== 'undefined' && body instanceof FormData
+    if (method !== 'GET' && !formularz) headers['Content-Type'] = ALLEGRO_ACCEPT
     const qs = o.query ? new URLSearchParams(o.query) : null
     let res: Response
     try {
       res = await fetchWithTimeout(
         this.fetchImpl,
         `${this.base}${path}${qs && qs.size ? `?${qs}` : ''}`,
-        { method, headers, ...(method !== 'GET' && body !== undefined ? { body: JSON.stringify(body) } : {}) },
+        { method, headers, ...(method !== 'GET' && body !== undefined ? { body: formularz ? (body as FormData) : JSON.stringify(body) } : {}) },
         o.timeoutMs ?? WRITE_TIMEOUT_MS,
       )
     } catch {

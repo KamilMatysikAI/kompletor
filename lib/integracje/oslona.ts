@@ -105,6 +105,7 @@ const METODY: Readonly<Record<string, { cap: Capability | null; zapis: boolean; 
   findByReference: { cap: 'reference.find', zapis: false },
   setOrderStatus: { cap: 'order.status.write', zapis: true },
   setTracking: { cap: 'order.tracking.write', zapis: true },
+  uploadOrderInvoice: { cap: 'order.invoice.write', zapis: true },
   listOffers: { cap: 'offers.read', zapis: false },
   getOfferEan: { cap: 'offers.read', zapis: false }, // EAN oferty Allegro ze szczegółów oferty
   listCustomerReturns: { cap: 'returns.read', zapis: false },

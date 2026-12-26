@@ -1,7 +1,8 @@
 // Adapter `basecourier.zapis.v1` na atrapie Base Courier (tests/basecourier-atrapa.ts, kształt z dokumentacji
 // API, wtyczki BLPaczka i odczytu konta). Przesyłki są płatne: zero połączeń z API Base Courier i sandboxem. Dane fikcyjne.
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { BC_ETYKIETA, BC_KEY, BC_LOGIN, BC_SANDBOX, bcAtrapa, bcJson } from '@/tests/basecourier-atrapa'
+import { sledzenieAtrapa } from '@/tests/dpd-info-atrapa'
 import { assertBaseCourierZapis, BASE_COURIER_LISTA_STRONY, BASE_COURIER_LISTA_TIMEOUT_MS, BASE_COURIER_TIMEOUT_MS, BaseCourierZapis, bezDanych, ODMOWA_BEZ_ZAMOWIENIA_PEWNA, opisStatusu, polaWalidacji, sladZamowienia, wskazowkaOdmowy, wskazowkaPol, ODMOWA_UBEZPIECZENIE_POBRANIA_RE, WSKAZOWKA_UBEZPIECZENIE_POBRANIA } from '../zrodla/basecourier-zapis'
 // import statyczny: ładowanie drzewa modułów hosta przesyłek idzie przy zbieraniu pliku, nie w limicie 5 s testu
 // (w ciele testu `await import` tego modułu trwał 1,9 s osobno i ponad 5 s w pełnym przebiegu pod obciążeniem)
@@ -12,7 +13,7 @@ import { BASE_COURIER_URL_RE } from '../zrodla/basecourier'
 import { wyliczPrzesylke, ustawieniaPrzesylki } from '../wysylka/przesylka'
 import { BASE_COURIER_ZAPIS_DEFINITION, BASE_COURIER_ZAPIS_KEY, OKNA_PODJAZDU_KURIEROW, stanBaseCourier } from './basecourier-zapis'
 import { defaultRegistry } from './domyslne'
-import { hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, type ChannelAdapter, type RecipientAddress, type ShipmentCreator, type ShipmentInput } from './kontrakt'
+import { hasReferenceFinder, hasShipmentCanceller, hasShipmentCreator, hasShipmentTracker, type ChannelAdapter, type RecipientAddress, type ShipmentCreator, type ShipmentInput } from './kontrakt'
 import { PII_SENTINELS } from './suita-kontraktowa'
 import { executeWrite } from './zapis'
 
@@ -544,18 +545,18 @@ describe('czas utworzenia a „Sprawdź u przewoźnika”', () => {
 describe('stanBaseCourier (śledzenie przesyłki)', () => {
   const h = (status: string, kod: number | null, doreczona = false, opis: string | null = null) => ({ status, kod, doreczona, opis })
   it('pusta historia albo sama etykieta = przed nadaniem', () => {
-    expect(stanBaseCourier([])).toEqual({ stan: 'PRZED_NADANIEM', status: null, opis: null })
+    expect(stanBaseCourier([])).toEqual({ stan: 'PRZED_NADANIEM', stanDrogi: 'UTWORZONA', kod: null, status: null, opis: null })
     expect(stanBaseCourier([h('030103', 1)])).toMatchObject({ stan: 'PRZED_NADANIEM', status: '030103' })
   })
   it('odebrana od nadawcy albo w drodze = przekazana; status i opis z najnowszego wpisu', () => {
-    expect(stanBaseCourier([h('040101', 2, false, 'Odebrana przez kuriera'), h('030103', 1)])).toEqual({ stan: 'PRZEKAZANA', status: '040101', opis: 'Odebrana przez kuriera' })
+    expect(stanBaseCourier([h('040101', 2, false, 'Odebrana przez kuriera'), h('030103', 1)])).toEqual({ stan: 'PRZEKAZANA', stanDrogi: 'PRZEKAZANA', kod: '040101', status: '040101', opis: 'Odebrana przez kuriera' })
     expect(stanBaseCourier([h('adopted_at_source_branch', 11), h('collected_from_sender', 2)]).stan).toBe('PRZEKAZANA')
   })
   it('doręczona (znacznik albo kod 5) = doręczona', () => {
     expect(stanBaseCourier([h('x', null, true)]).stan).toBe('DORECZONA')
     expect(stanBaseCourier([h('d', 5), h('c', 2)]).stan).toBe('DORECZONA')
   })
-  it('anulowana, zwrot albo nieznany kod = bez zmiany', () => {
+  it('anulowana albo nieznany kod = bez zmiany', () => {
     expect(stanBaseCourier([h('c', 10), h('e', 1)]).stan).toBe('NIEZNANY')
     expect(stanBaseCourier([h('n', null)]).stan).toBe('NIEZNANY')
   })
@@ -564,6 +565,110 @@ describe('stanBaseCourier (śledzenie przesyłki)', () => {
     expect(opisStatusu('Odebrał ktos@example.invalid')).toBeNull()
     expect(opisStatusu('Telefon 600700800')).toBeNull()
     expect(opisStatusu(null)).toBeNull()
+  })
+})
+
+describe('trackShipment: kody przewoźników z odpowiedzi Base Courier na osi przesyłki', () => {
+  type Wpis = { status: string; kod: number; delivered?: boolean; opis?: string }
+  let ostrzezenia: MockInstance<typeof console.warn>
+  beforeEach(() => {
+    ostrzezenia = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => ostrzezenia.mockRestore())
+
+  /** Odczyt przez moduł z odpowiedzi HTTP Base Courier (historia od najnowszego wpisu). */
+  const odczyt = async (...historia: Wpis[]) => {
+    const at = sledzenieAtrapa()
+    at.bcStatusy.set('24600001', historia)
+    const a = adapter(at.fetchImpl, { zapisWlaczony: true })
+    if (!hasShipmentTracker(a)) throw new Error('moduł bez śledzenia')
+    return a.trackShipment('24600001')
+  }
+  const NADANA: Wpis = { status: 'collected_from_sender', kod: 2 }
+
+  // kody i ich udział: odczyty produkcji 27.11, 29.11 i 22.12.2026
+  it.each([
+    ['collected_from_sender', 2, 'PRZEKAZANA'],
+    ['adopted_at_source_branch', 11, 'W_DRODZE'],
+    ['sent_from_source_branch', 11, 'W_DRODZE'],
+    ['out_for_delivery', 4, 'W_DORECZENIU'],
+    ['ready_to_pickup', 8, 'W_PUNKCIE'],
+    ['ready_to_pickup_from_pok', 8, 'W_PUNKCIE'],
+    ['pickup_reminder_sent', 8, 'W_PUNKCIE'],
+    ['stack_in_box_machine', 8, 'W_PUNKCIE'],
+    ['avizo', 7, 'NIEUDANE_DORECZENIE'],
+    ['pickup_time_expired', 2, 'ZWROT'],
+    ['returned_to_sender', 2, 'ZWROT'],
+    ['returned_to_sender', 0, 'ZWROT'],
+  ])('InPost %s (kod wspólny %i): na osi %s, kontrakt „przekazana”', async (status, kod, stanDrogi) => {
+    expect(await odczyt({ status, kod }, NADANA)).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi, status, kod: status })
+    expect(ostrzezenia).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['170101', 4, 'PRZEKAZANA', 'W_DORECZENIU'],
+    ['701201', 11, 'PRZEKAZANA', 'W_PUNKCIE'],
+    ['230403', 2, 'PRZEKAZANA', 'ZWROT'],
+    ['190101', 5, 'DORECZONA', 'DORECZONA'],
+    ['701901', 11, 'DORECZONA', 'DORECZONA'],
+  ])('DPD %s (kod wspólny %i): kontrakt %s, na osi %s', async (status, kod, stan, stanDrogi) => {
+    expect(await odczyt({ status, kod }, { status: '040101', kod: 2 })).toMatchObject({ stan, stanDrogi, kod: status })
+    expect(ostrzezenia).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [2, 'PRZEKAZANA', 'PRZEKAZANA'],
+    [3, 'PRZEKAZANA', 'NIEUDANE_DORECZENIE'],
+    [4, 'PRZEKAZANA', 'W_DORECZENIU'],
+    [5, 'DORECZONA', 'DORECZONA'],
+    [7, 'PRZEKAZANA', 'NIEUDANE_DORECZENIE'],
+    [8, 'PRZEKAZANA', 'W_PUNKCIE'],
+    [9, 'NIEZNANY', 'PROBLEM'],
+    [11, 'PRZEKAZANA', 'W_DRODZE'],
+  ])('przewoźnik bez własnej mapy: rozstrzyga kod wspólny %i (kontrakt %s, na osi %s)', async (kod, stan, stanDrogi) => {
+    expect(await odczyt({ status: 'KOD-INNEGO', kod })).toMatchObject({ stan, stanDrogi, kod: 'KOD-INNEGO' })
+    expect(ostrzezenia).not.toHaveBeenCalled()
+  })
+
+  it('sam kod wspólny 6: jak anulowana, bez zwrotu i bez przekazania; ślad w logu, późniejsze doręczenie dochodzi', async () => {
+    expect(await odczyt({ status: 'KOD-INNEGO', kod: 6 })).toMatchObject({ stan: 'NIEZNANY', stanDrogi: 'NIEZNANY', status: 'KOD-INNEGO' })
+    expect(ostrzezenia.mock.calls).toEqual([['[sledzenie-basecourier] 24600001: nieznany kod statusu: KOD-INNEGO, kod wspólny 6']])
+    expect(await odczyt({ status: 'KOD-INNEGO', kod: 6 }, NADANA)).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'PRZEKAZANA' })
+    expect(await odczyt({ status: 'KOD-DORECZENIA', kod: 5 }, { status: 'KOD-INNEGO', kod: 6 }, NADANA)).toMatchObject({ stan: 'DORECZONA', stanDrogi: 'DORECZONA' })
+  })
+
+  it.each(['returned_to_sender', 'pickup_time_expired', '230403'])('kod zwrotu przewoźnika %s z kodem wspólnym 6 = zwrot', async (status) => {
+    expect(await odczyt({ status, kod: 6 })).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'ZWROT', kod: status })
+    expect(ostrzezenia).not.toHaveBeenCalled()
+  })
+
+  it('zwrot w historii jest ważniejszy niż późniejsze doręczenie (paczka oddana nadawcy)', async () => {
+    expect(await odczyt({ status: 'delivered', kod: 5, delivered: true }, { status: 'returned_to_sender', kod: 2 }, NADANA)).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'ZWROT', status: 'delivered', kod: 'returned_to_sender' })
+  })
+
+  it('powiadomienie po odbiorze (170310) nie zmienia stanu ze starszego wpisu', async () => {
+    expect(await odczyt({ status: '170310', kod: 0 }, { status: '330135', kod: 11 })).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'W_DRODZE', status: '170310', kod: '330135' })
+    expect(ostrzezenia).not.toHaveBeenCalled()
+  })
+
+  it('nieznany kod: stan ze starszych wpisów, nigdy końcowy, ślad w logu', async () => {
+    expect(await odczyt({ status: 'nowy_kod_testowy', kod: 0 }, { status: 'ready_to_pickup', kod: 8 })).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'W_PUNKCIE', status: 'nowy_kod_testowy', kod: 'ready_to_pickup' })
+    expect(ostrzezenia.mock.calls).toEqual([['[sledzenie-basecourier] 24600001: nieznany kod statusu: nowy_kod_testowy, kod wspólny 0']])
+    expect(await odczyt({ status: 'nowy_kod_testowy', kod: 99 })).toMatchObject({ stan: 'NIEZNANY', stanDrogi: 'NIEZNANY' })
+    expect(await odczyt({ status: '999999', kod: 0 })).toMatchObject({ stan: 'NIEZNANY', stanDrogi: 'NIEZNANY' })
+    expect(ostrzezenia).toHaveBeenCalledTimes(3)
+  })
+
+  it('kod nieczytelny (nie wygląda jak kod) nie trafia do logu treścią', async () => {
+    expect(await odczyt({ status: 'Odebrał Jan Testowy', kod: 0 })).toMatchObject({ stan: 'NIEZNANY', stanDrogi: 'NIEZNANY', status: null })
+    expect(ostrzezenia.mock.calls).toEqual([['[sledzenie-basecourier] 24600001: nieznany kod statusu: (brak kodu), kod wspólny 0']])
+  })
+
+  it('anulowana u przewoźnika: stan nieznany bez końca śledzenia; etykieta i pusta historia = utworzona', async () => {
+    expect(await odczyt({ status: 'canceled', kod: 10 }, { status: 'confirmed', kod: 1 })).toMatchObject({ stan: 'NIEZNANY', stanDrogi: 'NIEZNANY' })
+    expect(await odczyt({ status: 'confirmed', kod: 1 })).toMatchObject({ stan: 'PRZED_NADANIEM', stanDrogi: 'UTWORZONA' })
+    expect(await odczyt()).toMatchObject({ stan: 'PRZED_NADANIEM', stanDrogi: 'UTWORZONA', status: null })
+    expect(ostrzezenia).not.toHaveBeenCalled()
   })
 })
 

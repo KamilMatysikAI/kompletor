@@ -5,7 +5,7 @@
 // zwolnieniu czyta świeże wartości i widzi, że `stale` już nie jest aktualne — nie odświeża. Bez zmiany roli i sesji
 // bazy (strażnik z tests/organizacje-izolacja). Zapis nowej pary w tej samej transakcji, więc nowy access token wraca
 // do adaptera dopiero po zapisie w bazie. Wartości sekretów nie trafiają do błędów, alertów ani logów.
-import type { PrismaClient } from '@prisma/client'
+import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '../db'
 import { alert } from '../rdzen/stan'
 import { encryptionKeysFromEnv, type Env, openSecret, secretRef, type SecretScope, zapiszSekretTx, zaszyfrujSekret } from '../sekrety'
@@ -134,7 +134,7 @@ export async function rotateAccountSecrets(db: PrismaClient, scope: Scope, env: 
  * krótka praca na sekretach konta pod blokadą wiersza `lockName` (ta sama blokada co rotacja): świeży odczyt
  * `names`, `fn` (może wołać HTTP, jak `refresh` w rotacji) i zapis/kasowanie w tej samej transakcji. Autoryzacja Allegro
  * z panelu odpytuje tak kod urządzenia: dwa równoległe odpytania (dwie karty przeglądarki) nie zużyją kodu dwa razy.
- * Zwraca null, gdy wiersza blokady nie ma (nic do zrobienia).
+ * `tx` = ta sama transakcja, do odczytów, które mają być zgodne z zapisem. Zwraca null, gdy wiersza blokady nie ma (nic do zrobienia).
  */
 export async function podBlokadaSekretow<T>(
   db: PrismaClient,
@@ -142,7 +142,7 @@ export async function podBlokadaSekretow<T>(
   lockName: string,
   names: readonly string[],
   env: Env,
-  fn: (current: Record<string, string>, zapisz: (values: Record<string, string>, remove?: readonly string[]) => Promise<void>) => Promise<T>,
+  fn: (current: Record<string, string>, zapisz: (values: Record<string, string>, remove?: readonly string[]) => Promise<void>, tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T | null> {
   const organizationId = organizationIdOf(db)
   return db.$transaction(async (tx) => {
@@ -151,6 +151,6 @@ export async function podBlokadaSekretow<T>(
     return fn(current, async (values, remove = []) => {
       if (Object.keys(values).length) await writeSecretsTx(tx, organizationId, scope, values, env)
       if (remove.length) await tx.integrationSecret.deleteMany({ where: { name: { in: [...remove] }, ...scopeWhere(scope) } })
-    })
+    }, tx)
   }, TX)
 }

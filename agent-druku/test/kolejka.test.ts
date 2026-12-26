@@ -448,3 +448,67 @@ describe('pliki tymczasowe', () => {
     expect(existsSync(join(katalog, 'tymczasowe', `${z.id}.pdf`))).toBe(false)
   })
 })
+
+describe('etykiety kolorowe (ETYKIETY_n, typ plik)', () => {
+  const Z_KOLOROWA: MapaRol = { ...MAPA, ETYKIETY_1: 'Kolorowa 1' }
+  beforeEach(() => {
+    drukarki.stany.push({ nazwa: 'Kolorowa 1', status: 'Normal', offline: false, zleceniaWKolejce: 0 })
+  })
+
+  it('plik na ETYKIETY_1 z 200 kopiami drukuje się 1:1 (noscale) z pełną liczbą kopii; A4 dalej dopasowanie', async () => {
+    const naKolorowej = zlecenie({ typ: 'plik', rola: 'ETYKIETY_1', kopie: 200 })
+    const naTermicznej = zlecenie({ typ: 'plik', rola: 'TERMICZNA_1', kopie: 500 })
+    const naA4 = zlecenie({ typ: 'plik', rola: 'A4', kopie: 3 })
+    dodaj(naKolorowej, naTermicznej, naA4)
+    const p = await (await nowyAgent(Z_KOLOROWA)).cyklZlecen()
+    expect(p).toMatchObject({ pobrane: 3, wydrukowane: 3, bledy: 0 })
+    expect(drukarki.wydruki.map((w) => [w.rodzaj, w.drukarka, w.kopie, w.skalowanie])).toEqual([
+      ['pdf', 'Kolorowa 1', 200, 'noscale'],
+      ['pdf', 'Termiczna 1', 500, 'noscale'],
+      ['pdf', 'Brother A4', 3, 'fit'],
+    ])
+    expect(serwer.wyniki.map((w) => w.raport.wynik)).toEqual(['OK', 'OK', 'OK'])
+  })
+
+  it('limit czasu druku pliku rośnie z liczbą kopii: 500 kopii = 300 s (górna granica); inne typy bez własnego limitu', async () => {
+    const duzo = zlecenie({ typ: 'plik', rola: 'ETYKIETY_1', kopie: 500 })
+    const malo = zlecenie({ typ: 'plik', rola: 'ETYKIETY_1', kopie: 2 })
+    const karta = zlecenie({ typ: 'karta', rola: 'A4', kopie: 20 })
+    dodaj(duzo, malo, karta)
+    const p = await (await nowyAgent(Z_KOLOROWA)).cyklZlecen()
+    expect(p).toMatchObject({ wydrukowane: 3, bledy: 0 })
+    expect(drukarki.wydruki.map((w) => [w.kopie, w.limitCzasuMs])).toEqual([
+      [500, 300_000],
+      [2, 60_000],
+      [20, undefined],
+    ])
+  })
+
+  it('plik z 501 kopiami odrzucony bez druku, z raportem BLAD', async () => {
+    const z = zlecenie({ typ: 'plik', rola: 'ETYKIETY_1', kopie: 501 })
+    dodaj(z)
+    await (await nowyAgent(Z_KOLOROWA)).cyklZlecen()
+    expect(drukarki.wydruki).toHaveLength(0)
+    expect(serwer.wyniki[0]).toMatchObject({ id: z.id, raport: { wynik: 'BLAD', komunikat: expect.stringMatching(/od 1 do 500/) } })
+  })
+
+  it('etykiety kolorowe offline: BLAD bez roli zapasowej', async () => {
+    drukarki.ustawStan('Kolorowa 1', { offline: true })
+    const z = zlecenie({ typ: 'plik', rola: 'ETYKIETY_1', kopie: 10 })
+    dodaj(z)
+    await (await nowyAgent(Z_KOLOROWA)).cyklZlecen()
+    expect(drukarki.wydruki).toHaveLength(0)
+    expect(serwer.wyniki[0]!.raport.wynik).toBe('BLAD')
+    expect(serwer.wyniki[0]!.raport.rolaZapasowa).toBeUndefined()
+  })
+
+  it('obie termiczne leżą, a A4 nie ma: etykieta kurierska nie dostaje zapasu na etykietach kolorowych', async () => {
+    drukarki.ustawStan('Termiczna 1', { status: 'PaperOut' })
+    drukarki.ustawStan('Termiczna 2', { offline: true })
+    const z = zlecenie({ typ: 'etykieta', format: 'zpl', rola: 'TERMICZNA_1' })
+    dodaj(z)
+    await (await nowyAgent({ TERMICZNA_1: 'Termiczna 1', TERMICZNA_2: 'Termiczna 2', ETYKIETY_1: 'Kolorowa 1' })).cyklZlecen()
+    expect(serwer.wyniki[0]!.raport.wynik).toBe('BLAD')
+    expect(serwer.wyniki[0]!.raport.rolaZapasowa).toBeUndefined()
+  })
+})

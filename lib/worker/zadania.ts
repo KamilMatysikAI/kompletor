@@ -67,7 +67,7 @@ import { zadaniePlanuAkcji } from '../akcje/silnik'
 import { przetworzCzas, przetworzZdarzenia, ZADANIE_AUTOMATOW, ZADANIE_AUTOMATOW_CZAS } from '../automaty/silnik'
 import { sprzatajDruk } from '../druk/zlecenia'
 import { sprzatajTokeny } from '../cyfrowe/dostarczenia'
-import { wygasLinki } from '../platnosci-online/link'
+import { dopytajNierozliczone, wygasLinki } from '../platnosci-online/link'
 import { WFIRMA_GOOD_JOB, zadanieOdczytuTowaru } from '../produkty/wfirma-towar'
 import { zadanieTowarUzupelniony } from '../karta/towar-uzupelniony'
 import { TOWAR_UZUPELNIONY_JOB } from '../rdzen/towar-uzupelniony'
@@ -93,6 +93,7 @@ import { ZADANIE_SPRZATANIA_RESETOW, zadanieResetuHasla, zadanieSprzataniaReseto
 import { ZADANIE_WYSYLKI } from '../poczta/wysylka'
 import { ZADANIE_ODBIC, zadanieOdbicPoczty } from '../poczta/czytnik-odbic'
 import { przebiegZapisuKanalow, wyslijStanyKonta, ZAPIS_KANALOW_JOB } from '../kanaly/zapis-host'
+import { przebiegFakturDoKanalu } from '../kanaly/faktury-do-kanalu'
 import { ZADANIE_SLEDZENIA, ZADANIE_WYSLANE_PO_PRZYJEZDZIE, zadanieSledzenia, zadanieWyslanePoPrzyjezdzie } from '../pakowanie/wyslane-po-przyjezdzie'
 import { KURIER_AUTOMAT_JOB, zamowKurieraAutomatycznie } from '../wysylka/zamowienie-kuriera'
 import { KONTYNUACJA_SCIEZEK_JOB, kontynuujSciezki } from '../wysylka/po-etykiecie'
@@ -479,7 +480,7 @@ export const handlers: Record<string, Handler> = {
     }
   },
   // ─── Rdzeń stanów i rezerwacji. Bez adapterów zapisu: propagacja tylko w trybie CIEN. ───
-  'rdzen-wygasanie': async (db) => {
+  'rdzen-wygasanie': async (db, _payload, ctx) => {
     await runReservationExpiry(db)
     await reapStaleInvoices(db) // porzucone SENDING → UNKNOWN (rozstrzygnie find, gdy będzie adapter wFirmy)
     // e-book (zamówienie bez wysyłki) w firmie ze stanem Kompletora — spakowanie i „Odebrane” bez biura
@@ -512,6 +513,15 @@ export const handlers: Record<string, Handler> = {
     } catch (e) {
       console.error(`[rdzen-wygasanie] wygaszanie linków do płatności: ${e instanceof Error ? e.message : String(e)}`)
     }
+    // droga zapasowa PayU (A-596 W2): próby bez rozliczenia (powiadomienie nie doszło albo jego zapis padł) → odczyt
+    // z PayU i przy COMPLETED zapis wpłaty tą samą ścieżką co powiadomienie. Klucze PayU tej firmy; błąd próby w
+    // liczniku i alercie `payu-blad:`, błąd całego kroku tylko w logu (wygasanie rezerwacji zostaje krokiem głównym)
+    try {
+      const w = await dopytajNierozliczone(db, new Date(), { env: ctx.secrets.env })
+      if (w.bledy) console.error(`[rdzen-wygasanie] dopytanie PayU: ${w.bledy} z ${w.sprawdzone} prób z błędem (szczegóły wyżej, alerty PLATNOSC_ONLINE)`)
+    } catch (e) {
+      console.error(`[rdzen-wygasanie] dopytanie PayU o próby bez rozliczenia: ${e instanceof Error ? e.message : String(e)}`)
+    }
   },
   'rdzen-przydzial': async (db) => {
     await processAllocateEvents(db)
@@ -539,8 +549,22 @@ export const handlers: Record<string, Handler> = {
   },
   // statusy i numery nadania do kanałów (plan z zamówień i zdarzeń NUMER_NADANIA_GOTOWY, potem zapis za
   // wyłącznikami konta); każdy wiersz osobno, wynik w ChannelWrite, błędy i niepewne w alertach.
+  // potem PDF wystawionych faktur do zamówień w kanale (za wyłącznikiem konta „Wgrywaj faktury do zamówień”), osobno:
+  // błąd statusów nie zatrzymuje faktur i odwrotnie; oba trafiają do Job.lastError.
   [ZAPIS_KANALOW_JOB]: async (db, _payload, ctx) => {
-    await przebiegZapisuKanalow(db, { registry, secrets: ctx.secrets })
+    const bledy: string[] = []
+    try {
+      await przebiegZapisuKanalow(db, { registry, secrets: ctx.secrets })
+    } catch (e) {
+      bledy.push(e instanceof Error ? e.message : String(e))
+    }
+    try {
+      const f = await przebiegFakturDoKanalu(db, { registry, secrets: ctx.secrets })
+      if (f.bledyPlanu.length) bledy.push(`planowanie faktur: ${f.bledyPlanu.join('; ')}`)
+    } catch (e) {
+      bledy.push(`faktury do kanału: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (bledy.length) throw new Error(bledy.join('; ').slice(0, 4000))
   },
   // status w BL dla zamówień zrealizowanych w Kompletorze. Wyłącznik firmy przed tokenem: wyłączone = zero
   // wywołań BL. Błędy pojedynczych zamówień zostają w ich historii i alertach (bez rzucania: brak ponowień całego zadania).

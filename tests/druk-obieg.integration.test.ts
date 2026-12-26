@@ -20,8 +20,13 @@ import { LogPamieci } from '../agent-druku/src/log.js'
 import { RejestrWydrukow } from '../agent-druku/src/rejestr.js'
 import { KlientSerwera } from '../agent-druku/src/serwer.js'
 import { AtrapaDrukarek } from '../agent-druku/test/atrapy.js'
+import { DrukarkiWindows, type Skalowanie } from '../agent-druku/src/drukarki.js'
+import { WZOR_ROLI as WZOR_ROLI_AGENTA } from '../agent-druku/src/kontrakt.js'
+import { PDFDocument } from 'pdf-lib'
+import { WZOR_ROLI } from '@/lib/druk/role'
+import { dodajPlik, listaRodzajow, zapiszRodzaje } from '@/lib/produkty/pliki-druku'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
-import { statusZleceniaLubNull, wydrukTestowy, zlecZPanelu } from '@/lib/druk/panel'
+import { statusZleceniaLubNull, wydrukTestowy, zlecPlikiProduktow, zlecZPanelu } from '@/lib/druk/panel'
 import { ustawRouting } from '@/lib/druk/stanowiska'
 import { resetLimitowDruku } from '@/lib/druk/tokeny'
 import { WAZNOSC_MS } from '@/lib/druk/zlecenia'
@@ -218,6 +223,58 @@ describe('obieg: panel → serwer → agent → drukarka → wynik', () => {
     expect(await s.agent.cyklZlecen()).toMatchObject({ pobrane: 0 })
     expect(s.drukarki.wydruki).toHaveLength(0)
     expect((await status(t.id)).status).toBe('WYGASLO')
+  })
+
+  it('plik produktu na drukarce etykiet kolorowych (agent 0.3.0): ETYKIETY_1 w raporcie, 120 kopii bez skalowania, wynik OK', async () => {
+    // prawdziwe wywołanie programu PDF z agenta (DrukarkiWindows) z atrapą uruchamiania procesu: widać argumenty druku
+    const argumenty: string[][] = []
+    class DrukarkiZArgumentami extends AtrapaDrukarek {
+      private readonly windows = new DrukarkiWindows({
+        sumatraPdf: 'SumatraPDF.exe',
+        powershell: 'powershell.exe',
+        katalogSkryptow: katalog,
+        limitCzasuMs: 60_000,
+        uruchom: async (_program, arg) => {
+          argumenty.push(arg)
+          return { stdout: '', stderr: '' }
+        },
+      })
+      override async drukujPdf(drukarka: string, plik: string, kopie: number, skalowanie: Skalowanie, limitCzasuMs?: number) {
+        await this.windows.drukujPdf(drukarka, plik, kopie, skalowanie, limitCzasuMs)
+        await super.drukujPdf(drukarka, plik, kopie, skalowanie, limitCzasuMs)
+      }
+    }
+    const drukarki = new DrukarkiZArgumentami()
+    drukarki.stany.push({ nazwa: 'Etykiety kolor', status: 'Normal', offline: false, zleceniaWKolejce: 0 })
+    const s = await agentStanowiska(a, { drukarki, mapa: { ...DRUKARKI, ETYKIETY_1: 'Etykiety kolor' } })
+    expect(await s.agent.raportujStan()).toBe(true)
+    const st = await a.printStation.findUniqueOrThrow({ where: { id: s.stationId } })
+    expect(st.agentVersion).toBe('0.3.0')
+    expect((st.printers as { rola: string }[]).map((d) => d.rola)).toContain('ETYKIETY_1')
+
+    const env = { MAGAZYN_PLIKOW: 'baza' }
+    await zapiszRodzaje(a, [{ id: null, name: 'Etykieta', defaultCopies: 1, role: 'ETYKIETY_1', widthMm: 76, heightMm: 51 }], KTO.userId)
+    const [rodzaj] = await listaRodzajow(a)
+    const productId = await product(a, 'SKU-PLIK-1', 5)
+    const doc = await PDFDocument.create()
+    doc.addPage([(76 * 72) / 25.4, (51 * 72) / 25.4])
+    const pdf = Buffer.from(await doc.save())
+    expect(await dodajPlik(a, { productId, kindId: rodzaj!.id, fileName: 'SKU-PLIK-1.pdf', bytes: pdf, actorId: KTO.userId }, { env })).toMatchObject({ ok: true })
+
+    const { wyniki } = await zlecPlikiProduktow(a, KTO, { stationId: s.stationId, klucz: klucz(), pozycje: [{ productId, kindId: rodzaj!.id, kopie: 120 }] }, { now: teraz, env })
+    expect(wyniki).toEqual([expect.objectContaining({ stan: 'zlecone', jobId: expect.any(String) })])
+
+    expect(await s.agent.cyklZlecen()).toMatchObject({ pobrane: 1, wydrukowane: 1, bledy: 0 })
+    expect(drukarki.wydruki.map((w) => [w.rodzaj, w.drukarka, w.kopie, w.skalowanie])).toEqual([['pdf', 'Etykiety kolor', 120, 'noscale']])
+    expect(drukarki.wydruki[0]!.tresc.startsWith('%PDF')).toBe(true)
+    expect(argumenty).toHaveLength(1)
+    expect(argumenty[0]!.slice(0, 4)).toEqual(['-print-to', 'Etykiety kolor', '-print-settings', '120x,noscale'])
+    expect(await status(wyniki[0]!.jobId!)).toMatchObject({ status: 'OK', drukarka: 'Etykiety kolor' })
+  })
+
+  it('wzór ról drukarek serwera i programu druku jest ten sam', () => {
+    expect(WZOR_ROLI.source).toBe(WZOR_ROLI_AGENTA.source)
+    expect(WZOR_ROLI.flags).toBe(WZOR_ROLI_AGENTA.flags)
   })
 
   it('dwie firmy: agent firmy B nie dostaje zleceń firmy A, a jego raport nie zmienia stanowiska A', async () => {

@@ -3,8 +3,8 @@
 // `uzytkownicy`; bezpieczniki (ostatni właściciel, nadawanie tylko posiadanych uprawnień) w lib/panel/uzytkownicy.ts.
 // Hasło startowe wraca tylko w stanie formularza (raz, do pokazania) — nie w adresie, nie w logu.
 // w hostingu „Dodaj osobę” tworzy zaproszenie; link wraca tak samo jak hasło startowe (raz, w stanie
-// formularza). „Cofnij” zaproszenie — tylko w hostingu, na tym samym ekranie. Przy gotowej poczcie firmy
-// (Ustawienia → Poczta) link idzie mailem do zaproszonej osoby i nie wraca do formularza.
+// formularza). „Cofnij” zaproszenie — tylko w hostingu, na tym samym ekranie. Przy gotowej poczcie
+// instalacji link idzie mailem do zaproszonej osoby i nigdy nie wraca do formularza.
 // akcje zwracają stan (useActionState) zamiast przekierowania: wynik jako toast, błąd w oknie osoby.
 import { revalidatePath } from 'next/cache'
 import { safeError } from '@/lib/auth/zmiana-hasla'

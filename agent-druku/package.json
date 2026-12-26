@@ -1,8 +1,8 @@
 {
   "name": "kompletor-agent-druku",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Agent druku dla komputera w magazynie (Windows): pobiera zlecenia z Kompletora i drukuje na A4 i drukarkach termicznych.",
+  "description": "Agent druku dla komputera w magazynie (Windows): pobiera zlecenia z Kompletora i drukuje na A4, drukarkach termicznych i drukarkach etykiet kolorowych.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "dist/main.js",

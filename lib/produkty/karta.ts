@@ -21,11 +21,19 @@ import { changeNoStockTx } from './bez-stanu'
 import { checkEan, checkSku, checkTitle, type Checked } from './walidacja'
 import { zlecZdjeciaZOferty } from './zdjecia'
 import { sprawdzLimitProduktow } from '../files/miejsce'
+import { normalizujKolorEtykiety, normalizujTekstEtykiety } from '../wydruki/tekst-etykiety'
 
 export const VAT_STAWKI = ['23', '8', '5', '0', 'zw', 'np'] as const
 export type StawkaVat = (typeof VAT_STAWKI)[number]
 export const VAT_LABEL: Record<string, string> = { '23': '23%', '8': '8%', '5': '5%', '0': '0%', zw: 'zw. (zwolniony)', np: 'np. (nie podlega)' }
 export const OPIS_MAX = 20_000
+/** Tekst na etykietę z szablonu (lib/produkty/pliki-druku-szablon.ts): skład / opis i masa netto; CHECK w migracji. */
+export const ETYKIETA_TEKST_MAX = 2000
+export const ETYKIETA_MASA_MAX = 40
+export const ETYKIETA_TYTUL_MAX = 120
+export const ETYKIETA_PRZYGOTOWANIE_MAX = 600
+/** Krótka nazwa produktu w składzie zestawu na etykiecie kolorowej. */
+export const ETYKIETA_KROTKA_NAZWA_MAX = 60
 export const LOKALIZACJA_MAX = 60
 
 export type Rodzaj = 'zwykly' | 'bez-stanu' | 'zestaw'
@@ -80,6 +88,18 @@ export interface PolaWlasne {
   title?: string
   ean?: string | null
   description?: string | null
+  /** skład / opis na etykietę z szablonu (pole formularza `etykieta_sklad`) */
+  labelText?: string | null
+  /** masa netto na etykietę jako tekst, np. „50 g” (pole formularza `etykieta_masa`) */
+  labelNetWeight?: string | null
+  /** tytuł na etykiecie; null = nazwa produktu (pole formularza `etykieta_tytul`; znak nowej linii = druga linia) */
+  labelTitle?: string | null
+  /** sposób przygotowania na etykietę, akapity (pole formularza `etykieta_przygotowanie`) */
+  labelBrewing?: string | null
+  /** kolor kropki przy pozycji na etykiecie kolorowej, `#RRGGBB` (pole formularza `etykieta_kolor`) */
+  labelDotColor?: string | null
+  /** krótka nazwa w składzie zestawu na etykiecie (pole formularza `etykieta_krotka_nazwa`) */
+  labelShortName?: string | null
   weightG?: number | null
   lengthCm?: number | null
   widthCm?: number | null
@@ -150,6 +170,44 @@ export function checkPola(form: Record<string, unknown>, opts: { wymagajNazwy: b
     if (d.length > OPIS_MAX) return { ok: false, error: `Opis może mieć najwyżej ${OPIS_MAX} znaków.`, field: 'opis' }
     if (CONTROL.test(d)) return { ok: false, error: 'Opis zawiera niedozwolony znak.', field: 'opis' }
     out.description = d || null
+  }
+  if ('etykieta_sklad' in form) {
+    const t = typeof form['etykieta_sklad'] === 'string' ? normalizujTekstEtykiety(form['etykieta_sklad']).replace(/\r\n?/g, '\n').trim() : ''
+    if (t.length > ETYKIETA_TEKST_MAX) return { ok: false, error: `Skład / opis na etykietę może mieć najwyżej ${ETYKIETA_TEKST_MAX} znaków.`, field: 'etykieta_sklad' }
+    if (CONTROL.test(t)) return { ok: false, error: 'Skład / opis na etykietę zawiera niedozwolony znak.', field: 'etykieta_sklad' }
+    out.labelText = t || null
+  }
+  if ('etykieta_masa' in form) {
+    const t = typeof form['etykieta_masa'] === 'string' ? normalizujTekstEtykiety(form['etykieta_masa']).replace(/\s+/g, ' ').trim() : ''
+    if (t.length > ETYKIETA_MASA_MAX) return { ok: false, error: `Masa netto na etykiecie może mieć najwyżej ${ETYKIETA_MASA_MAX} znaków.`, field: 'etykieta_masa' }
+    if (CONTROL.test(t)) return { ok: false, error: 'Masa netto na etykiecie zawiera niedozwolony znak.', field: 'etykieta_masa' }
+    out.labelNetWeight = t || null
+  }
+  if ('etykieta_tytul' in form) {
+    // tytuł może mieć dwie linie; puste linie i spacje na brzegach usunięte
+    const t = typeof form['etykieta_tytul'] === 'string' ? normalizujTekstEtykiety(form['etykieta_tytul']).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n') : ''
+    if (t.length > ETYKIETA_TYTUL_MAX) return { ok: false, error: `Tytuł na etykiecie może mieć najwyżej ${ETYKIETA_TYTUL_MAX} znaków.`, field: 'etykieta_tytul' }
+    if (CONTROL.test(t)) return { ok: false, error: 'Tytuł na etykiecie zawiera niedozwolony znak.', field: 'etykieta_tytul' }
+    out.labelTitle = t || null
+  }
+  if ('etykieta_przygotowanie' in form) {
+    const t = typeof form['etykieta_przygotowanie'] === 'string' ? normalizujTekstEtykiety(form['etykieta_przygotowanie']).replace(/\r\n?/g, '\n').trim() : ''
+    if (t.length > ETYKIETA_PRZYGOTOWANIE_MAX)
+      return { ok: false, error: `Sposób przygotowania na etykiecie może mieć najwyżej ${ETYKIETA_PRZYGOTOWANIE_MAX} znaków.`, field: 'etykieta_przygotowanie' }
+    if (CONTROL.test(t)) return { ok: false, error: 'Sposób przygotowania na etykiecie zawiera niedozwolony znak.', field: 'etykieta_przygotowanie' }
+    out.labelBrewing = t || null
+  }
+  if ('etykieta_kolor' in form) {
+    const k = normalizujKolorEtykiety(typeof form['etykieta_kolor'] === 'string' ? form['etykieta_kolor'] : '')
+    if (k === false) return { ok: false, error: 'Kolor na etykiecie wpisz jako #RRGGBB, np. #9CA3AF.', field: 'etykieta_kolor' }
+    out.labelDotColor = k
+  }
+  if ('etykieta_krotka_nazwa' in form) {
+    const t = typeof form['etykieta_krotka_nazwa'] === 'string' ? normalizujTekstEtykiety(form['etykieta_krotka_nazwa']).replace(/\s+/g, ' ').trim() : ''
+    if (t.length > ETYKIETA_KROTKA_NAZWA_MAX)
+      return { ok: false, error: `Krótka nazwa w zestawie może mieć najwyżej ${ETYKIETA_KROTKA_NAZWA_MAX} znaków.`, field: 'etykieta_krotka_nazwa' }
+    if (CONTROL.test(t)) return { ok: false, error: 'Krótka nazwa w zestawie zawiera niedozwolony znak.', field: 'etykieta_krotka_nazwa' }
+    out.labelShortName = t || null
   }
   const liczby: [string, keyof PolaWlasne, string, number, number][] = [
     ['waga', 'weightG', 'Waga (g)', 1_000_000, 0],
@@ -336,6 +394,12 @@ export async function zalozProduktReczny(db: PrismaClient, input: NowyProdukt, u
           nameAccounting: p.title!,
           ean: p.ean ?? null,
           description: p.description ?? null,
+          labelText: p.labelText ?? null,
+          labelNetWeight: p.labelNetWeight ?? null,
+          labelTitle: p.labelTitle ?? null,
+          labelBrewing: p.labelBrewing ?? null,
+          labelDotColor: p.labelDotColor ?? null,
+          labelShortName: p.labelShortName ?? null,
           priceGross: p.priceGross ?? null,
           priceNet: nettoZBrutto(p.priceGross ?? null, p.vatRate ?? null),
           vatRate: p.vatRate ?? null,
@@ -457,7 +521,7 @@ async function edytujProduktTx(db: PrismaClient, productId: string, p: PolaWlasn
     const cur = await tx.product.findUnique({
       where: { id: productId },
       select: {
-        id: true, sku: true, kind: true, dataSource: true, title: true, nameAccounting: true, ean: true, description: true, weightG: true, lengthCm: true, widthCm: true, heightCm: true,
+        id: true, sku: true, kind: true, dataSource: true, title: true, nameAccounting: true, ean: true, description: true, labelText: true, labelNetWeight: true, labelTitle: true, labelBrewing: true, labelDotColor: true, labelShortName: true, weightG: true, lengthCm: true, widthCm: true, heightCm: true,
         lowStockThreshold: true, priceGross: true, vatRate: true, purchasePriceNet: true, groupId: true, stocks: { where: { warehouseId: DEFAULT_WAREHOUSE }, select: { location: true } },
         presale: true, presaleLimit: true, presaleShipFrom: true, presaleUnlimited: true,
       },
@@ -491,6 +555,12 @@ async function edytujProduktTx(db: PrismaClient, productId: string, p: PolaWlasn
     if (cur.dataSource !== 'WFIRMA' && p.title !== undefined && p.title !== cur.nameAccounting) set('nameAccounting', cur.nameAccounting, p.title, () => (data.nameAccounting = p.title))
     set('ean', cur.ean, p.ean, () => (data.ean = p.ean))
     set('description', cur.description, p.description, () => (data.description = p.description))
+    set('labelText', cur.labelText, p.labelText, () => (data.labelText = p.labelText))
+    set('labelNetWeight', cur.labelNetWeight, p.labelNetWeight, () => (data.labelNetWeight = p.labelNetWeight))
+    set('labelTitle', cur.labelTitle, p.labelTitle, () => (data.labelTitle = p.labelTitle))
+    set('labelBrewing', cur.labelBrewing, p.labelBrewing, () => (data.labelBrewing = p.labelBrewing))
+    set('labelDotColor', cur.labelDotColor, p.labelDotColor, () => (data.labelDotColor = p.labelDotColor))
+    set('labelShortName', cur.labelShortName, p.labelShortName, () => (data.labelShortName = p.labelShortName))
     set('weightG', cur.weightG, p.weightG, () => (data.weightG = p.weightG))
     set('lengthCm', asNum(cur.lengthCm), p.lengthCm, () => (data.lengthCm = p.lengthCm))
     set('widthCm', asNum(cur.widthCm), p.widthCm, () => (data.widthCm = p.widthCm))
@@ -616,6 +686,12 @@ export const POLE_LABEL: Record<string, string> = {
   nameAccounting: 'nazwa na fakturze',
   ean: 'EAN',
   description: 'opis',
+  labelText: 'skład / opis na etykietę',
+  labelNetWeight: 'masa netto na etykiecie',
+  labelTitle: 'tytuł na etykiecie',
+  labelBrewing: 'sposób przygotowania na etykiecie',
+  labelDotColor: 'kolor na etykiecie',
+  labelShortName: 'krótka nazwa w zestawie',
   weightG: 'waga (g)',
   lengthCm: 'długość (cm)',
   widthCm: 'szerokość (cm)',

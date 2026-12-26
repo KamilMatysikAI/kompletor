@@ -5,7 +5,8 @@ wydrukowania, drukuje to na właściwej drukarce i odsyła wynik. Co minutę zg�
 pokazuje go w nagłówku ekranu pakowania.
 
 Drukarki na stanowisku są opisane **rolami**, a nie nazwami Windows. Od wersji 0.2.0 drukarek może
-być dowolnie wiele — rola to tekst według wzoru `A4`, `A4_<1–2 cyfry>` albo `TERMICZNA_<1–2 cyfry>`:
+być dowolnie wiele — rola to tekst według wzoru `A4`, `A4_<1–2 cyfry>`, `TERMICZNA_<1–2 cyfry>` albo (od 0.3.0)
+`ETYKIETY_<1–2 cyfry>`:
 
 | Rola                         | Typowa drukarka     | Co drukuje                                                                  |
 |------------------------------|---------------------|-----------------------------------------------------------------------------|
@@ -13,6 +14,7 @@ być dowolnie wiele — rola to tekst według wzoru `A4`, `A4_<1–2 cyfry>` alb
 | `A4_2`, `A4_3`…              | kolejne zwykłe      | to, co przypisze im panel (Ustawienia → Wysyłka i druk → Druk); PDF, nigdy ZPL               |
 | `TERMICZNA_1`                | Termiczna 1         | etykiety kurierskie (ZPL albo PDF)                                          |
 | `TERMICZNA_2`, `TERMICZNA_3`… | kolejne termiczne   | etykiety; zapas dla poprzedniej termicznej                                  |
+| `ETYKIETY_1`, `ETYKIETY_2`…  | drukarka etykiet kolorowych na sterowniku Windows | pliki PDF produktów (typ `plik`) 1:1, do 500 kopii; nigdy etykiety kurierskie ani zapas innej roli |
 
 Serwer wie tylko o rolach. To, że `TERMICZNA_1` to w Windows „ZDesigner GK420d (kopia 1)”, wie wyłącznie
 plik konfiguracyjny na tym jednym komputerze.
@@ -51,9 +53,16 @@ instalacyjny”). Node.js i SumatraPDF są w paczce — niczego więcej nie inst
    do 2 minut) i otworzy w przeglądarce stronę **„Kompletor Druk (ustawienia)”**.
 3. Na stronie, w ramce **„Podłącz do Kompletora”**, wklej kod instalacyjny (Ctrl+V) i kliknij **„Sprawdź i
    podłącz”**. Program sprawdzi kod na serwerze.
-4. W ramce **„Drukarki”** przy każdej drukarce z Windows wybierz **Kartki A4**, **Etykiety** albo **Nie używaj**.
-   Gdy kilka drukarek ma ten sam rodzaj, przy każdej wybierz **Główna** albo **Zapasowa** (role `A4`, `A4_2`…,
-   `TERMICZNA_1`, `TERMICZNA_2`…). Nie wiesz, która pozycja to która drukarka? Kliknij **„Wydruk próbny”**: wyjdzie
+4. W ramce **„Drukarki”** przy każdej drukarce z Windows wybierz rodzaj:
+   - **Kartki A4** — zwykła drukarka: karty zamówień, listy i spisy (role `A4`, `A4_2`…);
+   - **Etykiety kurierskie (termiczna)** — drukarka termiczna: etykiety przewozowe kurierów, także w formacie ZPL
+     (role `TERMICZNA_1`, `TERMICZNA_2`…);
+   - **Etykiety kolorowe (PDF)** — drukarka etykiet na sterowniku Windows: pliki PDF produktów drukowane 1:1, bez
+     skalowania (role `ETYKIETY_1`, `ETYKIETY_2`…), patrz [„Etykiety kolorowe”](#etykiety-kolorowe-pdf) niżej;
+   - **Nie używaj**.
+
+   Drukarce etykiet kolorowych nie wybieraj „Etykiety kurierskie”: dostałaby etykiety kurierskie w ZPL, których
+   sterownik nie wydrukuje. Gdy kilka drukarek ma ten sam rodzaj, przy każdej wybierz **Główna** albo **Zapasowa**. Nie wiesz, która pozycja to która drukarka? Kliknij **„Wydruk próbny”**: wyjdzie
    kartka z dużym numerem pozycji i nazwą z Windows (bez połączenia z serwerem).
 5. Kliknij **„Zapisz”** na dolnym pasku. Program od razu używa nowych ustawień, bez wylogowania z Windows.
    Na górze strony pojawi się „Połączono z Kompletorem.”
@@ -63,7 +72,8 @@ instalacyjny”). Node.js i SumatraPDF są w paczce — niczego więcej nie inst
 
 Gdy strona się nie otworzy, instalator dokończy w czarnym oknie. Tę drogę można też wybrać od razu:
 `Zainstaluj.cmd /konsola`. **Instalacja w oknie:** wklej kod (prawy przycisk myszy w oknie, Enter); przy każdej
-drukarce wpisz **A** (kartki A4), **T** (etykiety), **P** (kartka próbna, pytanie wraca) albo Enter (pomiń);
+drukarce wpisz **A** (kartki A4), **T** (etykiety kurierskie, termiczna), **K** (etykiety kolorowe, PDF), **P**
+(kartka próbna, pytanie wraca) albo Enter (pomiń);
 potwierdź podsumowanie. Instalator uruchomi program i poczeka na pierwszy raport stanu drukarek („Gotowe: agent
 druku działa…”).
 
@@ -82,7 +92,8 @@ Od teraz program uruchamia się sam po zalogowaniu do Windows, działa w tle i s
 
 - **Aktualizacja:** rozpakuj nową paczkę i uruchom jej `Zainstaluj.cmd`. Konfiguracja (`agent-druku.json`) i rejestr
   wydruków (`dane\`) zostają, zadanie Harmonogramu jest jedno. Instalator zatrzymuje agenta na czas podmiany plików —
-  rób to, gdy nic się nie drukuje.
+  rób to, gdy nic się nie drukuje. Przed aktualizacją do 0.3.0 serwer Kompletora musi już znać role `ETYKIETY_n`
+  (sekcja 4, „Zgodność wersji”).
 - **Nowy kod albo inne drukarki:** skrót „Kompletor Druk (ustawienia)” (wklej nowy kod albo zmień drukarki,
   „Zapisz”). W oknie: `Zainstaluj.cmd /nowy`.
 - **Każdy komputer ma własne stanowisko i token.** Dwa komputery z tym samym kodem to błąd konfiguracji: drukowałyby
@@ -90,6 +101,24 @@ Od teraz program uruchamia się sam po zalogowaniu do Windows, działa w tle i s
 - **Ręczna konfiguracja** (dla zaawansowanych): `agent-druku.json` można edytować w Notatniku (sekcja 3), potem
   `Zainstaluj.cmd` (Enter = bez zmian konfiguracji) sprawdzi plik i uruchomi agenta.
 - **Odinstalowanie:** `odinstaluj.cmd` w `C:\Kompletor\agent-druku`. Folder z konfiguracją i logami zostaje.
+
+### Etykiety kolorowe (PDF)
+
+Od wersji 0.3.0. Drukarka etykiet podłączona w Windows jak zwykła drukarka (własny sterownik), na której Kompletor
+drukuje gotowe pliki PDF przypięte do produktów (typ zlecenia `plik`), np. etykiety produktów, w wielu kopiach naraz.
+
+- **Rozmiar etykiety ustawiasz w sterowniku Windows** tej drukarki (Panel sterowania → Urządzenia i drukarki →
+  prawy przycisk na drukarce → Preferencje drukowania): szerokość, wysokość, rodzaj materiału.
+- **PDF ma mieć stronę równą etykiecie.** Program drukuje go 1:1, bez dopasowania do strony (`noscale`): strona
+  większa od etykiety zostanie ucięta, mniejsza wyjdzie z pustym marginesem.
+- **Kopie: 1–500** w jednym zleceniu (inne typy zleceń dalej 1–20). Limit czasu jednego wydruku pliku rośnie z
+  liczbą kopii: `max(limitCzasuDrukuSekundy, min(300, 30 + 3 × kopie))` sekund (500 kopii = 300 s; wyższy `limitCzasuDrukuSekundy` wygrywa).
+- Drukarka etykiet kolorowych nigdy nie dostaje etykiet kurierskich ani nie jest zapasem innej drukarki i sama
+  nie ma zapasu: gdy leży, zlecenie kończy się błędem z komunikatem na ekranie.
+- Nie każda firma jej używa: brak takiej drukarki na stanowisku nie jest ostrzeżeniem.
+- **Kolejność aktualizacji:** najpierw serwer Kompletora w wersji, która zna role `ETYKIETY_n` i typ `plik`, potem
+  program druku 0.3.0. Starszy serwer odrzuci raport stanu z nieznaną rolą `ETYKIETY_1` (cały raport), więc
+  stanowisko wyglądałoby na odłączone.
 
 > Kod instalacyjny zawiera token stanowiska (hasło). Nie wysyłaj go mailem ani czatem. Jeśli wyciekł — w panelu
 > „Nowy token” (stary przestaje działać od razu) i ponownie `Zainstaluj.cmd /nowy`.
@@ -133,13 +162,13 @@ Instalator przy zmianie kodu podmienia tylko `serwer`, `token`, `stanowisko` i `
 | `serwer`                   | tak      | —                                               | Adres Kompletora (https; http tylko w zaufanej sieci lokalnej — w logu pojawi się ostrzeżenie). Może zawierać ścieżkę, np. `https://firma.pl/kompletor`. |
 | `token`                    | tak      | —                                               | Token stanowiska (min. 16 znaków), wysyłany jako `Authorization: Bearer`. |
 | `stanowisko`               | tak      | —                                               | Id stanowiska: litery bez polskich znaków, cyfry, `-`, `_`.         |
-| `drukarki`                 | tak      | —                                               | Mapa rola → nazwa drukarki Windows; co najmniej jedna rola. Rola: `A4`, `A4_2`…, `TERMICZNA_1`, `TERMICZNA_2`… (wzór `^A4(_[0-9]{1,2})?$\|^TERMICZNA_[0-9]{1,2}$`); inna = błąd konfiguracji. |
+| `drukarki`                 | tak      | —                                               | Mapa rola → nazwa drukarki Windows; co najmniej jedna rola. Rola: `A4`, `A4_2`…, `TERMICZNA_1`, `TERMICZNA_2`…, `ETYKIETY_1`, `ETYKIETY_2`… (wzór `^A4(_[0-9]{1,2})?$\|^TERMICZNA_[0-9]{1,2}$\|^ETYKIETY_[0-9]{1,2}$`); inna = błąd konfiguracji. |
 | `sumatraPdf`               | nie      | `sumatra\SumatraPDF.exe` obok programu, gdy jest; inaczej `C:\Program Files\SumatraPDF\SumatraPDF.exe` | Ścieżka do SumatraPDF.                                              |
 | `powershell`               | nie      | `powershell.exe`                                | PowerShell do druku ZPL i odczytu stanu drukarek.                   |
 | `odpytywanieSekundy`       | nie      | 5                                               | Co ile sekund pytać o zlecenia (2–300).                             |
 | `stanSekundy`              | nie      | 60                                              | Co ile sekund wysyłać stan drukarek (10–3600).                      |
 | `maksKolejkaTermicznej`    | nie      | 5                                               | Tyle zadań w kolejce Windows termicznej = traktujemy ją jak awarię. |
-| `limitCzasuDrukuSekundy`   | nie      | 60                                              | Limit na jedno wywołanie SumatraPDF / PowerShella.                  |
+| `limitCzasuDrukuSekundy`   | nie      | 60                                              | Limit na jedno wywołanie SumatraPDF / PowerShella (5–600). Zlecenie typu `plik` dostaje `max(limit, min(300, 30 + 3 × kopie))` s. |
 | `limitCzasuSerweraSekundy` | nie      | 20                                              | Limit na jedno żądanie HTTP.                                        |
 | `maksRozmiarPlikuMb`       | nie      | 20                                              | Większy plik do druku jest odrzucany (sprawdzane w trakcie pobierania). |
 | `dozwoloneHostyPlikow`     | nie      | `[]`                                            | Obce hosty, z których wolno pobierać pliki do druku, np. `["pliki.kompletor.pl"]` (podpisane linki do magazynu plików). Sama nazwa hosta, opcjonalnie z portem (`"cdn.firma.pl:8443"`), bez `https://` i bez ścieżki. Wpis bez portu pasuje tylko do portu domyślnego. Pusta lista = pliki tylko z adresu `serwer`. |
@@ -163,8 +192,10 @@ i od tej chwili pyta serwer tylko co 5 min (bez zleceń i stanu w przerwie). Po 
 
 ```ts
 // 0.2.0: rola to tekst według wzoru, zgodnie wstecz z trzema rolami 0.1.0
-type RolaDrukarki = string // ^A4(_[0-9]{1,2})?$ | ^TERMICZNA_[0-9]{1,2}$ ; termiczna = prefiks TERMICZNA_
-type TypZlecenia = 'karta' | 'lista' | 'spis' | 'etykieta'
+// 0.3.0: rodzina ETYKIETY_n (etykiety kolorowe) i typ zlecenia 'plik'
+type RolaDrukarki = string // ^A4(_[0-9]{1,2})?$ | ^TERMICZNA_[0-9]{1,2}$ | ^ETYKIETY_[0-9]{1,2}$
+                           // termiczna = prefiks TERMICZNA_, etykiety kolorowe = prefiks ETYKIETY_
+type TypZlecenia = 'karta' | 'lista' | 'spis' | 'etykieta' | 'plik' // 'plik' tylko PDF
 type FormatZlecenia = 'pdf' | 'zpl'
 
 interface ZlecenieDruku {
@@ -173,7 +204,7 @@ interface ZlecenieDruku {
   format: FormatZlecenia // 'zpl' tylko na rolę termiczną (TERMICZNA_…); każda inna rola = PDF
   rola: RolaDrukarki
   plikUrl: string       // bezwzględny albo względny wobec adresu serwera
-  kopie: number         // liczba całkowita 1–20
+  kopie: number         // liczba całkowita 1–20; typ 'plik' 1–500
   utworzono?: string    // ISO 8601, informacyjnie
 }
 ```
@@ -193,11 +224,16 @@ Odpowiedź `200`:
   po kolei, jedno po drugim.
 - Po otrzymaniu wyniku (OK albo BLAD) serwer **przestaje** zwracać to zlecenie. Dopóki wyniku nie dostał —
   zwraca je dalej; agent nie wydrukuje go drugi raz, tylko ponowi raport (patrz niżej).
-- Zlecenie z błędnymi polami (rola spoza wzoru, `zpl` na roli nietermicznej, kopie poza 1–20…) agent odrzuca
+- Zlecenie z błędnymi polami (rola spoza wzoru, `zpl` na roli nietermicznej, `plik` w formacie innym niż PDF,
+  kopie poza 1–20, a dla `plik` poza 1–500…) agent odrzuca
   i odsyła BLAD z opisem. Zlecenie bez poprawnego `id` agent tylko loguje.
 - **Zgodność wersji:** serwer zleca wyłącznie role z **ostatniego raportu stanu** tego stanowiska
   (`POST /api/druk/stan`). Agent 0.1.0 zgłasza najwyżej `A4`, `TERMICZNA_1`, `TERMICZNA_2`, więc nigdy nie dostanie
   roli, której nie zna. Brak roli w raporcie = komunikat w panelu, zlecenie nie powstaje.
+- **0.3.0:** agent może zgłosić role `ETYKIETY_n`. Serwer, który ich nie zna, odrzuca cały raport stanu (400), więc
+  **najpierw aktualizacja serwera, potem programu druku**. Typ `plik` serwer zleca tylko stanowisku z
+  `wersjaAgenta` >= 0.3.0 (starszy agent odrzuciłby nieznany typ); inaczej panel pokazuje „Zaktualizuj program
+  druku na stanowisku”.
 - Plik: `plikUrl` względny jest liczony od adresu serwera i pobierany **z tokenem**. Adres na innym hoście
   (np. podpisany link do magazynu plików) agent pobierze **tylko wtedy, gdy host jest wpisany w
   `dozwoloneHostyPlikow`** w konfiguracji stanowiska, i to **bez tokenu**; inny host = BLAD „Niedozwolony host
@@ -332,8 +368,9 @@ przy logowaniu da się założyć bez dodatkowych programów (np. NSSM) i bez pr
 - Pakiet npm `pdf-to-printer` (MIT) to tylko opakowanie na ten sam SumatraPDF z dołączoną, przypiętą wersją
   `.exe`. Bezpośrednie wywołanie daje to samo bez zależności, pozwala aktualizować SumatraPDF niezależnie
   od agenta i nie wnosi pliku `.exe` do repozytorium AGPL.
-- Skalowanie: na A4 `fit` (dopasuj do strony), na termicznych `noscale` — etykieta 100×150 mm z PDF-u kuriera
-  musi wyjść 1:1, inaczej kod kreskowy może być nieczytelny dla skanera.
+- Skalowanie: na A4 `fit` (dopasuj do strony), na termicznych i na etykietach kolorowych `noscale` — etykieta
+  100×150 mm z PDF-u kuriera musi wyjść 1:1, inaczej kod kreskowy może być nieczytelny dla skanera; plik produktu
+  ma stronę równą etykiecie ustawionej w sterowniku.
 
 **ZPL → surowo (RAW) do kolejki wydruku Windows** przez `skrypty\druk-raw.ps1`, który woła `OpenPrinter /
 StartDocPrinter(„RAW”) / WritePrinter` z `winspool.drv` (standardowy sposób z dokumentacji Microsoftu).
@@ -383,7 +420,7 @@ src/konfiguracja.ts  wczytanie i walidacja agent-druku.json
 src/log.ts           log do pliku z rotacją
 src/blokada.ts       jedna kopia programu
 src/main.ts          start, pętle, sygnały; --sprawdz-konfig, --instaluj
-src/instalacja.ts    logika instalatora: kod instalacyjny kmi_, przydział ról (A4, A4_2…, TERMICZNA_1…), scalanie konfiguracji
+src/instalacja.ts    logika instalatora: kod instalacyjny kmi_, przydział ról (A4, A4_2…, TERMICZNA_1…, ETYKIETY_1…), scalanie konfiguracji
 src/instalator.ts    rozmowa instalatora w konsoli (kod, lista drukarek z Windows, podsumowanie, zapis)
 skrypty/             PowerShell (druk RAW, stan, instalacja, start) + paczka.mjs + wersje-paczki.json
 test/                testy Vitest; test/atrapy.ts = atrapa drukarek i serwera
@@ -403,7 +440,9 @@ PowerShell 5.1 czyta pliki bez BOM jako ANSI i psuje polskie znaki. Pliki `.cmd`
   - ponowne `Zainstaluj.cmd` = aktualizacja (konfiguracja i `dane\` bez zmian, jedno zadanie w Harmonogramie);
   - wydruk testowy z panelu na A4 i na każdej termicznej (ZPL z polskimi znakami `zażółć gęślą jaźń`);
   - karta testowego zamówienia i etykieta próbna („PRÓBA — NIE NADAWAĆ”) z panelu;
-  - odłączenie termicznej → stan „offline” w nagłówku pakowania i zapas na drugiej termicznej albo A4.
+  - odłączenie termicznej → stan „offline” w nagłówku pakowania i zapas na drugiej termicznej albo A4;
+  - drukarka etykiet kolorowych: plik PDF produktu z kilkoma kopiami wychodzi 1:1 na etykiecie ustawionej w
+    sterowniku (bez skalowania, bez przesunięcia).
 - Odłączona drukarka USB nie zawsze od razu ma w Windows stan „offline” (zależy od sterownika). Wtedy agent
   wykryje problem dopiero, gdy w kolejce Windows zbierze się `maksKolejkaTermicznej` zadań.
 - `OK` = zadanie przyjęte przez kolejkę Windows, nie fizyczny wydruk. Próba (10.11.2026): ZPL wysłany

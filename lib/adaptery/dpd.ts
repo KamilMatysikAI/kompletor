@@ -146,8 +146,12 @@ export const DPD_ZAPIS_MANIFEST: AdapterManifest = {
  * w hubie i oddziałach (05, 11, 12, 15, 16, 22, 23, 32, 33), wydana do doręczenia (17), doręczona (19, 41, 50130x),
  * niedoręczona i zwroty (20, 24, 500xxx). Lista kodów: klient DPDInfoServices dbojdo/dpd-client
  * (`DPDInfoServices/CustomerEvents/BusinessCodes.php`) zgodny ze specyfikacją 1.0.7; nazwy kodów tam opisują zdarzenie.
- * Pominięte jako niejednoznaczne (`DPD_NEUTRALNE`): 170310 (mail do odbiorcy), 250301 (zmiana wagi), 330438 i 400133
- * (bez opisu).
+ * Paczki do punktów Pickup (odczyt DPDInfoServices 22.12.2026, opisy z odpowiedzi DPD): 170501 „przekazanie przesyłki do
+ * doręczenia w punkcie Pickup”, 701201 „przyjęcie przesyłki do punktu Pickup”, 370101 „paczka umieszczona w automacie
+ * paczkowym DPD Pickup Station”, 703201 „przechowywanie przesyłki w punkcie Pickup”, 600102 „paczka oczekuje na odbiór
+ * własny w punkcie pickup”, 701901 „przesyłka doręczona w punkcie Pickup”.
+ * Pominięte jako niejednoznaczne (`DPD_NEUTRALNE`): 170309 (SMS do odbiorcy), 170310 (mail do odbiorcy), 250301 (zmiana
+ * wagi), 330438 i 400133 (bez opisu).
  */
 export const DPD_PRZEKAZANA: ReadonlySet<string> = new Set(
   (
@@ -157,7 +161,8 @@ export const DPD_PRZEKAZANA: ReadonlySet<string> = new Set(
     '200411 200412 200413 200414 200415 200416 200500 200601 200602 200700 200701 200801 220101 230101 230207 230208 230209 230210 ' +
     '230309 230310 230402 230403 240304 260403 320201 320202 330135 330137 410135 500011 500015 500019 500037 500042 500046 500085 ' +
     '500411 500414 500415 500419 500437 500442 500446 500485 500610 500611 500612 500614 500615 500616 500617 500624 500629 500630 ' +
-    '500633 500635 500637 500639 500642 500649 500661 500684 500685 500811 500885 501300 501304 501340'
+    '500633 500635 500637 500639 500642 500649 500661 500684 500685 500811 500885 501300 501304 501340 ' +
+    '170501 370101 600102 701201 701901 703201'
   ).split(' '),
 )
 /** „Zarejestrowano dane przesyłki, nie nadano” (PARCEL_REGISTERED_NOT_DISPATCHED). */
@@ -166,8 +171,9 @@ export const DPD_PRZED_NADANIEM: ReadonlySet<string> = new Set(['030103'])
  * Kody, które mogą się pojawić i przed, i po odbiorze przez kuriera: nie rozstrzygają stanu, przy ocenie są pomijane
  * (zostają w statusie do historii). 170310 to PARCEL_EMAIL_NOTIFICATION_SENT („Powiadomienie mail”), wysyłany np. zaraz
  * po odbiorze przez kuriera (odczyt 20.11.2026: 040101 o 14:32, 170310 o 14:35), więc NIGDY nie znaczy doręczenia.
+ * 170309 („Powiadomienie SMS”) to to samo innym kanałem.
  */
-export const DPD_NEUTRALNE: ReadonlySet<string> = new Set(['170310', '250301', '330438', '400133'])
+export const DPD_NEUTRALNE: ReadonlySet<string> = new Set(['170309', '170310', '250301', '330438', '400133'])
 
 /**
  * Stan z listy zdarzeń: którekolwiek zdarzenie „u DPD” = PRZEKAZANA; brak zdarzeń albo same rejestracje i kody neutralne
@@ -183,17 +189,20 @@ export function stanDpd(zdarzenia: readonly ZdarzenieDpd[]): { stan: StanPrzesyl
 
 /**
  * Doręczenie (stan końcowy) tylko z kodów wymienionych wprost: PARCEL_DELIVERED 1901xx i 1902xx (z pobraniem), 410135,
- * DELIVERED_ABROAD 501300/501304/501340. Nieznany kod z tymi przedrostkami nie kończy śledzenia (lista DPD jest
- * nieoficjalna). Kody niepewne (1902xx: doręczenie czy punkt odbioru, 200602, zwroty 230403/5006xx) do potwierdzenia u DPD.
+ * DELIVERED_ABROAD 501300/501304/501340, oraz 701901 „Przesyłka doręczona w punkcie Pickup” (odebrana przez klienta z
+ * punktu albo automatu; źródło: odczyt DPDInfoServices 22.12.2026). Nieznany kod z tymi
+ * przedrostkami nie kończy śledzenia (lista DPD jest nieoficjalna). Kody niepewne (1902xx: doręczenie czy punkt odbioru,
+ * 200602, zwroty 230403/5006xx) do potwierdzenia u DPD.
  */
-export const DPD_DORECZONA: ReadonlySet<string> = new Set('190101 190102 190103 190104 190105 190201 190202 190203 190204 190205 410135 501300 501304 501340'.split(' '))
+export const DPD_DORECZONA: ReadonlySet<string> = new Set('190101 190102 190103 190104 190105 190201 190202 190203 190204 190205 410135 501300 501304 501340 701901'.split(' '))
 /** Zwrot do nadawcy (stan końcowy) tylko z kodów wymienionych wprost: 230403 i PARCEL_RETURN 5006xx z listy wyżej. */
 export const DPD_ZWROT: ReadonlySet<string> = new Set(['230403', ...[...DPD_PRZEKAZANA].filter((k) => k.startsWith('5006'))])
 
 /**
  * Jeden kod DPD na osi statusów (null = kod bez znaczenia dla osi: neutralny, dokumenty zwrotne, nieznany). Źródło
  * nazw kodów jak wyżej (klient dbojdo/dpd-client, nieoficjalne). Odebrana przez kuriera 04; wydana do doręczenia
- * 170101/170102; doręczona i zwrot tylko z list wyżej (stany końcowe); nieudane doręczenie z przedrostków 20 i 500
+ * 170101/170102 (do punktu Pickup 170501); doręczona i zwrot tylko z list wyżej (stany końcowe); nieudane doręczenie
+ * z przedrostków 20 i 500
  * (stan niekońcowy, więc nieznany kod z tymi przedrostkami najwyżej przedłuża odpytywanie), w tym 200602 „do odbioru
  * osobiście” jako czeka w punkcie; brak w oddziale i likwidacja 230309/230310 = problem; reszta kodów „u DPD” (huby,
  * oddziały, przepakowanie, zmiana adresu) = w drodze.
@@ -204,10 +213,10 @@ export function osDpd(kod: string): StanDrogi | null {
   if (DPD_DORECZONA.has(kod)) return 'DORECZONA'
   if (DPD_ZWROT.has(kod)) return 'ZWROT'
   if (kod.startsWith('04')) return 'PRZEKAZANA'
-  if (kod === '170101' || kod === '170102') return 'W_DORECZENIU'
-  // 612001 „przyjęcie przesyłki do punktu Pickup” (paczki do punktów, odczyt produkcji 29.11.2026); 370101 „przekazanie
-  // do doręczenia w punkcie Pickup” zostaje bez znaczenia dla osi (paczka jeszcze jedzie do punktu)
-  if (kod === '200602' || kod === '612001') return 'W_PUNKCIE'
+  if (kod === '170101' || kod === '170102' || kod === '170501') return 'W_DORECZENIU'
+  // 612001 i 701201 „przyjęcie przesyłki do punktu Pickup”, 370101 „paczka umieszczona w automacie paczkowym DPD Pickup
+  // Station”, 703201 „przechowywanie w punkcie”, 600102 „oczekuje na odbiór własny” (odczyty produkcji 29.11 i 22.12.2026)
+  if (['200602', '612001', '701201', '703201', '600102', '370101'].includes(kod)) return 'W_PUNKCIE'
   if (kod === '230309' || kod === '230310') return 'PROBLEM'
   if (kod.startsWith('20') || kod.startsWith('500')) return 'NIEUDANE_DORECZENIE'
   if (DPD_PRZEKAZANA.has(kod)) return 'W_DRODZE'
@@ -351,7 +360,7 @@ class DpdZapisAdapter extends DpdAdapter implements ShipmentCreator, ReferenceFi
     if (typeof url !== 'string' || !DPD_INFO_URL_RE.test(url) || !login || !haslo) throw new BladKontaSledzenia(SLEDZENIE_WYLACZONE, true)
     const kanal = typeof this.ctx.config['sledzenieKanal'] === 'string' ? this.ctx.config['sledzenieKanal'] : null
     try {
-      const zdarzenia = await new DpdSledzenie(url, { login, haslo, kanal }, this.ctx.fetch, 30_000, this.ctx.http?.retry ?? { attempts: 2, baseDelayMs: 1_000 }).zdarzenia(externalRef)
+      const zdarzenia = await new DpdSledzenie(url, { login, haslo, kanal }, this.ctx.fetch, 30_000, this.ctx.http?.retry ?? { attempts: 2, baseDelayMs: 1_000 }).zdarzeniaZPrzeadresowaniem(externalRef)
       return { ...stanDpd(zdarzenia), ...stanDrogiDpd(zdarzenia) }
     } catch (e) {
       if (e instanceof DpdInfoError) {

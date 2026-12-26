@@ -28,7 +28,7 @@ import {
   type InvitationMessage,
 } from '@/lib/auth/zaproszenia'
 import {
-  addMember,
+  addMember, MSG_INVITE_NOT_SENT,
   listInvitations,
   MSG_ALREADY,
   MSG_DISABLED_MEMBER,
@@ -208,6 +208,10 @@ describe('dodanie w hostingu = zaproszenie', () => {
     })
     if (!bad.ok || bad.kind !== 'invited' || !bad.link) throw new Error('brak linku')
     expect(await sys.invitation.findFirstOrThrow({ where: { email: 'wysylka2@inna.test' } })).toMatchObject({ delivered: false })
+    // dostawca tylko mailowy: przy błędzie link nie wraca, a zaproszenie traci ważność
+    const tylkoMail = { tylkoMail: true, send: async () => Promise.reject(new Error('smtp')) }
+    expect(await addMember(A('wlA'), { email: 'wysylka3@inna.test', name: '', role: 'BIURO', permissions: [] }, { ...hosted, sender: tylkoMail, log: () => {} })).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
+    expect((await sys.invitation.findFirstOrThrow({ where: { email: 'wysylka3@inna.test' } })).revokedAt).not.toBeNull()
     expect(lines).toEqual(['[zaproszenia] wysyłka: Error'])
     expect(lines.join()).not.toContain(LINK_RE.exec(bad.link)![1])
   })

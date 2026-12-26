@@ -1,6 +1,6 @@
 // osłona uploadu — bomba ZIP, podmieniony typ, za duży plik, path traversal, SVG/HTML, wymiary obrazu.
 import { describe, expect, it } from 'vitest'
-import { CYFROWY_MAX_BYTES_BAZA, CYFROWY_MAX_BYTES_S3, cyfrowyMaxBytes, cyfrowyPolicy, guardUploadBytes, IMAGE_POLICY, imageSize, readUpload, readUploads, sanitizeUploadName, sniffFileKind } from './upload-guard'
+import { CYFROWY_MAX_BYTES_BAZA, CYFROWY_MAX_BYTES_S3, cyfrowyMaxBytes, cyfrowyPolicy, guardUploadBytes, IMAGE_POLICY, imageSize, PLIK_DRUKU_POLICY, readUpload, readUploads, sanitizeUploadName, sniffFileKind } from './upload-guard'
 
 /** Minimalny nagłówek PNG z IHDR o zadanych wymiarach (reszta pliku nieistotna dla osłony). */
 function png(w: number, h: number): Uint8Array {
@@ -188,5 +188,21 @@ describe('polityka plików produktów cyfrowych', () => {
     expect(guardUploadBytes(epub(), IMAGE_POLICY)).toMatchObject({ ok: false, code: 'zip' })
     expect(guardUploadBytes(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2]), IMAGE_POLICY)).toMatchObject({ ok: false, code: 'zip' })
     expect(guardUploadBytes(mobi(), IMAGE_POLICY)).toMatchObject({ ok: false, code: 'wrong_type' })
+  })
+})
+
+describe('polityka plików do druku przy produkcie', () => {
+  it('przyjmuje tylko PDF (po treści), do 20 MiB włącznie', async () => {
+    expect(await readUpload(pdfORozmiarze(20 * MIB), PLIK_DRUKU_POLICY)).toMatchObject({ ok: true, file: { kind: 'pdf', fileName: 'Poradnik.pdf' } })
+    expect(await readUpload(pdfORozmiarze(20 * MIB + 1), PLIK_DRUKU_POLICY)).toMatchObject({ ok: false, code: 'too_big' })
+  })
+
+  it('obraz, ZIP i EPUB z nazwą .pdf = odmowa; nazwa bez ścieżki', async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+    expect(await readUpload(file(png, 'Etykieta przednia.pdf', 'application/pdf'), PLIK_DRUKU_POLICY)).toMatchObject({ ok: false })
+    expect(await readUpload(file(epub(), 'Instrukcja.pdf', 'application/pdf'), PLIK_DRUKU_POLICY)).toMatchObject({ ok: false, code: 'zip' })
+    const r = await readUpload(file(new TextEncoder().encode('%PDF-1.7 x'), '../../Etykieta.pdf', 'application/pdf'), PLIK_DRUKU_POLICY)
+    expect(r).toMatchObject({ ok: true })
+    expect(r?.ok && r.file.fileName).not.toContain('/')
   })
 })

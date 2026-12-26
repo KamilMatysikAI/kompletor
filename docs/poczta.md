@@ -1,6 +1,6 @@
 # Poczta: maile do klientów i biura
 
-Kompletor wysyła maile z planu akcji (brak płatności, gotowe do odbioru, wysłane z fakturą, błąd faktury, niski stan) przez serwer poczty Twojej firmy, osobom z kontem w panelu link do ustawienia nowego hasła, a zaproszonym osobom link zaproszenia do firmy.
+Kompletor wysyła maile z planu akcji (brak płatności, gotowe do odbioru, wysłane z fakturą, błąd faktury, niski stan) przez serwer poczty Twojej firmy, osobom z kontem w panelu link do ustawienia nowego hasła, a zaproszonym osobom link zaproszenia do firmy (oba linki wychodzą pocztą serwera Kompletora).
 
 ## Gdzie to jest
 
@@ -53,7 +53,7 @@ Limit: najwyżej 300 maili na godzinę na firmę (liczony z bazy przed każdym m
 
 Część odbić przychodzi później, jako raport „Mail niedoręczony” na skrzynkę adresu nadawcy (np. „skrzynka pełna”, „nie ma takiego adresata” po kilku godzinach). Kompletor rozpoznaje taki raport (standardowy raport doręczenia, który wysyłają wszystkie popularne serwery, także Amazon SES), dopasowuje go do wysłanego maila po ukrytym nagłówku `X-Kompletor-Id` (raport z innym adresatem niż ten, do którego mail wyszedł, jest pomijany) i zapisuje: mail dostaje stan „wrócił (niedoręczony)” w Ustawienia → Komunikacja i poczta → Poczta → Ostatnie maile i w planie akcji, z kodem i powodem (adres zamaskowany, adresy stron wycięte), a biuro dostaje alert „Mail wrócił jako niedoręczony”. Raport „opóźnione” (serwer jeszcze próbuje) niczego nie zmienia.
 
-Raporty czyta karta **Odbicia** w Ustawienia → Komunikacja i poczta → Poczta (na dole ekranu, nad „Ostatnie maile”). Wpisujesz tam skrzynkę, na którą wracają odbicia: serwer IMAP, port (zwykle 993 z SSL/TLS albo 143 ze STARTTLS), login, hasło i folder (zwykle INBOX). Hasło jest zapisane jak hasło SMTP: ekran pokazuje tylko, czy jest ustawione. Po włączeniu „Sprawdzaj skrzynkę odbić co 5 minut” Kompletor co 5 minut przegląda nieprzeczytane maile w tym folderze (najwyżej 50 na raz, każdy do 2 MB):
+Raporty czyta karta **Odbicia** w Ustawienia → Komunikacja i poczta → Poczta (na dole ekranu, nad „Ostatnie maile”). Wpisujesz tam skrzynkę, na którą wracają odbicia: serwer IMAP, port (zwykle 993 z SSL/TLS albo 143 ze STARTTLS), login, hasło i folder (zwykle INBOX). Hasło jest zapisane jak hasło SMTP: ekran pokazuje tylko, czy jest ustawione, a przy zmianie serwera, portu, szyfrowania albo loginu trzeba je wpisać jeszcze raz (albo zaznaczyć usunięcie). Po włączeniu „Sprawdzaj skrzynkę odbić co 5 minut” Kompletor co 5 minut przegląda nieprzeczytane maile w tym folderze (najwyżej 50 na raz, każdy do 2 MB):
 
 - raport o mailu wysłanym przez Kompletor: zapis jak wyżej, mail dostaje znacznik „przeczytany” i trafia do folderu „Kompletor/odbicia” w tej skrzynce;
 - zwykły mail (np. odpowiedź klienta), raport „opóźnione” i raport o mailu, którego nie wysłał Kompletor (np. wysłanego ręcznie z tej skrzynki): zostaje nieprzeczytany w folderze, nic się z nim nie dzieje;
@@ -158,9 +158,9 @@ limitu maili firmy na godzinę. Wysyłka seryjna do wielu zamówień i automaty 
 
 ## Zaproszenia mailem
 
-W hostingu „Dodaj osobę” w Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia tworzy zaproszenie. Gdy firma ma ustawiony serwer poczty (i nie odrzucił on logowania) oraz instancja ma `POCZTA_WYSYLKA=1`, link idzie mailem wyłącznie na adres zaproszonej osoby: osoba dodająca widzi „Link wysłaliśmy na ten adres” i nie dostaje linku do ręki. Włącznik „Wysyłaj maile z planu akcji” zaproszeń nie dotyczy. Bez poczty, przy błędzie serwera albo wyniku niepewnym link wraca do skopiowania jak dotąd, a konto założone z takiego linku ma hasło do zmiany przy pierwszym logowaniu. Mail z zaproszeniem widać w Ostatnich mailach (adres zamaskowany). Ponowne wysłanie = nowe zaproszenie na ten sam adres (stary link przestaje działać).
+W hostingu „Dodaj osobę” w Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia tworzy zaproszenie. **Link idzie wyłącznie pocztą serwera Kompletora (poczta instalacji, zmienne `RESET_SMTP_*` niżej), nigdy serwerem poczty firmy**, i tylko na adres zaproszonej osoby: osoba dodająca widzi „Link wysłaliśmy na ten adres” i nie dostaje linku do ręki. Gdy mail nie wyjdzie, panel pokazuje błąd, a zaproszenie traci ważność: zaproś osobę ponownie. Bez poczty instalacji (puste `RESET_SMTP_HOST` albo wyłączona `POCZTA_WYSYLKA`) link pokazuje się raz do skopiowania, a konto z niego ma hasło do zmiany przy pierwszym logowaniu. Mail z zaproszeniem widać w Ostatnich mailach (adres zamaskowany). Ponowne wysłanie = nowe zaproszenie na ten sam adres (stary link przestaje działać).
 
-Hamulce: najwyżej 3 maile z zaproszeniem na godzinę na jeden adres i 20 na godzinę w firmie; zaproszenia liczą się też do limitu 300 maili firmy na godzinę i go sprawdzają. Po przekroczeniu zaproszenie powstaje, a link wraca do skopiowania. Panel czeka na serwer poczty najwyżej ok. 10 sekund; gdy serwer nie odpowiada, link też wraca do skopiowania.
+Hamulce: najwyżej 3 zaproszenia na godzinę na jeden adres i 20 na godzinę w firmie; ponad limit panel odmawia, a wysłane wcześniej zaproszenie dalej działa. Gdy mail do tej osoby jest jeszcze wysyłany, drugie zaproszenie na ten adres dostaje odmowę (najwyżej 2 minuty). Limit 300 maili firmy na godzinę nie zatrzymuje zaproszeń, ale wysłane zaproszenia się do niego liczą. Gdy serwer poczty odmówi albo nie odpowie w ok. 10 sekund, panel pokazuje błąd, nowe zaproszenie traci ważność, a poprzednie na ten adres (jeśli było) dalej działa. Tak samo przy popsutej konfiguracji poczty instalacji: przyczyna jest w logu serwera, link się nie pokazuje.
 
 ## Dane firmy w mailach
 
@@ -176,7 +176,7 @@ Stopka maili (nazwa firmy, NIP, adres, e-mail i telefon) pochodzi z Ustawienia �
 - Google Workspace i Gmail: `smtp.gmail.com`, port 587, STARTTLS, hasło aplikacji.
 - Poczta w hostingu (home.pl, dhosting, OVH i inne): serwer i port z panelu hostingu, zwykle 587 ze STARTTLS albo 465 z SSL/TLS.
 
-W hostingu Kompletora serwer poczty musi być dostępny z internetu (bez adresów lokalnych), port 25, 465, 587 albo 2525, połączenie szyfrowane. Hasło zapisuje się zaszyfrowane jako sekret firmy; ekran pokazuje tylko, czy jest ustawione.
+W hostingu Kompletora serwer poczty musi być dostępny z internetu (bez adresów lokalnych), port 25, 465, 587 albo 2525, połączenie szyfrowane. Hasło zapisuje się zaszyfrowane jako sekret firmy; ekran pokazuje tylko, czy jest ustawione. Przy zmianie serwera, portu, szyfrowania albo loginu wpisz hasło jeszcze raz albo zaznacz jego usunięcie: zapisane hasło nie przechodzi na nowy serwer.
 
 ## Czego ekran Poczta nie robi
 

@@ -37,6 +37,12 @@ nie powstaje.**
   bez nowego zakresu OAuth. Wynik trafia do `PreparedShipment` z `adapterKey = allegro.wysylam.v1`.
   - gabaryt Allegro A/B/C → 8×38×64, 19×38×64, 41×38×64 cm (wartości robocze przyjęte za paczkomatami, zawsze
     z ostrzeżeniem `wymiary_domyslne`, panel dopisuje „(robocze, do potwierdzenia)”); inny gabaryt = błąd `gabaryt`;
+  - gabaryty jako ustawienie firmy (`lib/wysylka/gabaryty-firmy.ts`, `Organization.settings.gabaryty.wpisy`):
+    wpis zmienia nazwę przycisku, wymiary skrytki i limit wagi gabarytu, ogólnie albo dla metody dostawy zamówienia
+    (fragment nazwy, np. „One Box”, „DPD”, „DHL”, „Orlen”; wpis metody nadpisuje ogólny). Wymiary wpisane przez firmę
+    zastępują robocze i zdejmują `wymiary_domyslne` (INFO `wymiary_gabarytu`), więc nadanie ich nie przycina do limitu
+    metody; paczka cięższa niż limit wagi gabarytu = błąd `waga_limit_gabarytu`. Bez wpisów liczenie jest takie jak
+    wcześniej. Ten sam szablon dotyczy paczkomatów InPost, Orlen Paczki i dodatkowej przesyłki z karty;
   - waga ze składu albo domyślna (`defaultWeightKg` w konfiguracji **reguły przewoźnika**), limit 25 kg (do
     potwierdzenia). Pole `defaultWeightKg` w konfiguracji **konta Allegro** działa tylko w `prepareShipment` instancji
     adaptera (test i przyszłe nadanie); karta zamówienia go nie czyta, więc wagę domyślną dla podglądu wpisuje się

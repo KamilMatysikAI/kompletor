@@ -150,3 +150,95 @@ export function ocenaGabarytu(carrier: Carrier | null | undefined, pozycje: Pozy
 export function podpowiedzGabarytu(carrier: Carrier | null | undefined, pozycje: PozycjaGabarytu[]): Gabaryt | null {
   return ocenaGabarytu(carrier, pozycje).gabaryt
 }
+
+/**
+ * Wpis gabarytu firmy w zakresie potrzebnym przyciskom (pełny wpis z wymiarami i limitem: `WpisGabarytu` w
+ * lib/wysylka/gabaryty-firmy). Tu, bo ekran stanowiska (klient) nie może ciągnąć modułów przewoźników.
+ */
+export interface WpisPrzyciskuGabarytu {
+  gabaryt: Gabaryt
+  /** fragment nazwy metody dostawy (wielkość liter bez znaczenia); null = każda metoda */
+  metoda: string | null
+  nazwa?: string
+  wylaczony?: boolean
+}
+
+/** Wpisy gabarytu w kolejności nakładania: ogólny, potem pasujące do metody dostawy (późniejszy wygrywa per pole). */
+export function wpisyGabarytuDlaMetody<W extends WpisPrzyciskuGabarytu>(wpisy: readonly W[], gabaryt: Gabaryt, metodaDostawy: string | null): W[] {
+  const pasuje = (w: W) => !!metodaDostawy && !!w.metoda && metodaDostawy.toLowerCase().includes(w.metoda.toLowerCase())
+  return [...wpisy.filter((w) => w.gabaryt === gabaryt && !w.metoda), ...wpisy.filter((w) => w.gabaryt === gabaryt && pasuje(w))]
+}
+
+export interface PrzyciskGabarytu {
+  kod: Gabaryt
+  /** nazwa firmy z ustawień „Gabaryty paczek”, a bez niej domyślna */
+  nazwa: string
+}
+
+/**
+ * Przyciski gabarytów dla metody dostawy po ustawieniach firmy: nazwa firmy, bez wyłączonych. `zawsze` = gabaryt już
+ * wybrany (np. przy pakowaniu) zostaje na liście, nawet gdy firma go potem wyłączyła. Gdy firma wyłączyła wszystkie,
+ * zostaje pełna lista: ustawienie nie może zatrzymać pakowania ani nadania.
+ */
+export function przyciskiGabarytow(wpisy: readonly WpisPrzyciskuGabarytu[], lista: readonly Gabaryt[], metodaDostawy: string | null, zawsze?: string | null): PrzyciskGabarytu[] {
+  const wszystkie = lista.map((kod) => {
+    let nazwa: string = GABARYTY[kod]
+    let wylaczony = false
+    for (const w of wpisyGabarytuDlaMetody(wpisy, kod, metodaDostawy)) {
+      if (w.nazwa !== undefined) nazwa = w.nazwa
+      if (w.wylaczony !== undefined) wylaczony = w.wylaczony
+    }
+    return { kod, nazwa, wylaczony }
+  })
+  // „wszystkie wyłączone = pełna lista” liczone z samych włączonych; gabaryt `zawsze` dokładany dopiero potem
+  const wl = wszystkie.filter((p) => !p.wylaczony)
+  const baza = wl.length ? wl : wszystkie
+  return wszystkie.filter((p) => baza.includes(p) || p.kod === zawsze).map(({ kod, nazwa }) => ({ kod, nazwa }))
+}
+
+const rodzinaGabarytu = (g: Gabaryt) => g.split('_')[0]
+
+/**
+ * Podpowiedź po ustawieniach firmy: wyłączony gabaryt podniesiony do najbliższego większego włączonego (lista
+ * przewoźnika idzie od najmniejszego), a bez większego do największego włączonego tej samej rodziny. Tylko podpowiedź:
+ * null zostaje null, a pusta lista włączonych (firma bez ustawień) niczego nie zmienia.
+ */
+export function podpowiedzWlaczona(podpowiedz: Gabaryt | null, lista: readonly Gabaryt[], wlaczone: readonly Gabaryt[]): Gabaryt | null {
+  return ocenaPodpowiedziWlaczonej(podpowiedz, lista, wlaczone).gabaryt
+}
+
+export interface PodpowiedzWlaczona {
+  gabaryt: Gabaryt | null
+  /**
+   * Wyliczona podpowiedź, gdy wynik NIE jest od niej większy (brak większego włączonego, więc zeszło na mniejszy albo
+   * na inną rodzinę): paczka może się nie zmieścić. null = podpowiedź bez zmian albo podniesiona do większego.
+   */
+  zaMaly: Gabaryt | null
+}
+
+/** Jak `podpowiedzWlaczona`, ze znacznikiem, że wynik jest mniejszy od wyliczonej podpowiedzi (ostrzeżenie, bez blokady). */
+export function ocenaPodpowiedziWlaczonej(podpowiedz: Gabaryt | null, lista: readonly Gabaryt[], wlaczone: readonly Gabaryt[]): PodpowiedzWlaczona {
+  if (!podpowiedz || !wlaczone.length || wlaczone.includes(podpowiedz)) return { gabaryt: podpowiedz, zaMaly: null }
+  const r = rodzinaGabarytu(podpowiedz)
+  const tejRodziny = (g: Gabaryt) => wlaczone.includes(g) && rodzinaGabarytu(g) === r
+  const wiekszy = lista.slice(lista.indexOf(podpowiedz) + 1).find(tejRodziny)
+  if (wiekszy) return { gabaryt: wiekszy, zaMaly: null }
+  return { gabaryt: [...lista].reverse().find(tejRodziny) ?? wlaczone[wlaczone.length - 1]!, zaMaly: podpowiedz }
+}
+
+/** Nazwa przycisku gabarytu po ustawieniach firmy dla metody dostawy (bez wpisów = nazwa domyślna). */
+export function nazwaGabarytuFirmy(wpisy: readonly WpisPrzyciskuGabarytu[], gabaryt: Gabaryt, metodaDostawy: string | null): string {
+  let nazwa: string = GABARYTY[gabaryt]
+  for (const w of wpisyGabarytuDlaMetody(wpisy, gabaryt, metodaDostawy)) if (w.nazwa !== undefined) nazwa = w.nazwa
+  return nazwa
+}
+
+/**
+ * Ostrzeżenie, gdy podpowiedź zeszła na mniejszy gabaryt (wyliczony wyłączony, większego włączonego brak). Jeden tekst
+ * dla podglądu przesyłki (problem `gabaryt_podpowiedz`) i ekranu wyboru gabarytu na stanowisku. null = nie dotyczy.
+ */
+export function tekstZaMalyGabaryt(zaMaly: Gabaryt | null | undefined, wybrany: Gabaryt | null | undefined, wpisy: readonly WpisPrzyciskuGabarytu[], metodaDostawy: string | null): string | null {
+  if (!zaMaly || !wybrany) return null
+  const n = (g: Gabaryt) => nazwaGabarytuFirmy(wpisy, g, metodaDostawy)
+  return `Za mały gabaryt? Podpowiedź wypadła na ${n(zaMaly)}, który jest wyłączony w „Gabaryty paczek”, a większego włączonego nie ma; wybrany jest ${n(wybrany)}. Sprawdź, czy paczka się zmieści.`
+}

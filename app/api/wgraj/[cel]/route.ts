@@ -1,20 +1,24 @@
-// POST /api/wgraj/<cel> — formularze z plikami (zdjęcia produktu, import CSV, logo firmy, zdjęcie zwrotu). Każdy cel
+// POST /api/wgraj/<cel> — formularze z plikami (zdjęcia produktu, pliki do druku przy produkcie i masowo po SKU, logo i tło rodzaju pliku do druku, import CSV, logo firmy, zdjęcie zwrotu). Każdy cel
 // woła tę samą funkcję co dawniej akcja serwera ekranu (sesja, uprawnienie i osłona uploadu w środku bez zmian), ale treść
 // żądania czyta trasa: z własnym limitem, strumieniem, dopiero po sprawdzeniu sesji i uprawnienia
 // (lib/files/trasa-wgrywania.ts). Trasa jest poza proxy, więc Basic Auth i CSRF też sprawdza sama.
 import type { NextRequest } from 'next/server'
 import { akcjaZdjec } from '@/app/(panel)/produkty/[id]/produkt-akcje'
 import { akcjaPlikow } from '@/app/(panel)/produkty/[id]/pliki-akcje'
+import { akcjaPlikowDruku } from '@/app/(panel)/produkty/[id]/pliki-druku-akcje'
+import { importujPlikiDruku } from '@/app/(panel)/produkty/pliki-druku/akcje'
 import { importujCsv } from '@/app/(panel)/produkty/csv/akcje'
 import { dodajProdukt, zapiszNowyProdukt } from '@/app/(panel)/produkty/nowy/akcje'
 import { wgrajLogoFirmy } from '@/app/(panel)/ustawienia/firma/akcje'
+import { akcjaObrazuRodzaju } from '@/app/(panel)/ustawienia/pliki-druku/obrazy-akcje'
 import { dodajZdjecie, stworzZwrot } from '@/app/(panel)/zwroty/akcje'
 import type { Permission } from '@/lib/auth/uprawnienia'
 import { LOGO_POLICY } from '@/lib/firma/logo'
 import { obsluzWgrywanie, type CelWgrywania } from '@/lib/files/trasa-wgrywania'
-import { CSV_POLICY, cyfrowyMaxBytes, cyfrowyPolicy, tooBigMessage, UPLOAD_ROUTE_MAX_BYTES } from '@/lib/files/upload-guard'
+import { CSV_POLICY, cyfrowyMaxBytes, cyfrowyPolicy, PLIK_DRUKU_POLICY, tooBigMessage, UPLOAD_ROUTE_MAX_BYTES } from '@/lib/files/upload-guard'
 import { requirePermissionApi } from '@/lib/stanowisko/sesja-api'
 import { ZDJECIE_ZWROTU_POLICY } from '@/lib/zwroty/zdjecie'
+import { OBRAZ_RODZAJU_POLICY } from '@/lib/produkty/pliki-druku-obrazy'
 
 export const dynamic = 'force-dynamic'
 
@@ -50,6 +54,33 @@ const CELE: Record<string, CelWgrywania> = {
       f.set('co', 'wgraj')
       return akcjaPlikow({ ok: false, komunikat: null }, f)
     },
+  },
+  // PDF do druku przy produkcie (dowolnego rodzaju): zwykły cel z limitem osłony plików do druku, bez sufitu cyfrowego
+  'produkt-plik-druku': {
+    maxBajtow: PLIK_DRUKU_POLICY.maxBytes + ZAPAS,
+    komunikatZaDuzy: () => tooBigMessage(PLIK_DRUKU_POLICY),
+    sprawdzDostep: dostep('produkty.dodawanie'),
+    wykonaj: (f) => {
+      f.set('co', 'wgraj')
+      return akcjaPlikowDruku({ ok: false, komunikat: null }, f)
+    },
+  },
+  // logo albo tło etykiety kolorowej przy rodzaju pliku do druku (Ustawienia → Pliki do druku): limit osłony obrazu rodzaju
+  'rodzaj-obraz': {
+    maxBajtow: OBRAZ_RODZAJU_POLICY.maxBytes + ZAPAS,
+    komunikatZaDuzy: () => tooBigMessage(OBRAZ_RODZAJU_POLICY),
+    sprawdzDostep: dostep('ustawienia'),
+    wykonaj: (f) => {
+      f.set('co', 'wgraj')
+      return akcjaObrazuRodzaju({ ok: false, komunikat: null }, f)
+    },
+  },
+  // masowe wgrywanie PDF-ów do druku (nazwa pliku = SKU albo EAN): paczka do 20 plików, ok. 40 MB, w ogólnym limicie
+  // trasy; formularz wysyła paczki po kolei (jedno duże wgranie naraz na firmę)
+  'produkty-pliki-druku': {
+    maxBajtow: UPLOAD_ROUTE_MAX_BYTES,
+    sprawdzDostep: dostep('produkty.dodawanie'),
+    wykonaj: (f) => importujPlikiDruku({ blad: null, wyniki: null }, f),
   },
   'produkt-nowy': { maxBajtow: UPLOAD_ROUTE_MAX_BYTES, sprawdzDostep: dostep('produkty.dodawanie'), wykonaj: (f) => zapiszNowyProdukt({ error: null, field: null }, f) },
   'produkt-z-wfirmy': { maxBajtow: UPLOAD_ROUTE_MAX_BYTES, sprawdzDostep: dostep('produkty.dodawanie'), wykonaj: (f) => dodajProdukt({ error: null, field: null }, f) },

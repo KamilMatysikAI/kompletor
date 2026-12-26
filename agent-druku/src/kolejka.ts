@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import type { Drukarki } from './drukarki.js'
 import { BladDruku } from './drukarki.js'
 import type { RaportWyniku, RolaDrukarki, StanDrukarki, StanJednejDrukarki, ZlecenieDruku } from './kontrakt.js'
-import { WERSJA_AGENTA, jestTermiczna } from './kontrakt.js'
+import { WERSJA_AGENTA, jestEtykietowaKolorowa, jestTermiczna } from './kontrakt.js'
+import { limitCzasuDrukuMs } from './konfiguracja.js'
 import type { Log } from './log.js'
 import type { MapaRol } from './mapowanie.js'
 import { nazwaDrukarki, rolaZapasowa, stanyRol } from './mapowanie.js'
@@ -31,6 +32,8 @@ export interface UstawieniaAgenta {
   maksBajtowPliku: number
   /** Tyle zadań stojących w kolejce Windows termicznej = traktujemy ją jak awarię (zacięta kolejka). */
   maksKolejkaTermicznej: number
+  /** limitCzasuDrukuSekundy z konfiguracji (domyślnie 60); zlecenia typu `plik` dostają dłuższy limit przy wielu kopiach. */
+  limitCzasuDrukuSekundy?: number
 }
 
 export interface ZaleznosciAgenta {
@@ -174,7 +177,12 @@ export class Agent {
         await rejestr.oznaczWToku(z.id, drukarka)
         try {
           if (z.format === 'pdf') {
-            await this.z.drukarki.drukujPdf(drukarka, plik, z.kopie, jestTermiczna(z.rola) ? 'noscale' : 'fit')
+            // Etykiety (termiczne i kolorowe) 1:1 — PDF ma już rozmiar etykiety; A4 dopasowane do kartki.
+            const skalowanie = jestTermiczna(z.rola) || jestEtykietowaKolorowa(z.rola) ? 'noscale' : 'fit'
+            if (z.typ === 'plik') {
+              const limit = limitCzasuDrukuMs(z.typ, z.kopie, ustawienia.limitCzasuDrukuSekundy ?? 60)
+              await this.z.drukarki.drukujPdf(drukarka, plik, z.kopie, skalowanie, limit)
+            } else await this.z.drukarki.drukujPdf(drukarka, plik, z.kopie, skalowanie)
           } else {
             await this.z.drukarki.drukujRaw(drukarka, plik, z.kopie)
           }

@@ -9,7 +9,7 @@ import { DEFAULT_CARRIER_RULES } from '../rdzen/przewoznicy'
 import { ustawieniaInpost, wyliczPrzesylkeInpost } from '../wysylka/inpost'
 import { buildShipmentPayload } from '../wysylka/zlecenie-inpost'
 import { ReadOnlyViolation, type FetchLike } from '../zrodla/http'
-import { INPOST_BUY_ODLOZENIE_429_MS, INPOST_BUY_SCOPE, INPOST_BUY_SRODOWISKA, InpostBuyOdczyt, InpostBuySesja, InpostBuyZapis, inpostBuyQueryString, inpostBuyWyczyscStanyKont } from '../zrodla/inpost-buy'
+import { INPOST_BUY_MAKS_PAUZA_LIMITU_MS, INPOST_BUY_ODLOZENIE_429_MS, INPOST_BUY_SCOPE, INPOST_BUY_SRODOWISKA, InpostBuyOdczyt, InpostBuySesja, InpostBuyZapis, inpostBuyQueryString, inpostBuyWyczyscStanyKont } from '../zrodla/inpost-buy'
 import { defaultRegistry } from './domyslne'
 import {
   INPOST_BUY_DODATKOWE_ZAPISY,
@@ -261,6 +261,20 @@ describe('inpost-buy: sesja i klient odczytu', () => {
     expect((await api.get('/offers')).status).toBe(200)
   })
 
+  it('X-RateLimit-Reset w złej jednostce albo daleko w przód: pauza najwyżej 15 min; koniec okna w przeszłości nie wstrzymuje', async () => {
+    const at = atrapa()
+    let t = NOW.getTime()
+    const api = new InpostBuyOdczyt(new InpostBuySesja(dostep, at.fetch, 0, FAST.retry, () => t))
+    at.wymus('/orders', 200, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(t + 40_000) }) // ms zamiast s
+    await api.get('/orders')
+    await expect(api.get('/offers')).rejects.toMatchObject({ status: 429, retryAfterMs: INPOST_BUY_MAKS_PAUZA_LIMITU_MS })
+    t += INPOST_BUY_MAKS_PAUZA_LIMITU_MS + 1000
+    expect((await api.get('/offers')).status).toBe(200)
+    at.wymus('/orders', 200, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(t / 1000 - 30) })
+    await api.get('/orders')
+    expect((await api.get('/offers')).status).toBe(200)
+  })
+
   it('429 na dzienniku = błąd adaptera PRZEJSCIOWY z czasem ponowienia', async () => {
     const at = atrapa()
     at.wymus('/orders', 429, { 'Retry-After': '9' })
@@ -495,17 +509,27 @@ function atrapaZamowien() {
   const komendy = new Map<string, KomendaAtrapy>()
   const patche: { offerId: string; stock: { quantity: number; unit: string } }[][] = []
   const zapisy: (AwariaZapisu | null)[] = []
-  const ustawienia: { wynikKomendy: (offerId: string) => KomendaAtrapy['status']; bladOdczytuOferty: number | null; bladListyOfert: number | null; zleOferty: Set<string> } = {
+  const ustawienia: { wynikKomendy: (offerId: string) => KomendaAtrapy['status']; bladOdczytuOferty: number | null; bladListyOfert: number | null; zleOferty: Set<string>; tokenStatus: number | null; tokenBezDostepu: boolean } = {
     wynikKomendy: () => 'SUCCESS',
+    // kod odpowiedzi adresu tokenu (null = token wydany), np. 401/400 przy odrzuconym Client Secret
+    tokenStatus: null,
+    // 200 z adresu tokenu bez access_token (zepsuta odpowiedź, nie odmowa kluczy)
+    tokenBezDostepu: false,
     bladOdczytuOferty: null,
     bladListyOfert: null,
     // PATCH z którąkolwiek z tych ofert = 400 całej paczki (jak walidacja kanału)
     zleOferty: new Set(),
   }
   let nrKomendy = 0
+  let tokeny = 0
   let awaria: number | null = null
   const fetch: FetchLike = async (url, init) => {
-    if (url === INPOST_BUY_SRODOWISKA.prod.token) return Response.json({ access_token: 'tok', expires_in: 599 })
+    if (url === INPOST_BUY_SRODOWISKA.prod.token) {
+      tokeny++
+      if (ustawienia.tokenStatus) return new Response(JSON.stringify({ error: 'invalid_client' }), { status: ustawienia.tokenStatus })
+      if (ustawienia.tokenBezDostepu) return Response.json({ expires_in: 599 })
+      return Response.json({ access_token: 'tok', expires_in: 599 })
+    }
     metody.push(init?.method ?? 'GET')
     const u = new URL(url)
     zapytania.push(u)
@@ -568,7 +592,7 @@ function atrapaZamowien() {
       .sort((a, b) => String(a['createdAt']).localeCompare(String(b['createdAt'])) || String(a['id']).localeCompare(String(b['id'])))
     return Response.json({ page: { limit, offset, total: wszystkie.length }, data: wszystkie.slice(offset, offset + limit) })
   }
-  return { sklep, oferty, zapytania, metody, fetch, awaria: (s: number) => (awaria = s), stany, komendy, patche, zapisy, ustawienia }
+  return { sklep, oferty, zapytania, metody, fetch, awaria: (s: number) => (awaria = s), stany, komendy, patche, zapisy, ustawienia, tokeny: () => tokeny }
 }
 
 function adapterZ(a: { fetch: FetchLike }, now: Date = NOW): ChannelAdapter & OrderFeed & RecipientReader & Pick<InpostBuyAdapter, 'jednostkiOfert' | 'listOffers'> {
@@ -1271,6 +1295,81 @@ describe('inpost-buy: zapis stanów ofert', () => {
     const r = await zJednostkami(a, 35).pushStock(pozycje(35), 'ref-401')
     expect(r).toMatchObject({ kind: 'TRWALY', errorClass: 'UWIERZYTELNIENIE' })
     expect(patchy(a)).toBe(2) // jedno ponowienie z nowym tokenem, druga paczka nie wychodzi
+  })
+
+  it('wynik PATCH z identyfikatorem oferty wielkimi literami jest dopasowany do pozycji', async () => {
+    const a = atrapaZamowien()
+    a.zapisy.push({ status: 200, body: [{ offerId: idOferty(1).toUpperCase(), commandId: 'c0ffee00-0000-4000-8000-00000000abcd', status: 'SUCCESS' }] })
+    expect(await zJednostkami(a, 1).pushStock(pozycje(1), 'ref-wielkie')).toEqual({ kind: 'OK', reference: 'ref-wielkie' })
+  })
+
+  it('odrzucony Client Secret (token 401) przy ofertach w pamięci = TRWALY z klasą uwierzytelnienia, 0 PATCH, 1 POST tokenu na wywołanie', async () => {
+    const a = atrapaZamowien()
+    a.ustawienia.tokenStatus = 401
+    const ad = zJednostkami(a, 35)
+    for (const n of [1, 2]) {
+      const r = await ad.pushStock(pozycje(35), `ref-sekret-${n}`)
+      expect(r).toMatchObject({ kind: 'TRWALY', errorClass: 'UWIERZYTELNIENIE' })
+      if (r.kind === 'OK') throw new Error('oczekiwany błąd')
+      expect(r.failedItems).toHaveLength(35)
+      expect(r.failedItems!.every((f) => f.kind === 'TRWALY')).toBe(true)
+      expect(r.message).not.toContain('brak odpowiedzi')
+      expect(a.tokeny()).toBe(n)
+    }
+    expect(patchy(a)).toBe(0)
+  })
+
+  it('odrzucony Client Secret (token 401) przy brakujących jednostkach = TRWALY z klasą uwierzytelnienia, 0 PATCH, 1 POST tokenu', async () => {
+    const a = zOfertami(5)
+    a.ustawienia.tokenStatus = 401
+    const ad = zapisZ(a)
+    // część pozycji z jednostką w pamięci konta, reszta do pojedynczego odczytu
+    ad.jednostkiOfert.set(idOferty(1), 'UNIT')
+    ad.jednostkiOfert.set(idOferty(2), 'UNIT')
+    const r = await ad.pushStock(pozycje(5), 'ref-sekret-j')
+    expect(r).toMatchObject({ kind: 'TRWALY', errorClass: 'UWIERZYTELNIENIE' })
+    if (r.kind === 'OK') throw new Error('oczekiwany błąd')
+    expect(r.failedItems).toHaveLength(5)
+    expect(r.failedItems!.every((f) => f.kind === 'TRWALY' && !f.odstaw)).toBe(true)
+    expect(a.tokeny()).toBe(1)
+    expect(patchy(a)).toBe(0)
+    // ścieżka przez listę ofert (brakujących więcej niż pojedynczych odczytów)
+    const b = zOfertami(12)
+    b.ustawienia.tokenStatus = 401
+    const r2 = await zapisZ(b).pushStock(pozycje(12), 'ref-sekret-l')
+    expect(r2).toMatchObject({ kind: 'TRWALY', errorClass: 'UWIERZYTELNIENIE' })
+    expect(b.tokeny()).toBe(1)
+    expect(patchy(b)).toBe(0)
+  })
+
+  it('400 z adresu tokenu (invalid_client) = klasa uwierzytelnienia w zapisie i w odczycie', async () => {
+    const a = atrapaZamowien()
+    a.ustawienia.tokenStatus = 400
+    const r = await zJednostkami(a, 3).pushStock(pozycje(3), 'ref-400')
+    expect(r).toMatchObject({ kind: 'TRWALY', errorClass: 'UWIERZYTELNIENIE' })
+    expect(patchy(a)).toBe(0)
+    const e = await adapterZ(a).getOrder('ABC1234').catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(AdapterError)
+    expect(e).toMatchObject({ kind: 'TRWALY', errorClass: 'UWIERZYTELNIENIE' })
+  })
+
+  it('200 z adresu tokenu bez access_token przy zapisie = PRZEJSCIOWY bez klasy uwierzytelnienia, 0 PATCH', async () => {
+    const a = atrapaZamowien()
+    a.ustawienia.tokenBezDostepu = true
+    const r = await zJednostkami(a, 35).pushStock(pozycje(35), 'ref-bez-tokenu')
+    expect(r).toMatchObject({ kind: 'PRZEJSCIOWY' })
+    if (r.kind === 'OK') throw new Error('oczekiwany błąd')
+    expect(r.errorClass).toBeUndefined()
+    expect(r.failedItems!.every((f) => f.kind === 'PRZEJSCIOWY')).toBe(true)
+    expect(patchy(a)).toBe(0)
+  })
+
+  it('400 z API (nie z adresu tokenu) nie jest klasą uwierzytelnienia', async () => {
+    const a = atrapaZamowien()
+    a.awaria(400)
+    const e = await adapterZ(a).getOrder('ABC1234').catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(AdapterError)
+    expect((e as AdapterError).errorClass).toBeUndefined()
   })
 
   it('5xx i zerwane połączenie (przed i po wykonaniu) = PRZEJSCIOWY; ponowienie tym samym stanem = OK', async () => {

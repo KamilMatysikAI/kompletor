@@ -298,8 +298,8 @@ export async function zapiszKonto(form: FormData): Promise<void> {
   const opts = { actorId: ctx.user.id, env: process.env, registry }
   let names: string[] = []
   try {
-    await zmienKonto(ctx.db, ref, { name: String(form.get('nazwa') ?? ''), form: formFields(form) }, opts)
-    names = await zapiszSekrety(ctx.db, ref, formFields(form), opts)
+    names = await zmienKonto(ctx.db, ref, { name: String(form.get('nazwa') ?? ''), form: formFields(form) }, opts)
+    if (!names.length) names = await zapiszSekrety(ctx.db, ref, formFields(form), opts)
   } catch (e) {
     back(ref, { blad: msgOf(e) })
   }

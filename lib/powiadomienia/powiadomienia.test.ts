@@ -151,6 +151,12 @@ describe('treść wiadomości bez danych klientów', () => {
     expect(p).toContain('[Otwórz zamówienie](https://panel.firma.test/zamowienia/cmzam0001)')
     expect(sciezkaZamowieniaAlertu('PLATNOSC_ONLINE', 'zle/../id')).toBeNull()
     expect(sciezkaZamowieniaAlertu('FAKTURA_BLAD', 'cmzam0001')).toBeNull()
+    // faktura nie weszła do zamówienia Allegro (A-245): rodzaj ze stałej, więc poza wyszukiwaniem literałów; grupa faktur i odnośnik do karty
+    const f = alertMessage({ kind: 'KANAL_FAKTURA_BLAD', ref: 'cmzam0002', createdAt: at }, 'Firma Testowa', 'https://panel.firma.test')
+    expect(kindLabel('KANAL_FAKTURA_BLAD')).not.toBe('KANAL_FAKTURA_BLAD')
+    expect(f).toContain(kindLabel('KANAL_FAKTURA_BLAD'))
+    expect(groupOf('KANAL_FAKTURA_BLAD')).toBe('FAKTURY')
+    expect(f).toContain('[Otwórz zamówienie](https://panel.firma.test/zamowienia/cmzam0002)')
     expect(safeRef('jan.kowalski@przyklad.test')).toBe('(ukryty)')
     expect(safeRef('ALLEGRO_SD/71045')).toBe('ALLEGRO_SD/71045')
     expect(safeRef('a`b\nc')).toBe('a b c')

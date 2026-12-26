@@ -26,9 +26,15 @@ export const OPIS_TRYBU: Record<TrybPorownania, string> = {
 }
 
 const DZIEN_RE = /^\d{4}-\d{2}-\d{2}$/
+/** Dni raportu porównujemy jako tekst, co działa tylko dla lat czterocyfrowych: skraje kalendarza (rok 0000 i 9999) są poza zakresem. */
+const ROK_OD = 2000
+const ROK_DO = 2100
 
+/** Dzień RRRR-MM-DD istniejący w kalendarzu, w latach 2000–2100. */
 export function poprawnyDzien(d: string): boolean {
   if (!DZIEN_RE.test(d)) return false
+  const rok = Number(d.slice(0, 4))
+  if (rok < ROK_OD || rok > ROK_DO) return false
   const t = new Date(`${d}T00:00:00Z`)
   return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d
 }
@@ -109,8 +115,8 @@ export function zakresPorownania(v: { od: IsoDay; do: IsoDay; tryb: TrybPorownan
     case 'wlasny': {
       const a = v.wlasnyOd ?? ''
       const b = v.wlasnyDo ?? ''
-      if (!poprawnyDzien(a)) throw new ApiInputError('porownaj_od: data RRRR-MM-DD', 'porownaj_od')
-      if (!poprawnyDzien(b)) throw new ApiInputError('porownaj_do: data RRRR-MM-DD', 'porownaj_do')
+      if (!poprawnyDzien(a)) throw new ApiInputError('porownaj_od: data RRRR-MM-DD, lata 2000–2100', 'porownaj_od')
+      if (!poprawnyDzien(b)) throw new ApiInputError('porownaj_do: data RRRR-MM-DD, lata 2000–2100', 'porownaj_do')
       if (b < a) throw new ApiInputError('porownaj_do: koniec porównania przed jego początkiem', 'porownaj_do')
       if (dniMiedzy(a, b) > POROWNANIE_MAKS_DNI) throw new ApiInputError(`porownaj_od: porównanie najwyżej ${POROWNANIE_MAKS_DNI} dni`, 'porownaj_od')
       return { od: a, do: b }

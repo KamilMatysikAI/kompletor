@@ -21,6 +21,7 @@ import { daneTerminowNaZadanie, type DaneTerminow } from './termin-wysylki-dane'
 import { WALUTA_DOMYSLNA, walutyZamowien } from '../rdzen/waluta'
 import { linkSledzeniaPanelu } from '@/lib/wysylka/link-sledzenia'
 import { kwotaZAdresu, warunekKwotyZFrazy, warunekZakresuKwot } from './kwota-szukania'
+import { channelPrefix } from './format'
 
 type Db = PrismaClient
 
@@ -288,16 +289,32 @@ const DOBA_MS = 24 * 60 * 60_000
 /** Największa wartość kolumny `Int` w Postgresie (numer zamówienia BL). */
 const INT_MAX = 2_147_483_647
 
+/** Przedrostki kanałów niezależne od nazwy konta (`channelPrefix` dla kanałów bez sklepu, „SKL” dla sklepu bez nazwy). */
+const PRZEDROSTKI_STALE: readonly string[] = [
+  ...(['ALLEGRO', 'EMPIK', 'INPOST_BUY', 'EASYTOOLS', 'RECZNE', 'BL_INNE'] as const).map((c) => channelPrefix(c, null)),
+  channelPrefix('WOO', null),
+]
+
+/** Przedrostki, którymi lista zamówień tej firmy poprzedza numer („EMP”, „ALG”, skrót nazwy sklepu). */
+export function przedrostkiKont(accs: readonly Pick<AccountRef, 'channel' | 'name'>[]): string[] {
+  return [...new Set([...PRZEDROSTKI_STALE, ...accs.map((a) => channelPrefix(a.channel, a.name))])]
+}
+
 /**
- * zamówienie po każdym ze swoich numerów: identyfikator z kanału, numer widoczny w kanale i numer zamówienia
- * BL (lista i karta pokazują go jako numer główny, np. Empik „EMP 165103969”). Numer BL tylko całą liczbą, bo to `Int`.
+ * zamówienie po każdym ze swoich numerów: identyfikator z kanału, numer widoczny w kanale (numer główny na liście
+ * i karcie, np. Empik „EMP 40102452771670-A”) i numer zamówienia BL (pomocniczy: stare wydruki i zamówienia sprzed
+ * rezygnacji z BL). Numer BL tylko całą liczbą, bo to `Int`.
+ * `przedrostki`: przedrostki kont firmy (`przedrostkiKont`); tylko taki pierwszy wyraz frazy jest zdejmowany, więc
+ * „Kawa 250” nie szuka numeru „250”, a numer sklepu z przedrostkiem „K2” jest rozpoznany (przegląd D-1).
  */
-export function warunkiNumeru(fraza: string): Prisma.OrderWhereInput[] {
+export function warunkiNumeru(fraza: string, przedrostki: readonly string[] = PRZEDROSTKI_STALE): Prisma.OrderWhereInput[] {
   const q = fraza.trim()
   if (!q) return []
   const out: Prisma.OrderWhereInput[] = []
   // numer przepisany z listy razem z przedrostkiem kanału („EMP 165103969”): szukamy też samego numeru
-  const bezPrzedrostka = /^\p{L}{2,4}\s+(\S+)$/u.exec(q)?.[1]
+  const m = /^(\S{1,4})\s+(\S+)$/u.exec(q)
+  const znane = new Set(przedrostki.map((p) => p.toLocaleUpperCase('pl')))
+  const bezPrzedrostka = m && znane.has(m[1]!.toLocaleUpperCase('pl')) ? m[2] : undefined
   for (const n of bezPrzedrostka ? [q, bezPrzedrostka] : [q]) {
     out.push({ externalId: { contains: n, mode: 'insensitive' } }, { channelNumber: { contains: n, mode: 'insensitive' } })
     if (/^\d{1,10}$/.test(n) && Number(n) > 0 && Number(n) <= INT_MAX) out.push({ blOrderId: Number(n) })
@@ -319,7 +336,7 @@ export async function warunekListy(db: Db, f: FiltryListy, accs: AccountRef[], s
     const kwota = warunekKwotyZFrazy(q)
     and.push({
       OR: [
-        ...warunkiNumeru(q),
+        ...warunkiNumeru(q, przedrostkiKont(accs)),
         ...(kwota ? [kwota] : []),
         ...(prods.length ? [{ lines: { some: { productId: { in: prods.map((p) => p.id) } } } }] : []),
         ...(przesylki.length ? [{ id: { in: [...new Set(przesylki.map((p) => p.orderId))] } }] : []),

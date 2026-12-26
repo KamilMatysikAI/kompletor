@@ -282,8 +282,16 @@ describe('InPost ShipX: numer nadania przychodzi po utworzeniu', () => {
     const r = await ingestOrder(db, order([{ productId: pid, qty: 1, unitPriceGross: 30 }], { deliveryMethod: 'Paczkomaty InPost', paymentState: 'PAID' }), { now: T0 })
     const id = r.orderId!
     await zapiszRekordKlienta(db, id, rekordZOdbiorcy({ ...ODBIORCA, punktOdbioru: { kod: 'POZ08M', nazwa: null } }), { source: 'RECZNE', fetchedAt: T0, env })
+    // nazwa gabarytu firmy z chwili nadania trafia do historii; późniejsza zmiana nazwy jej nie przepisuje
+    const nazwijA = async (nazwa: string) => {
+      const org = await sys.organization.findUniqueOrThrow({ where: { id: ORG_A }, select: { settings: true } })
+      await sys.organization.update({ where: { id: ORG_A }, data: { settings: { ...(org.settings as object), gabaryty: { wpisy: [{ gabaryt: 'INPOST_A', metoda: null, nazwa }] } } } })
+    }
+    await nazwijA('Mała paczka')
     const w = await utworzPrzesylke(db, { orderId: id, gabaryt: 'INPOST_A', potwierdzoneOstrzezenia: POTWIERDZONE, userId: 'u' }, d)
     expect(w.wynik).toBe('UTWORZONA')
+    await nazwijA('Inna nazwa')
+    expect(await widokPrzesylki(db, id)).toMatchObject({ gabaryt: 'Mała paczka' })
     const post = shipx.calls.find((c) => c.method === 'POST')!
     expect(post.body).toMatchObject({ custom_attributes: { target_point: 'POZ08M' } })
     const s = await db.shipment.findFirstOrThrow({ where: { orderId: id } })

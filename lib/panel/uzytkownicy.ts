@@ -23,7 +23,7 @@ import type { MemberRole, Prisma, PrismaClient } from '@prisma/client'
 import { appModeOf, KOMUNIKAT_ZAPISU_WSTRZYMANEGO, systemPrisma, type AppMode } from '@/lib/db'
 import { zapisFirmyWstrzymany } from '@/lib/hosting/konto'
 import { addPerson, endOtherSessions, isValidEmail, normalizeEmail, prepareStartPassword } from '@/lib/auth/sesje'
-import { copyLinkSender, createInvitation, invitationLink, markInvitationDelivered, panelBaseUrl, type InvitationSender } from '@/lib/auth/zaproszenia'
+import { copyLinkSender, createInvitation, invitationLink, markInvitationDelivered, withdrawUnsent, panelBaseUrl, type InvitationSender } from '@/lib/auth/zaproszenia'
 import { attemptPasswordChange, safeError, type PasswordChangeAttempt } from '@/lib/auth/zmiana-hasla'
 import { ALL_PERMISSIONS, brakujaceZaleznosci, permissionsOf, uprawnieniaRoli, type Permission } from '@/lib/auth/uprawnienia'
 
@@ -84,6 +84,17 @@ export const MSG_ALREADY = 'Ta osoba ma już dostęp do firmy.'
 /** Hosting: osoba z listy tej firmy z wyłączonym dostępem wraca przez „Włącz dostęp” (kontrola), nie zaproszeniem. */
 export const MSG_DISABLED_MEMBER = 'Ta osoba jest na liście z wyłączonym dostępem. Włącz go przyciskiem „Włącz dostęp ponownie” przy jej nazwisku.'
 export const MSG_NO_PANEL_URL = 'Zaproszenia nie działają: w ustawieniach instalacji brakuje adresu panelu. Poproś obsługę instalacji o jego ustawienie (Pomoc → Konfiguracja).'
+/** Hamulce maili z zaproszeniem na godzinę: na adres w tej firmie i na całą firmę. */
+export const INVITE_MAILS_PER_ADDRESS = 3
+export const INVITE_MAILS_PER_ORG = 20
+/** Tyle najwyżej trwa wysyłka jednego zaproszenia (z zapasem na kroki po TIMEOUT_MS). */
+export const INVITE_SENDING_MS = 120_000
+export const MSG_INVITE_SENDING = 'Zaproszenie na ten adres jest właśnie wysyłane. Sprawdź listę zaproszeń za 2 minuty.'
+export const MSG_INVITE_ADDRESS_LIMIT = 'Było już kilka prób zaproszenia tego adresu w ciągu godziny. Spróbuj ponownie za godzinę. Jeśli któryś mail wyszedł, poproś osobę, żeby sprawdziła skrzynkę (także spam).'
+export const MSG_INVITE_ORG_LIMIT = 'Za dużo zaproszeń z tej firmy w ciągu godziny. Spróbuj ponownie za godzinę.'
+export const MSG_INVITE_NOT_SENT = 'Nie udało się wysłać maila z zaproszeniem. Sprawdź adres i spróbuj ponownie za kilka minut; jeśli to się powtarza, zgłoś to obsłudze instalacji. Wcześniejsze zaproszenie na ten adres, jeśli było, dalej jest ważne.'
+/** self-host z kilkoma firmami: konto mogła założyć inna firma i dalej znać hasło, więc nie dołączamy go bez wiedzy administratora. */
+export const MSG_OTHER_ORG = 'Ten adres ma już konto w innej firmie na tym serwerze. Dostęp może dodać administrator serwera poleceniem z dokumentacji (Konta i zaproszenia).'
 export const MSG_INVITE_GONE = 'Tego zaproszenia już nie ma (przyjęte, cofnięte albo wygasłe).'
 export const MSG_SELF_USERS = 'Nie możesz odebrać sobie uprawnienia „Użytkownicy i uprawnienia”. Poproś o to innego właściciela.'
 export const MSG_OWNER_FULL = 'Rola Właściciel ma zawsze wszystkie uprawnienia. Żeby ograniczyć dostęp, wybierz rolę Biuro albo Magazyn i odznacz to, czego osoba nie potrzebuje.'
@@ -362,7 +373,7 @@ export async function addMember(
         if ([...permissionsOf(member)].some((x) => !after.has(x) && !me.perms.has(x))) return { ok: false, message: MSG_WIDER }
       }
       const res = await addPerson(tx, { email, name, organizationId: actor.organizationId, role, permissions: extra, deniedPermissions: denied, start })
-      if (!res.ok) return { ok: false, message: MSG_ALREADY }
+      if (!res.ok) return { ok: false, message: res.reason === 'other_org' ? MSG_OTHER_ORG : MSG_ALREADY }
       const before = res.before?.active ? permissionsOf(res.before) : new Set<Permission>()
       await audit(tx, actor, res.userId, res.before, {
         role,
@@ -386,6 +397,7 @@ async function invite(actor: Actor, p: { email: string; role: MemberRole; extra:
   const base = deps.panelUrl !== undefined ? deps.panelUrl : panelBaseUrl(process.env)
   if (!base) return { ok: false, message: MSG_NO_PANEL_URL }
   const now = deps.now ?? new Date()
+  const sender = deps.sender ?? copyLinkSender
   const r = await locked(actor, deps, async (tx, rows, me) => {
     if (p.role === 'WLASCICIEL' && me.role !== 'WLASCICIEL') return { ok: false as const, message: MSG_OWNER_ONLY }
     if (!subset(permissionsOf({ role: p.role, permissions: p.extra, deniedPermissions: p.denied }), me.perms)) return { ok: false as const, message: MSG_GRANT }
@@ -400,6 +412,18 @@ async function invite(actor: Actor, p: { email: string; role: MemberRole; extra:
       select: { role: true },
     })
     if (open?.role === 'WLASCICIEL' && me.role !== 'WLASCICIEL') return { ok: false as const, message: MSG_OWNER_ONLY }
+    // hamulce maili przed założeniem zaproszenia: odmowa nie rusza poprzedniego. Po pełnym adresie, pod blokadą firmy.
+    if (sender.tylkoMail) {
+      // wysyłka idzie poza transakcją: świeże niedoręczone = mail w toku. Drugie kliknięcie nic nie zastępuje, inaczej po
+      // dwóch nieudanych wróciłoby niewysłane, a link z wcześniejszego maila by przepadł. Okno mija samo (pad procesu).
+      const wToku = await tx.invitation.count({
+        where: { organizationId: actor.organizationId, email: p.email, odOperatora: false, delivered: false, acceptedAt: null, revokedAt: null, createdAt: { gt: new Date(now.getTime() - INVITE_SENDING_MS) } },
+      })
+      if (wToku) return { ok: false as const, message: MSG_INVITE_SENDING }
+      const wGodzine = { organizationId: actor.organizationId, odOperatora: false, createdAt: { gt: new Date(now.getTime() - 3600_000) } }
+      if ((await tx.invitation.count({ where: { ...wGodzine, email: p.email } })) >= INVITE_MAILS_PER_ADDRESS) return { ok: false as const, message: MSG_INVITE_ADDRESS_LIMIT }
+      if ((await tx.invitation.count({ where: wGodzine })) >= INVITE_MAILS_PER_ORG) return { ok: false as const, message: MSG_INVITE_ORG_LIMIT }
+    }
     const org = await tx.organization.findUniqueOrThrow({ where: { id: actor.organizationId }, select: { name: true } })
     const inv = await createInvitation(tx, {
       organizationId: actor.organizationId,
@@ -419,18 +443,22 @@ async function invite(actor: Actor, p: { email: string; role: MemberRole; extra:
         after: { role: p.role, permissions: p.extra, deniedPermissions: p.denied, zaproszenie: true },
       },
     })
-    return { ok: true as const, id: inv.id, token: inv.token, expiresAt: inv.expiresAt, organizationName: org.name }
+    return { ok: true as const, id: inv.id, token: inv.token, expiresAt: inv.expiresAt, zastapione: inv.zastapione, organizationName: org.name }
   })
   if (!r.ok) return r
   const link = invitationLink(base, r.token)
   let delivered = false
   try {
-    delivered = (await (deps.sender ?? copyLinkSender).send({ id: r.id, email: p.email, organizationName: r.organizationName, role: p.role, link, expiresAt: r.expiresAt })).delivered
+    ;({ delivered } = await sender.send({ id: r.id, email: p.email, organizationName: r.organizationName, role: p.role, link, expiresAt: r.expiresAt }))
     // tylko link doręczony zaproszonej osobie zakłada konto bez wymuszonej zmiany hasła
     if (delivered) await markInvitationDelivered(deps.sys ?? systemPrisma(), { id: r.id, organizationId: actor.organizationId })
   } catch (e) {
-    // zaproszenie zostaje; link wraca do ręcznego przekazania (bez treści błędu: mogłaby zawierać link)
+    // bez treści błędu: mogłaby zawierać link
     ;(deps.log ?? ((m: string) => console.error(m)))(`[zaproszenia] wysyłka: ${safeError(e)}`)
+  }
+  if (!delivered && sender.tylkoMail) {
+    await withdrawUnsent(deps.sys ?? systemPrisma(), { id: r.id, organizationId: actor.organizationId, actorId: actor.userId, zastapione: r.zastapione, now })
+    return { ok: false, message: MSG_INVITE_NOT_SENT }
   }
   return { ok: true, kind: 'invited', link: delivered ? null : link }
 }

@@ -9,6 +9,7 @@
 // porównuje się z tym zdjęciem i przy zmianie w kanale idzie do „Do wyjaśnienia” zamiast nadpisać edycję
 // (zamowienia.ts, `updateOrder`). Dziennik zmian (`AuditLog`) i historia (`OrderEvent`) bez danych klienta.
 import type { Order, OrderLine, OrderStatus, Prisma } from '@prisma/client'
+import { anulujLinkiZamowieniaTx, POWOD_ZMIANY_KWOTY, POWODY_CALEJ_KWOTY } from '../platnosci-online/anulowanie'
 import { isLocalLine, kluczBlokadyPrzesylki, LINIA_KARTY, odmowaPodzialuPoEtykiecie, PRZESYLKA_AKTYWNA, przewoznicyAnulujaZKompletora } from './brakuje'
 import { czyZamiennik, zrodloZamiany } from './zamiana'
 import { dokumentSprzedazy } from './dokument-sprzedazy'
@@ -201,6 +202,10 @@ async function zapiszPoEdycji(
   await refreshShortageWait(tx, o.id, now)
   await book.flush(tx, now)
   await tx.orderEvent.create({ data: { orderId: o.id, kind: zmiana.kind, actorId, data: zmiana.data } })
+  // link do płatności na całą kwotę („Cała kwota”, ponowna wysyłka) ma kwotę sprzed zmiany: klient zapłaciłby za mało
+  // albo za dużo, więc link przestaje działać, a obsługa tworzy nowy na aktualną kwotę (A-596 D2, jak przy opłaceniu
+  // w W1). Płatność już rozpoczęta z tego linku i tak się zapisze (alert z kwotą do dopłaty albo zwrotu). „Dopłata” zostaje
+  if (zmiana.roznicaGr !== 0) await anulujLinkiZamowieniaTx(tx, o.id, actorId, POWOD_ZMIANY_KWOTY, now, POWODY_CALEJ_KWOTY)
   await tx.auditLog.create({
     data: {
       entity: zmiana.audyt.entity ?? AUDIT_POZYCJA,

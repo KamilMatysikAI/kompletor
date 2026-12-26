@@ -282,6 +282,15 @@ describe('bramki i brak konfiguracji: maile czekają, nic nie ginie', () => {
   it('walidacja: włączenie bez serwera, zły adres, w hostingu serwer lokalny i bez szyfrowania', async () => {
     await expect(skonfiguruj({ host: '' , port: ''})).rejects.toThrow(/uzupełnij: adres serwera SMTP, port/)
     await expect(skonfiguruj({ fromEmail: 'nie-mail' })).rejects.toThrow(BladUstawienPoczty)
+    // zapisane hasło nie przechodzi na inny serwer ani login
+    await skonfiguruj()
+    for (const over of [{ host: 'smtp.obcy.example' }, { port: '2525' }, { login: 'inny' }, { host: '', port: '', enabled: false }])
+      await expect(skonfiguruj({ haslo: '', ...over })).rejects.toThrow(/wpisz jeszcze raz hasło SMTP/)
+    expect(await a.mailSettings.findFirstOrThrow()).toMatchObject({ host: '127.0.0.1', username: 'kompletor' })
+    await skonfiguruj({ haslo: '', fromName: 'Inna nazwa' })
+    expect((await a.mailSettings.findFirstOrThrow()).fromName).toBe('Inna nazwa')
+    await skonfiguruj({ haslo: '', usunHaslo: true, enabled: false, host: 'smtp.obcy.example' })
+    expect(await a.integrationSecret.count({ where: { name: SMTP_PASSWORD } })).toBe(0)
     await expect(zapiszUstawieniaPoczty(a, wejscie(), 'x', { ...ENV, APP_MODE: 'hosted' })).rejects.toThrow(/dostępny z internetu.*port SMTP.*szyfrowane/)
     // hasło nie trafia do AuditLog
     await skonfiguruj()

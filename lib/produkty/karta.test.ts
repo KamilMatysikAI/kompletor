@@ -20,6 +20,21 @@ describe('formularz produktu', () => {
     expect(checkPola({}, { wymagajNazwy: true })).toMatchObject({ ok: false, field: 'nazwa' })
   })
 
+  it('etykieta kolorowa: kolor kropki normalizowany do #RRGGBB wielkimi literami, zły odrzucony, pusty = brak; krótka nazwa do 60 znaków', () => {
+    expect(checkPola({ etykieta_kolor: ' #9ca3af ' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { labelDotColor: '#9CA3AF' } })
+    expect(checkPola({ etykieta_kolor: 'bfd15c' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { labelDotColor: '#BFD15C' } })
+    expect(checkPola({ etykieta_kolor: '' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { labelDotColor: null } })
+    for (const zly of ['#12345', '#GGGGGG', 'czerwony', '#1234567', 'rgb(1,2,3)'])
+      expect(checkPola({ etykieta_kolor: zly }, { wymagajNazwy: false })).toMatchObject({ ok: false, field: 'etykieta_kolor' })
+    expect(checkPola({ etykieta_krotka_nazwa: '  Produkt \u200BA  ' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { labelShortName: 'Produkt A' } })
+    expect(checkPola({ etykieta_krotka_nazwa: '' }, { wymagajNazwy: false })).toEqual({ ok: true, value: { labelShortName: null } })
+    expect(checkPola({ etykieta_krotka_nazwa: 'x'.repeat(60) }, { wymagajNazwy: false })).toMatchObject({ ok: true })
+    expect(checkPola({ etykieta_krotka_nazwa: 'x'.repeat(61) }, { wymagajNazwy: false })).toMatchObject({ ok: false, field: 'etykieta_krotka_nazwa' })
+    expect(checkPola({ etykieta_krotka_nazwa: 'a\u0007b' }, { wymagajNazwy: false })).toMatchObject({ ok: false, field: 'etykieta_krotka_nazwa' })
+    // pola nieobecne w formularzu nie trafiają do zapisu (bez zmiany)
+    expect(checkPola({ nazwa: 'X' }, { wymagajNazwy: true })).toEqual({ ok: true, value: { title: 'X' } })
+  })
+
   it('netto z brutto; zw i np bez podatku', () => {
     expect(nettoZBrutto(24.6, '23')).toBe(20)
     expect(nettoZBrutto(10.5, '5')).toBe(10)

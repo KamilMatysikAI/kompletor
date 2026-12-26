@@ -202,6 +202,7 @@ describe('akcje serwera karty: właściwe uprawnienie w pierwszej linii', () => 
       towarUzupelnionyKarta: 'braki.decyzje',
       // „Ponów fakturę” po błędzie wFirmy
       ponowFakture: 'zamowienia.faktury',
+      ponowWgranieFaktury: 'zamowienia.faktury',
       // „Dokument wystawiony” po wysyłce bez faktury
       potwierdzDokument: 'zamowienia.faktury',
       // wyszukiwarka okna „Zamień produkt” (tylko odczyt)

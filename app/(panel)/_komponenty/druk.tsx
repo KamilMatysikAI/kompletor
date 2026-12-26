@@ -9,6 +9,7 @@
 // komputera; komunikat mówi, gdzie wyszło („Wysłano na: Komputer główny, A4”).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useToast } from '@/app/ui'
+import { opisRoli } from '@/lib/druk/role'
 import { usePytanieOKarty, type DecyzjaKart } from './pytanie-kart'
 
 export interface DrukarkaStanu {
@@ -136,7 +137,8 @@ export function useWybraneStanowisko(stanowiska: { id: string }[] | null): [stri
   return [wybrane, wybierz]
 }
 
-function losowyKlucz(): string {
+/** Klucz idempotencji zlecenia (16–64 znaków [A-Za-z0-9_-]): jedno kliknięcie = jedno zlecenie. */
+export function losowyKlucz(): string {
   const b = new Uint8Array(18)
   crypto.getRandomValues(b)
   return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -148,6 +150,38 @@ const OPIS_STATUSU: Record<StatusZlecenia['status'], string> = {
   OK: 'wydrukowano (przyjęte przez drukarkę)',
   BLAD: 'błąd',
   WYGASLO: 'wygasło — nie wydrukowano',
+}
+
+/**
+ * Śledzenie zlecenia druku po wysłaniu: krótkie odpytywanie GET /api/wydruki/zlecenia/<id> i wynik w powiadomieniu
+ * (wydrukowano, błąd, wygasło, nadal czeka). Wspólne dla przycisków „Drukuj” na różnych ekranach.
+ */
+export function useSledzenieZlecenia(): (id: string, nazwa: string) => void {
+  const toast = useToast()
+  const odpytywanie = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => () => clearTimeout(odpytywanie.current), [])
+
+  const sledz = useCallback((id: string, nazwa: string, proba = 0) => {
+    clearTimeout(odpytywanie.current)
+    odpytywanie.current = setTimeout(async () => {
+      try {
+        const r = await fetch(`/api/wydruki/zlecenia/${encodeURIComponent(id)}`, { cache: 'no-store' })
+        if (!r.ok) return
+        const z = ((await r.json()) as { zlecenie: StatusZlecenia }).zlecenie
+        const zapas = z.zapas ? ` Zapas na ${opisRoli(z.zapas.rola)}: ${OPIS_STATUSU[z.zapas.status]}${z.zapas.komunikat ? ` (${z.zapas.komunikat})` : ''}.` : ''
+        if (z.status === 'OK') toast.sukces(`${nazwa}: ${OPIS_STATUSU.OK}.`)
+        else if (z.status === 'BLAD' || z.status === 'WYGASLO') (z.zapas?.status === 'OK' ? toast.info : toast.blad)(`${nazwa}: ${OPIS_STATUSU[z.status]}${z.komunikat ? `: ${z.komunikat}` : ''}.${zapas}`)
+        const dalej = (z.status === 'OCZEKUJE' || z.status === 'PRZYGOTOWANIE' || (z.zapas && (z.zapas.status === 'OCZEKUJE' || z.zapas.status === 'PRZYGOTOWANIE'))) && proba < 40
+        if (dalej) sledz(id, nazwa, proba + 1)
+        else if (proba >= 40 && z.status === 'OCZEKUJE') toast.blad(`${nazwa}: zlecenie nadal czeka na program druku. Sprawdź stan drukarek w nagłówku.`)
+      } catch {
+        // przerwa w sieci — kolejna próba
+        if (proba < 40) sledz(id, nazwa, proba + 1)
+      }
+    }, proba < 5 ? 1500 : 3000)
+  }, [toast])
+  return useCallback((id: string, nazwa: string) => sledz(id, nazwa), [sledz])
 }
 
 /**
@@ -177,29 +211,7 @@ export function DrukujNaStanowisku({
   const [trwa, setTrwa] = useState(false)
   // Wynik idzie do powiadomienia w rogu ekranu, nie obok przycisku: tekst w pasku akcji rozpychał menu.
   const toast = useToast()
-  const odpytywanie = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-
-  useEffect(() => () => clearTimeout(odpytywanie.current), [])
-
-  const sledz = useCallback((id: string, nazwa: string, proba = 0) => {
-    clearTimeout(odpytywanie.current)
-    odpytywanie.current = setTimeout(async () => {
-      try {
-        const r = await fetch(`/api/wydruki/zlecenia/${encodeURIComponent(id)}`, { cache: 'no-store' })
-        if (!r.ok) return
-        const z = ((await r.json()) as { zlecenie: StatusZlecenia }).zlecenie
-        const zapas = z.zapas ? ` Zapas na ${z.zapas.rola}: ${OPIS_STATUSU[z.zapas.status]}${z.zapas.komunikat ? ` (${z.zapas.komunikat})` : ''}.` : ''
-        if (z.status === 'OK') toast.sukces(`${nazwa}: ${OPIS_STATUSU.OK}.`)
-        else if (z.status === 'BLAD' || z.status === 'WYGASLO') (z.zapas?.status === 'OK' ? toast.info : toast.blad)(`${nazwa}: ${OPIS_STATUSU[z.status]}${z.komunikat ? `: ${z.komunikat}` : ''}.${zapas}`)
-        const dalej = (z.status === 'OCZEKUJE' || z.status === 'PRZYGOTOWANIE' || (z.zapas && (z.zapas.status === 'OCZEKUJE' || z.zapas.status === 'PRZYGOTOWANIE'))) && proba < 40
-        if (dalej) sledz(id, nazwa, proba + 1)
-        else if (proba >= 40 && z.status === 'OCZEKUJE') toast.blad(`${nazwa}: zlecenie nadal czeka na program druku. Sprawdź stan drukarek w nagłówku.`)
-      } catch {
-        // przerwa w sieci — kolejna próba
-        if (proba < 40) sledz(id, nazwa, proba + 1)
-      }
-    }, proba < 5 ? 1500 : 3000)
-  }, [toast])
+  const sledz = useSledzenieZlecenia()
 
   if (!stanowiska?.length || !ids.length) return null
   const st = stanowiska.find((s) => s.id === wybrane) ?? stanowiska[0]!

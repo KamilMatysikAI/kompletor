@@ -181,7 +181,7 @@ describe('działy ustawień', () => {
   // Każdy ma zostać osiągalny: plik ekranu jest, a adres leży w zakładce jakiegoś działu (konto kanału, „Dodaj sklep”
   // i konta przewoźników przez zakładkę rodzica).
   const STARE = [
-    '/ustawienia/kanaly', '/ustawienia/kanaly/nowy', '/ustawienia/przewoznicy', '/ustawienia/przewoznicy/konta', '/ustawienia/rezerwacje',
+    '/ustawienia/kanaly', '/ustawienia/kanaly/nowy', '/ustawienia/przewoznicy', '/ustawienia/przewoznicy/konta', '/ustawienia/przewoznicy/gabaryty', '/ustawienia/rezerwacje',
     '/ustawienia/statusy', '/ustawienia/automaty', '/ustawienia/strefy', '/ustawienia/druk', '/ustawienia/firma', '/ustawienia/dokumenty',
     '/ustawienia/uzytkownicy', '/ustawienia/dane-klientow', '/ustawienia/powiadomienia', '/ustawienia/poczta', '/ustawienia/poczta/szablony',
     '/ustawienia/klucze-api', '/ustawienia/agenci-ai', '/ustawienia/haslo', '/ustawienia/przeprowadzka',
@@ -210,7 +210,7 @@ describe('działy ustawień', () => {
     expect(Object.fromEntries(wlasciciel.map((d) => [d.klucz, d.zakladki.map((z) => z.href)]))).toEqual({
       sprzedaz: ['/ustawienia/kanaly', '/ustawienia/statusy', '/ustawienia/automaty'],
       magazyn: ['/ustawienia/strefy', '/ustawienia/rezerwacje'],
-      wysylka: ['/ustawienia/przewoznicy', '/ustawienia/druk'],
+      wysylka: ['/ustawienia/przewoznicy', '/ustawienia/druk', '/ustawienia/pliki-druku'],
       dokumenty: ['/ustawienia/firma', '/ustawienia/dokumenty'],
       komunikacja: ['/ustawienia/poczta', '/ustawienia/poczta/szablony', '/ustawienia/poczta/wiadomosci', '/ustawienia/produkty-cyfrowe', '/ustawienia/powiadomienia'],
       zespol: ['/ustawienia/uzytkownicy', '/ustawienia/dane-klientow', '/ustawienia/haslo'],

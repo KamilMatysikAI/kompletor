@@ -16,6 +16,8 @@ export interface WywolanieDruku {
   drukarka: string
   kopie: number
   skalowanie?: Skalowanie
+  /** Limit czasu podany przez kolejkę dla tego wydruku (undefined = domyślny drukarek). */
+  limitCzasuMs?: number
   tresc: string
 }
 
@@ -47,10 +49,10 @@ export class AtrapaDrukarek implements Drukarki {
     }
   }
 
-  async drukujPdf(drukarka: string, plik: string, kopie: number, skalowanie: Skalowanie) {
+  async drukujPdf(drukarka: string, plik: string, kopie: number, skalowanie: Skalowanie, limitCzasuMs?: number) {
     await this.poczatekDruku(drukarka)
     if (this.psute.has(drukarka)) throw new BladDruku('kod wyjścia 1: Printing failed')
-    this.wydruki.push({ rodzaj: 'pdf', drukarka, kopie, skalowanie, tresc: readFileSync(plik, 'latin1') })
+    this.wydruki.push({ rodzaj: 'pdf', drukarka, kopie, skalowanie, ...(limitCzasuMs !== undefined ? { limitCzasuMs } : {}), tresc: readFileSync(plik, 'latin1') })
   }
 
   async drukujRaw(drukarka: string, plik: string, kopie: number) {

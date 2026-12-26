@@ -66,6 +66,18 @@ describe('DPD: śledzenie z DPDInfoServices', () => {
     expect(at.calls.some((c) => c.body.includes(DPD_LOGIN) || c.body.includes(DPD_PASSWORD))).toBe(false)
   })
 
+  it('przeadresowanie 230402: moduł DPD dociąga zdarzenia nowego numeru listu', async () => {
+    const at = dpdSledzenieAtrapa()
+    const nowy = '0000010000002L'
+    at.zdarzenia.set(NUMER, [
+      { kod: '230402', czas: '2026-11-13T09:00:00', dane: [{ kod: '01', opis: 'Numer nowej paczki', wartosc: nowy }] },
+      { kod: '040101', czas: '2026-11-12T14:10:00' },
+    ])
+    at.zdarzenia.set(nowy, [{ kod: '190101', czas: '2026-11-14T11:00:00' }])
+    expect(await dpd(at.fetchImpl).trackShipment(NUMER)).toMatchObject({ stanDrogi: 'DORECZONA', kod: '190101', przekazanaO: '2026-11-12T14:10:00' })
+    expect(at.calls).toHaveLength(2)
+  })
+
   it('bez wyłącznika zapisu albo bez danych usługi śledzenia: TRWALY bez żądania', async () => {
     const at = dpdSledzenieAtrapa()
     const wyl = await blad(dpd(at.fetchImpl, { zapisWlaczony: false }).trackShipment(NUMER))

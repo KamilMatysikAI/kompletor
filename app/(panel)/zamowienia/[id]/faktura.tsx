@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { BEZ_KOMPLETU_PO_FAKTURZE } from '@/lib/rdzen/komplet-po-fakturze'
 import { Baner, ListaOpisowa, Odznaka, PrzyciskLink, Sekcja } from '@/app/ui'
 import { ustawieniaDokumentowFirmy } from '@/lib/dokumenty/firma'
+import { fakturyWKanaleZamowienia, opisFakturyWKanale, powodZAllegro } from '@/lib/kanaly/faktury-do-kanalu'
 import { chwilaAutomatuWz, ETYKIETA_MOMENTU, momentDlaZrodla, type UstawieniaDokumentow, walutaZamowieniaWlaczona } from '@/lib/dokumenty/ustawienia'
 import type { DaneKarty } from '@/lib/karta/dane'
 import { stanFaktury } from '@/lib/karta/stan-faktury'
@@ -19,7 +20,7 @@ import { zrodloStanu } from '@/lib/rdzen/zrodlo-stanu'
 import { DokumentWystawiony } from './dokument-wystawiony'
 import { BlokFakturyKsef } from './faktura-ksef'
 import { OdswiezajFakture } from './odswiezaj-fakture'
-import { PonowFakture } from './ponow-fakture'
+import { PonowFakture, PonowWgranieFaktury } from './ponow-fakture'
 
 /** Ostatni błąd faktury bieżącej paczki dla obsługi (komunikat programu do faktur, bez danych klienta). */
 function ostatniBlad(d: Pick<DaneKarty, 'o'>): string | null {
@@ -83,6 +84,9 @@ export async function Faktura({ d, ctx }: { d: DaneKarty; ctx: PanelContext }) {
   const alertyWz = bezDokumentu
     ? await ctx.db.alert.findMany({ where: { ref: d.o.id, closedAt: null, kind: { in: ['WZ_BLAD', 'WZ_NIEWIADOMA'] } }, orderBy: { createdAt: 'desc' }, take: 3, select: { id: true, kind: true, message: true } })
     : []
+  // faktura wgrywana do zamówienia w Allegro (wyłącznik konta „Wgrywaj faktury do zamówień”): stan z kolejki wgrań
+  const wKanale = d.o.channel === 'ALLEGRO' ? await fakturyWKanaleZamowienia(ctx.db, d.o.id) : []
+  const bladKanalu = wKanale.some((f) => f.state === 'BLAD')
   const akcje = (
     <>
       {pdf ? (
@@ -95,6 +99,7 @@ export async function Faktura({ d, ctx }: { d: DaneKarty; ctx: PanelContext }) {
         )
       ) : null}
       {s.blad ? <PonowFakture orderId={d.o.id} powodWylaczenia={!mozeFaktury ? 'Brak uprawnienia „Faktura na karcie zamówienia”' : wylacznik ? 'Wystawianie faktur z Kompletora jest wyłączone w ustawieniach' : null} /> : null}
+      {bladKanalu ? <PonowWgranieFaktury orderId={d.o.id} powodWylaczenia={!mozeFaktury ? 'Brak uprawnienia „Faktura na karcie zamówienia”' : null} /> : null}
       {bezDokumentu ? <DokumentWystawiony orderId={d.o.id} powodWylaczenia={!mozeFaktury ? 'Brak uprawnienia „Faktura na karcie zamówienia”' : null} /> : null}
     </>
   )
@@ -123,11 +128,31 @@ export async function Faktura({ d, ctx }: { d: DaneKarty; ctx: PanelContext }) {
     ...(blad ? [{ etykieta: 'Powód', wartosc: <span className="small">{blad}</span> }] : []),
     ...(s.numer ? [{ etykieta: 'Numer', wartosc: <span className="mono">{s.numer}</span> }] : []),
     ...(walutaFaktury ? [{ etykieta: s.wystawiona && sladWaluty ? 'Kwota faktury' : 'Waluta faktury', wartosc: <span className="small">{walutaFaktury}</span> }] : []),
+    ...wKanale.flatMap((f) => {
+      const o = opisFakturyWKanale(f)
+      return [
+        {
+          etykieta: 'Faktura w Allegro',
+          wartosc: (
+            <>
+              <Odznaka ton={o.ton} className="kz-zawijaj">
+                {o.tekst}
+              </Odznaka>
+              <span className="small"> · </span>
+              <span className="mono">{f.invoiceNumber}</span>
+              {f.state !== 'WGRANA' && f.attempts > 1 ? <span className="muted small"> · próba {f.attempts}</span> : null}
+              {o.dopisek ? <span className="muted small"> · {o.dopisek}</span> : null}
+            </>
+          ),
+        },
+        ...(o.powod ? [{ etykieta: powodZAllegro(f.lastError) ? 'Powód (Allegro)' : 'Powód', wartosc: <span className="small">{o.powod}</span> }] : []),
+      ]
+    }),
     { etykieta: 'Faktura na firmę', wartosc: d.o.wantInvoiceNip ? 'tak' : 'nie' },
     { etykieta: 'Kiedy powstaje', wartosc: `${ETYKIETA_MOMENTU[m.wystawiajPrzy]}${m.tylkoNaZadanie ? ', tylko gdy klient prosi o fakturę' : ''}` },
   ]
   return (
-    <Sekcja tytul="Dokument sprzedaży" id="dokument" akcje={pdf || s.blad || bezDokumentu ? akcje : undefined}>
+    <Sekcja tytul="Dokument sprzedaży" id="dokument" akcje={pdf || s.blad || bezDokumentu || bladKanalu ? akcje : undefined}>
       {wylacznik && (
         <Baner ton="info">
           {wylacznik} Włączasz je w <Link href="/ustawienia/dokumenty">Ustawienia → Dokumenty i faktury → Dokumenty sprzedaży</Link>.
@@ -138,6 +163,11 @@ export async function Faktura({ d, ctx }: { d: DaneKarty; ctx: PanelContext }) {
           Sprawdź w wFirmie, czy faktury nie ma (wtedy nie ponawiaj), popraw przyczynę i kliknij „Ponów fakturę”. Kompletor nie wystawi drugiej faktury tej samej paczki: przed nową próbą sprawdza w wFirmie poprzednią.
         </Baner>
       )}
+      {bladKanalu ? (
+        <Baner ton="blad" tytul="Faktura nie weszła do zamówienia w Allegro">
+          Kupujący nie widzi jej w Allegro. Popraw przyczynę (powód niżej) i kliknij „Ponów wgranie” albo wgraj PDF ręcznie w szczegółach zamówienia w Allegro. Po ręcznym wgraniu też kliknij „Ponów wgranie”: Kompletor zobaczy plik w Allegro, zamknie błąd i nie wgra drugiego pliku.
+        </Baner>
+      ) : null}
       {bezDokumentu ? (
         <Baner ton={alertyWz.length ? 'blad' : 'info'} tytul="Wysłane bez dokumentu w wFirmie">
           {alertyWz.length

@@ -19,8 +19,8 @@ import { join } from 'node:path'
 import type { Drukarki, Uruchom } from './drukarki.js'
 import { uruchomProces } from './drukarki.js'
 import type { KodInstalacyjny } from './instalacja.js'
-import { BladInstalacji, dekodujKodInstalacyjny, przydzielRole } from './instalacja.js'
-import { jestTermiczna, WERSJA_AGENTA } from './kontrakt.js'
+import { BladInstalacji, dekodujKodInstalacyjny, przydzielRole, rodzajRoli } from './instalacja.js'
+import { WERSJA_AGENTA } from './kontrakt.js'
 import { BladKonfiguracji, PORT_USTAWIEN, sprawdzKonfiguracje } from './konfiguracja.js'
 import type { Log } from './log.js'
 import { czasLokalny } from './log.js'
@@ -207,7 +207,9 @@ async function czytajJson(req: IncomingMessage): Promise<Record<string, unknown>
   throw new BladZadania(400, 'Nieczytelne dane.')
 }
 
-type RodzajNaStronie = 'A4' | 'TERMICZNA' | 'POMIN'
+/** Rodzaje z formularza strony (te same co w instalatorze). */
+const RODZAJE_NA_STRONIE = ['A4', 'TERMICZNA', 'ETYKIETY', 'POMIN'] as const
+type RodzajNaStronie = (typeof RODZAJE_NA_STRONIE)[number]
 
 /** Drukarka na liście strony: nazwa z Windows, stan prostym słowem, obecny przydział z konfiguracji. */
 export interface DrukarkaNaStronie {
@@ -225,9 +227,9 @@ export function listaDrukarek(
   mapa: MapaRol,
 ): { drukarki: DrukarkaNaStronie[]; brakujace: { nazwa: string; rodzaj: RodzajNaStronie }[] } {
   const przydzial = new Map<string, { rodzaj: RodzajNaStronie; kolejnosc: number }>()
-  const liczniki = { A4: 0, TERMICZNA: 0 }
+  const liczniki = { A4: 0, TERMICZNA: 0, ETYKIETY: 0 }
   for (const rola of roleZKonfiguracji(mapa)) {
-    const rodzaj = jestTermiczna(rola) ? 'TERMICZNA' : 'A4'
+    const rodzaj = rodzajRoli(rola)
     const n = mapa[rola]!.trim().toLowerCase()
     if (!przydzial.has(n)) przydzial.set(n, { rodzaj, kolejnosc: ++liczniki[rodzaj] })
   }
@@ -405,7 +407,7 @@ export async function uruchomSerwerUstawien(
     const lista: { nazwa: string; rodzaj: RodzajNaStronie }[] = []
     for (const w of wybory) {
       const o = (typeof w === 'object' && w !== null ? w : {}) as Record<string, unknown>
-      if (typeof o.nazwa !== 'string' || o.nazwa.length > 300 || !['A4', 'TERMICZNA', 'POMIN'].includes(o.rodzaj as string))
+      if (typeof o.nazwa !== 'string' || o.nazwa.length > 300 || !(RODZAJE_NA_STRONIE as readonly unknown[]).includes(o.rodzaj))
         throw new BladZadania(400, 'Nieczytelna lista drukarek.')
       if (o.rodzaj === 'POMIN') continue
       const nazwa = zWindows.get(o.nazwa.trim().toLowerCase())
@@ -420,7 +422,7 @@ export async function uruchomSerwerUstawien(
     } catch (e) {
       throw new BladZadania(400, (e as Error).message)
     }
-    if (Object.keys(mapa).length === 0) throw new BladZadania(400, 'Wybierz co najmniej jedną drukarkę: kartki A4 albo etykiety.')
+    if (Object.keys(mapa).length === 0) throw new BladZadania(400, 'Wybierz co najmniej jedną drukarkę: kartki A4, etykiety kurierskie albo etykiety kolorowe.')
     const nowa = { ...surowa, drukarki: mapa }
     try {
       sprawdzKonfiguracje(nowa, z.katalogProgramu)

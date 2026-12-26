@@ -63,7 +63,7 @@ export function adresZamowienKupujacego(env: Env, organizationId: string, userId
 async function trafiaWNumer(db: PrismaClient, fraza: string): Promise<boolean> {
   const q = fraza.trim()
   if (!/^\d{9}$/.test(q)) return false
-  // także numer zamówienia BL (numer główny na liście i karcie Empiku), żeby nie szukać go jako telefonu
+  // także numer zamówienia BL (pomocniczy, ze starych wydruków; numer główny to numer z kanału), żeby nie szukać go jako telefonu
   const o = await db.order.findFirst({ where: { OR: warunkiNumeru(q) }, select: { id: true } })
   return !!o
 }

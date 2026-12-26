@@ -621,11 +621,13 @@ describe('strażnik: bez sesji nic nie jest dostępne', () => {
     const bad: string[] = []
     for (const f of files) {
       const src = readFileSync(path.join(ROOT, f), 'utf8')
-      const actions = [...src.matchAll(/export async function (\w+)\([^)]*\)[^{]*\{\s*\n\s*([^\n]*)/g)]
+      const actions = [...src.matchAll(/export async function (\w+)\([^)]*\)[^{]*\{\s*\n\s*([^\n]*)\n?\s*([^\n]*)/g)]
       if (!actions.length) bad.push(`${f}: brak akcji`)
       if (/@\/lib\/db|createOrgClient|prismaForOrg|systemPrisma/.test(src)) bad.push(`${f}: sam bierze klienta bazy`)
-      for (const [, name, first] of actions) {
-        if (!/^const ctx = await (requireSession|requirePermission)\(/.test(first ?? '')) bad.push(`${f}: ${name}`)
+      for (const [, name, first, second] of actions) {
+        // requirePermissionAkcji oddaje null bez sesji: dozwolone tylko z odmową w następnej linii
+        const bezPrzekierowania = /^const ctx = await requirePermissionAkcji\(/.test(first ?? '') && /^if \(!ctx\) return\b/.test(second ?? '')
+        if (!bezPrzekierowania && !/^const ctx = await (requireSession|requirePermission)\(/.test(first ?? '')) bad.push(`${f}: ${name}`)
       }
       if (/export (const|function) /.test(src.replace(/export async function/g, ''))) bad.push(`${f}: eksport poza akcją async`)
     }

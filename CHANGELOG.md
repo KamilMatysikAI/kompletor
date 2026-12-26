@@ -2,6 +2,64 @@
 
 Każde publiczne wydanie Kompletora: co się zmieniło i co zrobić przy aktualizacji. Wersje mają postać RRRR.MM.DD (data wydania).
 
+## 2026.12.27
+
+Zmiany od wydania 2026.12.13. Pliki do druku przy produktach, etykiety z datą rysowane z danych produktu, faktura wgrywana do zamówienia Allegro, własne gabaryty paczek, dokładniejsze śledzenie przesyłek i pilnowanie wpłat z linku PayU. Wydanie zawiera też poprawki bezpieczeństwa, zalecana aktualizacja.
+
+### Aktualizacja
+
+- **Poprawki bezpieczeństwa, zalecana aktualizacja.**
+- 9 nowych migracji bazy (faktury do kanału, data wpłaty ze sklepu, pliki do druku, etykiety z szablonu i ich wygląd kolorowy). Kontener wykonuje je sam przy starcie (`prisma migrate deploy`).
+- **Działa od razu po aktualizacji:** śledzenie przesyłek, pilnowanie wpłat z linku PayU (gdy płatności online masz już włączone), przyjmowanie e-booków zamkniętych przez WooCommerce i zamówień opłaconych po dacie startu konta.
+- **Włączasz albo ustawiasz sam:** pliki do druku i etykiety z szablonu, wgrywanie faktur do Allegro, gabaryty paczek. Bez ustawień gabaryty działają jak dotąd.
+- **Program druku 0.3.0** jest potrzebny tylko na komputerach, które mają drukować pliki produktów. Najpierw zaktualizuj serwer, potem program druku: starszy serwer nie przyjmie stanu drukarek ze stanowiska, które ma drukarkę etykiet kolorowych. Opis w [Druku](docs/druk.md).
+- **Instalacje z wieloma firmami:** zaproszenia do firmy wychodzą teraz pocztą serwera (`RESET_SMTP_*`, przy `POCZTA_WYSYLKA=1`), tą samą co reset hasła, a nie pocztą firmy. Jeśli jej nie masz, ustaw ją przy tej aktualizacji. Opis w [Poczcie](docs/poczta.md). Na własnym serwerze jednej firmy nic tu nie zmieniasz.
+- Do działania programu nie ma nowych zmiennych. Jedyna nowa w `.env.example`, `TEST_DB_SUFIKS`, służy do testów kodu: zostaw ją pustą.
+
+### Pliki do druku przy produktach
+
+Do włączenia: Ustawienia → Wysyłka i druk → Pliki do druku, gdzie zakładasz rodzaje plików (np. „Etykieta przednia”, „Instrukcja”). Druk na drukarce etykiet kolorowych sprawdziliśmy w testach, jeszcze nie na prawdziwej drukarce: zacznij od jednej sztuki.
+
+- **PDF przypięty do produktu:** etykieta, instrukcja albo ulotka na karcie produktu, z podglądem, liczbą stron i wymiarem. Podmieniony albo usunięty plik trafia do archiwum. Gdy strona ma inny wymiar niż wpisany w rodzaju, karta ostrzega.
+- **Wgrywanie wielu plików naraz:** nazwij pliki numerem SKU albo kodem EAN, a Kompletor przypnie je do produktów. Raport pokazuje, czego nie dopasowano; plików niejednoznacznych Kompletor nie przypina.
+- **Druk z karty i z listy:** od 1 do 500 sztuk z karty produktu albo „Drukuj pliki” dla zaznaczonych na liście. Ponowienie po zerwanym połączeniu nie drukuje drugi raz tego, co już doszło do serwera.
+- **Drukarka etykiet kolorowych** jako nowy rodzaj w programie druku. Drukuje tylko pliki produktów, w skali 1:1. Etykiety kurierskie nigdy na nią nie trafiają, a przy dużym druku mają pierwszeństwo w kolejce.
+
+### Etykiety z szablonu
+
+Do włączenia: rodzaj pliku „Z szablonu (z datą)” na tym samym ekranie.
+
+- **Etykieta z danych produktu:** Kompletor rysuje PDF z tytułem, składem, sposobem przygotowania, masą netto, datą (dzień albo sam miesiąc) i numerem partii. Treść wpisujesz na karcie produktu albo wgrywasz plikiem CSV.
+- **Nowa data na wielu etykietach naraz** („Etykiety z szablonu” na ekranie Produkty): dla wszystkich z etykietą, zaznaczonych, wpisanych numerów SKU albo tylko nieaktualnych. Własne PDF-y są przy generowaniu dla wszystkich domyślnie pomijane.
+- **Tekst, który się nie mieści, nie jest ucinany po cichu:** nowa etykieta wtedy nie powstaje, produkt zostaje z poprzednią, a raport pokazuje go na górze.
+- **Ostrzeżenia:** gdy skład albo szablon zmienił się po wygenerowaniu etykiety, gdy data minęła albo gdy zaznaczone produkty mają różne daty. Ostrzeżenie nie blokuje druku.
+- **Wygląd kolorowy** z logo, tłem, kolorami i ponumerowanymi krokami przygotowania.
+- **Etykieta zestawu ze składników:** zestaw bez własnego składu dostaje etykietę złożoną ze składów swoich produktów. Gdy któryś składnik nie ma składu, etykieta nie powstaje, a panel podaje jego SKU.
+- Układu i czcionki szablonu nie da się zmienić. Za treść etykiety odpowiada sprzedawca: sprawdź podgląd przed drukiem serii. Opis w [Produktach](docs/produkty.md).
+
+### Kanały sprzedaży
+
+- **Faktura w zamówieniu Allegro** (do włączenia na koncie Allegro: Ustawienia i klucze → Zaawansowane → „Wgrywaj faktury do zamówień”): PDF faktury wystawionej w Kompletorze trafia do zamówienia, gdzie widzi go kupujący. Dotyczy zamówień, w których kupujący poprosił o fakturę, i faktur z ostatnich 2 dób. Korekt oraz faktur dosyłek i paczek z podziału nie wgrywa. Stan i „Ponów wgranie” są na karcie zamówienia. Sprawdzone tylko na symulowanym koncie. Opis w [Allegro](docs/integracje/allegro.md).
+- **WooCommerce, e-booki:** gdy sklep sam oznaczy opłacone online zamówienie z samymi e-bookami jako „Zrealizowane”, zanim Kompletor je odczyta, zamówienie wchodzi do obiegu i dostaje fakturę oraz plik. Warunki: konto w trybie pracy, produkty powiązane i zamówienie z ostatnich 48 godzin.
+- **WooCommerce, alert o wpłacie:** gdy sklep zamknie zamówienie płatne online bez daty wpłaty, dostajesz prośbę o sprawdzenie wpłaty w panelu bramki. Taki e-book, zamknięty przed pierwszym odczytem, nie dostaje faktury ani pliku.
+- **Data startu konta („zamówienia od”):** zamówienie złożone przed tą datą, które Kompletor po niej widział jako nieopłacone, wchodzi do obiegu po wpłacie. Gdy nie wiadomo, czy wpłata przyszła przed datą startu, zamówienie zostaje pominięte, a Ty dostajesz alert.
+- **InPost Buy:** przy odrzuconych kluczach wysyłka stanów zatrzymuje się z błędem logowania, zamiast ponawiać próby bez końca. Kanał sprawdzony tylko na symulowanym koncie.
+
+### Płatności
+
+- **Link na całą kwotę przestaje działać**, gdy zamówienie zostanie opłacone inną drogą albo zmieni się jego kwota. Z nieaktualnego linku klient nie rozpocznie nowej płatności, a wpłata rozpoczęta wcześniej zapisze się z alertem. Po zmianie kwoty utwórz nowy link. Link „Dopłata” działa dalej przy opłaconym zamówieniu.
+- **Alert o nadpłacie i niedopłacie** z linku, z kwotą do zwrotu albo do dopłaty. Przy niedopłacie klient widzi na stronie płatności, ile zostało.
+- **Wpłata nie ginie, gdy powiadomienie z PayU nie dojdzie:** Kompletor co kilka minut sam pyta PayU o niezakończone płatności z ostatnich 3 dni. Gdy PayU potwierdza wpłatę, a zapis się nie uda, dostajesz alert.
+- **„Oznacz jako opłacone” i „Przywróć i oznacz jako opłacone”** nie proszą ponownie o kwotę, gdy zapisane wpłaty już pokrywają zamówienie.
+
+### Wysyłka i pakowanie
+
+- **Gabaryty paczek** (do ustawienia: Ustawienia → Wysyłka i druk → Przewoźnicy → „Konta przewoźników” → „Gabaryty paczek”): własne nazwy przycisków, wymiary skrytek i limity wagi, także osobno dla wybranej metody dostawy. Niepotrzebne przyciski możesz schować. Gdy pasujący większy gabaryt jest wyłączony, stanowisko ostrzega, że paczka może się nie zmieścić. Opis w [Konfiguracji](docs/konfiguracja.md).
+- **Śledzenie DPD** rozpoznaje paczki w punktach i automatach Pickup, a po przeadresowaniu idzie za nowym numerem listu.
+- **Śledzenie InPost przy nadaniu przez Base Courier:** Kompletor pyta o paczkę bezpośrednio w publicznym śledzeniu InPost, bez dodatkowych kluczy. Paczka odebrana albo zwrócona nie wisi już „w drodze”, gdy Base Courier nie odświeża stanu.
+- **Zwroty i punkty odbioru z Base Courier:** gdy InPost albo DPD nie poda stanu, Kompletor rozpoznaje ich kody w odpowiedzi Base Courier. Sam ogólny kod zwrotu, bez kodu przewoźnika, nie zmienia stanu paczki ani zamówienia.
+- **Szukanie zamówień:** numer z przedrostkiem konta jest rozpoznawany, a szukanie nazwy z liczbą nie dokłada już przypadkowych trafień po numerze.
+
 ## 2026.12.13
 
 Zmiany od wydania 2026.12.05. Link do płatności PayU z karty zamówienia, nowy kanał InPost Buy, wysyłka cen do kanałów, ostrzeżenie przed anulowaniem nieopłaconych zamówień, „Wznów teraz” dla ofert Allegro oraz API operatora i rejestracja firm dla instalacji z wieloma firmami.

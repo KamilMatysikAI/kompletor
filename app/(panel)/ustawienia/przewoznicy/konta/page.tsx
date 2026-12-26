@@ -1,6 +1,7 @@
 // Ustawienia → Przewoźnicy → Konta przewoźników: klucze kont przewoźników (szyfrowane,
 // panel widzi tylko „ustawiony / brak”), ustawienia kont z manifestu adaptera, wyłączniki nadawania i test połączenia.
 // Wejście: przycisk „Konta przewoźników” na ekranie Przewoźnicy. Tylko z uprawnieniem `ustawienia`.
+// W nagłówku przycisk „Gabaryty paczek” (ekran `/ustawienia/przewoznicy/gabaryty`).
 // Wysyłam z Allegro: karta bez kluczy (działa na koncie Allegro z Kanałów sprzedaży), tylko wyłącznik nadawania.
 import { Baner, NaglowekStrony, PrzyciskLink } from '@/app/ui'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
@@ -32,9 +33,14 @@ export default async function KontaPrzewoznikow({ searchParams }: Props) {
         tytul="Konta przewoźników"
         podtytul="Klucze i ustawienia kont u przewoźników. Który przewoźnik dla którego zamówienia: ekran Przewoźnicy."
         akcje={
-          <PrzyciskLink href="/ustawienia/przewoznicy" wariant="cichy">
-            Reguły i odbiory
-          </PrzyciskLink>
+          <>
+            <PrzyciskLink href="/ustawienia/przewoznicy/gabaryty" wariant="cichy">
+              Gabaryty paczek
+            </PrzyciskLink>
+            <PrzyciskLink href="/ustawienia/przewoznicy" wariant="cichy">
+              Reguły i odbiory
+            </PrzyciskLink>
+          </>
         }
       />
       <div className="stack">

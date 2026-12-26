@@ -7,7 +7,7 @@
 // (`DPD_INFO_URL`) i logowanie danymi konta DPDServices (login, hasło, kanał = masterFid), także dla paczek nadanych
 // przez Base Courier (inny płatnik). [NIEPEWNE] Zachowanie przy nieznanym numerze listu (pusta lista czy Fault).
 // Adres przyjmujemy tylko https w domenie dpd.com.pl (login i hasło nie mogą pójść gdzie indziej).
-import { elementy, escXml, liscie, maFault, type ZrodloXml } from '../xml/xml'
+import { elementy, escXml, liscie, maFault, type ElementXml, type ZrodloXml } from '../xml/xml'
 import { fetchWithTimeout, type FetchLike, type RetryOptions, SourceError, withRetry } from './http'
 
 /** Adres produkcyjny DPDInfoServices (zdarzenia przesyłek), sprawdzony odczytem 20.11.2026. Wersji demo usługa nie ma. */
@@ -31,7 +31,18 @@ export interface ZdarzenieDpd {
   kod: string
   opis: string | null
   czas: string | null
+  /** Tylko przy przeadresowaniu (230402): numer listu, pod którym paczka jedzie dalej. */
+  nowyNumer?: string | null
 }
+
+/** „Przeadresowanie przesyłki zgodnie z dyspozycją”: paczka dostaje nowy numer listu, stary już się nie zmienia. */
+const KOD_PRZEADRESOWANIA = '230402'
+/** `eventDataList.code` nowego numeru listu („Numer nowej paczki”). */
+const DANA_NOWY_NUMER = '01'
+/** „Zarejestrowano dane przesyłki, nie nadano” (`DPD_PRZED_NADANIEM` w lib/adaptery/dpd.ts). */
+const KOD_REJESTRACJI = '030103'
+/** Najwięcej nowych numerów po kolei, które dociągamy po przeadresowaniach jednej paczki. */
+export const MAKS_PRZEADRESOWAN = 3
 
 /**
  * Czego dotyczy błąd usługi: KONTO = odrzucone dane logowania (401/403, Fault o logowaniu albo uprawnieniach; minie po
@@ -66,6 +77,19 @@ export function kopertaZdarzen(numer: string, auth: DpdInfoLogowanie): string {
 /** Tekst pierwszego liścia o tej nazwie; pusty = null. */
 const pole = (xml: ZrodloXml, nazwa: string): string | null => liscie(xml, nazwa)[0]?.tekst.trim() || null
 
+/** Tekst pola bezpośrednio w elemencie (bez schodzenia w głąb); brak albo pusty = null. */
+const poleWprost = (el: ElementXml, nazwa: string): string | null => el.dzieci.find((d) => d.nazwa === nazwa)?.tekst.trim() || null
+
+/**
+ * Nowy numer listu z danych zdarzenia przeadresowania. `eventDataList` czytamy WYŁĄCZNIE tu: przy innych zdarzeniach
+ * niesie dane adresata (170309 „Powiadomienie SMS”: numer telefonu), które nie mogą trafić do wyniku, logu ani bazy.
+ */
+function nowyNumerListu(zdarzenie: ElementXml): string | null {
+  const v = elementy(zdarzenie, 'eventDataList').find((d) => poleWprost(d, 'code') === DANA_NOWY_NUMER)
+  const numer = v ? poleWprost(v, 'value') : null
+  return numer && NUMER_LISTU_RE.test(numer) ? numer : null
+}
+
 /**
  * Fault o odrzuconym logowaniu albo braku uprawnień (treść `faultstring`). Specyfikacja nie podaje treści Faultów, więc
  * rozpoznanie jest wąskie; każdy inny Fault (awaria serwera, nieznany numer) jest przejściowy.
@@ -86,8 +110,11 @@ export function zdarzeniaZOdpowiedzi(xml: string): ZdarzenieDpd[] {
   if (!elementy(xml, `${METODA}Response`).length) throw new DpdInfoError('DPD InfoServices: nieczytelna odpowiedź', true)
   const wynik: ZdarzenieDpd[] = []
   for (const z of elementy(xml, 'eventsList')) {
-    const kod = pole(z, 'businessCode')
-    if (kod && /^\d{6}$/.test(kod)) wynik.push({ kod, opis: pole(z, 'description'), czas: pole(z, 'eventTime') })
+    // pola wprost ze zdarzenia: `eventDataList` ma własne `description`
+    const kod = poleWprost(z, 'businessCode')
+    if (!kod || !/^\d{6}$/.test(kod)) continue
+    const nowyNumer = kod === KOD_PRZEADRESOWANIA ? nowyNumerListu(z) : null
+    wynik.push({ kod, opis: poleWprost(z, 'description'), czas: poleWprost(z, 'eventTime'), ...(nowyNumer ? { nowyNumer } : {}) })
   }
   return wynik
 }
@@ -136,6 +163,13 @@ export async function czytajTresc(res: Response, maks: number, timeoutMs: number
   return new TextDecoder('utf-8').decode(bufor)
 }
 
+/** Nowy numer z najnowszego (wg czasu; przy równym wcześniejsze w odpowiedzi) przeadresowania z czytelnym numerem; null = brak. */
+function numerPoPrzeadresowaniu(zdarzenia: readonly ZdarzenieDpd[]): string | null {
+  let ost: ZdarzenieDpd | null = null
+  for (const z of zdarzenia) if (z.kod === KOD_PRZEADRESOWANIA && z.nowyNumer && (!ost || (z.czas ?? '') > (ost.czas ?? ''))) ost = z
+  return ost?.nowyNumer ?? null
+}
+
 export class DpdSledzenie {
   constructor(
     private readonly url: string,
@@ -151,6 +185,28 @@ export class DpdSledzenie {
   /** Bez loginu i hasła, nawet gdy trafią do komunikatu biblioteki sieciowej. */
   private clean(m: string): string {
     return [this.auth.haslo, this.auth.login].reduce((s, x) => (x ? s.split(x).join('***') : s), m)
+  }
+
+  /**
+   * Zdarzenia paczki razem ze zdarzeniami numerów, na które DPD ją przeadresował (230402 z nowym numerem listu), do
+   * `MAKS_PRZEADRESOWAN` kolejnych numerów; numer już pytany kończy łańcuch (pętla). Nowsze numery są na początku
+   * listy, jak u DPD (najnowsze pierwsze; rozstrzyga przy równym czasie). Rejestracja danych nowego numeru jest
+   * pomijana: paczka jest już u DPD, a „jeszcze nie nadana” cofałoby jej stan. Błąd każdego numeru jak w
+   * `zdarzenia` (wynik ze starego numeru cofałby paczkę do stanu sprzed przeadresowania); brak zdarzeń nowego numeru
+   * (DPD jeszcze go nie pokazuje) = to, co już mamy.
+   */
+  async zdarzeniaZPrzeadresowaniem(numer: string): Promise<ZdarzenieDpd[]> {
+    let ostatnie = await this.zdarzenia(numer)
+    let wynik = ostatnie
+    const pytane = new Set([numer])
+    for (let i = 0; i < MAKS_PRZEADRESOWAN; i++) {
+      const nowy = numerPoPrzeadresowaniu(ostatnie)
+      if (!nowy || pytane.has(nowy)) break
+      pytane.add(nowy)
+      ostatnie = await this.zdarzenia(nowy)
+      wynik = [...ostatnie.filter((z) => z.kod !== KOD_REJESTRACJI), ...wynik]
+    }
+    return wynik
   }
 
   async zdarzenia(numer: string): Promise<ZdarzenieDpd[]> {

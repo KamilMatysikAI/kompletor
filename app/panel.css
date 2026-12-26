@@ -724,6 +724,8 @@ body.arrived-dpd .courier.arr-dpd, body.arrived-dpd .c-group.arr-dpd { display: 
 .bulk .btn { min-height: 36px; }
 .bulk form.inline { display: contents; }
 .bulk .btn.ghost { color: #fff; }
+/* okna otwierane z paska zaznaczenia (np. „Drukuj pliki”) leżą w jego drzewie: cichy przycisk w oknie ma kolor okna, nie paska */
+.bulk dialog .btn.ghost { color: inherit; }
 /* okno pakowania nad panelem */
 .pk-overlay { position: fixed; inset: 0; z-index: 60; background: rgb(26 30 43 / 0.55); padding: 12px; }
 .pk-overlay iframe { width: 100%; height: 100%; border: 0; border-radius: 10px; background: var(--paper); box-shadow: 0 10px 40px rgba(0,0,0,.35); }
@@ -891,8 +893,8 @@ tr.removed td { color: var(--ink-2); text-decoration: line-through; }
 .c-przel:hover b { text-decoration: underline; }
 .c-przel:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .c-przel-ikona { display: inline-block; width: 1em; text-align: center; }
-.c-przel-napis { margin-left: 4px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.4; opacity: .75; white-space: nowrap; }
-.c-przel:hover .c-przel-napis { opacity: 1; }
+.c-przel-napis { margin-left: 4px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; } /* bez przezroczystości: 12 px tekstu ma pełny kontrast (przegląd 70d9e489) */
+.c-przel:hover .c-przel-napis { border-color: var(--kolor-akcent-linia); background: var(--kolor-akcent-tlo); }
 .olist a.ord { overflow-wrap: anywhere; word-break: break-word; min-width: 0; max-width: 100%; } /* pełny numer z kanału łamie się jak na liście */
 .sel-kurier { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 0 0 6px; padding-left: 2px; }
 .olist .ck-l { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; cursor: pointer; }
@@ -1467,3 +1469,52 @@ html:has(.asystent-okno) .ui-toasty:not(.ui-toasty-bledy) { right: calc(var(--od
 .rejestracja-zgoda .ui-blad { margin: 4px 0 0 30px; }
 .rejestracja-pulapka { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
 .rejestracja-uwagi p { margin: 0 0 4px; line-height: 1.45; }
+
+/* Ustawienia → Pliki do druku: liczba sztuk i wymiar strony (dwa krótkie pola z „×”) w wierszu rodzaju */
+.przew-tbl .pliki-druku-liczba { max-width: 72px; }
+@media (min-width: 761px) { .pliki-druku-tbl td[data-label="Nazwa"] { min-width: 210px; } }
+.pliki-druku-wymiar { display: flex; align-items: center; gap: var(--odstep-1, 4px); }
+.przew-tbl .pliki-druku-wymiar .input { max-width: 72px; }
+@media (max-width: 760px) { .przew-tbl .pliki-druku-liczba, .przew-tbl .pliki-druku-wymiar .input { max-width: none; } }
+/* rodzaj „Z szablonu”: wybór źródła pod nazwą i pola etykiety w wierszu pod rodzajem (na telefonie dolna część tej samej karty) */
+.pliki-druku-tbl .pd-zrodlo { margin-top: 6px; }
+.pliki-druku-tbl tr.pd-ma-szablon > td { border-bottom: 0; }
+.pd-szablon-pola { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+.pd-szablon-pola textarea { resize: vertical; }
+.pd-szablon-boczne { display: grid; gap: 10px; min-width: 0; }
+.pd-szablon-check { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 14px; }
+.pliki-druku-tbl tr.pd-szablon > td { padding-top: 0; }
+@media (max-width: 760px) {
+  .pd-szablon-pola { grid-template-columns: minmax(0, 1fr); }
+  .tbl.cards.pliki-druku-tbl tr.pd-ma-szablon { border-bottom: 0; border-radius: var(--r) var(--r) 0 0; margin-bottom: 0; }
+  .tbl.cards.pliki-druku-tbl tr.pd-szablon { border-top: 1px dashed var(--line); border-radius: 0 0 var(--r) var(--r); margin-bottom: 8px; }
+  .tbl.cards.pliki-druku-tbl tr.pd-szablon > td { padding-top: 8px; }
+}
+/* Karta produktu → Pliki do druku: „Wygeneruj z szablonu” (data, partia, przyciski w jednym rzędzie, na telefonie pod sobą) */
+.pd-generuj { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r); min-width: 0; }
+.pd-generuj .field { flex: 0 1 180px; }
+.pd-generuj-przyciski { display: flex; flex-wrap: wrap; gap: 8px; }
+.pd-generuj .ui-blad { flex-basis: 100%; margin: 0; }
+@media (max-width: 760px) { .pd-generuj .field { flex: 1 1 100%; } }
+/* Ustawienia → Druk: wydruk testowy niedostępny na drukarce etykiet kolorowych */
+.druk-bez-testu { max-width: 240px; }
+.druk-pole-plikow .ui-pomoc { max-width: 340px; }
+.druk-zle-przypisanie { color: var(--red-ink); max-width: 340px; }
+/* Ustawienia → Pliki do druku, rodzaj z szablonu: wygląd „kolorowy” (kolory, logo i tło, kolory kroków) pod polami etykiety */
+.pd-wyglad { display: grid; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.pd-wyglad-wybor { max-width: 420px; }
+.pd-kolor { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pd-kolor .input { max-width: 120px; font-family: var(--f-mono); }
+.pd-kolor-probka { inline-size: 36px; block-size: 36px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r); background: #fff; cursor: pointer; flex: none; }
+.pd-kolor-probka[data-pusty] { opacity: 0.55; }
+.pd-obraz-miniatura { display: block; max-width: 100%; max-height: 96px; width: auto; height: auto; background: #fff; padding: 6px; border: 1px solid var(--line); border-radius: var(--r); }
+.pd-obraz-akcje { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.pd-obraz-akcje input[type="file"] { flex: 1 1 100%; min-width: 0; }
+.pd-kolor-pusty { margin: 0; white-space: nowrap; }
+.pd-kroki { border: 0; margin: 0; padding: 0; min-width: 0; }
+.pd-kroki legend { font: 600 12px var(--f-body); color: var(--ink-2); margin-bottom: 6px; padding: 0; }
+.pd-kroki-pola { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 12px; }
+/* Karta produktu → Na etykietę: kolor kropki i krótka nazwa w zestawie obok siebie (na telefonie pod sobą) */
+.pr-etykieta-kolorowa { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 12px; align-items: start; }
+.pr-etykieta-kolorowa > p { grid-column: 1 / -1; }
+@media (max-width: 760px) { .pr-etykieta-kolorowa { grid-template-columns: minmax(0, 1fr); } }

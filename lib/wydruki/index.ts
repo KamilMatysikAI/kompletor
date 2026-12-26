@@ -12,3 +12,4 @@ export {
   sortujPoLokalizacji,
   formatIlosc,
 } from './wspolne'
+export { etykietaZSzablonu } from './etykieta-szablon'

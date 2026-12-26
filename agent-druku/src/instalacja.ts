@@ -5,7 +5,7 @@
 // do wklejenia zamiast trzech pól — osoba w magazynie nie przepisuje adresu ani tokenu. Kod zawiera token, więc jest
 // tak samo tajny jak token (pokazywany w panelu raz).
 import type { RolaDrukarki } from './kontrakt.js'
-import { jestRola } from './kontrakt.js'
+import { jestEtykietowaKolorowa, jestRola, jestTermiczna } from './kontrakt.js'
 import type { MapaRol } from './mapowanie.js'
 import { roleZKonfiguracji } from './mapowanie.js'
 
@@ -81,17 +81,30 @@ export function dekodujKodInstalacyjny(wklejony: string): KodInstalacyjny {
   return { serwer: serwerOrigin, stanowisko, token }
 }
 
-export type RodzajDrukarki = 'A4' | 'TERMICZNA' | 'POMIN'
+/**
+ * Rodzaj drukarki wybierany przy instalacji i na stronie ustawień:
+ * - `A4` — kartki A4 (karty zamówień, listy, spisy), role A4, A4_2…;
+ * - `TERMICZNA` — etykiety kurierskie na drukarce termicznej (ZPL albo PDF), role TERMICZNA_1, TERMICZNA_2…;
+ * - `ETYKIETY` — etykiety kolorowe (PDF) na sterowniku Windows: pliki PDF produktów drukowane 1:1, role ETYKIETY_1,
+ *   ETYKIETY_2…; nigdy nie dostaje etykiet kurierskich (ZPL poszedłby na nią jako tekst).
+ */
+export type RodzajDrukarki = 'A4' | 'TERMICZNA' | 'ETYKIETY' | 'POMIN'
+
+/** Rodzaj, do którego należy rola z konfiguracji (rodzina roli). */
+export function rodzajRoli(rola: RolaDrukarki): Exclude<RodzajDrukarki, 'POMIN'> {
+  return jestEtykietowaKolorowa(rola) ? 'ETYKIETY' : jestTermiczna(rola) ? 'TERMICZNA' : 'A4'
+}
 
 /**
- * Odpowiedź z klawiatury na pytanie „co to za drukarka”: A / T / Enter (pomiń). null = nie rozumiem, pytamy ponownie.
- * „P” to kartka próbna (czyWydrukProbny), nie „pomiń”.
+ * Odpowiedź z klawiatury na pytanie „co to za drukarka”: A / T / K / Enter (pomiń). null = nie rozumiem, pytamy ponownie.
+ * „P” to kartka próbna (czyWydrukProbny), nie „pomiń”. „E” i „etykiety” zostają termiczną, jak w 0.2.0.
  */
 export function rodzajZOdpowiedzi(tekst: string): RodzajDrukarki | null {
   const t = tekst.trim().toLowerCase()
   if (t === '' || t === 'pomiń' || t === 'pomin' || t === 'n') return 'POMIN'
   if (t === 'a' || t === 'a4' || t === 'zwykła' || t === 'zwykla') return 'A4'
   if (t === 't' || t === 'termiczna' || t === 'etykiety' || t === 'e') return 'TERMICZNA'
+  if (t === 'k' || t === 'kolorowe' || t === 'kolorowa' || t === 'pdf') return 'ETYKIETY'
   return null
 }
 
@@ -103,12 +116,14 @@ export function czyWydrukProbny(tekst: string): boolean {
 
 /**
  * Role według kolejności na liście Windows: pierwsza zwykła → `A4`, kolejne → `A4_2`, `A4_3`…; termiczne →
- * `TERMICZNA_1`, `TERMICZNA_2`, `TERMICZNA_3`… Bez limitu poza wzorem roli (99 jednego rodzaju).
+ * `TERMICZNA_1`, `TERMICZNA_2`…; etykiety kolorowe → `ETYKIETY_1`, `ETYKIETY_2`… (osobny licznik).
+ * Bez limitu poza wzorem roli (99 jednego rodzaju).
  */
 export function przydzielRole(wybory: { nazwa: string; rodzaj: RodzajDrukarki }[]): MapaRol {
   const mapa: MapaRol = {}
   let a4 = 0
   let term = 0
+  let kolor = 0
   const uzyte = new Set<string>()
   for (const w of wybory) {
     const nazwa = w.nazwa.trim()
@@ -117,17 +132,24 @@ export function przydzielRole(wybory: { nazwa: string; rodzaj: RodzajDrukarki }[
     uzyte.add(nazwa.toLowerCase())
     let rola: RolaDrukarki
     if (w.rodzaj === 'A4') rola = ++a4 === 1 ? 'A4' : `A4_${a4}`
+    else if (w.rodzaj === 'ETYKIETY') rola = `ETYKIETY_${++kolor}`
     else rola = `TERMICZNA_${++term}`
-    if (a4 > MAKS_DRUKAREK_RODZAJU || term > MAKS_DRUKAREK_RODZAJU || !jestRola(rola))
+    if (a4 > MAKS_DRUKAREK_RODZAJU || term > MAKS_DRUKAREK_RODZAJU || kolor > MAKS_DRUKAREK_RODZAJU || !jestRola(rola))
       throw new BladInstalacji(`Najwyżej ${MAKS_DRUKAREK_RODZAJU} drukarek jednego rodzaju na jednym stanowisku`)
     mapa[rola] = nazwa
   }
   return mapa
 }
 
+const OPIS_RODZAJU: Record<Exclude<RodzajDrukarki, 'POMIN'>, string> = {
+  A4: '(zwykła)',
+  TERMICZNA: '(termiczna)',
+  ETYKIETY: '(etykiety kolorowe)',
+}
+
 /** Linie podsumowania przed zapisem: „A4 (zwykła) = Brother…”. */
 export function opisPrzydzialu(mapa: MapaRol): string[] {
-  return roleZKonfiguracji(mapa).map((r) => `${r.padEnd(12)} ${r.startsWith('TERMICZNA_') ? '(termiczna)' : '(zwykła)   '} = ${mapa[r]}`)
+  return roleZKonfiguracji(mapa).map((r) => `${r.padEnd(12)} ${OPIS_RODZAJU[rodzajRoli(r)].padEnd(19)} = ${mapa[r]}`)
 }
 
 /**

@@ -51,7 +51,7 @@ export default async function Poczta({ searchParams }: Props) {
       <ToastZAdresu sukces={sukces} blad={blad} />
       <NaglowekStrony
         tytul="Poczta"
-        podtytul="Maile do klientów (brak płatności, gotowe do odbioru, wysłane z fakturą), do biura (błąd faktury, niski stan) i zaproszenia do firmy wychodzą przez serwer poczty firmy. Bez ustawionej poczty maile czekają w planie akcji, nic nie ginie."
+        podtytul="Maile do klientów (brak płatności, gotowe do odbioru, wysłane z fakturą) i do biura (błąd faktury, niski stan) wychodzą przez serwer poczty firmy. Bez ustawionej poczty maile czekają w planie akcji, nic nie ginie."
         akcje={
           <>
             <PrzyciskLink href="/ustawienia/poczta/szablony">Szablony maili</PrzyciskLink>
@@ -78,7 +78,7 @@ export default async function Poczta({ searchParams }: Props) {
         )}
         {v.loginRejectedAt && !v.lastError && (
           <Baner ton="blad" tytul="Serwer poczty odrzucił login albo hasło.">
-            <span className="small">({DT.format(v.loginRejectedAt)})</span> Do czasu poprawy nie wychodzą maile z planu akcji, zaproszenia ani linki do ustawienia hasła. Co
+            <span className="small">({DT.format(v.loginRejectedAt)})</span> Do czasu poprawy nie wychodzą maile z planu akcji. Co
             zrobić: sprawdź login i hasło u dostawcy poczty, wpisz je niżej i zapisz (po zmianie danych serwera albo ponownym włączeniu wysyłki blokada znika). Udany mail
             próbny też ją zdejmuje.
           </Baner>
@@ -87,7 +87,7 @@ export default async function Poczta({ searchParams }: Props) {
           <Baner ton="blad">
             {v.lastError}
             {v.lastErrorAt && <span className="small"> ({DT.format(v.lastErrorAt)})</span>}
-            {v.loginRejectedAt && ' Do czasu poprawy nie wychodzą maile z planu akcji, zaproszenia ani linki do ustawienia hasła; udany mail próbny zdejmuje blokadę.'}
+            {v.loginRejectedAt && ' Do czasu poprawy nie wychodzą maile z planu akcji; udany mail próbny zdejmuje blokadę.'}
           </Baner>
         )}
 
@@ -104,7 +104,7 @@ export default async function Poczta({ searchParams }: Props) {
               value="tak"
               defaultChecked={v.enabled}
               etykieta="Wysyłaj maile z planu akcji (tylko aktywne konta kanałów)"
-              pomoc="Zaproszenia do firmy wychodzą zawsze, gdy serwer poczty jest ustawiony i nie odrzucił logowania, także przy wyłączonej wysyłce z planu akcji. Linki do ustawienia hasła („Nie pamiętam hasła”) wysyła poczta serwera Kompletora, nie ten serwer."
+              pomoc="Zaproszenia do firmy i linki do ustawienia hasła („Nie pamiętam hasła”) wysyła poczta serwera Kompletora, nie ten serwer."
             />
             <div className="notif-grid">
               <PoleTekstowe id="p-host" name="host" etykieta="Serwer" placeholder="smtp.firma.pl" defaultValue={v.host} maxLength={253} autoComplete="off" />
@@ -122,7 +122,7 @@ export default async function Poczta({ searchParams }: Props) {
                 name="haslo"
                 type="password"
                 etykieta="Hasło"
-                pomoc={v.hasloUstawione ? 'Ustawione. Puste pole = bez zmiany.' : 'Nieustawione.'}
+                pomoc={v.hasloUstawione ? 'Ustawione. Puste pole = bez zmiany. Przy zmianie serwera, portu, szyfrowania albo loginu wpisz je jeszcze raz.' : 'Nieustawione.'}
                 defaultValue=""
                 maxLength={500}
                 autoComplete="new-password"
@@ -243,7 +243,7 @@ export default async function Poczta({ searchParams }: Props) {
                 name="o_haslo"
                 type="password"
                 etykieta="Hasło skrzynki"
-                pomoc={o.hasloUstawione ? 'Ustawione. Puste pole = bez zmiany.' : 'Nieustawione.'}
+                pomoc={o.hasloUstawione ? 'Ustawione. Puste pole = bez zmiany. Przy zmianie serwera, portu, szyfrowania albo loginu wpisz je jeszcze raz.' : 'Nieustawione.'}
                 defaultValue=""
                 maxLength={500}
                 autoComplete="new-password"

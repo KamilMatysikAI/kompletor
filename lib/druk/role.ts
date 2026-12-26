@@ -2,12 +2,13 @@
 // trasy, ekran Ustawienia → Druk i komponenty klienckie.
 //
 // Rola to tekst według wzoru agenta (agent-druku/src/kontrakt.ts, WZOR_ROLI): `A4`, `A4_2`…, `TERMICZNA_1`,
-// `TERMICZNA_2`, `TERMICZNA_3`… Pakiety agenta i serwera są osobne, więc wzór jest powtórzony tutaj; zgodność
+// `TERMICZNA_2`, `TERMICZNA_3`…, `ETYKIETY_1`, `ETYKIETY_2`… (drukarka etykiet kolorowych z PDF, od programu druku
+// 0.3.0; nigdy nie jest zapasem dla innych drukarek i sama nie ma zapasu). Pakiety agenta i serwera są osobne, więc wzór jest powtórzony tutaj; zgodność
 // sprawdza test obiegu (tests/druk-obieg.integration.test.ts, prawdziwy kod agenta).
 // Zasada zgodności wersji: zlecenie idzie wyłącznie na rolę z OSTATNIEGO raportu stanu stanowiska — agent 0.1.0
 // (trzy stałe role) nigdy nie dostanie roli, której nie zna.
 
-export const WZOR_ROLI = /^A4(_[0-9]{1,2})?$|^TERMICZNA_[0-9]{1,2}$/
+export const WZOR_ROLI = /^A4(_[0-9]{1,2})?$|^TERMICZNA_[0-9]{1,2}$|^ETYKIETY_[0-9]{1,2}$/
 export const WZOR_KODU_STANOWISKA = /^[A-Za-z0-9_-]{1,50}$/
 
 /**
@@ -28,24 +29,58 @@ export function kodZNazwy(nazwa: string): string {
   return k || 'stanowisko'
 }
 
-export const TYPY_ZLECEN = ['karta', 'lista', 'spis', 'etykieta'] as const
+/** `plik` = pliki PDF przypięte do produktów (lib/produkty/pliki-druku.ts), od programu druku 0.3.0. */
+export const TYPY_ZLECEN = ['karta', 'lista', 'spis', 'etykieta', 'plik'] as const
 export type TypZlecenia = (typeof TYPY_ZLECEN)[number]
 
-export const TYP_LABEL: Record<TypZlecenia, string> = { karta: 'Karty zamówień', lista: 'Lista wysyłkowa', spis: 'Spis produktów', etykieta: 'Etykieta' }
+export const TYP_LABEL: Record<TypZlecenia, string> = { karta: 'Karty zamówień', lista: 'Lista wysyłkowa', spis: 'Spis produktów', etykieta: 'Etykieta', plik: 'Pliki produktów' }
 
-/** Domyślny routing nowego stanowiska: papiery na A4, etykiety na pierwszą termiczną. */
-export const ROUTING_DOMYSLNY: Record<TypZlecenia, string> = { karta: 'A4', lista: 'A4', spis: 'A4', etykieta: 'TERMICZNA_1' }
+/** Domyślny routing nowego stanowiska: papiery na A4, etykiety na pierwszą termiczną, pliki produktów na pierwszą drukarkę etykiet kolorowych. */
+export const ROUTING_DOMYSLNY: Record<TypZlecenia, string> = { karta: 'A4', lista: 'A4', spis: 'A4', etykieta: 'TERMICZNA_1', plik: 'ETYKIETY_1' }
+
+/** Najstarsza wersja programu druku, która zna typ `plik` i role ETYKIETY_*; starszy odrzuciłby takie zlecenie. */
+export const MIN_WERSJA_AGENTA_PLIK = '0.3.0'
+
+/**
+ * Czy wersja programu druku (np. „0.10.0”) jest co najmniej `min`. Porównanie liczbowe jak w semver: wersja
+ * przedpremierowa (`0.3.0-beta`) jest starsza niż wydana o tym samym numerze, dopisek kompilacji (`+…`) nie
+ * zmienia wersji. Brak albo nieczytelna = za stara.
+ */
+export function wersjaCoNajmniej(wersja: string | null | undefined, min: string): boolean {
+  const czesci = (v: string | null | undefined) => {
+    const m = typeof v === 'string' ? /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?/.exec(v.trim()) : null
+    return m ? { liczby: [Number(m[1]), Number(m[2]), Number(m[3])], przed: m[4] ?? null } : null
+  }
+  const a = czesci(wersja)
+  const b = czesci(min)
+  if (!a || !b) return false
+  for (let i = 0; i < 3; i++) if (a.liczby[i] !== b.liczby[i]) return a.liczby[i]! > b.liczby[i]!
+  if (a.przed === null) return true
+  if (b.przed === null) return false
+  return a.przed.localeCompare(b.przed, 'en', { numeric: true }) >= 0
+}
 
 /** Po tylu minutach bez raportu stanu agent „nie działa” (README agenta, sekcja 4: ~3 minuty). */
 export const AGENT_MARTWY_PO_MS = 3 * 60_000
 
 export const jestRola = (v: unknown): v is string => typeof v === 'string' && WZOR_ROLI.test(v)
 export const jestTermiczna = (rola: string) => rola.startsWith('TERMICZNA_')
+/** Drukarka etykiet kolorowych (PDF bez skalowania): nie jest zapasem dla innych ról i sama nie ma zapasu. */
+export const jestEtykietowaKolorowa = (rola: string) => rola.startsWith('ETYKIETY_')
+export const MSG_ETYKIETY_TYLKO_PLIKI = 'Drukarka etykiet kolorowych drukuje tylko pliki produktów.'
+
+/**
+ * Czy rodzaj wydruku może iść na drukarkę o tej roli. Drukarka etykiet kolorowych (ETYKIETY_*) drukuje 1:1 na nośniku
+ * etykiet produktów, więc przyjmuje wyłącznie typ `plik`; pliki produktów wolno kierować na każdą rodzinę ról.
+ * Formularz „Co na jakiej drukarce” filtruje nią opcje, serwer i program druku odrzucają resztę.
+ */
+export const rolaDozwolonaDlaTypu = (typ: TypZlecenia, rola: string): boolean => typ === 'plik' || !jestEtykietowaKolorowa(rola)
 export const jestTypZlecenia = (v: unknown): v is TypZlecenia => typeof v === 'string' && (TYPY_ZLECEN as readonly string[]).includes(v)
 
-/** Kolejność ról jak u agenta: A4, A4_2…, potem termiczne po numerze. */
+/** Kolejność ról jak u agenta: A4, A4_2…, potem termiczne po numerze, na końcu etykiety kolorowe po numerze. */
 export function porownajRole(a: string, b: string): number {
-  const klucz = (r: string) => [jestTermiczna(r) ? 1 : 0, Number(/_(\d+)$/.exec(r)?.[1] ?? (jestTermiczna(r) ? 0 : 1))] as const
+  const rodzina = (r: string) => (jestTermiczna(r) ? 1 : jestEtykietowaKolorowa(r) ? 2 : 0)
+  const klucz = (r: string) => [rodzina(r), Number(/_(\d+)$/.exec(r)?.[1] ?? (rodzina(r) ? 0 : 1))] as const
   const [ta, na] = klucz(a)
   const [tb, nb] = klucz(b)
   return ta - tb || na - nb || (a < b ? -1 : a > b ? 1 : 0)
@@ -54,6 +89,7 @@ export function porownajRole(a: string, b: string): number {
 export function opisRoli(rola: string): string {
   if (rola === 'A4') return 'A4'
   if (jestTermiczna(rola)) return `Termiczna ${rola.slice('TERMICZNA_'.length)}`
+  if (jestEtykietowaKolorowa(rola)) return `Etykiety kolorowe ${rola.slice('ETYKIETY_'.length)}`
   return `A4 nr ${rola.slice(3)}`
 }
 
@@ -124,10 +160,17 @@ export function przypisaniaStanowiska(v: unknown, wlasneId?: string): Record<Typ
   return out
 }
 
-/** Przypisania → wartość do zapisu w `routing`: własne jako sama rola (stary kształt), inne jako obiekt. */
-export function routingDoZapisu(p: Record<TypZlecenia, Przypisanie>): Record<TypZlecenia, string | { stanowisko: string; rola: string }> {
-  const out = {} as Record<TypZlecenia, string | { stanowisko: string; rola: string }>
-  for (const t of TYPY_ZLECEN) out[t] = p[t].stanowisko ? { stanowisko: p[t].stanowisko!, rola: p[t].rola } : p[t].rola
+/**
+ * Przypisania → wartość do zapisu w `routing`: własne jako sama rola (stary kształt), inne jako obiekt. Pliki
+ * produktów na domyślnej roli własnego komputera nie są zapisywane (brak wpisu = to samo): stanowisko bez drukarki
+ * etykiet kolorowych nie dostaje wtedy ostrzeżenia w nagłówku (lib/druk/panel.ts, stanowiskaDlaPanelu).
+ */
+export function routingDoZapisu(p: Record<TypZlecenia, Przypisanie>): Partial<Record<TypZlecenia, string | { stanowisko: string; rola: string }>> {
+  const out: Partial<Record<TypZlecenia, string | { stanowisko: string; rola: string }>> = {}
+  for (const t of TYPY_ZLECEN) {
+    if (t === 'plik' && !p[t].stanowisko && p[t].rola === ROUTING_DOMYSLNY.plik) continue
+    out[t] = p[t].stanowisko ? { stanowisko: p[t].stanowisko!, rola: p[t].rola } : p[t].rola
+  }
   return out
 }
 

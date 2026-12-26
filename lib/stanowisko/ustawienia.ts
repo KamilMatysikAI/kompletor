@@ -3,12 +3,19 @@
 // „wymagaj skanu koszyka przed »Spakowano«” (domyślnie wyłączone; działa tylko, gdy firma ma koszyki).
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
+import { czytajGabarytyFirmy } from '@/lib/wysylka/gabaryty-firmy'
+import type { WpisPrzyciskuGabarytu } from './gabaryty'
 
 export interface UstawieniaStanowiska {
   powrotDoSkanu: boolean
   powrotPoSekundach: number
   /** Zapisane w ustawieniach firmy; skuteczne tylko przy `maKoszyki` (ekran i zapis patrzą na `koszykWymagany && maKoszyki`). */
   koszykWymagany: boolean
+  /**
+   * Wpisy „Gabaryty paczek” firmy (Ustawienia → Przewoźnicy → Konta przewoźników → Gabaryty paczek): nazwy przycisków
+   * i wyłączone przyciski po „Spakowano”. Tylko z `ustawieniaStanowiska`; brak = stałe nazwy, wszystkie przyciski.
+   */
+  gabaryty?: WpisPrzyciskuGabarytu[]
 }
 
 export const DOMYSLNE_USTAWIENIA: UstawieniaStanowiska = { powrotDoSkanu: true, powrotPoSekundach: 3, koszykWymagany: false }
@@ -36,7 +43,8 @@ export async function ustawieniaStanowiska(db: Pick<PrismaClient, 'organization'
   const id = organizationId ?? organizationIdOf(db)
   const [org, koszyki] = await Promise.all([db.organization.findUnique({ where: { id }, select: { settings: true } }), db.packBasket.count()])
   const u = parseUstawienia(org?.settings)
-  return { ...u, koszykWymagany: u.koszykWymagany && koszyki > 0 }
+  const gabaryty = czytajGabarytyFirmy(org?.settings).map(({ gabaryt, metoda, nazwa, wylaczony }) => ({ gabaryt, metoda, ...(nazwa !== undefined ? { nazwa } : {}), ...(wylaczony !== undefined ? { wylaczony } : {}) }))
+  return { ...u, koszykWymagany: u.koszykWymagany && koszyki > 0, gabaryty }
 }
 
 /** Zapis „wymagaj skanu koszyka” bez ruszania reszty ustawień firmy (blokada wiersza jak lib/firma/zapis.ts, ślad w AuditLog). */

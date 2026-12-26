@@ -217,3 +217,11 @@ Każda zmiana w obu ekranach trafia do dziennika zmian firmy (kto, kiedy, warto�
 - Logo wgrywasz w Ustawienia → Dokumenty i faktury → Dane firmy (sekcja „Logo”), nie na ekranie Dokumenty sprzedaży.
 - Nie przyjmują zwrotów: zwrot po anulowaniu przyjmujesz przyciskiem „Przyjmij zwrot na stan” na karcie zamówienia (opis wyżej).
 - Nie pokazują listy dokumentów WZ z wFirmy. Zamówienie rozliczone dokumentem WZ ma wpis w historii na karcie zamówienia, a niepołączone WZ widać w raporcie rozjazdów.
+
+## Faktura w zamówieniu Allegro
+
+Faktura wystawiona w Kompletorze (wFirma albo KSeF) może trafić jako PDF do zamówienia w Allegro, gdzie kupujący widzi ją
+w szczegółach zakupu. Włączasz to na koncie Allegro (Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → konto Allegro →
+Ustawienia i klucze → Zaawansowane → „Wgrywaj faktury do zamówień”), nie na ekranie Dokumenty sprzedaży. Idą tylko
+faktury z ostatnich 2 dób do zamówień, w których kupujący zaznaczył fakturę; korekt Kompletor do Allegro nie wgrywa.
+Stan i „Ponów wgranie” są na karcie zamówienia w sekcji „Dokument sprzedaży”. Pełny opis: [Allegro](integracje/allegro.md#faktura-w-zamówieniu-allegro).

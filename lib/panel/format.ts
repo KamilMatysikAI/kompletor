@@ -185,6 +185,8 @@ const EVENT_LABEL: Record<string, string> = {
   SPOSOB_WYSYLKI_ZMIENIONY: 'Sposób wysyłki zmieniony na karcie', // przewoźnik i moduł przed i po, bez danych dostawy
   DANE_KLIENTA_ZMIENIONE: 'Dane klienta zmienione na karcie', // kupujący albo dane do faktury: same nazwy pól, bez wartości
   FAKTURA_BLAD: 'Faktura się nie wystawiła',
+  // „Ponów wgranie” faktury do zamówienia w Allegro (lib/kanaly/faktury-do-kanalu.ts)
+  FAKTURA_KANAL_PONOWIONA: 'Faktura w Allegro: ponowione wgranie',
   KOREKTA: 'Korekta faktury',
   NADMIAR_DO_BRAKUJE: 'Przeniesione do „brakuje”',
   NIE_MA_NA_POLCE: 'Nie ma na półce',

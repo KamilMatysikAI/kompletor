@@ -79,6 +79,34 @@ describe('prepareForOrder', () => {
     expect(await prepareForOrder(db, id, 'INPOST_A')).toMatchObject({ parcel: { gabaryt: 'INPOST_A' } })
   })
 
+  it('gabaryty firmy: podpowiedź wyłączonego = najbliższy większy włączony, a bez większego największy włączony; jawny gabaryt bez zmian', async () => {
+    const ustaw = async (wpisy: unknown[]) => {
+      const org = await sys.organization.findUniqueOrThrow({ where: { id: ORG_A }, select: { settings: true } })
+      const settings = { ...((org.settings as Record<string, unknown> | null) ?? {}), gabaryty: { wpisy } }
+      await sys.organization.update({ where: { id: ORG_A }, data: { settings: settings as never } })
+    }
+    const id = await zamowienie(PACZKOMAT, { qty: 5 }) // podpowiedź z liczby rzeczy: INPOST_B
+    await ustaw([{ gabaryt: 'INPOST_B', metoda: null, wylaczony: true }])
+    expect(await prepareForOrder(db, id)).toMatchObject({ parcel: { gabaryt: 'INPOST_C' } })
+    const zwykla = await prepareForOrder(db, id)
+    if (zwykla.wynik !== 'przygotowane') throw new Error('nie przygotowane')
+    expect(zwykla.parcel.problems.find((p) => p.kod === 'gabaryt_podpowiedz')?.tekst).toContain('to podpowiedź')
+    await ustaw([{ gabaryt: 'INPOST_B', metoda: null, wylaczony: true }, { gabaryt: 'INPOST_C', metoda: null, wylaczony: true }])
+    // bez większego włączonego: nadanie nie staje (to samo ostrzeżenie bez potwierdzenia), ale tekst mówi o zejściu na mniejszy
+    const mniejszy = await prepareForOrder(db, id)
+    expect(mniejszy).toMatchObject({ parcel: { gabaryt: 'INPOST_A' } })
+    if (mniejszy.wynik !== 'przygotowane') throw new Error('nie przygotowane')
+    const ostrz = mniejszy.parcel.problems.filter((p) => p.kod === 'gabaryt_podpowiedz')
+    expect(ostrz).toHaveLength(1)
+    expect(ostrz[0]).toMatchObject({ poziom: 'OSTRZEZENIE' })
+    expect(ostrz[0]!.tekst).toContain('Za mały gabaryt? Podpowiedź wypadła na InPost B')
+    expect(ostrz[0]!.tekst).toContain('wybrany jest InPost A')
+    // jawny gabaryt i gabaryt z pakowania zostają, choć wyłączone (ustawienie nie zatrzymuje nadania)
+    expect(await prepareForOrder(db, id, 'INPOST_B')).toMatchObject({ parcel: { gabaryt: 'INPOST_B' } })
+    await cwiczenie(id, 'INPOST_C')
+    expect(await prepareForOrder(db, id)).toMatchObject({ parcel: { gabaryt: 'INPOST_C' } })
+  })
+
   it('gabaryt spoza przewoźnika = komunikat, bez zapisu', async () => {
     const id = await zamowienie(PACZKOMAT)
     await expect(prepareForOrder(db, id, 'DPD')).rejects.toBeInstanceOf(BladPrzesylki)

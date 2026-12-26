@@ -58,6 +58,8 @@ export const CAPABILITIES = [
   'order.message',
   // cena regularna oferty (PriceWriter), za wyłącznikiem konta „Wysyłaj ceny z Kompletora”; promocji nie dotyka
   'price.write',
+  // PDF wystawionej faktury wgrany do zamówienia w kanale (OrderInvoiceWriter), za wyłącznikiem konta „Wgrywaj faktury”
+  'order.invoice.write',
 ] as const
 export type Capability = (typeof CAPABILITIES)[number]
 
@@ -474,6 +476,14 @@ export interface ChannelOrder {
   statusRank: number | null
   lifecycle: OrderLifecycle
   paymentState: PaymentState
+  /**
+   * Data wpłaty podana przez kanał (np. Woo `date_paid_gmt`). `null` = kanał podaje to pole, a jest puste (sklep nie
+   * zapisał daty); brak pola = kanał daty wpłaty nie podaje. Data znaczy „kanał uznał zamówienie za opłacone” (w Woo
+   * także po ręcznej zmianie statusu), nie jest dowodem wpłaty z bramki i nie zmienia `paymentState`. Wymaga jej tylko
+   * wyjątek e-booka zrealizowanego przed pierwszym odczytem. Rdzeń zapisuje ją w kopii zamówienia
+   * (`ChannelOrderSnapshot.paidAtChannel`).
+   */
+  paidAt?: Date | null
   paymentMethod: string
   /**
    * Płatność bramką online nieudana albo nieukończona: bramka odrzuciła płatność (np. Woo `failed` przy BLIK albo
@@ -830,6 +840,28 @@ export interface TrackingInfo {
 export interface TrackingWriter {
   /** Dopisuje numer nadania do zamówienia; ponowienie z tym samym numerem nie tworzy drugiego wpisu. */
   setTracking(orderExternalId: string, tracking: TrackingInfo, reference: string): Promise<WriteOutcome>
+}
+
+/** Plik faktury do wgrania w zamówieniu kanału. Treść PDF tylko w pamięci (dane nabywcy), nigdy w bazie ani w logu. */
+export interface OrderInvoiceFile {
+  /** numer faktury z programu do faktur; po nim adapter rozpoznaje fakturę już wgraną (idempotencja) */
+  invoiceNumber: string
+  /** nazwa pliku w kanale (bez ścieżki), np. `faktura-FV-1-12-2026.pdf` */
+  fileName: string
+  bytes: Uint8Array
+}
+
+/** Wyłącznik konta „Wgrywaj faktury do kanału” (domyślnie wyłączony: brak pola = nic nie wychodzi). */
+export const FAKTURY_DO_KANALU_KLUCZ = 'fakturyDoKanaluWlaczone'
+export const FAKTURY_DO_KANALU_WYLACZONE = 'wgrywanie faktur do zamówień wyłączone na tym koncie (ustawienie konta „Wgrywaj faktury do zamówień”)'
+export const fakturyDoKanaluWlaczone = (config: Readonly<Record<string, unknown>>) => config[FAKTURY_DO_KANALU_KLUCZ] === true
+
+export interface OrderInvoiceWriter {
+  /**
+   * Wgrywa PDF faktury do zamówienia. Przed zapisem odczyt faktur zamówienia: faktura o tym numerze już jest = OK bez
+   * drugiego pliku (`externalRef` = id faktury w kanale). Brak odpowiedzi przy zapisie = świeży odczyt, nigdy ślepe ponowienie.
+   */
+  uploadOrderInvoice(orderExternalId: string, file: OrderInvoiceFile, reference: string): Promise<WriteOutcome>
 }
 
 /** warunek zmiany statusu sprawdzany przez adapter na świeżym odczycie zamówienia z kanału. */
@@ -1522,6 +1554,10 @@ export function hasOrderStatusWriter(a: ChannelAdapter): a is ChannelAdapter & O
 
 export function hasTrackingWriter(a: ChannelAdapter): a is ChannelAdapter & TrackingWriter {
   return declares(a, 'order.tracking.write') && !a.manifest.readOnly && typeof (a as Partial<TrackingWriter>).setTracking === 'function'
+}
+
+export function hasOrderInvoiceWriter(a: ChannelAdapter): a is ChannelAdapter & OrderInvoiceWriter {
+  return declares(a, 'order.invoice.write') && !a.manifest.readOnly && typeof (a as Partial<OrderInvoiceWriter>).uploadOrderInvoice === 'function'
 }
 
 export function hasReturnReader(a: ChannelAdapter): a is ChannelAdapter & ReturnReader {

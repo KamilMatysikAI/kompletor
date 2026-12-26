@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { BladKonfiguracji, ostrzezeniaKonfiguracji, sprawdzKonfiguracje, wczytajKonfiguracje } from '../src/konfiguracja.js'
+import { BladKonfiguracji, limitCzasuDrukuMs, ostrzezeniaKonfiguracji, sprawdzKonfiguracje, wczytajKonfiguracje } from '../src/konfiguracja.js'
 
 const KATALOG = resolve('/opt/agent-druku')
 const minimalna = {
@@ -87,5 +87,36 @@ describe('role według wzoru i SumatraPDF z paczki', () => {
     expect(sprawdzKonfiguracje(minimalna, KATALOG, (p) => p === zPaczki).sumatraPdf).toBe(zPaczki)
     expect(sprawdzKonfiguracje(minimalna, KATALOG, () => false).sumatraPdf).toBe('C:\\Program Files\\SumatraPDF\\SumatraPDF.exe')
     expect(sprawdzKonfiguracje({ ...minimalna, sumatraPdf: 'D:\\S.exe' }, KATALOG, () => true).sumatraPdf).toBe('D:\\S.exe')
+  })
+})
+
+describe('etykiety kolorowe w konfiguracji', () => {
+  it('ETYKIETY_1 i ETYKIETY_12 to poprawne role; ETYKIETY_100 i ETYKIETY nie', () => {
+    const k = sprawdzKonfiguracje({ ...minimalna, drukarki: { A4: 'a', TERMICZNA_1: 't1', ETYKIETY_1: 'k1', ETYKIETY_12: 'k12' } }, KATALOG)
+    expect(Object.keys(k.drukarki)).toEqual(['A4', 'TERMICZNA_1', 'ETYKIETY_1', 'ETYKIETY_12'])
+    for (const zla of ['ETYKIETY', 'ETYKIETY_', 'ETYKIETY_100', 'etykiety_1'])
+      expect(() => sprawdzKonfiguracje({ ...minimalna, drukarki: { A4: 'a', [zla]: 'x' } }, KATALOG), zla).toThrow(`nieznana rola drukarki „${zla}”`)
+  })
+})
+
+describe('etykiety kolorowe: komunikaty, ostrzeżenia i limit czasu druku', () => {
+  it('komunikat o nieznanej roli wymienia też ETYKIETY_1, ETYKIETY_2…', () => {
+    expect(() => sprawdzKonfiguracje({ ...minimalna, drukarki: { A4: 'a', KOLOROWA: 'x' } }, KATALOG)).toThrow(/ETYKIETY_1, ETYKIETY_2/)
+  })
+
+  it('brak drukarki etykiet kolorowych nie jest ostrzeżeniem (nie każda firma jej używa)', () => {
+    expect(ostrzezeniaKonfiguracji(sprawdzKonfiguracje(minimalna, KATALOG))).toEqual([])
+    expect(ostrzezeniaKonfiguracji(sprawdzKonfiguracje({ ...minimalna, drukarki: { ...minimalna.drukarki, ETYKIETY_1: 'k1' } }, KATALOG))).toEqual([])
+  })
+
+  it('limit czasu druku: typ plik = min(300, max(limit, 30 + 3 × kopie)) s, wyższa konfiguracja wygrywa; pozostałe typy bez zmian', () => {
+    expect(limitCzasuDrukuMs('plik', 500, 60)).toBe(300_000)
+    expect(limitCzasuDrukuMs('plik', 50, 60)).toBe(180_000)
+    expect(limitCzasuDrukuMs('plik', 500, 450)).toBe(450_000)
+    expect(limitCzasuDrukuMs('plik', 1, 600)).toBe(600_000)
+    expect(limitCzasuDrukuMs('plik', 1, 60)).toBe(60_000)
+    expect(limitCzasuDrukuMs('plik', 20, 120)).toBe(120_000)
+    expect(limitCzasuDrukuMs('karta', 20, 60)).toBe(60_000)
+    expect(limitCzasuDrukuMs('etykieta', 20, 60)).toBe(60_000)
   })
 })

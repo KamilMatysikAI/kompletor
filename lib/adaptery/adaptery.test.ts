@@ -292,6 +292,36 @@ describe('woo: mapowanie zamówienia', () => {
     expect(wooOrderFromApi(base({ status: 'on-hold', date_paid_gmt: null, payment_method: 'bacs' })).paymentState).toBe('UNPAID')
   })
 
+  it('data wpłaty: odczyt do paidAt bez wpływu na status płatności (bramka online bez daty dalej opłacona statusem)', () => {
+    const bezDaty = wooOrderFromApi(base({ status: 'processing', date_paid_gmt: null, payment_method: 'payu' }))
+    expect(bezDaty).toMatchObject({ paymentState: 'PAID', paidAt: null })
+    expect(bezDaty.warnings.join(' ')).not.toMatch(/wpłat/)
+    expect(wooOrderFromApi(base({ status: 'completed', date_paid_gmt: null, payment_method: 'payu' }))).toMatchObject({ paymentState: 'PAID', paidAt: null })
+    expect(wooOrderFromApi(base({ status: 'completed', date_paid_gmt: '2026-03-01T10:00:00', payment_method: 'payu' })).paidAt?.toISOString()).toBe('2026-03-01T10:00:00.000Z')
+    // nieczytelna data: zamówienie dalej wchodzi (płatność jak dotąd), data pusta, ostrzeżenie w kopii
+    const zla = wooOrderFromApi(base({ status: 'processing', date_paid_gmt: 'nie-data', payment_method: 'payu' }))
+    expect(zla).toMatchObject({ paymentState: 'PAID', paidAt: null })
+    expect(zla.warnings.join(' ')).toMatch(/data wpłaty/)
+  })
+
+  it('status płatności identyczny jak przed odczytem daty wpłaty dla każdej kombinacji statusu, metody i daty', () => {
+    // reguła sprzed zmiany, przepisana 1:1: pobranie → COD; data wpłaty albo processing/completed → PAID; reszta UNPAID
+    const poprzednio = (metoda: string | null, status: string, data: string | null): string =>
+      metoda === 'cod' ? 'COD' : data || status === 'processing' || status === 'completed' ? 'PAID' : 'UNPAID'
+    const statusy = ['pending', 'on-hold', 'processing', 'completed', 'cancelled', 'refunded', 'failed', 'checkout-draft']
+    const metody = [null, '', 'bacs', 'cheque', 'cod', 'payu', 'przelewy24', 'stripe', 'blik']
+    const daty = [null, '', '2026-03-01T10:00:00', 'nie-data']
+    let n = 0
+    for (const status of statusy)
+      for (const metoda of metody)
+        for (const data of daty) {
+          const z = wooOrderFromApi(base({ status, payment_method: metoda, payment_method_title: metoda, date_paid_gmt: data }))
+          expect(z.paymentState, `${status}/${metoda}/${data}`).toBe(poprzednio(metoda, status, data))
+          n++
+        }
+    expect(n).toBe(statusy.length * metody.length * daty.length)
+  })
+
   it('nieudana płatność (failed, np. BLIK): otwarte i nieopłacone jak pending, nie anulowane', () => {
     const o = wooOrderFromApi(base({ status: 'failed', date_paid_gmt: null, payment_method: 'payublik' }))
     expect(o).toMatchObject({ lifecycle: 'OPEN', statusRank: 10, paymentState: 'UNPAID', channelStatus: 'failed' })
@@ -422,7 +452,8 @@ describe('rejestr adapterów', () => {
     // shipment.pickup (zamówienie kuriera) tylko w wersji z zapisem
     // order.message (wiadomość do kupującego) tylko w wersji z zapisem
     // price.write (cena regularna oferty) tylko w wersji z zapisem
-    const tylkoZapis = new Set(['stock.write', 'order.status.write', 'order.accept', 'order.tracking.write', 'shipment.create', 'shipment.cancel', 'invoice.issue', 'invoice.correct', 'stock.import.status', 'reference.find', 'shipment.track', 'offers.publish', 'shipment.pickup', 'order.message', 'price.write'])
+    // order.invoice.write (PDF faktury do zamówienia w kanale) tylko w wersji z zapisem
+    const tylkoZapis = new Set(['stock.write', 'order.status.write', 'order.accept', 'order.tracking.write', 'shipment.create', 'shipment.cancel', 'invoice.issue', 'invoice.correct', 'stock.import.status', 'reference.find', 'shipment.track', 'offers.publish', 'shipment.pickup', 'order.message', 'price.write', 'order.invoice.write'])
     const zapisowe = r.list().filter((m) => /\.zapis\.v\d+$/.test(m.adapterKey))
     expect(zapisowe.length).toBeGreaterThan(0)
     for (const m of zapisowe) {

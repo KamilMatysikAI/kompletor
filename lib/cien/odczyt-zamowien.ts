@@ -28,6 +28,17 @@ const ALERT_AFTER_MS = 15 * 60_000
 export const NOT_READING_ALERT = 'KANAL_ZAMOWIENIA_NIEDOSTEPNY'
 /** Alert: punkt cięcia konta (`zamowieniaOd`) w przyszłości, host go nie stosuje. */
 export const ALERT_PUNKT_CIECIA_W_PRZYSZLOSCI = 'KANAL_PUNKT_CIECIA_W_PRZYSZLOSCI'
+/**
+ * Alert: zamówienie złożone przed punktem cięcia, które system widział jako nieopłacone tylko przed punktem, a teraz jest
+ * opłacone. Pominięte jak każde sprzed punktu (mogło zostać obsłużone poza kontem), ale operator ma to sprawdzić.
+ */
+export const ALERT_OPLACONE_SPRZED_PUNKTU = 'KANAL_ZAMOWIENIE_SPRZED_PUNKTU_OPLACONE'
+/**
+ * Ostrzeżenie kopii: zamówienie złożone przed punktem cięcia, ale widziane przez system jako nieopłacone już po punkcie,
+ * więc wpłata przyszła po punkcie i nikt inny go nie obsłużył; punkt cięcia go nie zatrzymuje. Zostaje w kopii także
+ * przy nieudanym przyjęciu, więc ponowienie z listy odczytu też omija punkt cięcia.
+ */
+export const OSTRZEZENIE_OPLACONE_PO_PUNKCIE = 'złożone przed punktem cięcia konta, opłacone po nim (system widział je nieopłacone po punkcie): przyjęte normalnie'
 const accountRef = (acc: Pick<ChannelAccountSettings, 'channel' | 'channelAccountId'>) => `${acc.channel}/${acc.channelAccountId}`
 
 export interface PollDeps {
@@ -122,7 +133,8 @@ const snapKey = (organizationId: string, acc: ChannelAccountSettings, externalId
 
 /**
  * Jedno zamówienie z kanału: kopia → (gdy trzeba) rdzeń. Zamówienie widziane pierwszy raz jako zrealizowane
- * (FULFILLED) nie rezerwuje — towar już zszedł ze stanu w BL/wFirmie; szkic (DRAFT) widziany pierwszy raz pomijany,
+ * (FULFILLED) nie rezerwuje — towar już zszedł ze stanu w BL/wFirmie (wyjątek: opłacony online e-book z ostatnich 48 h
+ * na koncie w pracy, `samBezStanuDoObiegu`); szkic (DRAFT) widziany pierwszy raz pomijany,
  * a zamówienie już w rdzeniu cofnięte w kanale do szkicu/kosza → anulowane z ostrzeżeniem i alertem.
  * „Bez zmian” = ta sama rewizja, status i płatność, już przyjęte do rdzenia (albo świadomie pominięte).
  */
@@ -137,6 +149,11 @@ export async function handleChannelOrder(
   const organizationId = organizationIdOf(db)
   const key = snapKey(organizationId, acc, order.externalId)
   const snap = await db.channelOrderSnapshot.findUnique({ where: key })
+  // przed upsertem (kasuje „szkic”): koszyk widziany przez nas jako szkic już po punkcie cięcia = wpłata po punkcie,
+  // więc punkt cięcia go nie zatrzymuje (znacznik w ostrzeżeniach kopii przeżywa nieudane przyjęcie i ponowienie)
+  const od = opts.punktCiecia ?? null
+  const oplaconePoPunkcie =
+    !!snap && !!od && ((snap.skipReason === 'szkic' && snap.lastSeenAt.getTime() >= od.getTime()) || snap.warnings.includes(OSTRZEZENIE_OPLACONE_PO_PUNKCIE))
   const same = !!snap && snap.revision === order.revision && snap.channelStatus === order.channelStatus && snap.paymentState === order.paymentState
   // przyjęte zamówienie, które właśnie zastąpił nowszy formularz, nie jest „bez zmian” mimo tej samej treści
   const supersedeDone = !opts.supersededBy || !!snap?.skipReason?.startsWith('zastapione')
@@ -153,11 +170,14 @@ export async function handleChannelOrder(
     channelStatus: order.channelStatus,
     lifecycle: order.lifecycle,
     paymentState: order.paymentState,
+    // data wpłaty tylko od kanału, który ją podaje (brak pola = bez zmiany kolumny)
+    ...(order.paidAt !== undefined ? { paidAtChannel: order.paidAt } : {}),
     totalGross: order.totalGross.toFixed(2),
     currency: order.currency,
     deliveryMethod: order.deliveryMethod,
     lineCount: order.lines.length,
-    warnings: order.warnings.slice(0, 20),
+    // znacznik dopiero przy wpłacie (szkic dalej bez niego, żeby treść ostrzeżenia była prawdziwa)
+    warnings: (oplaconePoPunkcie && order.lifecycle !== 'DRAFT' ? [OSTRZEZENIE_OPLACONE_PO_PUNKCIE, ...order.warnings] : order.warnings).slice(0, 20),
     createdAtChannel: order.createdAt,
     lastSeenAt: now,
     // metryka „zmiana w kanale → u nas”: chwila, gdy zobaczyliśmy tę rewizję po raz pierwszy
@@ -173,7 +193,7 @@ export async function handleChannelOrder(
   })
   const existing = await db.order.findUnique({
     where: { organizationId_channel_channelAccountId_externalId: { organizationId, channel: acc.channel, channelAccountId: acc.channelAccountId, externalId: order.externalId } },
-    select: { id: true, status: true },
+    select: { id: true, status: true, paymentState: true },
   })
   if (opts.supersededBy) return supersede(db, acc, order, key, existing, opts.supersededBy, now)
   if (order.lifecycle === 'DRAFT' && !existing) {
@@ -203,24 +223,128 @@ export async function handleChannelOrder(
     await alert(db, 'ZAMOWIENIE_COFNIETE_W_KANALE', `${acc.channel}/${acc.channelAccountId}/${order.externalId}`, `Zamówienie ${order.externalId} (${acc.name}): ${warn}`, `zamowienie-cofniete:${acc.channel}:${acc.channelAccountId}:${order.externalId}:${order.revision}`)
     return res.outcome
   }
-  if (!existing && order.lifecycle === 'FULFILLED') {
-    await db.channelOrderSnapshot.update({ where: key, data: { skipReason: 'zrealizowane-przed-pierwszym-odczytem' } })
+  // wyjątek: opłacony e-book zamknięty przez sklep przed pierwszym odczytem idzie do obiegu (faktura usługi,
+  // plik, „Odebrane”); każde inne zamówienie zrealizowane przed pierwszym odczytem pomijane jak dotąd. Kopia już raz
+  // pominięta jako zrealizowana (starszym kodem albo bez warunków wyjątku, np. w cieniu) zostaje pominięta także przy
+  // nowej rewizji: mogła zostać rozliczona poza Kompletorem (ręczna faktura), a druga faktura byłaby błędem
+  const zrealizowaneDoObiegu = !existing && order.lifecycle === 'FULFILLED' && snap?.skipReason !== ZREALIZOWANE_PRZED_ODCZYTEM
+    && (await samBezStanuDoObiegu(db, acc, order, now))
+  if (!existing && order.lifecycle === 'FULFILLED' && !zrealizowaneDoObiegu) {
+    // jedynym powodem pominięcia jest brak daty wpłaty (poza tym przeszedłby wyjątek): obsługa sprawdza wpłatę w bramce.
+    // Alert przed zapisem pominięcia: błąd bazy po alercie zostawia kopię bez `skipReason`, więc ponowienie trafia tu
+    // znowu, a alert ma klucz na zamówienie (bez duplikatu); odwrotna kolejność gubiłaby alert na stałe
+    if (zrealizowaneBezDatyWplaty(order) && snap?.skipReason !== ZREALIZOWANE_PRZED_ODCZYTEM && (await samBezStanuDoObiegu(db, acc, { ...order, paidAt: undefined }, now)))
+      await alertZrealizowaneBezWplaty(db, acc, order, 'pominięte', 'pominięte, bez faktury i pliku')
+    await db.channelOrderSnapshot.update({ where: key, data: { skipReason: ZREALIZOWANE_PRZED_ODCZYTEM } })
     return 'POMINIETE'
   }
+  // zamówienie w rdzeniu jeszcze nieopłacone, a sklep je zamknął bez daty wpłaty: płatność ze statusu sklepu jak dotąd
+  // (opłacone, faktura i plik), obsługa dostaje jeden alert na zamówienie do sprawdzenia wpłaty w bramce
+  if (existing && zrealizowaneBezDatyWplaty(order) && (existing.paymentState === 'UNPAID' || existing.paymentState === 'PARTIAL'))
+    await alertZrealizowaneBezWplaty(db, acc, order, 'w-rdzeniu', `w Kompletorze było nieopłacone (${existing.status}), przyjęte jako opłacone wg statusu sklepu`)
   // punkt cięcia konta: złożone w kanale przed `zamowieniaOd`, a jeszcze nieprzyjęte, obsłużono poza kontem (ręcznie,
   // w innym systemie). Bez rezerwacji, faktury i paczki; kolejna rewizja trafia tu znowu (idempotentnie). Punkt ustala
-  // host (`pollAccount`): tylko konto, którego adapter deklaruje pole, i nigdy data w przyszłości
-  const od = opts.punktCiecia ?? null
-  if (!existing && od && order.createdAt.getTime() < od.getTime()) {
+  // host (`pollAccount`): tylko konto, którego adapter deklaruje pole, i nigdy data w przyszłości. Wyjątek: koszyk widziany
+  // przez nas nieopłacony już po punkcie (wpłata po punkcie, nikt inny go nie obsłużył) wchodzi normalnie
+  if (!existing && od && order.createdAt.getTime() < od.getTime() && !oplaconePoPunkcie) {
     await db.channelOrderSnapshot.update({ where: key, data: { skipReason: SPRZED_PUNKTU_CIECIA } })
+    // koszyk widziany nieopłacony tylko przed punktem, a teraz opłacony: wpłata mogła przyjść przed punktem albo po nim
+    // (obsłużył go wcześniejszy system albo nikt), więc pominięcie zostaje, ale z alertem konta (raz na zamówienie)
+    if (snap?.skipReason === 'szkic' && order.lifecycle === 'OPEN') {
+      await alert(
+        db,
+        ALERT_OPLACONE_SPRZED_PUNKTU,
+        `${acc.channel}/${acc.channelAccountId}/${order.externalId}`,
+        `Zamówienie ${order.externalId} (${acc.name}): złożone przed punktem cięcia konta („zamówienia od”), widziane przez Kompletor jako nieopłacone tylko przed tym punktem, teraz opłacone. Kompletor go nie przyjął. Sprawdź, czy obsłużono je poza Kompletorem; jeśli nie, dodaj je ręcznie.`,
+        `oplacone-sprzed-punktu:${acc.channel}:${acc.channelAccountId}:${order.externalId}`,
+      )
+    }
     return 'POMINIETE'
   }
   const res = await ingestOrder(db, toIncoming(acc, order), { now })
   await db.channelOrderSnapshot.update({
     where: key,
-    data: { ingestedRevision: order.revision, ingestOutcome: res.outcome, orderId: res.orderId ?? existing?.id ?? null, skipReason: null, lastError: null },
+    data: {
+      ingestedRevision: order.revision,
+      ingestOutcome: res.outcome,
+      orderId: res.orderId ?? existing?.id ?? null,
+      skipReason: null,
+      lastError: null,
+      ...(zrealizowaneDoObiegu ? { warnings: [...order.warnings, OSTRZEZENIE_ZREALIZOWANE_DO_OBIEGU].slice(0, 20) } : {}),
+    },
   })
   return res.outcome
+}
+
+/** Rodzaj alertu: kanał zamknął zamówienie płatne bramką online bez daty wpłaty. */
+export const ALERT_ZREALIZOWANE_BEZ_WPLATY = 'ZAMOWIENIE_ZREALIZOWANE_BEZ_WPLATY'
+
+/**
+ * Kanał podaje datę wpłaty, jest pusta, a zamówienie jest zrealizowane i płacone bramką online (metoda podana i nie
+ * offline). Kanał bez pola daty (`paidAt` brak) nigdy tu nie wpada. Sam sygnał dla obsługi: status płatności zostaje
+ * taki, jak podał kanał.
+ */
+function zrealizowaneBezDatyWplaty(order: ChannelOrder): boolean {
+  const metoda = order.paymentMethod?.trim()
+  return order.lifecycle === 'FULFILLED' && order.paidAt === null && order.paymentState !== 'COD' && order.paymentOffline !== true && !!metoda && metoda !== '(brak)'
+}
+
+/** Jeden alert na zamówienie i ścieżkę (nowe rewizje go nie powtarzają); bez danych klienta (numer, konto, status, metoda). */
+async function alertZrealizowaneBezWplaty(db: PrismaClient, acc: ChannelAccountSettings, order: ChannelOrder, sciezka: 'pominięte' | 'w-rdzeniu', skutek: string): Promise<void> {
+  await alert(
+    db,
+    ALERT_ZREALIZOWANE_BEZ_WPLATY,
+    `${acc.channel}/${acc.channelAccountId}/${order.externalId}`,
+    `Zamówienie ${order.number ?? order.externalId} (${acc.name}): w sklepie „${order.channelStatus}” bez daty wpłaty (płatność: ${order.paymentMethod}); ${skutek}. Sprawdź wpłatę w panelu bramki płatności.`,
+    `zrealizowane-bez-wplaty:${sciezka}:${acc.channel}:${acc.channelAccountId}:${order.externalId}`,
+  )
+}
+
+/** Powód pominięcia w kopii: zamówienie widziane pierwszy raz jako zrealizowane (poza wyjątkiem niżej). */
+export const ZREALIZOWANE_PRZED_ODCZYTEM = 'zrealizowane-przed-pierwszym-odczytem'
+/** Okno wyjątku dla zamówienia bez stanu zrealizowanego w sklepie przed pierwszym odczytem: od złożenia w kanale. */
+export const ZREALIZOWANE_DO_OBIEGU_MAX_MS = 48 * 3600_000
+export const OSTRZEZENIE_ZREALIZOWANE_DO_OBIEGU =
+  'zrealizowane w sklepie przed pierwszym odczytem, przyjęte do obiegu: opłacone online, same pozycje bez stanu (faktura usługi i plik z Kompletora)'
+
+/**
+ * Zamówienie widziane pierwszy raz jako zrealizowane (FULFILLED), które mimo to wchodzi do rdzenia: sklep sam zamyka
+ * opłacone online zamówienie z samymi produktami „wirtualny + do pobrania” (WooCommerce `completed` zaraz po wpłacie),
+ * więc bez wyjątku e-book zostałby bez faktury i pliku. Wszystkie warunki naraz:
+ * - opłacone bramką online: `PAID`, metoda płatności podana przez kanał i nie offline (przelew tradycyjny, czek,
+ *   pobranie). Zamówienie zamknięte ręcznie bez wpłaty (np. założone w panelu sklepu bez metody) nie przechodzi;
+ * - kanał, który podaje datę wpłaty (`paidAt`), podał ją: pusta = sklep nie uznał wpłaty. Data nie jest dowodem wpłaty
+ *   z bramki (Woo wpisuje ją też po ręcznym „Zrealizowane”), ale odsiewa zamówienie zamknięte bez niej;
+ * - złożone w kanale najwyżej 48 h przed odczytem (starsze rozliczono poza Kompletorem, np. w BaseLinkerze);
+ * - konto w trybie pracy (w cieniu fakturę i status prowadzi inny system);
+ * - każda pozycja z ofertą aktywną i powiązaną z produktem bez stanu (DIGITAL); towar, zestaw albo oferta niepowiązana
+ *   = pominięte jak dotąd (towar mógł już zejść ze stanu poza Kompletorem).
+ * Punkt cięcia konta sprawdza wywołujący po tym warunku. Sam odczyt, bez zapisu.
+ */
+async function samBezStanuDoObiegu(db: PrismaClient, acc: ChannelAccountSettings, order: ChannelOrder, now: Date): Promise<boolean> {
+  if (order.paymentState !== 'PAID' || order.paymentOffline === true) return false
+  // kanał podaje datę wpłaty, a jest pusta: sklep nie uznał wpłaty (sam status „zrealizowane” nie wystarcza)
+  if (order.paidAt === null) return false
+  const metoda = order.paymentMethod?.trim()
+  if (!metoda || metoda === '(brak)') return false
+  if (now.getTime() - order.createdAt.getTime() > ZREALIZOWANE_DO_OBIEGU_MAX_MS) return false
+  if (!order.lines.length) return false
+  const oferty = order.lines.map((l) => l.offerExternalId)
+  if (oferty.some((x) => !x)) return false
+  const cfg = await db.channelConfig.findUnique({
+    where: { organizationId_channel_channelAccountId: { organizationId: organizationIdOf(db), channel: acc.channel, channelAccountId: acc.channelAccountId } },
+    select: { statusMode: true },
+  })
+  if (cfg?.statusMode !== 'PRACA') return false
+  const powiazane = await db.channelOffer.findMany({
+    where: { channel: acc.channel, channelAccountId: acc.channelAccountId, externalId: { in: oferty as string[] }, active: true },
+    select: { externalId: true, productId: true },
+  })
+  const produktOferty = new Map(powiazane.map((o) => [o.externalId, o.productId]))
+  if (oferty.some((x) => !produktOferty.has(x as string))) return false
+  const bezStanu = await db.product.findMany({ where: { id: { in: [...new Set(produktOferty.values())] }, kind: 'DIGITAL' }, select: { id: true } })
+  const cyfrowe = new Set(bezStanu.map((p) => p.id))
+  return oferty.every((x) => cyfrowe.has(produktOferty.get(x as string)!))
 }
 
 type SnapKey = ReturnType<typeof snapKey>

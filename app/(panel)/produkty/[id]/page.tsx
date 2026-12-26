@@ -11,6 +11,7 @@ import { StrefaProduktu } from './strefa'
 import { firmaMaWfirme } from '@/lib/kanaly/firma'
 import { korygujStan } from './korekta'
 import { maDostawceAi } from '@/lib/produkty/ai-opis'
+import { skladBezNaglowka } from '@/lib/produkty/etykieta-zestawu'
 import { historiaProduktu, ileZestawow, POLE_LABEL, skuEdytowalne, VAT_LABEL, ZRODLO_LABEL } from '@/lib/produkty/karta'
 import { MAX_ZDJEC, zdjeciaProduktu } from '@/lib/produkty/zdjecia'
 import { stanPackshotu } from '@/lib/produkty/packshot'
@@ -27,8 +28,12 @@ import { ustawieniaFirmy } from '@/lib/cyfrowe/dostarczenia'
 import { opisWpisuTresci } from '@/lib/cyfrowe/historia'
 import { listaProduktu } from '@/lib/cyfrowe/zasoby'
 import { ZNAK_MAX_BAJTOW } from '@/lib/cyfrowe/znak-wodny'
-import { cyfrowyMaxBytes } from '@/lib/files/upload-guard'
 import { PlikiCyfrowe } from './pliki-cyfrowe'
+import { PlikiDruku } from './pliki-druku'
+import { listaProduktu as plikiDrukuProduktu, listaRodzajow as rodzajePlikowDruku } from '@/lib/produkty/pliki-druku'
+import { stanDatyNaEtykiecie } from '@/lib/produkty/pliki-druku-karta'
+import { stanEtykietProduktu } from '@/lib/produkty/pliki-druku-szablon'
+import { cyfrowyMaxBytes, PLIK_DRUKU_POLICY } from '@/lib/files/upload-guard'
 
 export const metadata = { title: 'Produkt' }
 
@@ -105,6 +110,15 @@ export default async function Produkt({ params, searchParams }: Props) {
   ])
   // pliki i linki dla klienta (tylko produkt bez stanu) i ustawienia modułu firmy
   const [zasobyCyfrowe, modulCyfrowy] = p.kind === 'DIGITAL' ? await Promise.all([listaProduktu(ctx.db, p.id), ustawieniaFirmy(ctx.db)]) : [[], null]
+  // pliki do druku (każdy rodzaj produktu): sekcja dla osób, które je wgrywają albo drukują
+  const canPrint = ctx.permissions.has('pakowanie.stanowisko')
+  const widziPlikiDruku = canEdit || canPrint
+  const [rodzajeDruku, plikiDruku, stanyEtykiet] = widziPlikiDruku
+    ? await Promise.all([rodzajePlikowDruku(ctx.db), plikiDrukuProduktu(ctx.db, p.id), stanEtykietProduktu(ctx.db, p.id)])
+    : [[], [], []]
+  // etykiety z szablonu, których skład albo szablon zmienił się po wygenerowaniu (ostrzeżenie, nie blokuje druku)
+  const nieaktualnePliki = new Set(stanyEtykiet.filter((s) => s.stan === 'nieaktualna').map((s) => s.plikId))
+  const aktywnePlikiDruku = plikiDruku.filter((f) => rodzajeDruku.some((r) => r.id === f.kindId))
   const kategoria = p.categoryId ? (kategorie.find((k) => k.id === p.categoryId) ?? null) : null
   // pozostałe warianty z tej samej grupy
   const warianty = p.groupId
@@ -145,6 +159,16 @@ export default async function Produkt({ params, searchParams }: Props) {
     nameAccounting: p.nameAccounting,
     ean: p.ean ?? '',
     opis: p.description ?? '',
+    etykietaTytul: p.labelTitle ?? '',
+    etykietaSklad: p.labelText ?? '',
+    etykietaPrzygotowanie: p.labelBrewing ?? '',
+    etykietaMasa: p.labelNetWeight ?? '',
+    etykietaKolor: p.labelDotColor ?? '',
+    etykietaKrotkaNazwa: p.labelShortName ?? '',
+    // zestaw: skład etykiety ze składników, gdy zestaw nie ma własnego (lib/produkty/etykieta-zestawu.ts)
+    zestawBezSkladu: isBundle ? p.bundleComponents.filter((c) => !skladBezNaglowka(c.component.labelText)).map((c) => c.component.sku) : null,
+    // pola etykiety tylko, gdy firma ma rodzaj z szablonu albo produkt ma już skład / masę
+    pokazEtykiete: rodzajeDruku.some((r) => r.source === 'SZABLON') || !!p.labelText || !!p.labelNetWeight || !!p.labelTitle || !!p.labelBrewing,
     cena: p.priceGross === null ? '' : Number(p.priceGross.toString()).toFixed(2).replace('.', ','),
     vat: p.vatRate ?? '',
     ...(zakup ? { cenaZakupu: dec(p.purchasePriceNet) } : {}),
@@ -198,6 +222,11 @@ export default async function Produkt({ params, searchParams }: Props) {
         {isDigital && (
           <a href="#pliki">
             Pliki dla klienta<span className="cnt">{zasobyCyfrowe.length}</span>
+          </a>
+        )}
+        {widziPlikiDruku && (
+          <a href="#pliki-druku">
+            Pliki do druku<span className="cnt">{aktywnePlikiDruku.length}</span>
           </a>
         )}
         {!isDigital && <a href={isBundle ? '#sklad' : '#stan'}>{isBundle ? 'Skład zestawu' : 'Stan i magazyn'}</a>}
@@ -256,6 +285,49 @@ export default async function Produkt({ params, searchParams }: Props) {
         </div>
         <ZdjeciaProduktu produkt={p.id} tytul={p.title} zdjecia={zdjecia.map((z) => ({ id: z.id, sourceUrl: z.sourceUrl }))} canEdit={canEdit} max={MAX_ZDJEC} packshot={packshot} />
       </section>
+
+      {widziPlikiDruku && (
+        <section className="card" id="pliki-druku" aria-labelledby="h-pliki-druku">
+          <div className="card-head">
+            <h2 id="h-pliki-druku">Pliki do druku</h2>
+            <span className="muted small">PDF drukowany na stanowisku bez skalowania, np. etykieta albo instrukcja</span>
+          </div>
+          <PlikiDruku
+            produkt={p.id}
+            rodzaje={rodzajeDruku.map((r) => ({
+              id: r.id,
+              nazwa: r.name,
+              domyslnieSztuk: r.defaultCopies,
+              szerMm: r.widthMm === null ? null : Number(r.widthMm),
+              wysMm: r.heightMm === null ? null : Number(r.heightMm),
+              zSzablonu: r.source === 'SZABLON',
+              partia: r.templateShowBatch,
+              dataMiesiac: r.templateDateFormat === 'MIESIAC',
+            }))}
+            pliki={aktywnePlikiDruku.map((f) => ({
+              id: f.id,
+              rodzajId: f.kindId,
+              nazwa: f.fileName,
+              rozmiar: f.size,
+              stron: f.pages,
+              szerMm: f.pageWidthMm === null ? null : Number(f.pageWidthMm),
+              wysMm: f.pageHeightMm === null ? null : Number(f.pageHeightMm),
+              dodano: f.createdAt.toISOString(),
+              zSzablonu: f.generated,
+              dataNaEtykiecie: f.labelDate,
+              partia: f.labelBatch,
+              stanDaty: f.generated ? stanDatyNaEtykiecie(f.labelDate, now) : null,
+              nieaktualna: nieaktualnePliki.has(f.id),
+            }))}
+            maSklad={!!p.labelText?.trim() || (isBundle && p.bundleComponents.length > 0 && p.bundleComponents.every((c) => !!skladBezNaglowka(c.component.labelText)))}
+            zestawBezSkladu={isBundle && !p.labelText?.trim() ? p.bundleComponents.filter((c) => !skladBezNaglowka(c.component.labelText)).map((c) => c.component.sku) : null}
+            canEdit={canEdit}
+            canPrint={canPrint}
+            canSettings={ctx.permissions.has('ustawienia')}
+            maxMb={Math.round(PLIK_DRUKU_POLICY.maxBytes / 1024 / 1024)}
+          />
+        </section>
+      )}
 
       {isDigital && (
         <section className="card" aria-labelledby="h-bez-stanu">

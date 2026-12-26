@@ -128,6 +128,30 @@ const round2 = (n: number) => Math.round(n * 100) / 100
  */
 export const WOO_OFFLINE_PAYMENT_METHODS: ReadonlySet<string> = new Set(['bacs', 'cheque', 'cod'])
 
+/**
+ * Data wpłaty ze sklepu (`date_paid_gmt`, UTC). Znaczy „sklep uznał zamówienie za opłacone”: WooCommerce wpisuje ją
+ * przy wpłacie bramką, ale też przy ręcznej zmianie statusu na „W realizacji” albo „Zrealizowane” w panelu sklepu, więc
+ * to NIE jest dowód wpłaty z bramki. Nie zmienia statusu płatności (`paymentOf`); używa jej tylko wyjątek e-booka
+ * zrealizowanego przed pierwszym odczytem (`samBezStanuDoObiegu` w `lib/cien/odczyt-zamowien.ts`). Puste pole = null;
+ * niepuste nieczytelne też null z ostrzeżeniem w kopii (zamówienie wchodzi jak dotąd, wyjątek e-booka go nie przyjmie).
+ */
+function paidAtOf(raw: Record<string, unknown>, externalId: string, warnings: string[]): Date | null {
+  if (!str(raw['date_paid_gmt'])) return null
+  try {
+    return readDate(raw['date_paid_gmt'], `data wpłaty ${externalId}`, true)
+  } catch (e) {
+    if (!(e instanceof UnreadableDataError)) throw e
+    warnings.push('nieczytelna data wpłaty w sklepie: pominięta (status płatności bez zmian)')
+    return null
+  }
+}
+
+/**
+ * Płatność zamówienia Woo: data wpłaty albo status `processing`/`completed` = opłacone, pobranie osobno. Data wpłaty
+ * celowo nie zaostrza tej reguły: zamówienie „W realizacji” bez daty (np. same pozycje „wirtualny + do pobrania”,
+ * założone przez API) zostaje opłacone, inaczej rdzeń wysłałby klientowi „Brak płatności” i anulował je po terminie.
+ * Osłona zapisu (`onlyIfUnpaid` w `woo-zapis.ts`) uznaje te same statusy za opłacone.
+ */
 function paymentOf(raw: Record<string, unknown>, status: string): PaymentState {
   if (str(raw['payment_method']) === 'cod') return 'COD'
   if (str(raw['date_paid_gmt']) || status === 'processing' || status === 'completed') return 'PAID'
@@ -330,6 +354,7 @@ export function wooOrderZRabatem(raw: Record<string, unknown>, opts: OpcjeZamowi
   // bramka online tylko przy znanym identyfikatorze metody: zamówienie założone ręcznie w panelu sklepu (pusta metoda,
   // `pending` do zapłaty linkiem) zostaje na zwykłym terminie
   const online = metoda !== null && !offline
+  const paidAt = paidAtOf(raw, externalId, warnings)
   const order: ChannelOrder = {
     externalId,
     number: number && number !== externalId ? number : null,
@@ -339,6 +364,7 @@ export function wooOrderZRabatem(raw: Record<string, unknown>, opts: OpcjeZamowi
     statusRank: known?.rank ?? null,
     lifecycle: known?.lifecycle ?? 'OPEN',
     paymentState: paymentOf(raw, status),
+    paidAt,
     paymentMethod: str(raw['payment_method_title']) ?? str(raw['payment_method']) ?? '(brak)',
     // `failed`: bramka odrzuciła płatność (pusta metoda przy `failed` = bramka online, offline zawsze ma identyfikator);
     // `pending` z bramką: klient nie dokończył płatności w bramce (sklep wciąż czeka na wpłatę)

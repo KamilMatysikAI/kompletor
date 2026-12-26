@@ -10,13 +10,14 @@ import { organizationIdOf } from '@/lib/db'
 import { dlugosciOdbiorcyZBazy, krajDostawyZBazy, punktOdbioruZBazy } from '@/lib/klienci/wejscia'
 import { CARRIER_LABEL } from '@/lib/panel/format'
 import { dlugosciOdbiorcy, limityDlaMetody, ostrzezeniaLimitowPol, parsujLimityPol } from './allegro-pola'
-import { GABARYTY, gabarytyDla, isGabaryt, ocenaGabarytu, type Gabaryt } from '@/lib/stanowisko/gabaryty'
+import { gabarytyDla, isGabaryt, ocenaGabarytu, ocenaPodpowiedziWlaczonej, przyciskiGabarytow, tekstZaMalyGabaryt, type Gabaryt } from '@/lib/stanowisko/gabaryty'
 import { wczytajZamowienia, type ZamowienieStanowiska } from '@/lib/stanowisko/zamowienia'
 import { czyPowodInnegoModulu, POWOD_REGULY_ZMIENIONE, regulaDlaZamowienia } from '@/lib/rdzen/przewoznicy'
 import { LICZENIE_PRZESYLKI, maLiczeniePrzesylki, type KluczPrzesylki } from './moduly'
 import { kwotyPobraniaRodziny } from './pobranie-paczek'
 import { POWOD_KWOTY, wagaZeSkladu } from './przesylka'
 import { konfiguracjaZKontem } from './ustawienia-konta'
+import { czytajGabarytyFirmy, gabarytyWlaczone, szablonGabarytu, zastosujSzablonGabarytu, type WpisGabarytu } from './gabaryty-firmy'
 import { KOD_PROBLEMU_TELEFONU, problemTelefonu } from './telefon'
 import { DPD_PICKUP } from './dpd'
 import { problemKraju } from './kraj'
@@ -86,7 +87,8 @@ function powodBezModulu(carrier: Carrier | null, adapterKey: string | null): str
   return 'Firma nie ma modułu wysyłki dla tego przewoźnika: ustaw moduł w regule przewoźnika.'
 }
 
-export type RegulaPrzesylki = { adapterKey: KluczPrzesylki; config: Record<string, unknown>; powod: null } | { powod: string }
+/** `gabarytyFirmy`: wpisy ustawienia gabarytów firmy, puste = stałe z kodu. */
+export type RegulaPrzesylki = { adapterKey: KluczPrzesylki; config: Record<string, unknown>; gabarytyFirmy: WpisGabarytu[]; powod: null } | { powod: string }
 
 /**
  * Reguła, która pasuje do metody dostawy zamówienia (to samo dopasowanie co przy przyjęciu); adapter z reguły albo
@@ -105,7 +107,7 @@ export async function regulaPrzesylki(db: Db, z: Pick<ZamowienieStanowiska, 'cha
   if (adapterKey === ALLEGRO_WYSYLAM_KEY && z.channel !== 'ALLEGRO') return { powod: 'Wysyłam z Allegro działa tylko dla zamówień z Allegro: popraw regułę przewoźnika.' }
   // wymiary, waga i kod kuriera z ustawień konta przewoźnika (ekran Konta przewoźników), inaczej z reguły
   const org = await db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } })
-  return { adapterKey, config: konfiguracjaZKontem(org?.settings, adapterKey, obiekt(r.config)), powod: null }
+  return { adapterKey, config: konfiguracjaZKontem(org?.settings, adapterKey, obiekt(r.config)), gabarytyFirmy: czytajGabarytyFirmy(org?.settings), powod: null }
 }
 
 /**
@@ -113,7 +115,7 @@ export async function regulaPrzesylki(db: Db, z: Pick<ZamowienieStanowiska, 'cha
  * sztuka większa niż największa skrytka = brak podpowiedzi; liczymy na największym gabarycie
  * przewoźnika, ale z ostrzeżeniem w `zaDuze` (problem BLAD w podglądzie), nie po cichu „C”.
  */
-async function wybierzGabaryt(db: Db, z: ZamowienieStanowiska, gabaryt: string | null | undefined): Promise<{ gabaryt: Gabaryt; zPodpowiedzi: boolean; zaDuze?: string }> {
+async function wybierzGabaryt(db: Db, z: ZamowienieStanowiska, gabaryt: string | null | undefined, gabarytyFirmy: readonly WpisGabarytu[]): Promise<{ gabaryt: Gabaryt; zPodpowiedzi: boolean; zaDuze?: string; zaMaly?: Gabaryt }> {
   const dozwolone = gabarytyDla(z.carrier)
   if (gabaryt) {
     if (!isGabaryt(gabaryt) || !dozwolone.includes(gabaryt)) throw new BladPrzesylki(`Ten gabaryt nie pasuje do przewoźnika: ${z.przewoznik}.`)
@@ -121,9 +123,14 @@ async function wybierzGabaryt(db: Db, z: ZamowienieStanowiska, gabaryt: string |
   }
   const drill = await db.packDrill.findFirst({ where: { orderId: z.id, parcelSize: { not: null } }, orderBy: { startedAt: 'desc' }, select: { parcelSize: true } })
   if (isGabaryt(drill?.parcelSize) && dozwolone.includes(drill.parcelSize)) return { gabaryt: drill.parcelSize, zPodpowiedzi: false }
+  // podpowiedź i zapas tylko z gabarytów włączonych przez firmę (wyłączony = najbliższy większy włączony);
+  // gabaryt podany wprost i gabaryt z pakowania wyżej zostają bez zmian
+  const wlaczone = gabarytyWlaczone(gabarytyFirmy, dozwolone, z.metodaDostawy)
   const ocena = ocenaGabarytu(z.carrier, z.pozycje)
-  if (ocena.gabaryt) return { gabaryt: ocena.gabaryt, zPodpowiedzi: true }
-  return { gabaryt: dozwolone[dozwolone.length - 1]!, zPodpowiedzi: true, zaDuze: ocena.ostrzezenie ?? 'Produkt nie mieści się w największej skrytce.' }
+  // brak większego włączonego = zejście na mniejszy: nadanie nie staje, ale ostrzeżenie mówi to wprost (`zaMaly`)
+  const { gabaryt: podpowiedz, zaMaly } = ocenaPodpowiedziWlaczonej(ocena.gabaryt, dozwolone, wlaczone)
+  if (podpowiedz) return zaMaly ? { gabaryt: podpowiedz, zPodpowiedzi: true, zaMaly } : { gabaryt: podpowiedz, zPodpowiedzi: true }
+  return { gabaryt: (wlaczone.length ? wlaczone : dozwolone).at(-1)!, zPodpowiedzi: true, zaDuze: ocena.ostrzezenie ?? 'Produkt nie mieści się w największej skrytce.' }
 }
 
 /**
@@ -163,7 +170,7 @@ export async function prepareForOrder(
   const regula = await regulaPrzesylki(db, z)
   if (regula.powod !== null) return nieDotyczy(regula.powod)
 
-  const wybrany = await wybierzGabaryt(db, z, gabaryt)
+  const wybrany = await wybierzGabaryt(db, z, gabaryt, regula.gabarytyFirmy)
   const waga = wagaZeSkladu(z.pozycje)
   const podzielone = o.parentOrderId !== null || (await db.order.count({ where: { parentOrderId: orderId } })) > 0
   // runda 2 (wariant 2): pieniądze rodziny są na zamówieniu głównym (kwota paczki dodatkowej 0,
@@ -173,7 +180,9 @@ export async function prepareForOrder(
   // kwota pobrania paczki z jej pozycji; tylko przy pobraniu (inne zamówienia jej nie potrzebują)
   const paczki = podzielone && platnosc.paymentState !== 'PAID' ? await kwotyPobraniaRodziny(db, orderId) : null
   const kwotaPaczkiGr = paczki?.kwotyGr?.get(orderId) ?? null
-  const licz = (pickupPoint: string | null) => LICZENIE_PRZESYLKI[regula.adapterKey](
+  // gabaryt po ustawieniach firmy dla metody dostawy zamówienia (nazwa, wymiary skrytki, limit wagi); bez wpisów = stałe
+  const szablon = szablonGabarytu(regula.gabarytyFirmy, wybrany.gabaryt, z.metodaDostawy)
+  const licz = (pickupPoint: string | null) => zastosujSzablonGabarytu(LICZENIE_PRZESYLKI[regula.adapterKey](
     {
       carrier: z.carrier!,
       courierCode: regula.config['courierCode'],
@@ -190,7 +199,7 @@ export async function prepareForOrder(
       currency: o.currency,
     },
     regula.config,
-  )
+  ), szablon)
   // Nadanie podaje punkt z danych klienta (`null` = punktu naprawdę nie ma). Podgląd bez punktu
   // dawał fałszywy BLAD „brak punktu”, choć rekord klienta miał kod (salon, paczkomat). Teraz, gdy moduł chce punktu,
   // podgląd bierze kod z zapisanych danych klienta (tylko baza, bez kanału); bez danych w bazie zamiast błędu jest
@@ -229,7 +238,9 @@ export async function prepareForOrder(
   const ubezp = problemUbezpieczeniaPobrania(regula.adapterKey, parcel.codAmount, regula.config['ubezpieczenie'])
   if (ubezp) parcel.problems.push(ubezp)
   if (wybrany.zaDuze) parcel.problems.push({ kod: 'gabaryt_za_duzy', poziom: 'BLAD', tekst: wybrany.zaDuze })
-  else if (wybrany.zPodpowiedzi) parcel.problems.push({ kod: 'gabaryt_podpowiedz', poziom: 'OSTRZEZENIE', tekst: `Gabaryt ${GABARYTY[wybrany.gabaryt]} to podpowiedź: paczka nie przeszła ćwiczenia pakowania.` })
+  // ten sam kod co zwykła podpowiedź (bez potwierdzenia, bez blokady), inny tekst, gdy gabaryt może być za mały
+  else if (wybrany.zaMaly) parcel.problems.push({ kod: 'gabaryt_podpowiedz', poziom: 'OSTRZEZENIE', tekst: tekstZaMalyGabaryt(wybrany.zaMaly, wybrany.gabaryt, regula.gabarytyFirmy, z.metodaDostawy)! })
+  else if (wybrany.zPodpowiedzi) parcel.problems.push({ kod: 'gabaryt_podpowiedz', poziom: 'OSTRZEZENIE', tekst: `Gabaryt ${szablon.nazwa} to podpowiedź: paczka nie przeszła ćwiczenia pakowania.` })
 
   const dane = {
     adapterKey: regula.adapterKey,
@@ -284,14 +295,21 @@ export async function podgladPrzesylki(db: Db, orderId: string): Promise<Podglad
   const r = await db.preparedShipment.findFirst({ where: { orderId } })
   const problemy = r ? problemyZWiersza(r.problems) : []
   const nieaktualny = r ? await zmienioneOd(db, orderId, r.createdAt) : false
+  // reguła tylko dla zamówienia, którego przesyłka dotyczy (jak dotąd); nazwy przycisków z ustawień gabarytów firmy
+  // dla metody dostawy zamówienia (bez wpisów = stałe)
+  const nieDotyczy = powodNieDotyczy(daneOceny(z)) ?? (await regulaPrzesylki(db, z)).powod
+  const org = await db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } })
+  const wpisy = czytajGabarytyFirmy(org?.settings)
+  const nazwa = (g: Gabaryt) => szablonGabarytu(wpisy, g, z.metodaDostawy).nazwa
   return {
-    nieDotyczy: powodNieDotyczy(daneOceny(z)) ?? (await regulaPrzesylki(db, z)).powod,
-    gabaryty: gabarytyDla(z.carrier).map((kod) => ({ kod, nazwa: GABARYTY[kod] })),
+    nieDotyczy,
+    // bez wyłączonych w „Gabaryty paczek”; zapisany gabaryt podglądu zostaje, żeby wybór nie zniknął
+    gabaryty: przyciskiGabarytow(wpisy, gabarytyDla(z.carrier), z.metodaDostawy, r?.parcelSize ?? null),
     zapisana: r
       ? {
           przewoznik: r.carrier,
           courierCode: r.courierCode,
-          gabaryt: isGabaryt(r.parcelSize) ? GABARYTY[r.parcelSize] : r.parcelSize,
+          gabaryt: isGabaryt(r.parcelSize) ? nazwa(r.parcelSize) : r.parcelSize,
           wymiary: r.sideXCm && r.sideYCm && r.sideZCm ? `${r.sideXCm} × ${r.sideYCm} × ${r.sideZCm} cm` : null,
           wagaKg: r.weightKg === null ? null : Number(r.weightKg),
           wymiaryRobocze: problemy.some((p) => p.kod === 'wymiary_domyslne'),

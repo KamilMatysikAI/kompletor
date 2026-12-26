@@ -11,7 +11,7 @@ import { addBusinessDays } from './kalendarz'
 import { failedOnlineRemindAt, getPolicy, onlineConfirmingExpiresAt, stockReleaseAtFor, termsFor, type Policy, type Terms } from './polityka'
 import { zwolnijKoszykPoStatusie } from '../koszyki/zwolnienie'
 import { ALERT_LINK_NIEPRZYWROCONY, przywrocLinki, uniewaznij } from '../cyfrowe/dostarczenia'
-import { anulujLinkiZamowieniaTx, POWOD_ANULOWANIA_ZAMOWIENIA, POWOD_POBRANIA } from '../platnosci-online/anulowanie'
+import { anulujLinkiZamowieniaTx, POWOD_ANULOWANIA_ZAMOWIENIA, POWOD_OPLACENIA, POWOD_POBRANIA, POWOD_ZMIANY_KWOTY, POWODY_CALEJ_KWOTY } from '../platnosci-online/anulowanie'
 import { fakturaZBl } from './faktura-bl'
 import { BEZ_CELU_SCIEZKI, zamknijSciezkeTx } from './sciezka-cel'
 import { forcePushForOrder, forcePushPresaleUnlimited } from './propagacja'
@@ -486,7 +486,11 @@ async function zapiszOpisICeny(tx: Tx, orderId: string, opis: OpisZKanalu, opcje
     const otwarte = await kwotyZKanaluOtwarte(tx, f, opcje.platnoscPrzed ?? f.paymentState)
     if ((kosztNa || sumaNa) && otwarte) {
       if (kosztNa) patch.shippingCostGross = kosztNa
-      if (sumaNa) patch.totalGross = sumaNa
+      if (sumaNa) {
+        patch.totalGross = sumaNa
+        // link na całą kwotę ma sumę sprzed zmiany w kanale: przestaje działać, jak przy edycji z karty (A-596 D2, W1 przeglądu)
+        await anulujLinkiZamowieniaTx(tx, orderId, aktor, POWOD_ZMIANY_KWOTY, new Date(), POWODY_CALEJ_KWOTY)
+      }
       kwoty = { z: f.totalGross.toFixed(2), na: sumaNa ?? f.totalGross.toFixed(2), ...(kosztNa ? { kosztZ: f.shippingCostGross!.toFixed(2), kosztNa } : {}) }
     }
     // pozycja z zamiennikiem albo sztukami dosłanymi/zamienionymi niesie cenę dalej (zamiennik, paczka dodatkowa): bez automatu
@@ -1649,6 +1653,7 @@ async function applyPaymentInTx(
         flags: mergeFlags(order, { ...flagi, brakuje: true, ...withReasons([...zostaje, 'opłacone po anulowaniu']) }),
       })
     await tx.order.update({ where: { id: order.id }, data: upd as never })
+    if (payment === 'PAID') await anulujLinkiZamowieniaTx(tx, order.id, actorId, POWOD_OPLACENIA, now, POWODY_CALEJ_KWOTY)
     await zamknijAlertyZwrotu(tx, order.id, now)
     await refreshShortageWait(tx, order.id, now) // pełny brak → termin 3 dni jak przy przyjęciu
     await tx.orderEvent.create({ data: { orderId, kind: 'OPLACONE_PO_ANULOWANIU', actorId, data: { short } } })
@@ -1686,6 +1691,9 @@ async function applyPaymentInTx(
   await tx.order.update({ where: { id: order.id }, data: { ...upd, flags: mergeFlags(current, flagi) } as never })
   // przełączenie na pobranie: klient płaci kurierowi, aktywny link do płatności online przestaje działać (jak /zaplac)
   if (payment === 'COD') await anulujLinkiZamowieniaTx(tx, order.id, actorId, POWOD_POBRANIA, now)
+  // opłacenie inną drogą (sklep, „Oznacz jako opłacone”): link na całą kwotę przestaje działać, żeby klient nie zapłacił
+  // drugi raz ze starego maila; „Dopłata” zostaje (A-596 W1). Wpłata z samego linku ustawia go wcześniej na OPŁACONY.
+  if (payment === 'PAID') await anulujLinkiZamowieniaTx(tx, order.id, actorId, POWOD_OPLACENIA, now, POWODY_CALEJ_KWOTY)
   if (anulowanieBezWplaty) await tx.orderEvent.create({ data: { orderId, kind: 'ANULOWANIE_ODLOZONE_ZDJETE', actorId, data: { powod: 'wpłata klienta' } } })
   await tx.orderEvent.create({ data: { orderId, kind: eventKind, actorId, data: { payment } } })
   if (wyjasnione) await tx.orderEvent.create({ data: { orderId, kind: 'WYJASNIONE', actorId, data: { status: upd.status, powod: 'pełna wpłata po niedopłacie' } } })

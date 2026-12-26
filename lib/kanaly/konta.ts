@@ -5,10 +5,10 @@
 // Self-host z env (`config.envPrefix`) zostaje jak był: pole nie jest w formularzu, a zapis go nie gubi.
 import type { Channel, Prisma, PrismaClient } from '@prisma/client'
 import type { AdapterManifest, ConfigField, SecretField } from '../adaptery/kontrakt'
-import { type AdapterRegistry, validateAccountConfig } from '../adaptery/rejestr'
-import { encryptionKeysFromEnv, type Env, setSecret } from '../sekrety'
+import { type AdapterRegistry, rodzinaAdaptera, validateAccountConfig } from '../adaptery/rejestr'
+import { encryptionKeysFromEnv, type Env, setSecret, zapiszSekretTx, zaszyfrujSekret } from '../sekrety'
 import { AdresError, checkShopUrlShape } from './adres'
-import { domyslnyTryb } from './tryb'
+import { domyslnyTryb, maEnvPrefix } from './tryb'
 import { czyPoleMeta, wykryteZBazy } from './woo-meta'
 import { uniewaznijKonto } from './rejestr-synchronizacji'
 import { wymusZapisWznawiania } from './wznawianie-ofert'
@@ -254,9 +254,71 @@ async function loadConfig(db: PrismaClient, ref: KontoRef) {
   return row
 }
 
+/** Serwer z adresu (protokół, host, port); nieczytelny adres = sam tekst, więc każda jego zmiana liczy się jako inny serwer. */
+export function serwerAdresu(v: unknown): string {
+  if (typeof v !== 'string' || !v.trim()) return ''
+  try {
+    return new URL(v.trim()).origin
+  } catch {
+    return v.trim()
+  }
+}
 
-/** Zmiana nazwy i ustawień konta (bez sekretów, bez trybów). */
-export async function zmienKonto(db: PrismaClient, ref: KontoRef, input: { name: string; form: Record<string, string> }, opts: KontoOpts): Promise<void> {
+/**
+ * Adres, w który da się wpisać dowolny serwer. Pola z wzorcem na stałe hosty (nie na subdomeny, które może założyć każdy) (np. Allegro: produkcja albo sandbox) nie
+ * liczą się: klucze i tak nie wyjdą poza dostawcę, a wpisanie jego adresu domyślnego nie zmienia serwera.
+ */
+const adresDowolny = (f: ConfigField) => isUrlField(f) && (!f.pattern || f.pattern.test('https://obcy-serwer.example'))
+
+/** Wartość z pliku serwera dla pola albo klucza konta z `envPrefix` (jak `withEnvInputs`); bez przedrostka = brak. */
+function zPlikuSerwera(env: Env, config: Record<string, unknown>, suffix: string | undefined): string | undefined {
+  return suffix && maEnvPrefix(config) ? env[`${String(config['envPrefix'])}_${suffix}`] : undefined
+}
+
+const zmianaSerwera = (m: AdapterManifest, before: Record<string, unknown>, config: Record<string, unknown>, env: Env): boolean =>
+  m.config.some((f) => adresDowolny(f) && serwerAdresu(before[f.key] || zPlikuSerwera(env, before, f.envSuffix)) !== serwerAdresu(config[f.key] || zPlikuSerwera(env, config, f.envSuffix)))
+
+/**
+ * Zapisane klucze należą do serwera, dla którego je podano: przy zmianie serwera poszłyby na nowy adres (test
+ * połączenia, odczyt zamówień), choć panel nigdy ich nie pokazuje. Dlatego w tej samej transakcji co nowy adres:
+ * - klucze, które ekran pokazuje jako pola, trzeba wkleić na nowo (brak = odmowa, nic się nie zapisuje),
+ * - pozostałe sekrety konta (klucz zapisu przy koncie przełączonym na „tylko odczyt”, trwające łączenie ze sklepem)
+ *   znikają, bo wróciłyby po ponownym przełączeniu rodzaju konta,
+ * - klucz z pliku serwera, którego ten ekran nie zna, blokuje zmianę: skasować może go tylko administrator.
+ * Blokada wierszy sekretów ustawia w kolejce klucze przychodzące właśnie ze sklepu (`przyjmijKluczeWoo`); znacznik
+ * łączenia idzie pierwszy, jak tam, żeby obie operacje się nie zakleszczyły.
+ */
+async function kluczeNowegoSerwera(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  ref: KontoRef,
+  m: AdapterManifest,
+  before: Record<string, unknown>,
+  nowe: Record<string, string>,
+  opts: KontoOpts,
+): Promise<{ zapisane: string[]; usuniete: string[] }> {
+  await tx.$queryRaw`SELECT id FROM "IntegrationSecret" WHERE "organizationId" = ${organizationId} AND channel::text = ${ref.channel} AND "channelAccountId" = ${ref.channelAccountId} ORDER BY (name = 'WOO_AUTORYZACJA') DESC, id FOR UPDATE`
+  const scope = { channel: ref.channel, channelAccountId: ref.channelAccountId }
+  const wBazie = (await tx.integrationSecret.findMany({ where: scope, select: { name: true } })).map((s) => s.name)
+  const pola = polaSekretow(m)
+  const zPliku = (s: SecretField) => !!zPlikuSerwera(opts.env, before, s.envSuffix)
+  const brak = pola.filter((s) => !nowe[s.name] && (wBazie.includes(s.name) || zPliku(s)))
+  if (brak.length) throw new KontoError(`Nowy adres sklepu to inny serwer. Wklej razem z nim klucze do tego serwera: ${brak.map((s) => s.description).join('; ')}`)
+  const rodzina = opts.registry.list().filter((x) => rodzinaAdaptera(x.adapterKey) === rodzinaAdaptera(m.adapterKey))
+  const obce = rodzina.flatMap((x) => x.secrets).filter((s) => !pola.some((p) => p.name === s.name) && zPliku(s))
+  if (obce.length) throw new KontoError(`Nowy adres sklepu to inny serwer, a w pliku konfiguracji serwera jest klucz do obecnego: ${[...new Set(obce.map((s) => s.description))].join('; ')}. Usuwa go administrator serwera.`)
+  const usuniete = wBazie.filter((n) => !(n in nowe))
+  if (usuniete.length) await tx.integrationSecret.deleteMany({ where: { ...scope, name: { in: usuniete } } })
+  for (const [n, v] of Object.entries(nowe)) await zapiszSekretTx(tx, organizationId, n, scope, zaszyfrujSekret(opts.env, organizationId, n, scope, v))
+  return { zapisane: Object.keys(nowe), usuniete }
+}
+
+/**
+ * Zmiana nazwy i ustawień konta (bez trybów). Klucze z formularza zapisuje osobno `zapiszSekrety`; wyjątek to zmiana
+ * serwera w adresie: nowe klucze i adres wchodzą wtedy jedną transakcją (`kluczeNowegoSerwera`). Zwraca nazwy kluczy
+ * zapisanych przy okazji (pusta lista = klucze z formularza jeszcze czekają na `zapiszSekrety`).
+ */
+export async function zmienKonto(db: PrismaClient, ref: KontoRef, input: { name: string; form: Record<string, string> }, opts: KontoOpts): Promise<string[]> {
   const row = await loadConfig(db, ref)
   const m = manifestOf(opts.registry, row.adapterKey)
   const name = cleanName(input.name)
@@ -267,17 +329,30 @@ export async function zmienKonto(db: PrismaClient, ref: KontoRef, input: { name:
     if (k in before) config[k] = before[k]
     else delete config[k]
   }
-  await db.$transaction(async (tx) => {
+  const secrets = sekretyZFormularza(m, input.form)
+  const nowySerwer = zmianaSerwera(m, before, config, opts.env)
+  if (nowySerwer) assertKeysReady(opts.env, secrets)
+  const zapisane = await db.$transaction(async (tx) => {
+    const klucze = nowySerwer ? await kluczeNowegoSerwera(tx, row.organizationId, ref, m, before, secrets, opts) : { zapisane: [], usuniete: [] }
     await tx.channelConfig.update({
       where: { organizationId_channel_channelAccountId: { organizationId: row.organizationId, channel: ref.channel, channelAccountId: ref.channelAccountId } },
       data: { name, config: config as Prisma.InputJsonValue },
     })
-    await audit(tx, ref, opts.actorId, { name: row.name, config: before }, { name, config })
-  })
+    await audit(tx, ref, opts.actorId, { name: row.name, config: before }, {
+      name,
+      config,
+      ...(klucze.zapisane.length ? { sekretyZmienione: klucze.zapisane } : {}),
+      ...(klucze.usuniete.length ? { sekretyUsuniete: klucze.usuniete } : {}),
+    })
+    return klucze.zapisane
+  }, { maxWait: 10_000, timeout: 20_000 })
+  // inny serwer = inny sklep: pełny zapis stanów (jak po nowych kluczach w `zapiszSekrety`)
+  if (nowySerwer) await uniewaznijKonto(db, ref).catch((e) => console.warn(`[rejestr-synchronizacji] ${ref.channel}/${ref.channelAccountId}: kasowanie skrótów po zmianie serwera nieudane (${e instanceof Error ? e.message : String(e)})`))
   // włączone automatyczne wznawianie: oferty już zakończone przy stanie dodatnim wracają od razu, nie dopiero w nocy.
   // Ustawienia są zapisane, więc błąd idzie tylko do logu (zapis dogoni nocna pełna synchronizacja)
   if (!wznawiaPoBrakuStanu(before) && wznawiaPoBrakuStanu(config))
     await wymusZapisWznawiania(db, ref, { config }).catch((e) => console.warn(`[wznawianie] ${ref.channel}/${ref.channelAccountId}: wymuszenie zapisu po włączeniu nieudane (${e instanceof Error ? e.message : String(e)})`))
+  return zapisane
 }
 
 /** Wklejenie nowych kluczy: puste pole = bez zmiany. Zwraca nazwy zapisanych (do komunikatu, bez wartości). */

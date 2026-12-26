@@ -9,7 +9,7 @@ import { ADRES_POBRANIA_PACZKI, paczkaProgramu, rozmiarDlaLudzi } from '@/lib/dr
 import { requirePermission } from '@/lib/panel/kontekst'
 import { tworcyKluczy } from '@/lib/api/zarzadzanie'
 import { ostatnieZlecenia, stanowiskaDlaPanelu } from '@/lib/druk/panel'
-import { agentDziala, drukarkiZBazy, opisRoli, TYP_LABEL, TYPY_ZLECEN, wartoscPrzypisania } from '@/lib/druk/role'
+import { agentDziala, drukarkiZBazy, MIN_WERSJA_AGENTA_PLIK, opisRoli, TYP_LABEL, TYPY_ZLECEN, wartoscPrzypisania, wersjaCoNajmniej, type TypZlecenia } from '@/lib/druk/role'
 import { ktoKorzystaZDrukarek, stanowiskaUstawien } from '@/lib/druk/stanowiska'
 import { NazwaStanowiska, NoweStanowisko, Routing, TokenStanowiska, WlaczWylacz, WydrukTestowy, type OpcjaDrukarki } from './formularz'
 
@@ -55,7 +55,13 @@ function PobierzProgram({ pobranie, wariant }: { pobranie: Pobranie; wariant: 'g
 export default async function Druk() {
   const ctx = await requirePermission('ustawienia')
   const now = new Date()
-  const [stanowiska, zlecenia, paczka, panel] = await Promise.all([stanowiskaUstawien(ctx.db), ostatnieZlecenia(ctx.db, 20), paczkaProgramu(), stanowiskaDlaPanelu(ctx.db, now)])
+  const [stanowiska, zlecenia, paczka, panel, rodzajePlikow] = await Promise.all([
+    stanowiskaUstawien(ctx.db),
+    ostatnieZlecenia(ctx.db, 20),
+    paczkaProgramu(),
+    stanowiskaDlaPanelu(ctx.db, now),
+    ctx.db.printFileKind.count({ where: { archivedAt: null } }),
+  ])
   const autorzyTokenow = await tworcyKluczy(ctx.db, stanowiska.flatMap((s) => (s.tokenAutorId ? [s.tokenAutorId] : [])))
   // drukarki wszystkich włączonych stanowisk firmy do wyboru w „Co na jakiej drukarce” (własne pierwsze)
   const wszystkieDrukarki = stanowiska
@@ -157,6 +163,12 @@ export default async function Druk() {
                 {s.agentVersion && <span className="chip">program druku {s.agentVersion}</span>}
               </span>
             </div>
+
+            {rodzajePlikow > 0 && !s.disabledAt && s.lastReportAt && !wersjaCoNajmniej(s.agentVersion, MIN_WERSJA_AGENTA_PLIK) && (
+              <p className="banner blue" role="status">
+                Druk plików produktów wymaga programu druku {MIN_WERSJA_AGENTA_PLIK} lub nowszego. Pobierz program i zainstaluj go ponownie na tym komputerze.
+              </p>
+            )}
 
             <h3 className="small druk-h3">
               Drukarki (z ostatniego raportu programu druku)
@@ -291,7 +303,7 @@ export default async function Druk() {
                   </td>
                   <td data-label="Stanowisko">{z.station.name}</td>
                   <td data-label="Co">
-                    {TYP_LABEL[z.type]} <span className="chip">{ZRODLO[z.source]}</span>
+                    {TYP_LABEL[z.type] ?? z.type} <span className="chip">{ZRODLO[z.source]}</span>
                     {z.summary && <div className="small muted zawijaj">{z.summary}</div>}
                   </td>
                   <td data-label="Drukarka" className="small">

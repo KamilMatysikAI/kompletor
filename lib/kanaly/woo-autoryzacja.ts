@@ -18,7 +18,7 @@ import type { AdapterRegistry } from '../adaptery/rejestr'
 import { ORG_ID_RE, organizationIdOf } from '../db'
 import { deleteSecret, encryptionKeysFromEnv, type Env, resolveSecrets, setSecret } from '../sekrety'
 import { AdresError, checkShopUrlShape } from './adres'
-import { kodKonta, KontoError, type KontoRef } from './konta'
+import { kodKonta, KontoError, type KontoRef, serwerAdresu } from './konta'
 import { zlecTestPoNaprawie } from './zadania'
 
 export const WOO_AUTORYZACJA = 'WOO_AUTORYZACJA'
@@ -122,13 +122,15 @@ interface Trwajaca {
   zakres: ZakresWoo
   wazneDo: string
   rozpoczal: string
+  /** Serwer sklepu, do którego poszedł link: klucze z niego nie trafią do konta przestawionego w międzyczasie na inny. */
+  serwer: string
 }
 
 function czytajTrwajaca(raw: string | undefined): Trwajaca | null {
   if (!raw) return null
   try {
     const t = JSON.parse(raw) as Trwajaca
-    if (typeof t.n === 'string' && czyZakresWoo(t.zakres) && typeof t.wazneDo === 'string' && !Number.isNaN(Date.parse(t.wazneDo))) return t
+    if (typeof t.n === 'string' && czyZakresWoo(t.zakres) && typeof t.serwer === 'string' && typeof t.wazneDo === 'string' && !Number.isNaN(Date.parse(t.wazneDo))) return t
   } catch {
     // niżej
   }
@@ -200,7 +202,7 @@ export async function rozpocznijWooAuth(
   const now = opts.now ?? new Date()
   const wazneDo = new Date(now.getTime() + WAZNOSC_MS)
   const n = randomBytes(24).toString('base64url')
-  const t: Trwajaca = { n, zakres, wazneDo: wazneDo.toISOString(), rozpoczal: now.toISOString() }
+  const t: Trwajaca = { n, zakres, wazneDo: wazneDo.toISOString(), rozpoczal: now.toISOString(), serwer: serwerAdresu(baseUrl) }
   await setSecret(db, WOO_AUTORYZACJA, JSON.stringify(t), opts.env, scopeOf(ref))
   await audit(db, ref, opts.actorId, { wooAutoryzacja: 'rozpoczeta', zakres })
   const userId = podpiszZnacznik(opts.env, { o: organizationIdOf(db), a: ref.channelAccountId, n, e: Math.floor(wazneDo.getTime() / 1000) })
@@ -311,12 +313,18 @@ export async function przyjmijKluczeWoo(
     WOO_AUTORYZACJA,
     [READ.key, READ.secret],
     deps.env,
-    async (cur, zapisz) => {
+    async (cur, zapisz, tx) => {
       const t = czytajTrwajaca(cur[WOO_AUTORYZACJA])
       const a = Buffer.from(sp.z.n)
       // inny znacznik = stary link (zastąpiony nowym) albo podróbka: bieżącego łączenia nie ruszamy
       if (!t || a.length !== Buffer.byteLength(t.n) || !timingSafeEqual(a, Buffer.from(t.n))) return { status: 409, kod: 'zuzyty' }
       if (Date.parse(t.wazneDo) <= now.getTime()) {
+        await zapisz({}, [WOO_AUTORYZACJA])
+        return { status: 410, kod: 'wygasl' }
+      }
+      const konto = await tx.channelConfig.findFirst({ where: scopeOf(ref), select: { config: true } })
+      if (serwerAdresu((konto?.config as Record<string, unknown> | undefined)?.['baseUrl']) !== t.serwer) {
+        // adres konta zmieniony w trakcie łączenia: te klucze są do poprzedniego sklepu
         await zapisz({}, [WOO_AUTORYZACJA])
         return { status: 410, kod: 'wygasl' }
       }

@@ -22,7 +22,7 @@ export interface StanKarty {
 }
 
 const ID = /^[a-z0-9]{1,40}$/i
-const POLA = ['sku', 'nazwa', 'ean', 'opis', 'waga', 'dlugosc', 'szerokosc', 'wysokosc', 'prog', 'lokalizacja', 'cena', 'vat', 'cenaZakupu', 'grupa', 'przedsprzedaz', 'przedsprzedazLimit', 'przedsprzedazOd', 'przedsprzedazTryb']
+const POLA = ['sku', 'nazwa', 'ean', 'opis', 'waga', 'dlugosc', 'szerokosc', 'wysokosc', 'prog', 'lokalizacja', 'cena', 'vat', 'cenaZakupu', 'grupa', 'przedsprzedaz', 'przedsprzedazLimit', 'przedsprzedazOd', 'przedsprzedazTryb', 'etykieta_sklad', 'etykieta_masa', 'etykieta_tytul', 'etykieta_przygotowanie', 'etykieta_kolor', 'etykieta_krotka_nazwa']
 
 export async function zapiszKarte(_prev: StanKarty, form: FormData): Promise<StanKarty> {
   const ctx = await requirePermission('produkty.dodawanie')

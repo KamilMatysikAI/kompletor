@@ -1,4 +1,4 @@
-// Etykieta produktu (dawna „etykieta tył” z BL): nazwa, skład/opis, masa, partia, data.
+// Etykieta produktu (dawna „etykieta tył” z BL): nazwa, skład/opis, masa, partia, data, opcjonalna stopka.
 // Rozmiar parametrem (domyślnie 100 × 50 mm); tekst zmniejszany, aż zmieści się na etykiecie.
 import type { EtykietaProduktuDane, EtykietaProduktuOpcje } from './typy'
 import { FONT, FONT_B, MM, doBufora, formatData, nowyDokument, tekstJednaLinia, wysokoscTekstu, type Dokument } from './wspolne'
@@ -53,9 +53,21 @@ function rysuj(doc: Dokument, d: EtykietaProduktuDane, szer: number, wys: number
   const rDolu = Math.max(6, 8 * skala)
   const hDolu = linieDolu.length * (rDolu + 3)
 
+  // Stopka (stały tekst rodzaju, np. producent): na samym dole, pod linią masy/daty, najwyżej ok. 1/3 wysokości;
+  // czcionka od ok. 6 pt w dół do 4 pt, potem ucięcie z „…”. Bez stopki układ bez zmian.
+  const stopka = d.stopka?.replace(/\r\n?/g, '\n').trim()
+  let hStopki = 0
+  let rStopki = 0
+  if (stopka) {
+    const hStopkiMax = (wys - 2 * MARG) / 3
+    rStopki = dopasujRozmiar(doc, stopka, FONT, w, hStopkiMax, Math.max(4.5, 6 * skala), 4)
+    hStopki = Math.min(wysokoscTekstu(doc, stopka, FONT, rStopki, w), hStopkiMax)
+  }
+  const odstepStopki = hStopki ? 2 : 0
+
   // Nazwa: maks. 40% wysokości, od 14 pt w dół; bez składu całe pole nad stopką (26.10.2026).
   const sklad = d.sklad?.trim()
-  const hDostepna = wys - 2 * MARG - hDolu - (hDolu ? 3 : 0)
+  const hDostepna = wys - 2 * MARG - hDolu - (hDolu ? 3 : 0) - hStopki - odstepStopki
   const hNazwyMax = sklad ? hDostepna * 0.4 : hDostepna
   const rNazwy = dopasujRozmiar(doc, d.nazwa, FONT_B, w, hNazwyMax, 14 * skala, 7)
   doc.font(FONT_B).fontSize(rNazwy).text(d.nazwa, MARG, MARG, { width: w, height: hNazwyMax, ellipsis: '…' })
@@ -68,10 +80,17 @@ function rysuj(doc: Dokument, d: EtykietaProduktuDane, szer: number, wys: number
     doc.font(FONT).fontSize(rS).text(sklad, MARG, yS, { width: w, height: hS, ellipsis: '…', lineGap: 0 })
   }
 
-  let y = wys - MARG - hDolu
+  let y = wys - MARG - hStopki - odstepStopki - hDolu
   if (hDolu) doc.save().moveTo(MARG, y - 2).lineTo(MARG + w, y - 2).lineWidth(0.5).stroke().restore()
   for (const l of linieDolu) {
     tekstJednaLinia(doc, l, MARG, y + 1, w, { font: FONT_B, rozmiar: rDolu })
     y += rDolu + 3
+  }
+
+  if (stopka) {
+    const yS = wys - MARG - hStopki
+    // bez linii masy/daty stopkę oddziela od składu cienka linia
+    if (!hDolu) doc.save().moveTo(MARG, yS - 1.5).lineTo(MARG + w, yS - 1.5).lineWidth(0.3).stroke().restore()
+    doc.font(FONT).fontSize(rStopki).text(stopka, MARG, yS, { width: w, height: hStopki, ellipsis: '…', lineGap: 0 })
   }
 }

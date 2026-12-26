@@ -14,6 +14,7 @@ import type { PreparedParcel } from '@/lib/adaptery/kontrakt'
 import { GABARYTY, gabarytyDla, isGabaryt, type Gabaryt } from '@/lib/stanowisko/gabaryty'
 import type { ZamowienieStanowiska } from '@/lib/stanowisko/zamowienia'
 import { LICZENIE_PRZESYLKI, maLiczeniePrzesylki } from './moduly'
+import { szablonGabarytu, zastosujSzablonGabarytu, type WpisGabarytu } from './gabaryty-firmy'
 import { wagaZeSkladu } from './przesylka'
 
 export const RODZAJE_DODATKOWEJ = {
@@ -70,15 +71,17 @@ export function walidujDodatkowa(
  * Moduł bez liczenia przesyłki = null.
  */
 export function paczkaDodatkowej(
-  z: Pick<ZamowienieStanowiska, 'carrier' | 'pozycje'>,
+  z: Pick<ZamowienieStanowiska, 'carrier' | 'pozycje'> & { metodaDostawy?: string | null },
   adapterKey: string,
   config: Record<string, unknown>,
   gabaryt: Gabaryt,
   punktOdbioru: string | null,
+  /** ustawienie gabarytów firmy; puste = stałe z kodu. */
+  gabarytyFirmy: readonly WpisGabarytu[] = [],
 ): PreparedParcel | null {
   if (!maLiczeniePrzesylki(adapterKey) || !z.carrier) return null
   const waga = wagaZeSkladu(z.pozycje)
-  const parcel = LICZENIE_PRZESYLKI[adapterKey](
+  const parcel = zastosujSzablonGabarytu(LICZENIE_PRZESYLKI[adapterKey](
     {
       carrier: z.carrier,
       courierCode: config['courierCode'],
@@ -95,7 +98,7 @@ export function paczkaDodatkowej(
       pickupPoint: punktOdbioru,
     },
     config,
-  )
+  ), szablonGabarytu(gabarytyFirmy, gabaryt, z.metodaDostawy ?? null))
   return { ...parcel, codAmount: null, problems: parcel.problems.filter((p) => !p.kod.startsWith('pobranie')) }
 }
 

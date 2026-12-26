@@ -6,7 +6,7 @@ import type { PrismaClient } from '@prisma/client'
 import { defaultRegistry } from '@/lib/adaptery/domyslne'
 import { filtrujPolaWp } from '@/lib/adaptery/suita-kontraktowa'
 import { kontoEkran } from '@/lib/kanaly/dane'
-import { dodajKonto, KontoError, uzyjPolaMeta } from '@/lib/kanaly/konta'
+import { dodajKonto, KontoError, uzyjPolaMeta, zmienKonto } from '@/lib/kanaly/konta'
 import { ustawZapisKonta } from '@/lib/kanaly/tryb'
 import { anulujWooAuth, powrotWoo, przyjmijKluczeWoo, rozpocznijWooAuth, stanWoo, WOO_AUTORYZACJA } from '@/lib/kanaly/woo-autoryzacja'
 import { KANAL_TEST_JOB, wykonajTestPolaczenia } from '@/lib/kanaly/zadania'
@@ -96,6 +96,21 @@ describe('Połącz z WooCommerce', () => {
     const trzeci = await rozpocznijWooAuth(db, a, 'read', { ...OPTS, now: T })
     expect(await przyjmijKluczeWoo(postZeSklepu(trzeci), { env: ENV, now: new Date(T.getTime() + 16 * 60_000), db: dbFor })).toEqual({ status: 410, kod: 'wygasl' })
     expect(await db.job.count({ where: { kind: KANAL_TEST_JOB } })).toBe(0)
+  })
+
+  it('adres konta zmieniony w trakcie łączenia: klucze poprzedniego sklepu nie trafiają do konta', async () => {
+    const a = await konto()
+    const zeSklepu = ['WOO_CONSUMER_KEY', WOO_AUTORYZACJA]
+    const czytaj = () => resolveSecrets(db, zeSklepu, { env: ENV, envFallback: false }, SCOPE(a))
+    const l1 = await rozpocznijWooAuth(db, a, 'read', { ...OPTS, now: T })
+    await zmienKonto(db, a, { name: 'Sklep Woo', form: { baseUrl: 'https://inny.example' } }, OPTS)
+    expect(await czytaj()).toEqual({}) // zmiana serwera kończy łączenie
+    expect(await przyjmijKluczeWoo(postZeSklepu(l1), { env: ENV, now: T, db: dbFor })).toEqual({ status: 409, kod: 'zuzyty' })
+    // adres podmieniony z pominięciem ekranu: znacznik zostaje, ale jest do innego serwera
+    const l2 = await rozpocznijWooAuth(db, a, 'read', { ...OPTS, now: T })
+    await db.channelConfig.updateMany({ where: SCOPE(a), data: { config: { baseUrl: 'https://trzeci.example' } } })
+    expect(await przyjmijKluczeWoo(postZeSklepu(l2), { env: ENV, now: T, db: dbFor })).toEqual({ status: 410, kod: 'wygasl' })
+    expect(await czytaj()).toEqual({})
   })
 
   it('anulowanie: znacznik skasowany, POST ze sklepu odrzucony, wcześniejsze klucze zostają', async () => {

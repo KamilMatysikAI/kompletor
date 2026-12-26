@@ -41,7 +41,7 @@ import { advisoryLock, alert, runTx } from '../rdzen/stan'
 import { TransitionError } from '../rdzen/statusy'
 import { walutaZamowieniaPoId } from '../rdzen/waluta'
 import type { Env, SecretSource } from '../sekrety'
-import { GABARYTY, gabarytyDla, type Gabaryt } from '../stanowisko/gabaryty'
+import { GABARYTY, gabarytyDla, przyciskiGabarytow, type Gabaryt, type PrzyciskGabarytu } from '../stanowisko/gabaryty'
 import { wczytajZamowienia, type ZamowienieStanowiska } from '../stanowisko/zamowienia'
 import type { FetchLike } from '../zrodla/http'
 import { enqueue } from '../worker/kolejka'
@@ -57,6 +57,7 @@ import { zglosNumerNadania } from './zdarzenia'
 import { odciskReferencji } from './zlecenie-orlenpaczka'
 import { odciskGls } from './gls'
 import { konfiguracjaZKontem } from './ustawienia-konta'
+import { czytajGabarytyFirmy } from './gabaryty-firmy'
 import { problemTelefonu } from './telefon'
 import { CARRIER_LABEL, numerDoPokazaniaPelny } from '../panel/format'
 import { nazwyOsobFirmy } from '../panel/ustawienia-rezerwacji'
@@ -224,12 +225,24 @@ export async function bramkaTrybu(
   return null
 }
 
+/**
+ * Przyciski gabarytów dla „Utwórz przesyłkę” po ustawieniach firmy („Gabaryty paczek”): nazwa firmy, bez wyłączonych.
+ * Gabaryt z ostatniego pakowania zostaje na liście także po wyłączeniu (okno po „Spakowano” pokazuje tylko jego).
+ */
+async function przyciskiNadania(db: Db, z: { id: string; carrier: Parameters<typeof gabarytyDla>[0]; metodaDostawy: string | null }, zPakowania: boolean): Promise<PrzyciskGabarytu[]> {
+  const [org, drill] = await Promise.all([
+    db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } }),
+    zPakowania ? db.packDrill.findFirst({ where: { orderId: z.id, parcelSize: { not: null } }, orderBy: { startedAt: 'desc' }, select: { parcelSize: true } }) : null,
+  ])
+  return przyciskiGabarytow(czytajGabarytyFirmy(org?.settings), gabarytyDla(z.carrier), z.metodaDostawy, drill?.parcelSize ?? null)
+}
+
 /** Czy i dlaczego nie wolno utworzyć przesyłki zamówienia. Tylko odczyt, bez sieci. */
 export async function bramkaNadania(db: Db, orderId: string, deps: DepsNadania = {}): Promise<BramkaNadania | null> {
   organizationIdOf(db)
   const [z] = await wczytajZamowienia(db, [orderId])
   if (!z) return null
-  const gabaryty = gabarytyDla(z.carrier).map((kod) => ({ kod, nazwa: GABARYTY[kod] }))
+  const gabaryty = await przyciskiNadania(db, z, true)
   const wynik = (powod: string | null, extra: Partial<BramkaNadania> = {}): BramkaNadania => ({ powod, nieDotyczy: false, gabaryty, carrier: z.carrier, regula: null, modul: null, ...extra })
   const nd = powodNieDotyczy({ status: z.status, carrier: z.carrier, tylkoBezStanu: z.tylkoBezStanu, liczbaPozycji: z.pozycje.length, ponownaWysylka: z.ponownaWysylka })
   if (nd) return wynik(nd, { nieDotyczy: true })
@@ -602,6 +615,24 @@ async function zapiszWynik(db: Db, s: Shipment, adapter: ChannelAdapter & Shipme
 // naraz albo „Sprawdź” ścigające się z oryginalnym wywołaniem dają jedno PRZESYLKA_UTWORZONA i jedno
 // NUMER_NADANIA_GOTOWY; przegrany dostaje przesyłkę zapisaną przez zwycięzcę, bez zdarzeń, „Do wysłania” i etykiety.
 // `slad` = rozstrzygnięcie ręczne: wpis AuditLog w tej samej transakcji.
+/**
+ * Nazwa gabarytu firmy („Gabaryty paczek”) z chwili nadania, do historii przesyłek: późniejsza zmiana nazwy w ustawieniach
+ * nie przepisuje starych przesyłek. Tylko opis: błąd odczytu = null (historia pokaże nazwę domyślną), nadanie idzie dalej.
+ */
+async function nazwaGabarytuFirmy(db: Db, s: Pick<Shipment, 'orderId' | 'parcelSize'>): Promise<string | null> {
+  if (!s.parcelSize || !(s.parcelSize in GABARYTY)) return null
+  const kod = s.parcelSize as Gabaryt
+  try {
+    const [org, z] = await Promise.all([
+      db.organization.findUnique({ where: { id: organizationIdOf(db) }, select: { settings: true } }),
+      db.order.findUnique({ where: { id: s.orderId }, select: { deliveryMethod: true } }),
+    ])
+    return przyciskiGabarytow(czytajGabarytyFirmy(org?.settings), [kod], z?.deliveryMethod ?? null, kod)[0]?.nazwa ?? null
+  } catch {
+    return null
+  }
+}
+
 async function zakonczUtworzona(
   db: Db,
   s: Shipment,
@@ -622,6 +653,7 @@ async function zakonczUtworzona(
     return { wynik: 'NIEJEDNOZNACZNA', przesylka: w, istniala: false }
   }
   const numer = await numerNadania(adapter, externalRef, true)
+  const gabarytNazwa = s.extraNo > 0 ? null : await nazwaGabarytuFirmy(db, s)
   const actorId = `user:${o.userId}`
   const w = await runTx(db, async (tx) => {
     await advisoryLock(tx, kluczBlokadyPrzesylki(s.orderId))
@@ -632,7 +664,7 @@ async function zakonczUtworzona(
     // przesyłkę”) i bez zgłoszenia numeru do sklepu: w kanale zostaje numer głównej przesyłki.
     if (s.extraNo > 0) {
       await tx.orderEvent.create({ data: { orderId: s.orderId, kind: PRZESYLKA_DODATKOWA, actorId, data: { przesylka: s.id, przewoznik: s.carrier, numerDodatkowej: s.extraNo, rodzaj: s.extraKind, ...(numer.numer ? { numerNadaniaDodatkowej: numer.numer } : {}), ...(o.slad ? { rozstrzygniecie: 'RECZNE' } : {}), ...(o.uwaga ? { uwaga: o.uwaga } : {}) } } })
-    } else await tx.orderEvent.create({ data: { orderId: s.orderId, kind: 'PRZESYLKA_UTWORZONA', actorId, data: { przesylka: s.id, przewoznik: s.carrier, ...(numer.numer ? { nadanie: numer.numer } : {}), ...(o.slad ? { rozstrzygniecie: 'RECZNE' } : {}), ...(o.uwaga ? { uwaga: o.uwaga } : {}) } } })
+    } else await tx.orderEvent.create({ data: { orderId: s.orderId, kind: 'PRZESYLKA_UTWORZONA', actorId, data: { przesylka: s.id, przewoznik: s.carrier, ...(gabarytNazwa ? { gabarytNazwa } : {}), ...(numer.numer ? { nadanie: numer.numer } : {}), ...(o.slad ? { rozstrzygniecie: 'RECZNE' } : {}), ...(o.uwaga ? { uwaga: o.uwaga } : {}) } } })
     if (numer.numer && s.extraNo === 0) await zglosNumerNadania(tx, { shipmentId: s.id, orderId: s.orderId, packageNo: s.packageNo, carrier: s.carrier, adapterKey: s.adapterKey, trackingNumber: numer.numer }, actorId)
     if (o.slad) await tx.auditLog.create({ data: { entity: ROZSTRZYGNIECIE_AUDIT, entityId: s.id, actorId, after: { ...o.slad, orderId: s.orderId, reference: s.reference } } })
     await zamknijAlert(tx, s.id, now)
@@ -724,7 +756,7 @@ export async function bramkaDodatkowej(db: Db, orderId: string, deps: DepsNadani
   // po błędzie przewoźnika okno wraca do tego samego numeru (ta sama referencja), zamiast otwierać kolejną paczkę
   const poBledzie = await db.shipment.findFirst({ where: { orderId, packageNo: o.packageNo, extraNo: { gte: 1 }, state: 'BLAD' }, orderBy: { extraNo: 'asc' }, select: { extraNo: true } })
   const nastepnyNumer = poBledzie?.extraNo ?? (najwyzszy._max.extraNo ?? 0) + 1
-  const gabaryty = gabarytyDla(z.carrier).map((kod) => ({ kod, nazwa: GABARYTY[kod] }))
+  const gabaryty = await przyciskiNadania(db, z, false)
   // dodatkowa w trakcie albo niejasna u przewoźnika: kolejna mogłaby dać drugą etykietę na to samo
   const wToku = await db.shipment.findFirst({ where: { orderId, packageNo: o.packageNo, extraNo: { gte: 1 }, state: { in: NIEROZSTRZYGNIETE } }, orderBy: { extraNo: 'asc' }, select: { id: true, extraNo: true, state: true, updatedAt: true, adapterKey: true, reference: true } })
   const doSprawdzenia = wToku
@@ -832,7 +864,8 @@ export async function utworzDodatkowa(db: Db, z: ZlecenieDodatkowej, deps: DepsN
   }
   if (!odb.recipient) return { wynik: 'ODMOWA', powod: 'Brak danych odbiorcy: odśwież dane klienta z kanału albo popraw adres na karcie zamówienia.' }
   const [zs] = await wczytajZamowienia(db, [o.id])
-  const parcel = zs ? paczkaDodatkowej(zs, key, regula.config, v.wejscie.gabaryt, odb.punktOdbioru?.kod ?? null) : null
+  const org = await db.organization.findUnique({ where: { id: organizationId }, select: { settings: true } })
+  const parcel = zs ? paczkaDodatkowej(zs, key, regula.config, v.wejscie.gabaryt, odb.punktOdbioru?.kod ?? null, czytajGabarytyFirmy(org?.settings)) : null
   if (!parcel) return { wynik: 'ODMOWA', powod: 'Ten moduł przewoźnika nie liczy paczki: wybierz inny moduł.' }
   // telefon wymagany przez moduł (jak w podglądzie głównej przesyłki): brak = odmowa bez wywołania przewoźnika
   const telefon = problemTelefonu(key, CARRIER_LABEL[regula.carrier], odb.recipient)
@@ -1409,12 +1442,15 @@ export async function widokPrzesylki(db: Db, orderId: string, now = new Date(), 
   if (!s) return null
   const zdarzenie =
     s.state === 'UTWORZONA' ? await db.orderEvent.findFirst({ where: { orderId, kind: 'PRZESYLKA_UTWORZONA', data: { path: ['przesylka'], equals: s.id } }, orderBy: { createdAt: 'desc' }, select: { data: true } }) : null
-  const uwaga = (zdarzenie?.data as { uwaga?: unknown } | null | undefined)?.uwaga
+  const daneZd = zdarzenie?.data as { uwaga?: unknown; gabarytNazwa?: unknown } | null | undefined
+  const uwaga = daneZd?.uwaga
+  // nazwa gabarytu firmy z chwili nadania (zdarzenie), a dla starszych przesyłek nazwa domyślna
+  const gabarytNazwa = typeof daneZd?.gabarytNazwa === 'string' && daneZd.gabarytNazwa ? daneZd.gabarytNazwa : null
   return {
     id: s.id,
     stan: s.state,
     przewoznik: s.carrier,
-    gabaryt: s.parcelSize && s.parcelSize in GABARYTY ? GABARYTY[s.parcelSize as Gabaryt] : s.parcelSize,
+    gabaryt: gabarytNazwa ?? (s.parcelSize && s.parcelSize in GABARYTY ? GABARYTY[s.parcelSize as Gabaryt] : s.parcelSize),
     numer: s.trackingNumber,
     link: s.state === 'UTWORZONA' ? linkSledzeniaPanelu(s.carrier, s.trackingNumber, s.adapterKey) : null,
     etykieta: !!s.labelCiphertext,

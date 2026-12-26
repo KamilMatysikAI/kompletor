@@ -110,6 +110,17 @@ describe('1. ustawienia karty „Odbicia”', () => {
     expect(JSON.stringify(log)).not.toContain('tajne-haslo-imap')
     expect(log.after).toMatchObject({ haslo: 'zmienione', host: 'imap.example.com' })
   })
+
+  it('zmiana serwera, portu, szyfrowania albo loginu bez hasła odrzucona; inne pola bez hasła przechodzą', async () => {
+    await zapiszUstawieniaOdbic(a, wejscie(), 'osoba', ENV)
+    for (const over of [{ host: 'imap.obcy.example' }, { port: '1993' }, { bezpieczenstwo: 'STARTTLS', port: '143' }, { login: 'inny@example.com' }, { host: '', port: '', enabled: false }])
+      await expect(zapiszUstawieniaOdbic(a, wejscie({ haslo: '', ...over }), 'osoba', ENV)).rejects.toThrow(/wpisz jeszcze raz hasło skrzynki/)
+    expect(await a.mailSettings.findFirstOrThrow()).toMatchObject({ imapHost: 'imap.example.com', imapPort: 993, imapUsername: 'odbicia@example.com' })
+    await zapiszUstawieniaOdbic(a, wejscie({ haslo: '', folder: 'Odbicia' }), 'osoba', ENV)
+    expect((await a.mailSettings.findFirstOrThrow()).imapFolder).toBe('Odbicia')
+    await zapiszUstawieniaOdbic(a, wejscie({ haslo: '', usunHaslo: true, enabled: false, host: 'imap.obcy.example' }), 'osoba', ENV)
+    expect(await a.integrationSecret.count({ where: { name: IMAP_PASSWORD } })).toBe(0)
+  })
 })
 
 describe('2–4. przebieg czytnika', () => {

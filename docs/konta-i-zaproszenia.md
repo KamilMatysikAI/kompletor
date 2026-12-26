@@ -25,9 +25,12 @@ systemowy z firmą w każdym zapytaniu.
 Ustawienia → Zespół i dostęp → Użytkownicy i uprawnienia → „Dodaj osobę”:
 
 - nowy adres: konto z hasłem startowym pokazanym raz osobie dodającej;
-- adres istniejącego konta: tylko dostęp do firmy; hasło, imię i nazwisko zostają takie, jak w koncie (komunikat to
-  mówi);
-- CLI `npm run uzytkownik -- dodaj | dostep | odbierz | haslo | lista | sprzataj` działa jak dotąd.
+- adres istniejącego konta bez innej firmy: tylko dostęp do firmy; hasło, imię i nazwisko zostają takie, jak w koncie
+  (komunikat to mówi);
+- adres konta z innej firmy na tym samym serwerze: odmowa. Konto mogła założyć tamta firma i dalej znać hasło, więc
+  dostęp dodaje administrator serwera: sprawdza tożsamość osoby, nadaje nowe hasło (`haslo`), potem dostęp (`dostep`).
+  `dodaj` odmawia tak samo. Liczy się też dawne członkostwo w firmie demo;
+- CLI `npm run uzytkownik -- dodaj | dostep | odbierz | haslo | lista | sprzataj`.
 
 ## Hosting (`APP_MODE=hosted`, wiele firm w jednej bazie): zaproszenia
 
@@ -39,30 +42,26 @@ ma). Dostęp powstaje dopiero wtedy, gdy zaproszona osoba sama je przyjmie.
   (także te same zapytania do bazy, więc i czas). Inny komunikat dostają tylko osoby z listy tej firmy, bo i tak je
   widać: aktywna („ma już dostęp”) i wyłączona („Włącz dostęp ponownie” przy nazwisku: z kontrolą, nie
   zaproszeniem).
-- **Granica trybu kopiowania linku.** Z dostawcą wysyłki (e-mail) firma nie sprawdzi, czy adres
-  ma konto: link dostaje wyłącznie zaproszona osoba. W trybie kopiowania linku (`copyLinkSender`: firma bez poczty)
-  zapraszający trzyma link, więc może przyjąć zaproszenie sam: dowie się wtedy, czy adres ma konto (droga „Nie mam
-  konta” nie przejdzie), a gdy nie ma: założy je z hasłem, które zna. Dlatego konto założone z linku, którego nie
-  doręczył dostawca (`Invitation.delivered = false`), dostaje `mustChangePassword`: prawdziwa osoba przy
-  pierwszym logowaniu ustawia własne hasło. Wyroczni i zajęcia cudzego adresu to nie zamyka: **sprzedaż hostingu
-  obcym firmom dopiero z transportem e-mail**. Transport już jest (niżej „Wysyłka”); firma bez ustawionej
-  poczty dalej pracuje w trybie kopiowania linku, więc przed sprzedażą hostingu obcym firmom poczta firmy musi być
-  ustawiona (albo hosting dostaje pocztę instancji).
+- **Link dowodzi, że ktoś czyta skrzynkę zaproszonego**, dlatego idzie wyłącznie pocztą instalacji (`RESET_SMTP_*`),
+  jak reset hasła, i nigdy nie wraca do zapraszającego. Serwer poczty firmy ustawia każdy z uprawnieniem „ustawienia”,
+  więc zaproszeń nie dostaje.
+- **Granica trybu kopiowania linku** (instalacja bez `RESET_SMTP_*` albo bez `POCZTA_WYSYLKA=1`). Zapraszający trzyma
+  link, więc może przyjąć zaproszenie sam: dowie się, czy adres ma konto, a gdy nie ma, założy je z hasłem, które zna.
+  Konto z takiego linku (`Invitation.delivered = false`) dostaje `mustChangePassword`, ale to nie zamyka ani
+  sprawdzania adresów, ani zajęcia cudzego adresu. **Hosting dla obcych firm tylko z ustawioną pocztą instalacji.**
 - **Zaproszenie na właściciela zastępuje i cofa tylko właściciel**: nowe zaproszenie na ten sam adres cofa
   otwarte, więc osoba bez roli właściciela dostaje odmowę, gdy otwarte zaproszenie na ten adres jest na właściciela.
 - **Link** `PANEL_URL/zaproszenie?t=<token>` jest ważny 7 dni, jednorazowy, do cofnięcia. Nowe zaproszenie na ten sam
   adres cofa poprzednie. W bazie jest tylko skrót tokenu; token nie trafia do logu ani do AuditLog.
 - **Wysyłka:** panel podaje `zaproszeniaPoczta` (`lib/poczta/zaproszenia.ts`) jako `InvitationSender`.
-  Gdy firma ma ustawiony serwer poczty (Ustawienia → Komunikacja i poczta → Poczta), serwer nie odrzucił logowania i instancja ma
-  `POCZTA_WYSYLKA=1`, link idzie mailem „Zaproszenie do firmy” wyłącznie do zaproszonej osoby, a `delivered = true`
-  dopiero, gdy serwer przyjął mail. Osoba dodająca widzi „Link wysłaliśmy na ten adres”, linku nie dostaje. Bez tych
-  warunków, przy odmowie serwera albo wyniku niepewnym działa jak `copyLinkSender`: link pokazuje się raz osobie
-  zapraszającej do skopiowania (jak hasło startowe: nie w adresie strony, nie w logu), konto z niego ma hasło do zmiany.
-  Jedna wysyłka na zaproszenie (wpis „zaproszenie:<id>” w Ostatnich mailach, adres zamaskowany); ponowienie = nowe
-  zaproszenie. Włącznik „Wysyłaj maile z planu akcji” zaproszeń nie dotyczy (jak reset hasła).
-  Hamulce: limit godzinowy maili firmy (to samo zapytanie co wysyłka z planu, zaproszenia się
-  do niego liczą), najwyżej 3 maile z zaproszeniem na godzinę na adres (po masce adresu) i 20 na godzinę w firmie;
-  przekroczenie = link do skopiowania. Czas oczekiwania na serwer poczty w akcji panelu: 10 s na krok.
+  Przy gotowej poczcie instalacji link idzie mailem „Zaproszenie do firmy” (marka Kompletora i nazwa firmy) wyłącznie
+  do zaproszonej osoby, a `delivered = true` dopiero, gdy serwer przyjął mail. Osoba dodająca widzi „Link wysłaliśmy na
+  ten adres”. Odmowa serwera, wynik niepewny albo popsuta konfiguracja (`RESET_SMTP_HOST` jest,
+  reszta zła): panel pokazuje błąd, link się nie pokazuje, nowe zaproszenie traci ważność, a zastąpione przez nie wraca. Bez poczty instalacji link pokazuje się raz osobie zapraszającej do
+  skopiowania (jak hasło startowe: nie w adresie strony, nie w logu).
+  Jedna wysyłka na zaproszenie (wpis „zaproszenie:<id>” w Ostatnich mailach, adres zamaskowany). Hamulce przed
+  założeniem zaproszenia: najwyżej 3 na godzinę na adres i 20 na godzinę w firmie. Czas oczekiwania na serwer
+  poczty w akcji panelu: 10 s na krok.
 - **`PANEL_URL`** (`.env.example`) to adres panelu do linków, nigdy z nagłówka Host. Bez niej zaproszenia w hostingu
   dają czytelną odmowę.
 - **Strona `/zaproszenie`** jest publiczna (`proxy.ts`), z `Referrer-Policy: no-referrer` i `noindex`. Pokazuje tylko
@@ -122,7 +121,7 @@ razu zaprasza jej pierwszego właściciela tą samą drogą zaproszeń. Różnic
 
 ### CLI w hostingu
 
-`dodaj` i `dostep` dołączają konto do firmy bez zgody osoby. W hostingu to narzędzia obsługi instalacji (np. pierwszy
+`dostep` dołącza istniejące konto do firmy bez zgody osoby (`dodaj` odmawia, gdy konto należy tylko do innej firmy). W hostingu to narzędzia obsługi instalacji (np. pierwszy
 właściciel nowej firmy), nie droga dla firm: firmy zapraszają z panelu. `haslo` nadaje hasło startowe (do zmiany przy
 pierwszym logowaniu) i wylogowuje wszystkie sesje osoby: w hostingu tylko na prośbę tej osoby, po sprawdzeniu
 tożsamości poza panelem.

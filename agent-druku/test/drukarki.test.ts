@@ -30,6 +30,18 @@ describe('polecenia druku Windows', () => {
     })
   })
 
+  it('PDF etykiet kolorowych: setki kopii jednym poleceniem, 1:1 bez dopasowania', async () => {
+    const { d, wywolania } = zAtrapa()
+    await d.drukujPdf('Kolorowa 1', 'C:\\dane\\P-1.pdf', 200, 'noscale')
+    expect(wywolania[0]!.argumenty).toEqual(['-print-to', 'Kolorowa 1', '-print-settings', '200x,noscale', '-silent', 'C:\\dane\\P-1.pdf'])
+  })
+
+  it('PDF z własnym limitem czasu (wiele kopii): limit z wywołania zamiast domyślnego', async () => {
+    const { d, wywolania } = zAtrapa()
+    await d.drukujPdf('Kolorowa 1', 'C:\\dane\\P-2.pdf', 500, 'noscale', 300_000)
+    expect(wywolania[0]!.opcje).toEqual({ timeoutMs: 300_000 })
+  })
+
   it('ZPL: skrypt druk-raw.ps1, parametry w zmiennych środowiskowych (nazwa ze spacją i polskimi znakami)', async () => {
     const { d, wywolania } = zAtrapa()
     await d.drukujRaw('Termiczna 1 (Zebra) — magazyn', 'C:\\dane\\Z-2.zpl', 3)

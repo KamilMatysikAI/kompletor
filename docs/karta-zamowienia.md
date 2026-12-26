@@ -832,6 +832,15 @@ sekcja mówi, że fakturę wystawia BaseLinker albo biuro ręcznie. Dla firm z f
 nie wysyła). Firma bez programu do faktur widzi zdanie, że zamówienie zamyka się bez dokumentu, i link do Ustawienia →
 Dokumenty i faktury → Dokumenty sprzedaży ([Dokumenty sprzedaży](dokumenty-sprzedazy.md)).
 
+Zamówienie z Allegro, gdy na koncie Allegro działa „Wgrywaj faktury do zamówień”, ma w tej sekcji linię **Faktura w
+Allegro** z numerem faktury: „Czeka na wgranie”, „Wgrana <data>”, „Podgląd” (konto w trybie „Tylko podgląd”, nic
+nie wychodzi) albo „Błąd wgrania” z linią „Powód (Allegro)” (albo „Powód”, gdy przyczyna jest po stronie Kompletora
+lub programu do faktur). Przy błędzie w nagłówku sekcji jest
+**Ponów wgranie** (uprawnienie „Faktura na karcie zamówienia”): faktura wraca do kolejki, a przed próbą Kompletor
+sprawdza, czy zamówienie w Allegro już jej nie ma, więc nie wgra drugiego pliku. Po ręcznym wgraniu PDF w Allegro też
+kliknij „Ponów wgranie”, wtedy Kompletor zobaczy plik i zamknie błąd. Zamówienia spoza Allegro i bez
+włączonego wgrywania tej linii nie mają ([Allegro: faktura w zamówieniu](integracje/allegro.md#faktura-w-zamówieniu-allegro)).
+
 ## Zwroty i reklamacje
 
 Sekcja jest tylko wtedy, gdy zamówienie ma zwroty: lista zwrotów ze statusem słowem i link „Otwórz w zwrotach”.

@@ -3,7 +3,7 @@
 Kompletor to system zamówień i wysyłek dla sklepu internetowego, który sprzedaje w kilku kanałach naraz
 (własny sklep WooCommerce, Allegro, Empik). Zbiera zamówienia z kanałów w jednym panelu, rezerwuje towar od chwili
 złożenia zamówienia, pilnuje braków, prowadzi kolejkę pakowania z godzinami odbiorów kurierów i drukuje karty
-zamówień. Jest pisany jako własny zamiennik BaseLinkera dla małej firmy, którą obsługuje kilka osób: właściciel,
+zamówień oraz pliki PDF przypięte do produktów (etykiety, instrukcje; docs/produkty.md). Jest pisany jako własny zamiennik BaseLinkera dla małej firmy, którą obsługuje kilka osób: właściciel,
 biuro i magazyn.
 
 Kod jest otwarty na licencji GNU AGPL 3.0 (plik `LICENSE`), prawa autorskie: ETIN Group Sp. z o.o.
@@ -441,8 +441,8 @@ osoby z hasłem startowym pokazanym raz, wyłączenie dostępu) i `/ustawienia/h
 Zapomniane hasło: tylko CLI (`haslo`). Rolę właściciela nadaje i odbiera, a właściciela wyłącza i włącza, tylko właściciel; komplet
 uprawnień tego nie daje. Ponowne włączenie dostępu liczy się jak nadanie zapisanych uprawnień: Biuro nie włączy z powrotem osoby z
 uprawnieniem, którego samo nie ma (także Magazynu, bo ma `pakowanie.stanowisko`). Błędne obecne hasło przy zmianie liczy się do blokady
-konta jak przy logowaniu, a zmiana hasła zostawia wpis w AuditLog. W hostingu `dodaj` z panelu nie dołącza konta związanego z inną firmą
-(do czasu zaproszeń e-mailem); CLI i self-host bez tej bramki.
+konta jak przy logowaniu, a zmiana hasła zostawia wpis w AuditLog. W hostingu panel tworzy zaproszenie. Self-host i CLI `dodaj` nie
+dołączają konta związanego tylko z inną firmą: administrator nadaje nowe hasło (`haslo`), potem dostęp (`dostep`).
 
 Ekrany (tylko odczyt): `/pulpit`, `/zamowienia` (+ szczegóły), `/produkty` (+ szczegóły z równaniem stanu),
 `/braki`, `/rozjazdy` (przycisk na pulpicie; pusty stan do czasu). Wygląd 1:1 z makiet

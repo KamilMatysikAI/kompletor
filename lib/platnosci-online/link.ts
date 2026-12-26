@@ -30,16 +30,17 @@ import { parseProfilFirmy } from '../firma/profil'
 import { stanZWiersza } from '../hosting/konto'
 import { bramkaKarty } from '../karta/bramka'
 import { AUDIT_PLATNOSC, rozliczenie } from '../karta/platnosci'
+import { money } from '../panel/format'
 import { numerZamowieniaKlienta } from '../poczta/wysylka'
 import { grosze } from '../rdzen/edycja'
 import { lockOrder } from '../rdzen/przejscia'
 import { flagsOf, mergeFlags } from '../rdzen/rezerwacja'
-import { alert, runTx } from '../rdzen/stan'
+import { alert, runTx, type Tx } from '../rdzen/stan'
 import { kodWalutyIso, normalizujWalute, walutaZamowienia, WALUTA_DOMYSLNA } from '../rdzen/waluta'
 import { ALERT_PLATNOSC_PO_ANULOWANIU, ALERT_ZWROT_WPLATY, alertZastepujacy, kwotaZWaluta, walutaZdarzenia, wplataKlienta, zamknijAlertyZwrotu } from '../rdzen/wplata-klienta'
 import { isPaid, platnoscPodBlokada } from '../rdzen/zamowienia'
 import { encryptionKeysStatus, openSecret, sealSecret, type Env } from '../sekrety'
-import { anulujLinkiZamowieniaTx, BEZ_SZYFROGRAMU, ZDARZENIE_LINK_ANULOWANY } from './anulowanie'
+import { anulujLinkiZamowieniaTx, BEZ_SZYFROGRAMU, POWODY_CALEJ_KWOTY, ZDARZENIE_LINK_ANULOWANY } from './anulowanie'
 import { czytajUstawieniaPayu, konfiguracjaPayu, modulPayuGotowy } from './konfiguracja'
 import { kwotaZPayu, utworzZamowieniePayu, weryfikujPodpisPayu, zamowieniePayu, type KonfiguracjaPayu, type ZaleznosciPayu } from './payu'
 
@@ -235,6 +236,9 @@ const anulujAktywneTx = anulujLinkiZamowieniaTx
 
 /** Link nadal działa dla klienta: zamówienie nieanulowane i nie za pobraniem (ten sam warunek co strona /zaplac). */
 const ZAMOWIENIE_Z_LINKIEM = { status: { not: 'ANULOWANE' as const }, paymentState: { not: 'COD' as const } }
+/** Link na całą kwotę przy zamówieniu już opłaconym (A-596 W1): nieaktualny jak na stronie /zaplac. */
+const CALA_KWOTA_PRZY_OPLACONYM = { reason: { in: [...POWODY_CALEJ_KWOTY] }, order: { paymentState: 'PAID' as const } }
+const calaKwotaPrzyOplaconym = (powod: PaymentLinkReason, platnosc: string): boolean => platnosc === 'PAID' && POWODY_CALEJ_KWOTY.includes(powod)
 
 /**
  * Nowy link do płatności (karta zamówienia). Moduł firmy włączony i kompletny, zamówienie w trybie PRACA (bramka karty),
@@ -272,6 +276,7 @@ async function utworzLinkWew(db: Db, z: ZlecenieLinku, env: Env, now: Date, zost
     const o = await lockOrder(tx, b.o.id)
     if (o.status === 'ANULOWANE') return { ok: false as const, blad: 'Zamówienie anulowane: link do płatności nie ma sensu.' }
     if (o.paymentState === 'COD') return { ok: false as const, blad: 'Zamówienie za pobraniem: klient płaci kurierowi.' }
+    if (calaKwotaPrzyOplaconym(powod, o.paymentState)) return { ok: false as const, blad: 'Zamówienie jest już opłacone: na brakującą kwotę utwórz link „Dopłata”.' }
     const waluta = kodWalutyIso(normalizujWalute(await walutaZamowienia(tx, o)))
     if (!waluta) return { ok: false as const, blad: 'Zamówienie ma nieprawidłowy kod waluty: link do płatności nie powstanie.' }
     if (zostawTakiSam) {
@@ -312,7 +317,7 @@ export async function anulujLink(db: Db, z: { orderId: unknown; actorId: string 
  * zamówienia anulowanego albo za pobraniem (strona /zaplac pokazuje wtedy „Link nieaktualny”).
  */
 export async function aktywnyLink(db: Db, orderId: string, env: Env = process.env, now = new Date()): Promise<LinkNaKarcie | null> {
-  const w = await db.paymentLink.findFirst({ where: { orderId, status: 'AKTYWNY', expiresAt: { gt: now }, order: ZAMOWIENIE_Z_LINKIEM }, select: LINK_SEL, orderBy: { createdAt: 'desc' } })
+  const w = await db.paymentLink.findFirst({ where: { orderId, status: 'AKTYWNY', expiresAt: { gt: now }, order: ZAMOWIENIE_Z_LINKIEM, NOT: CALA_KWOTA_PRZY_OPLACONYM }, select: LINK_SEL, orderBy: { createdAt: 'desc' } })
   return w ? naKarte(w, env, undefined, now) : null
 }
 
@@ -322,7 +327,7 @@ export async function aktywnyLink(db: Db, orderId: string, env: Env = process.en
  */
 export async function linkiZamowienia(db: Db, orderId: string, env: Env = process.env, limit = 10, now = new Date()): Promise<LinkNaKarcie[]> {
   const rows = await db.paymentLink.findMany({ where: { orderId }, select: { ...LINK_SEL, order: { select: { status: true, paymentState: true } } }, orderBy: { createdAt: 'desc' }, take: limit })
-  return rows.map((w) => naKarte(w, env, undefined, now, w.order.status === 'ANULOWANE' || w.order.paymentState === 'COD'))
+  return rows.map((w) => naKarte(w, env, undefined, now, w.order.status === 'ANULOWANE' || w.order.paymentState === 'COD' || calaKwotaPrzyOplaconym(w.reason, w.order.paymentState)))
 }
 
 /** Wygaszenie linków po terminie (worker albo cron firmy): status WYGASL, szyfrogram skasowany, zdarzenie w historii. */
@@ -385,7 +390,7 @@ export interface ZaleznosciLinku {
 export type StanLinku = 'AKTYWNY' | 'OPLACONY' | 'NIEAKTUALNY'
 
 export type WynikStrony =
-  | { ok: true; stan: StanLinku; sprzedawca: string; kontakt: string | null; numer: string | null; tytul: string; kwotaGr: number; waluta: string; expiresAt: Date }
+  | { ok: true; stan: StanLinku; sprzedawca: string; kontakt: string | null; numer: string | null; tytul: string; kwotaGr: number; waluta: string; expiresAt: Date; doDoplatyGr: number }
   | { ok: false; zgadywanie?: boolean }
 
 interface KontekstLinku {
@@ -414,10 +419,15 @@ async function kontekst(token: string, d: ZaleznosciLinku): Promise<{ ok: true; 
   return { ok: true, c: { db, organizationId: found.organizationId, link } }
 }
 
-/** Zamówienie przełączone na pobranie po utworzeniu linku: klient płaci kurierowi, więc link jest nieaktualny. */
+/**
+ * Zamówienie przełączone na pobranie po utworzeniu linku: klient płaci kurierowi, więc link jest nieaktualny. Link na
+ * całą kwotę („Cała kwota”, ponowna wysyłka) przy zamówieniu opłaconym inną drogą też (A-596 W1; obrona dla linków
+ * sprzed anulowania przy opłaceniu); „Dopłata” przy opłaconym działa.
+ */
 function stanLinku(l: KontekstLinku['link'], now: Date, modul: boolean): StanLinku {
   if (l.status === 'OPLACONY') return 'OPLACONY'
   if (l.status !== 'AKTYWNY' || l.expiresAt <= now || l.order.status === 'ANULOWANE' || l.order.paymentState === 'COD' || !modul) return 'NIEAKTUALNY'
+  if (calaKwotaPrzyOplaconym(l.reason, l.order.paymentState)) return 'NIEAKTUALNY'
   return 'AKTYWNY'
 }
 
@@ -457,7 +467,29 @@ export async function stronaLinku(token: string, d: ZaleznosciLinku = {}): Promi
     kwotaGr: grZKwoty(link.amount),
     waluta: link.currency,
     expiresAt: link.expiresAt,
+    doDoplatyGr: stan === 'OPLACONY' ? await doDoplatyPoWplacie(db, link.orderId) : 0,
   }
+}
+
+/**
+ * Ile klient ma jeszcze dopłacić po wpłacie z linku (A-596 W3): kwota zamówienia minus wpłaty, gdy zamówienie jest
+ * nadal nieopłacone (wpłata niższa niż kwota do zapłaty). Zamówienie opłacone, anulowane albo za pobraniem = 0:
+ * wtedy dopłatę albo zwrot ustala sklep, a strona nie podaje kwoty.
+ */
+async function doDoplatyPoWplacie(db: PrismaClient, orderId: string): Promise<number> {
+  const o = await db.order.findUnique({ where: { id: orderId }, select: { totalGross: true, paymentState: true, flags: true, status: true } })
+  if (!o || o.status === 'ANULOWANE' || isPaid(o.paymentState)) return 0
+  const r = rozliczenie(o, await db.orderPayment.findMany({ where: { orderId }, select: { kind: true, amount: true } }))
+  return Math.max(0, r.roznicaGr)
+}
+
+/**
+ * Tekst dla klienta na stronie /zaplac po wpłacie z linku. Wpłata pokryła zamówienie: nic więcej nie trzeba. Wpłata
+ * niższa niż kwota do zapłaty: uczciwie, ile zostało i że sklep się odezwie (A-596 W3).
+ */
+export function tekstPoWplacie(w: { doDoplatyGr: number; waluta: string }): string {
+  if (w.doDoplatyGr <= 0) return 'Sklep widzi już Twoją wpłatę. Nic więcej nie musisz robić.'
+  return `Sklep widzi już Twoją wpłatę, ale kwota zamówienia jest wyższa: do dopłaty zostało ${money(w.doDoplatyGr / 100, w.waluta)}. Sklep odezwie się do Ciebie w sprawie dopłaty.`
 }
 
 export type WynikStartu = { ok: true; url: string } | { ok: false; blad: string; zgadywanie?: boolean; limit?: boolean }
@@ -609,30 +641,160 @@ export async function obsluzPowiadomieniePayu(w: { cialo: string; naglowek: stri
   }
 
   const linkGr = grZKwoty(proba.link.amount)
-  const zgodne = (kwota: unknown, waluta: unknown) => kwotaZPayu(kwota) === linkGr && String(waluta ?? '') === proba.link.currency
-  if (!zgodne(zam['totalAmount'], zam['currencyCode'])) return niezgodnaKwota(db, proba.link.orderId, extOrderId, zam['totalAmount'], zam['currencyCode'], linkGr, proba.link.currency)
+  if (kwotaZPayu(zam['totalAmount']) !== linkGr || String(zam['currencyCode'] ?? '') !== proba.link.currency)
+    return niezgodnaKwota(db, proba.link.orderId, extOrderId, zam['totalAmount'], zam['currencyCode'], linkGr, proba.link.currency)
+  const doRozliczenia: ProbaDoRozliczenia = { id: proba.id, extOrderId, link: proba.link }
   const zPayu = await zamowieniePayu(konf, payuOrderId, zalPayu(d, found.organizationId))
-  if (!zPayu) return odp(503, { error: 'Brak potwierdzenia z PayU.' })
+  if (!zPayu) {
+    // podpis poprawny i PayU zgłasza COMPLETED, ale potwierdzenia nie ma: PayU ponawia, biuro wie od pierwszej porażki
+    await alertBleduZapisu(db, doRozliczenia, 'odczyt potwierdzenia z PayU się nie udał', log)
+    return odp(503, { error: 'Brak potwierdzenia z PayU.' })
+  }
+  if (zPayu.extOrderId === extOrderId && zPayu.status !== 'COMPLETED') {
+    log(`[payu-notify] próba ${extOrderId}: PayU nie potwierdza jeszcze statusu COMPLETED (${zPayu.status.slice(0, 40)}), ponowienie`)
+    return odp(503, { error: 'Status niepotwierdzony.' })
+  }
+  return rozliczPotwierdzone(db, doRozliczenia, zPayu, payuOrderId, now, log)
+}
+
+/** Próba do rozliczenia po potwierdzeniu z PayU (powiadomienie albo dopytanie workera). */
+interface ProbaDoRozliczenia {
+  id: string
+  extOrderId: string
+  link: { orderId: string; amount: { toString(): string }; currency: string }
+}
+
+/**
+ * Wspólna końcówka powiadomienia i dopytania workera (A-596 W2): odczyt z PayU ma status COMPLETED (sprawdza
+ * wołający). Zgodność `extOrderId`, kwoty i waluty z linkiem, potem zapis wpłaty (`rozliczWplate`, idempotentny).
+ * Wyjątek przy zapisie: alert `payu-blad:<extOrderId>` dla biura i dalej w górę (powiadomienie = 500, PayU ponawia;
+ * worker liczy błąd i próbuje w kolejnym przebiegu). Udane rozliczenie zamyka ten alert.
+ */
+async function rozliczPotwierdzone(db: Db, proba: ProbaDoRozliczenia, zPayu: { extOrderId: string; status: string; totalAmount: unknown; currencyCode: unknown }, payuOrderId: string, now: Date, log: (m: string) => void): Promise<OdpowiedzPowiadomienia> {
+  const { extOrderId } = proba
+  const linkGr = grZKwoty(proba.link.amount)
   if (zPayu.extOrderId !== extOrderId) {
     await alert(db, ALERT_PLATNOSC_ONLINE, proba.link.orderId, `PayU potwierdza płatność ${payuOrderId} dla innej próby niż w powiadomieniu. Sprawdź płatność w panelu PayU.`, `payu-ext:${payuOrderId}`)
     return odp(200, { ok: false, wstrzymano: 'extOrderId' })
   }
-  if (zPayu.status !== 'COMPLETED') {
-    log(`[payu-notify] próba ${extOrderId}: PayU nie potwierdza jeszcze statusu COMPLETED (${zPayu.status.slice(0, 40)}), ponowienie`)
-    return odp(503, { error: 'Status niepotwierdzony.' })
-  }
-  if (!zgodne(zPayu.totalAmount, zPayu.currencyCode)) return niezgodnaKwota(db, proba.link.orderId, extOrderId, zPayu.totalAmount, zPayu.currencyCode, linkGr, proba.link.currency)
+  if (kwotaZPayu(zPayu.totalAmount) !== linkGr || String(zPayu.currencyCode ?? '') !== proba.link.currency)
+    return niezgodnaKwota(db, proba.link.orderId, extOrderId, zPayu.totalAmount, zPayu.currencyCode, linkGr, proba.link.currency)
   try {
     const wynik = await rozliczWplate(db, proba.id, payuOrderId, now)
     return odp(200, { ok: true, wynik })
   } catch (e) {
-    if (!(e instanceof IdentyfikatorPayuZajety)) throw e
+    if (!(e instanceof IdentyfikatorPayuZajety)) {
+      await alertBleduZapisu(db, proba, 'zapis się nie udał', log)
+      throw e
+    }
     // identyfikator PayU zapisany już przy innej próbie tej firmy: bez wpisu, alert, 200 (ponowienia nic nie zmienią).
     // Każde inne naruszenie unikalności w transakcji rozliczenia wraca jako błąd (500), żeby PayU ponowił powiadomienie.
     log(`[payu-notify] próba ${extOrderId}: identyfikator PayU zajęty przez inną próbę, wpłata wstrzymana`)
     await alert(db, ALERT_PLATNOSC_ONLINE, proba.link.orderId, `PayU potwierdza płatność ${payuOrderId} dla próby ${extOrderId}, ale ten identyfikator jest już zapisany przy innej próbie. Wpłata nie została zapisana: sprawdź płatność w panelu PayU i zapisz ją ręcznie.`, `payu-zajety:${extOrderId}`)
     return odp(200, { ok: false, wstrzymano: 'orderId' })
   }
+}
+
+/** Klucz alertu o wpłacie potwierdzonej przez PayU, której nie udało się zapisać (A-596 W2b). */
+export const kluczBleduZapisu = (extOrderId: string): string => `payu-blad:${extOrderId}`
+
+/**
+ * Alert dla biura: PayU potwierdza wpłatę, a zapis na zamówieniu się nie udał (bez niego wiadomo by było dopiero po
+ * 72 h ponowień, gdy zamówienie anuluje się za brak wpłaty). Jeden na próbę (klucz), poza transakcją rozliczenia (ta
+ * się wycofała). Błąd samego alertu tylko w logu: nie może przykryć pierwotnego błędu.
+ */
+async function alertBleduZapisu(db: Db, proba: ProbaDoRozliczenia, co: string, log: (m: string) => void): Promise<void> {
+  try {
+    // wyścig (A-596 D1 przeglądu): druga droga (worker albo ponowione powiadomienie) mogła już zapisać wpłatę i zamknąć
+    // alert, którego jeszcze nie było; alert otwarty po rozliczeniu nikt by nie zamknął, a biuro dopisałoby drugą wpłatę
+    const rozliczona = async () => !!(await db.paymentLinkAttempt.findUnique({ where: { id: proba.id }, select: { settledAt: true } }))?.settledAt
+    if (await rozliczona()) return
+    const kwota = await kwotaZWaluta(db as unknown as Tx, proba.link.orderId, grZKwoty(proba.link.amount))
+    await alert(
+      db,
+      ALERT_PLATNOSC_ONLINE,
+      proba.link.orderId,
+      `PayU potwierdza wpłatę ${kwota} (próba ${proba.extOrderId}), ale ${co}. Kompletor ponawia zapis sam (powiadomienia PayU i sprawdzanie co kilka minut przez 3 dni); gdy ten alert się nie zamknie, sprawdź płatność w panelu PayU i zapisz wpłatę ręcznie.`,
+      kluczBleduZapisu(proba.extOrderId),
+    )
+    // rozliczenie w trakcie wstawiania alertu: zamknięcie tak jak w `rozliczWplate`
+    if (await rozliczona()) await db.alert.updateMany({ where: { kind: ALERT_PLATNOSC_ONLINE, dedupeKey: kluczBleduZapisu(proba.extOrderId), closedAt: null }, data: { closedAt: new Date() } })
+  } catch (e) {
+    log(`[payu] alert o nieudanym zapisie wpłaty próby ${proba.extOrderId} nieudany: ${e instanceof Error ? e.name : 'błąd'}`)
+  }
+}
+
+// ─── Dopytanie PayU o próby bez rozliczenia (worker, A-596 W2a) ─────────────────
+
+/** Próba starsza niż to (od założenia i od ostatniego sprawdzenia) bez rozliczenia: worker pyta PayU o status. */
+export const DOPYTANIE_PO_MS = 10 * 60_000
+/** Najstarsza dopytywana próba: PayU ponawia powiadomienia do 72 h, później płatność wyjaśnia biuro. */
+export const DOPYTANIE_DO_MS = 3 * DZIEN_MS
+/** Najwyżej tyle prób firmy na przebieg (od najdawniej sprawdzanej), żeby przebieg co 5 min był krótki. */
+export const DOPYTANIE_NA_PRZEBIEG = 50
+/** Statusy próby z identyfikatorem PayU, które mogą jeszcze skończyć się wpłatą. */
+const STATUSY_DO_DOPYTANIA = ['NEW', 'PENDING', 'WAITING_FOR_CONFIRMATION']
+
+export interface WynikDopytania {
+  sprawdzone: number
+  rozliczone: number
+  bledy: number
+}
+
+/**
+ * Droga zapasowa, gdy powiadomienie PayU nie dochodzi albo jego obsługa pada: próby firmy bez rozliczenia, z
+ * identyfikatorem PayU, w statusie NEW/PENDING/WAITING_FOR_CONFIRMATION, założone 10 min – 3 dni temu i niesprawdzane od
+ * 10 min → odczyt z PayU. COMPLETED = ta sama końcówka co powiadomienie (`rozliczPotwierdzone`: kontrola `extOrderId`,
+ * kwoty i waluty, `rozliczWplate` idempotentny pod blokadą zamówienia, więc wyścig z powiadomieniem daje jeden wpis).
+ * Inny status zapisuje się na próbie jak z powiadomienia (CANCELED kończy dopytywanie), a sprawdzenie przesuwa
+ * `updatedAt` (następne za 10 min). `db` = klient firmy (worker działa per firma, klucze PayU firmy). Błąd jednej próby
+ * nie zatrzymuje pozostałych: licznik `bledy`, log i alert `payu-blad:` przy nieudanym zapisie.
+ */
+export async function dopytajNierozliczone(db: Db, now = new Date(), d: ZaleznosciLinku = {}): Promise<WynikDopytania> {
+  const log = d.log ?? ((m: string) => console.error(m))
+  const env = d.env ?? process.env
+  const wynik: WynikDopytania = { sprawdzone: 0, rozliczone: 0, bledy: 0 }
+  const granica = new Date(now.getTime() - DOPYTANIE_PO_MS)
+  const proby = await db.paymentLinkAttempt.findMany({
+    where: { settledAt: null, payuOrderId: { not: null }, status: { in: STATUSY_DO_DOPYTANIA }, createdAt: { gt: new Date(now.getTime() - DOPYTANIE_DO_MS), lte: granica }, updatedAt: { lte: granica } },
+    select: { id: true, extOrderId: true, payuOrderId: true, organizationId: true, link: { select: { orderId: true, amount: true, currency: true } } },
+    orderBy: { updatedAt: 'asc' },
+    take: DOPYTANIE_NA_PRZEBIEG,
+  })
+  if (!proby.length) return wynik
+  const konf = await konfiguracjaPayu(db, env, { nawetWylaczona: true })
+  if (!konf) {
+    log(`[payu-dopytanie] ${proby.length} prób bez rozliczenia, a firma nie ma kompletu kluczy PayU: bez sprawdzenia`)
+    return wynik
+  }
+  for (const p of proby) {
+    wynik.sprawdzone++
+    try {
+      if (await dopytajJedna(db, konf, { ...p, payuOrderId: p.payuOrderId! }, now, d, log)) wynik.rozliczone++
+    } catch (e) {
+      wynik.bledy++
+      log(`[payu-dopytanie] próba ${p.extOrderId}: ${e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 300) : 'błąd'}`)
+    }
+  }
+  return wynik
+}
+
+/** Jedna próba: true = wpłata zapisana w tym przebiegu. */
+async function dopytajJedna(db: Db, konf: KonfiguracjaPayu, p: ProbaDoRozliczenia & { payuOrderId: string; organizationId: string }, now: Date, d: ZaleznosciLinku, log: (m: string) => void): Promise<boolean> {
+  const zPayu = await zamowieniePayu(konf, p.payuOrderId, zalPayu(d, p.organizationId))
+  if (zPayu?.status === 'COMPLETED') {
+    const r = await rozliczPotwierdzone(db, p, zPayu, p.payuOrderId, now, log)
+    const wynik = r.body['wynik']
+    return r.body['ok'] === true && wynik !== 'duplikat'
+  }
+  // brak odczytu (tylko log, następna próba za 10 min) albo status inny niż COMPLETED: jak z powiadomienia, bez cofania
+  // COMPLETED; znacznik sprawdzenia w `updatedAt`
+  const status = zPayu && zPayu.extOrderId === p.extOrderId && /^[A-Z_]{1,40}$/.test(zPayu.status) ? zPayu.status : null
+  if (!zPayu) log(`[payu-dopytanie] próba ${p.extOrderId}: brak odczytu z PayU, ponowienie w kolejnym przebiegu`)
+  await db.paymentLinkAttempt.updateMany({ where: { id: p.id, settledAt: null, status: { notIn: [...STATUSY_KONCOWE] } }, data: { ...(status ? { status } : {}), updatedAt: now } })
+  if (status === 'WAITING_FOR_CONFIRMATION')
+    await alert(db, ALERT_PLATNOSC_ONLINE, p.link.orderId, `PayU wstrzymał opłaconą płatność ${p.extOrderId} do ręcznego odbioru. Odbierz ją w panelu PayU i włącz auto-odbiór na punkcie płatności.`, `payu-odbior:${p.extOrderId}`)
+  return false
 }
 
 const naruszenieUnikalnosci = (e: unknown): boolean => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002'
@@ -674,11 +836,24 @@ export async function rozliczWplate(db: Db, attemptId: string, payuOrderId: stri
       throw e
     }
     if (!r.count) return 'duplikat'
+    // wcześniejsza porażka zapisu tej próby (powiadomienie albo worker) zgłoszona biuru: wpłata już jest, alert zamknięty
+    await tx.alert.updateMany({ where: { kind: ALERT_PLATNOSC_ONLINE, dedupeKey: kluczBleduZapisu(p.extOrderId), closedAt: null }, data: { closedAt: now } })
     const link = p.link
     const kwota = grZKwoty(link.amount)
     const kwotaTxt = (kwota / 100).toFixed(2)
     const oplacone = isPaid(o.paymentState)
     const rodzaj = oplacone ? 'DOPLATA' : 'WPLATA'
+    let nieaktualny: { tresc: string; klucz: string } | null = null
+    /**
+     * Alert dla biura po wpłacie (A-596 W1, W3): wpłata z nieaktualnego linku, nadpłata albo wpłata niższa niż kwota do
+     * zapłaty. Jedna wiadomość na wpłatę: dopisek trafia do alertu o nieaktualnym linku, a bez niego idzie osobno pod
+     * własnym kluczem. Klucze z identyfikatorem próby: ponowione powiadomienie i tak kończy się wcześniej (`settledAt`),
+     * a gdyby doszło tu drugi raz, alert się nie powtórzy.
+     */
+    const zglos = async (dopisek?: { tresc: string; klucz: string }): Promise<void> => {
+      if (nieaktualny) await alert(tx, ALERT_PLATNOSC_ONLINE, o.id, dopisek ? `${nieaktualny.tresc} ${dopisek.tresc}` : nieaktualny.tresc, nieaktualny.klucz)
+      else if (dopisek) await alert(tx, ALERT_PLATNOSC_ONLINE, o.id, dopisek.tresc, dopisek.klucz)
+    }
     await tx.orderPayment.create({ data: { orderId: o.id, kind: rodzaj, amount: kwotaTxt, method: METODA_PAYU, paidAt: now, actorId: AKTOR_PAYU } })
     // link aktywny w bazie, ale po terminie (wygaszanie go jeszcze nie przestawiło): ten sam skutek, co po wygaszeniu
     const poTerminie = link.status === 'AKTYWNY' && link.expiresAt <= now
@@ -691,7 +866,8 @@ export async function rozliczWplate(db: Db, attemptId: string, payuOrderId: stri
       }
       await tx.paymentLink.updateMany({ where: { id: link.id, paidAt: null }, data: { paidAt: now } })
       const jaki = link.status === 'OPLACONY' ? 'już opłaconego (druga wpłata)' : link.status === 'ANULOWANY' ? 'anulowanego' : 'po terminie'
-      await alert(tx, ALERT_PLATNOSC_ONLINE, o.id, `Wpłata PayU ${await kwotaZWaluta(tx, o.id, kwota)} z linku ${jaki}. Wpłata jest zapisana na zamówieniu: sprawdź, czy klient nie zapłacił dwa razy.`, `payu-nieaktualny:${p.extOrderId}`)
+      // treść i klucz zapamiętane: alert wychodzi na końcu, razem z kwotą do zwrotu albo do dopłaty (jeden alert na wpłatę)
+      nieaktualny = { tresc: `Wpłata PayU ${await kwotaZWaluta(tx, o.id, kwota)} z linku ${jaki}. Wpłata jest zapisana na zamówieniu: sprawdź, czy klient nie zapłacił dwa razy.`, klucz: `payu-nieaktualny:${p.extOrderId}` }
     }
     if (o.paymentState === 'COD')
       // zamówienie przełączone na pobranie po utworzeniu linku: bez cofnięcia pobrania klient zapłaci drugi raz kurierowi
@@ -707,11 +883,24 @@ export async function rozliczWplate(db: Db, attemptId: string, payuOrderId: stri
       await zamknijAlertyZwrotu(tx, o.id, now, [ALERT_ZWROT_WPLATY])
       await alertZastepujacy(tx, ALERT_PLATNOSC_PO_ANULOWANIU, o.id, `Wpłata PayU ${ile} do anulowanego zamówienia${razem}: zwrot pieniędzy albo przywrócenie przez obsługę`, now)
       await tx.orderEvent.create({ data: { orderId: o.id, kind: 'PLATNOSC_PO_ANULOWANIU', actorId: AKTOR_PAYU, createdAt: now, data: { payment: METODA_PAYU, kwota: kwotaTxt, ...(await walutaZdarzenia(tx, o.id)) } } })
+      await zglos()
       return 'po-anulowaniu'
     }
-    if (oplacone) return 'doplata'
+    if (oplacone) {
+      await zglos(await nadplata(tx, o.id, kwota, p.extOrderId))
+      return 'doplata'
+    }
     const wpisy = await tx.orderPayment.findMany({ where: { orderId: o.id }, select: { kind: true, amount: true } })
-    if (rozliczenie(o, wpisy).roznicaGr > 0) return 'czesciowa'
+    const brakGr = rozliczenie(o, wpisy).roznicaGr
+    if (brakGr > 0) {
+      // wpłata niższa niż kwota do zapłaty (np. pozycja dodana po utworzeniu linku): zamówienie dalej czeka na wpłatę,
+      // a bez sygnału anulowałoby się za brak wpłaty (A-596 W3)
+      await zglos({
+        tresc: `Wpłata PayU ${await kwotaZWaluta(tx, o.id, kwota)} jest niższa niż kwota do zapłaty: do dopłaty zostaje ${await kwotaZWaluta(tx, o.id, brakGr)}. Zamówienie dalej czeka na wpłatę: wyślij klientowi link na brakującą kwotę albo skontaktuj się z nim.`,
+        klucz: `payu-czesciowa:${p.extOrderId}`,
+      })
+      return 'czesciowa'
+    }
     // wpłaty pokrywają kwotę zamówienia: opłacenie jak „Oznacz jako opłacone” (rezerwacja, automaty). Podstawa wpłat
     // spoza wpisów to dokładnie to, co rozliczenie liczyło przed opłaceniem (wpłata częściowa ze sklepu albo 0), a nie
     // „pełna wpłata minus wpisy” jak przy ręcznym oznaczeniu: wpłaty są tu prawdziwe, więc nadwyżka zostaje „Do zwrotu”.
@@ -719,8 +908,24 @@ export async function rozliczWplate(db: Db, attemptId: string, payuOrderId: stri
     const podstawaGr = o.paymentState === 'PARTIAL' && f.wplataKanalu !== undefined ? grosze(f.wplataKanalu) : 0
     await tx.order.update({ where: { id: o.id }, data: { flags: mergeFlags(o, { kwotaZaplacona: (podstawaGr / 100).toFixed(2) }) } })
     await platnoscPodBlokada(tx, o.id, 'PAID', { actorId: AKTOR_PAYU, now })
+    await zglos(await nadplata(tx, o.id, kwota, p.extOrderId))
     return 'oplacone'
   })
+}
+
+/**
+ * Nadpłata po wpłacie z linku (A-596 W1): zamówienie opłacone, a wpłaty przekraczają jego kwotę (np. klient zapłacił
+ * ze starego linku po opłaceniu w sklepie albo zamówienie zmniejszono po utworzeniu linku). Wpłata zostaje zapisana,
+ * biuro dostaje kwotę do zwrotu. `undefined` = bez nadpłaty (albo pobranie: tam rozliczenie nie liczy różnicy).
+ */
+async function nadplata(tx: Tx, orderId: string, kwotaGr: number, extOrderId: string): Promise<{ tresc: string; klucz: string } | undefined> {
+  const o = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { totalGross: true, paymentState: true, flags: true } })
+  const r = rozliczenie(o, await tx.orderPayment.findMany({ where: { orderId }, select: { kind: true, amount: true } }))
+  if (r.pobranie || r.roznicaGr >= 0) return undefined
+  return {
+    tresc: `Wpłata PayU ${await kwotaZWaluta(tx, orderId, kwotaGr)} ponad kwotę zamówienia, do zwrotu ${await kwotaZWaluta(tx, orderId, -r.roznicaGr)}. Wpłata jest zapisana na zamówieniu: zwróć nadpłatę klientowi („Zwrot różnicy” na karcie).`,
+    klucz: `payu-nadplata:${extOrderId}`,
+  }
 }
 
 /** @internal do testów i diagnostyki: konfiguracja i zależności klienta PayU firmy. */
@@ -766,6 +971,8 @@ export async function linkDoMailaOPlatnosci(db: Db, z: { orderId: string; tytul:
     const wpisy = await tx.orderPayment.findMany({ where: { orderId: o.id }, select: { kind: true, amount: true } })
     const gr = rozliczenie(o, wpisy).roznicaGr
     if (gr <= 0) return { ok: false, rodzaj: 'POMIN', powod: 'nic do zapłaty' }
+    // opłacone z brakującą kwotą (zamówienie zwiększone po opłaceniu): to „Dopłata” z karty, nie link na całą kwotę (A-596 W1)
+    if (isPaid(o.paymentState)) return { ok: false, rodzaj: 'POMIN', powod: 'zamówienie opłacone' }
     if (gr > KWOTA_MAX_GR) return { ok: false, rodzaj: 'BLAD', powod: 'kwota ponad limit linku' }
     const aktywny = await tx.paymentLink.findFirst({ where: { orderId: o.id, status: 'AKTYWNY', expiresAt: { gt: now } }, select: LINK_SEL, orderBy: { createdAt: 'desc' } })
     if (aktywny) {

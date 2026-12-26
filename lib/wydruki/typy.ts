@@ -197,6 +197,11 @@ export interface EtykietaProduktuDane {
   data?: Date | string | null
   /** Podpis daty; domyślnie „Najlepiej spożyć przed”. */
   etykietaDaty?: string | null
+  /**
+   * Stały tekst na samym dole (np. producent, przechowywanie): wiele linii, zawijany, mała czcionka. Gdy nie mieści się
+   * w ok. 1/3 wysokości, czcionka spada do minimum, a reszta jest ucinana z „…”. Pusty = etykieta jak bez stopki.
+   */
+  stopka?: string | null
 }
 
 export interface EtykietaProduktuOpcje {

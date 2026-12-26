@@ -5,11 +5,12 @@
 // inline (klasy druk-* w app/panel.css).
 import type { TworcaKlucza } from '@/lib/api/zarzadzanie'
 import { Tworca } from '../klucze-api/tworca'
+import Link from 'next/link'
 import { useActionState, useEffect, useRef, useState } from 'react'
 import { dodaj, testuj, uniewaznij, utworzToken, wylacz, zapiszRouting, zmienNazwe } from './akcje'
 import { BRAK_UPRAWNIENIA_TOKENU, STAN_AKCJI, STAN_TOKENU, type StanAkcji } from './stan-formularzy'
 import { PoleTekstowe, Przycisk, PrzyciskPotwierdz, useToast, Zaawansowane } from '@/app/ui'
-import { kodZNazwy } from '@/lib/druk/role'
+import { jestEtykietowaKolorowa, kodZNazwy, MSG_ETYKIETY_TYLKO_PLIKI, rolaDozwolonaDlaTypu, type TypZlecenia } from '@/lib/druk/role'
 
 /** Wynik akcji jako toast: każdy nowy stan (nowy obiekt z useActionState) pokazuje swój komunikat raz. */
 function Komunikat({ s }: { s: { error: string | null; ok?: string | null } }) {
@@ -236,11 +237,12 @@ export function TokenStanowiska({
   )
 }
 
-const TYPY: [string, string][] = [
+const TYPY: [TypZlecenia, string][] = [
   ['karta', 'Karty zamówień'],
   ['lista', 'Lista wysyłkowa'],
   ['spis', 'Spis produktów'],
   ['etykieta', 'Etykiety'],
+  ['plik', 'Pliki produktów'],
 ]
 
 /** drukarka do wyboru w „Co na jakiej drukarce”: wartość `rola` (ten komputer) albo `<id>:<rola>`. */
@@ -249,10 +251,15 @@ export interface OpcjaDrukarki {
   etykieta: string
 }
 
+/** rola z wartości przypisania: `rola` (ten komputer) albo `<id>:<rola>` */
+const rolaWartosci = (w: string) => w.slice(w.lastIndexOf(':') + 1)
+
 /**
  * „Co na jakiej drukarce”: każdy rodzaj wydruku wybiera drukarkę z listy drukarek wszystkich włączonych stanowisk
  * firmy. Obecne przypisanie spoza listy (komputer wyłączony albo drukarka zniknęła z raportu) zostaje
- * na liście z dopiskiem, żeby zapis innego pola go nie zmienił po cichu.
+ * na liście z dopiskiem, żeby zapis innego pola go nie zmienił po cichu. Drukarka etykiet kolorowych jest do wyboru
+ * tylko w polu „Pliki produktów” (serwer odrzuca inne przypisanie); takie przypisanie zapisane wcześniej zostaje
+ * w polu jako nieprawidłowe, z prośbą o zmianę.
  */
 export function Routing({ id, wartosci, opcje, obecne }: { id: string; wartosci: Record<string, string>; opcje: OpcjaDrukarki[]; obecne: Record<string, string> }) {
   const [s, action, pending] = useActionState(zapiszRouting, STAN_AKCJI)
@@ -261,17 +268,43 @@ export function Routing({ id, wartosci, opcje, obecne }: { id: string; wartosci:
       <input type="hidden" name="id" value={id} />
       {TYPY.map(([t, opis]) => {
         const w = wartosci[t]!
-        const lista = opcje.some((o) => o.wartosc === w) ? opcje : [{ wartosc: w, etykieta: `${obecne[t] ?? w} (niedostępna)` }, ...opcje]
+        // pliki produktów bez drukarki etykiet kolorowych w firmie: spokojna informacja, nie błąd (firma może ich nie drukować)
+        // (domyślne przypisanie na ten komputer, który nie zgłasza żadnej drukarki etykiet kolorowych)
+        const bezEtykiet = t === 'plik' && !opcje.some((o) => o.wartosc === w) && w.startsWith('ETYKIETY_') && !opcje.some((o) => o.wartosc.startsWith('ETYKIETY_'))
+        const etykietyGdzieIndziej = opcje.some((o) => /:ETYKIETY_/.test(o.wartosc))
+        const brakuje = bezEtykiet ? 'nie wybrano: ten komputer nie ma drukarki etykiet kolorowych' : `${obecne[t] ?? w} (niedostępna)`
+        const dozwolone = opcje.filter((o) => rolaDozwolonaDlaTypu(t, rolaWartosci(o.wartosc)))
+        const zlaRola = !rolaDozwolonaDlaTypu(t, rolaWartosci(w))
+        const lista = zlaRola
+          ? [{ wartosc: w, etykieta: `${opcje.find((o) => o.wartosc === w)?.etykieta ?? obecne[t] ?? w} (nieprawidłowe, wybierz inną)` }, ...dozwolone]
+          : dozwolone.some((o) => o.wartosc === w)
+            ? dozwolone
+            : [{ wartosc: w, etykieta: brakuje }, ...dozwolone]
+        const pomocId = t === 'plik' || zlaRola ? `r-${id}-${t}-pomoc` : undefined
         return (
-          <div className="field" key={t}>
+          <div className={`field${t === 'plik' ? ' druk-pole-plikow' : ''}`} key={t}>
             <label htmlFor={`r-${id}-${t}`}>{opis}</label>
-            <select className="input druk-select" id={`r-${id}-${t}`} name={`r-${t}`} defaultValue={w}>
+            <select className="input druk-select" id={`r-${id}-${t}`} name={`r-${t}`} defaultValue={w} {...(pomocId ? { 'aria-describedby': pomocId } : {})} {...(zlaRola ? { 'aria-invalid': true } : {})}>
               {lista.map((o) => (
                 <option key={o.wartosc} value={o.wartosc}>
                   {o.etykieta}
                 </option>
               ))}
             </select>
+            {zlaRola && (
+              <p className="ui-pomoc druk-zle-przypisanie" id={pomocId} data-zle-przypisanie={t}>
+                {MSG_ETYKIETY_TYLKO_PLIKI} Wybierz inną drukarkę i kliknij „Zapisz przypisanie”.
+              </p>
+            )}
+            {t === 'plik' && (
+              <p className="ui-pomoc" id={pomocId}>
+                {bezEtykiet &&
+                  (etykietyGdzieIndziej
+                    ? 'Możesz wybrać drukarkę etykiet innego komputera. Jeśli z tego stanowiska nie drukujesz plików przy produktach, zostaw to pole. '
+                    : 'Żaden komputer firmy nie zgłasza drukarki etykiet kolorowych. Jeśli nie drukujesz plików przy produktach, zostaw to pole. ')}
+                Tu idą pliki produktów, gdy rodzaj pliku nie ma własnej drukarki. Rodzaje plików: <Link href="/ustawienia/pliki-druku">Pliki do druku</Link>.
+              </p>
+            )}
           </div>
         )
       })}
@@ -285,6 +318,8 @@ export function Routing({ id, wartosci, opcje, obecne }: { id: string; wartosci:
 
 export function WydrukTestowy({ id, rola }: { id: string; rola: string }) {
   const [s, action, pending] = useActionState(testuj, STAN_AKCJI)
+  // strona testowa A4 na drukarce etykiet kolorowych (druk bez skalowania) wyszłaby przycięta
+  if (jestEtykietowaKolorowa(rola)) return <p className="small muted druk-bez-testu">Wydruk testowy niedostępny: sprawdź wydrukiem pliku z karty produktu.</p>
   return (
     <form action={action} className="druk-wiersz-srodek">
       <input type="hidden" name="id" value={id} />

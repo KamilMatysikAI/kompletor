@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { RolaDrukarki, StanDrukarki } from '../src/kontrakt.js'
 import type { MapaRol, StanWindows } from '../src/mapowanie.js'
-import { mapujStanWindows, nazwaDrukarki, rolaZapasowa, stanyRol } from '../src/mapowanie.js'
+import { mapujStanWindows, nazwaDrukarki, roleZKonfiguracji, rolaZapasowa, stanyRol } from '../src/mapowanie.js'
 
 const sw = (nazwa: string, status: string, z: Partial<StanWindows> = {}): StanWindows => ({
   nazwa,
@@ -105,5 +105,27 @@ describe('wiele drukarek: 4 termiczne i A4_2', () => {
     const windows = Object.values(DUZA).map((nazwa) => ({ nazwa, status: 'Normal', offline: false, zleceniaWKolejce: 0 }))
     const mapa = { TERMICZNA_10: 'Zebra 4', TERMICZNA_2: 'Zebra 2', A4_2: 'HP biuro', A4: 'Brother', TERMICZNA_1: 'Zebra 1' }
     expect(stanyRol(mapa, windows).map((s) => s.rola)).toEqual(['A4', 'A4_2', 'TERMICZNA_1', 'TERMICZNA_2', 'TERMICZNA_10'])
+  })
+})
+
+describe('etykiety kolorowe (ETYKIETY_n)', () => {
+  const stany = (s: Partial<Record<RolaDrukarki, StanDrukarki>>) => new Map(Object.entries(s) as [RolaDrukarki, StanDrukarki][])
+
+  it('ETYKIETY_* nigdy nie jest zapasem termicznej i sama nie ma zapasu', () => {
+    expect(rolaZapasowa('TERMICZNA_1', { ETYKIETY_1: 'k', TERMICZNA_1: 't' }, stany({}))).toBeUndefined()
+    expect(rolaZapasowa('TERMICZNA_1', { ETYKIETY_1: 'k', A4_2: 'HP', TERMICZNA_1: 't' }, stany({}))).toBe('A4_2')
+    expect(rolaZapasowa('ETYKIETY_1', { ...MAPA, ETYKIETY_1: 'k', ETYKIETY_2: 'k2' }, stany({}))).toBeUndefined()
+  })
+
+  it('role z konfiguracji i stany w kolejności A4…, termiczne, etykiety kolorowe', () => {
+    const mapa = { ETYKIETY_2: 'Kolorowa 2', TERMICZNA_1: 'Zebra 1', ETYKIETY_1: 'Kolorowa 1', A4: 'Brother' }
+    expect(roleZKonfiguracji(mapa)).toEqual(['A4', 'TERMICZNA_1', 'ETYKIETY_1', 'ETYKIETY_2'])
+    const windows = Object.values(mapa).map((nazwa) => sw(nazwa, 'Normal'))
+    expect(stanyRol(mapa, windows).map((s) => [s.rola, s.stan])).toEqual([
+      ['A4', 'DOSTEPNA'],
+      ['TERMICZNA_1', 'DOSTEPNA'],
+      ['ETYKIETY_1', 'DOSTEPNA'],
+      ['ETYKIETY_2', 'DOSTEPNA'],
+    ])
   })
 })

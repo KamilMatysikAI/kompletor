@@ -82,6 +82,8 @@ describe('strażnik schematu: każda tabela danych pod RLS', () => {
     for (const t of ['OrderMessageTemplate', 'OrderMessage']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // treść cyfrowa produktów i dostarczenia (linki do pobrania)
     for (const t of ['DigitalAsset', 'DigitalDelivery']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
+    // pliki do druku przy produkcie i słownik ich rodzajów
+    for (const t of ['PrintFileKind', 'ProductPrintFile']) expect(tables.find((x) => x.name === t), t).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // strefy magazynu firmy
     expect(tables.find((x) => x.name === 'PackingZoneDef')).toMatchObject({ rls: true, hasOrg: true, policies: 1 })
     // logo firmy w bazie

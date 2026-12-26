@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { HOSTY_LOKALNE } from './instalacja.js'
+import type { TypZlecenia } from './kontrakt.js'
 import { jestRola } from './kontrakt.js'
 import type { MapaRol } from './mapowanie.js'
 
@@ -123,9 +124,11 @@ export function sprawdzKonfiguracje(json: unknown, katalogProgramu: string, istn
   if (typeof d !== 'object' || d === null || Array.isArray(d)) bledy.push('brak sekcji „drukarki”')
   else {
     for (const [rola, nazwa] of Object.entries(d)) {
-      // rola według wzoru (A4, A4_2…, TERMICZNA_1, TERMICZNA_2, TERMICZNA_3…), bez limitu liczby drukarek
+      // rola według wzoru (A4, A4_2…, TERMICZNA_1, TERMICZNA_2…, ETYKIETY_1, ETYKIETY_2…), bez limitu liczby drukarek
       if (!jestRola(rola))
-        bledy.push(`nieznana rola drukarki „${rola}” (dozwolone: A4, A4_2, A4_3…, TERMICZNA_1, TERMICZNA_2, TERMICZNA_3…)`)
+        bledy.push(
+          `nieznana rola drukarki „${rola}” (dozwolone: A4, A4_2, A4_3…, TERMICZNA_1, TERMICZNA_2, TERMICZNA_3…, ETYKIETY_1, ETYKIETY_2, ETYKIETY_3…)`,
+        )
       else if (typeof nazwa !== 'string') bledy.push(`nazwa drukarki dla „${rola}” musi być tekstem`)
       else if (nazwa.trim()) drukarki[rola] = nazwa.trim()
     }
@@ -179,9 +182,24 @@ export function sprawdzKonfiguracje(json: unknown, katalogProgramu: string, istn
   return konfig
 }
 
-/** Ostrzeżenia, które nie blokują startu (do logu). */
+/**
+ * Limit czasu jednego wydruku w ms. Zlecenie typu `plik` niesie do 500 kopii jednym poleceniem, więc dostaje
+ * max(limit z konfiguracji, 30 + 3 × kopie) sekund, ale najwyżej 300 s (kopie mnoży sterownik, a zawieszony druk
+ * pliku nie może długo wstrzymywać etykiet kurierskich); wyższy limit z konfiguracji wygrywa. Pozostałe typy
+ * (do 20 kopii) mają sam limit z konfiguracji.
+ */
+export const MAKS_LIMIT_PLIKU_SEKUNDY = 300
+export function limitCzasuDrukuMs(typ: TypZlecenia, kopie: number, limitSekundy: number): number {
+  const sekundy = typ === 'plik' ? Math.max(limitSekundy, Math.min(MAKS_LIMIT_PLIKU_SEKUNDY, 30 + 3 * kopie)) : limitSekundy
+  return sekundy * 1000
+}
+
+/**
+ * Ostrzeżenia, które nie blokują startu (do logu). Brak drukarki etykiet kolorowych nie jest ostrzeżeniem:
+ * nie każda firma drukuje pliki produktów.
+ */
 export function ostrzezeniaKonfiguracji(k: Konfiguracja): string[] {
   const w: string[] = []
-  if (!k.drukarki.A4) w.push('brak drukarki A4 — karty, listy i spisy nie wydrukują się, a etykiety nie mają zapasu na A4')
+  if (!k.drukarki.A4) w.push('brak drukarki A4 — karty, listy i spisy nie wydrukują się, a etykiety kurierskie nie mają zapasu na A4')
   return w
 }

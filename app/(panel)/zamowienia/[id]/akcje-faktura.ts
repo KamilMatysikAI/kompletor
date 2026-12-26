@@ -3,6 +3,7 @@
 // uprawnienie, klient bazy firmy z sesji, RLS). Nic tu nie woła programu do faktur: zdejmuje błąd i nową próbę
 // wystawia kolejka w najbliższym przebiegu (co 2 minuty), z tym samym rozstrzyganiem timeoutów, więc bez drugiej faktury.
 import { revalidatePath } from 'next/cache'
+import { ponowFaktureWKanale } from '@/lib/kanaly/faktury-do-kanalu'
 import { requirePermission } from '@/lib/panel/kontekst'
 import { PackError, ponowFaktureRecznie, potwierdzDokumentWystawiony } from '@/lib/rdzen/rozchod'
 
@@ -18,6 +19,22 @@ export async function ponowFakture(orderId: string): Promise<WynikAkcji> {
     if (e instanceof PackError) return { blad: e.message }
     throw e
   }
+  revalidatePath(`/zamowienia/${id}`)
+  return { blad: null }
+}
+
+/**
+ * „Ponów wgranie” faktury do zamówienia w Allegro po błędzie. Uprawnienie sprawdza serwer (requirePermission), klient
+ * bazy z sesji widzi tylko wiersze swojej firmy (RLS). Nic tu nie woła Allegro: wiersz w błędzie wraca do kolejki,
+ * a wgrywa worker przy najbliższym przebiegu (przed zapisem czyta faktury zamówienia w Allegro, więc bez drugiego pliku).
+ * Faktura wgrana albo czekająca zostaje bez zmian.
+ */
+export async function ponowWgranieFaktury(orderId: string): Promise<WynikAkcji> {
+  const ctx = await requirePermission('zamowienia.faktury')
+  const id = String(orderId ?? '')
+  if (!/^[a-z0-9]{1,40}$/i.test(id)) return { blad: 'Nie ma takiego zamówienia.' }
+  const n = await ponowFaktureWKanale(ctx.db, id, { actorId: ctx.user.id })
+  if (!n) return { blad: 'Ta faktura nie ma błędu wgrania: nie ma czego ponawiać.' }
   revalidatePath(`/zamowienia/${id}`)
   return { blad: null }
 }

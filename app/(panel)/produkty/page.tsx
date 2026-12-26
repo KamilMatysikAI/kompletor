@@ -21,6 +21,11 @@ import { PrzypiszKategorie } from './_lista/przypisz-kategorie'
 import { ZmienAktywnosc } from './_lista/zmien-aktywnosc'
 import { ustawAktywnoscZaznaczonym } from './akcje-aktywnosc'
 import { AKTYWNOSC_MASOWO_MAX } from '@/lib/produkty/aktywnosc'
+import { listaRodzajow, plikiProduktow } from '@/lib/produkty/pliki-druku'
+import { DrukujPliki } from './_lista/drukuj-pliki'
+import { EKRAN_Z_SZABLONU, EtykietyZSzablonu } from './_lista/etykiety-z-szablonu'
+import { stanEtykiet } from '@/lib/produkty/pliki-druku-szablon'
+import { MAX_ZAZNACZONYCH } from '@/lib/produkty/pliki-druku-szablon-hurt'
 
 export const metadata = { title: 'Produkty' }
 
@@ -45,7 +50,32 @@ export default async function Produkty({ searchParams }: Props) {
   const [komp, kategorie, warunekKat] = await Promise.all([kompletnoscProduktow(ctx.db), drzewoKategorii(ctx.db), warunekKategorii(ctx.db, kategoria)])
   const [data, hasWfirma] = await Promise.all([productsPage(ctx.db, { filter, q, page, grupa, kategoria: warunekKat, sort, ...(brak ? { tylkoId: komp.braki[brak] } : {}) }), firmaMaWfirme(ctx.db)])
   const canAdd = ctx.permissions.has('produkty.dodawanie')
-  const zdj = await glowneZdjecia(ctx.db, data.rows.map((r) => r.id)) // miniatury
+  const canPrint = ctx.permissions.has('pakowanie.stanowisko')
+  const ids = data.rows.map((r) => r.id)
+  // pliki do druku wierszy tej strony: znacznik w wierszu i „Drukuj pliki” (mapa produkt → rodzaje z plikiem)
+  const [zdj, rodzajeDruku] = await Promise.all([glowneZdjecia(ctx.db, ids), listaRodzajow(ctx.db)]) // miniatury
+  const plikiDruku: Record<string, string[]> = {}
+  // daty na etykietach z szablonu (produkt → rodzaj → dd.mm.rrrr albo mm.rrrr): okno „Drukuj pliki” ostrzega przed drukiem
+  const datyDruku: Record<string, Record<string, string>> = {}
+  // S5 przeglądu r1: data liczona po pliku (`labelDate`), nie po bieżącym źródle rodzaju; rodzaj przełączony na
+  // „Gotowy plik PDF” z wygenerowanymi etykietami przy produktach dalej ostrzega o minionej dacie
+  const rodzajeZDatami = new Set<string>()
+  const [plikiStrony, stanyEtykiet] = await Promise.all([plikiProduktow(ctx.db, ids, rodzajeDruku.map((r) => r.id)), canPrint ? stanEtykiet(ctx.db, { productIds: ids }) : []])
+  for (const f of plikiStrony) {
+    ;(plikiDruku[f.productId] ??= []).push(f.kindId)
+    if (f.labelDate) {
+      ;(datyDruku[f.productId] ??= {})[f.kindId] = f.labelDate
+      rodzajeZDatami.add(f.kindId)
+    }
+  }
+  // etykiety z szablonu nieaktualne (skład albo szablon zmienił się po wygenerowaniu): produkt → rodzaje
+  const nieaktualneDruku: Record<string, string[]> = {}
+  for (const s of stanyEtykiet) if (s.stan === 'nieaktualna') (nieaktualneDruku[s.productId] ??= []).push(s.kindId)
+  // rodzaj „z szablonu (z datą)”: przycisk i akcja masowa „Etykiety z szablonu” (generowanie: produkty.dodawanie)
+  const maSzablon = rodzajeDruku.some((r) => r.source === 'SZABLON')
+  const nazwaRodzaju = new Map(rodzajeDruku.map((r) => [r.id, r.name]))
+  const drukMasowy = canPrint && rodzajeDruku.length > 0
+  const zaznaczanie = canAdd || drukMasowy
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE))
   const qs = (patch: Record<string, string | number | undefined>) => {
     const p = new URLSearchParams()
@@ -121,6 +151,18 @@ export default async function Produkty({ searchParams }: Props) {
             <Link className="btn" href="/produkty/csv">
               Import i eksport CSV
             </Link>
+            {/* masowe wgrywanie PDF-ów do druku po SKU (tylko gdy firma ma rodzaj plików do druku) */}
+            {rodzajeDruku.length > 0 && (
+              <Link className="btn" href="/produkty/pliki-druku">
+                Wgraj pliki do druku
+              </Link>
+            )}
+            {/* hurtowe generowanie etykiet z szablonu z nową datą (zakres wybierany na ekranie; bez zaznaczenia) */}
+            {maSzablon && (
+              <Link className="btn" href={EKRAN_Z_SZABLONU}>
+                Etykiety z szablonu
+              </Link>
+            )}
             {/* cena oczekiwana w każdej ofercie i różnice z kanałem (sam podgląd) */}
             <Link className="btn" href="/produkty/ceny">
               Ceny w kanałach
@@ -216,11 +258,11 @@ export default async function Produkty({ searchParams }: Props) {
           {q ? 'Sprawdź pisownię albo szukaj po SKU.' : canAdd ? 'Dodaj pierwszy produkt albo pobierz oferty podłączonego sklepu (Ustawienia → Sprzedaż i kanały → Kanały sprzedaży → konto → „Pobierz oferty”).' : 'Produkty dodaje osoba z uprawnieniem do dodawania produktów.'}
         </PustyStan>
       ) : (
-        <Zaznaczanie ids={canAdd ? data.rows.map((r) => r.id) : null}>
-          {canAdd && (
+        <Zaznaczanie ids={zaznaczanie ? ids : null}>
+          {zaznaczanie && (
             <PasekAkcjiMasowych>
-              <PrzygotujOferty akcja={przygotujOfertyZaznaczonych} maks={OFERTY_MASOWO_MAX} />
-              {kategorie.length > 0 && (
+              {canAdd && <PrzygotujOferty akcja={przygotujOfertyZaznaczonych} maks={OFERTY_MASOWO_MAX} />}
+              {canAdd && kategorie.length > 0 && (
                 <PrzypiszKategorie
                   akcja={przypiszKategorieZaznaczonym}
                   maks={MASOWO_MAX}
@@ -228,7 +270,18 @@ export default async function Produkty({ searchParams }: Props) {
                   opcje={[...kategorie.map((k) => ({ wartosc: k.id, etykieta: k.path })), { wartosc: FILTR_BEZ_KATEGORII, etykieta: 'Bez kategorii (usuń kategorię)' }]}
                 />
               )}
-              <ZmienAktywnosc akcja={ustawAktywnoscZaznaczonym} maks={AKTYWNOSC_MASOWO_MAX} wroc={qs({ strona: page })} domyslnie={filter === 'nieaktywne' ? 'tak' : 'nie'} />
+              {canAdd && <ZmienAktywnosc akcja={ustawAktywnoscZaznaczonym} maks={AKTYWNOSC_MASOWO_MAX} wroc={qs({ strona: page })} domyslnie={filter === 'nieaktywne' ? 'tak' : 'nie'} />}
+              {canAdd && maSzablon && <EtykietyZSzablonu maks={MAX_ZAZNACZONYCH} />}
+              {drukMasowy && (
+                <DrukujPliki
+                  produkty={data.rows.map((r) => ({ id: r.id, sku: r.sku, nazwa: r.title }))}
+                  rodzaje={rodzajeDruku.map((r) => ({ id: r.id, nazwa: r.name, domyslnieSztuk: r.defaultCopies, zSzablonu: r.source === 'SZABLON' || rodzajeZDatami.has(r.id) }))}
+                  pliki={plikiDruku}
+                  daty={datyDruku}
+                  nieaktualne={nieaktualneDruku}
+                  mozeGenerowac={canAdd && maSzablon}
+                />
+              )}
             </PasekAkcjiMasowych>
           )}
         <SortNaTelefonie opcje={kolumnySortu.map((k) => ({ klucz: k.klucz, etykieta: k.etykieta, href: sortHref(k.klucz), kierunek: kierunekKolumny(k.klucz) }))} />
@@ -236,7 +289,7 @@ export default async function Produkty({ searchParams }: Props) {
           <table className="tbl cards plist">
             <thead>
               <tr>
-                {canAdd && (
+                {zaznaczanie && (
                   <th scope="col" className="ui-kol-ck">
                     <ZaznaczWszystkie />
                   </th>
@@ -251,7 +304,7 @@ export default async function Produkty({ searchParams }: Props) {
                 const href = `/produkty/${p.id}`
                 return (
                   <tr key={p.id} className={`orow ${p.available === 0 && p.kind === 'STOCKED' ? 'row-alert' : ''}`} data-href={href} tabIndex={0} aria-label={`${p.title}: otwórz produkt`}>
-                    {canAdd && (
+                    {zaznaczanie && (
                       <td className="ui-kol-ck nolabel">
                         <PoleZaznaczenia id={p.id} etykieta={`Zaznacz ${p.title}`} />
                       </td>
@@ -269,6 +322,12 @@ export default async function Produkty({ searchParams }: Props) {
                             {p.kind === 'BUNDLE' && <span className="chip blue"> zestaw</span>}
                             {p.kind === 'DIGITAL' && <span className="chip"> bez stanu (e-book, usługa)</span>}
                             {!p.active && <span className="chip"> wyłączony</span>}
+                            {plikiDruku[p.id] && (
+                              <span className="chip" title={`Pliki do druku: ${plikiDruku[p.id]!.map((k) => nazwaRodzaju.get(k)).join(', ')}`} data-pliki-druku="">
+                                {' '}
+                                pliki do druku: {plikiDruku[p.id]!.length}
+                              </span>
+                            )}
                             {/* wariant z grupy; klik pokazuje całą grupę na liście. Link niesie tylko zakładkę
                                 „Wyłączone” (tak liczy licznik), inne filtry odpadają, żeby lista miała tyle pozycji, ile licznik */}
                             {p.groupId && p.wariantow !== null && p.wariantow > 1 && !grupa && (
@@ -358,7 +417,7 @@ export default async function Produkty({ searchParams }: Props) {
   )
 }
 
-/** zaznaczanie wierszy tylko z uprawnieniem do akcji na zaznaczonych (dziś „Przygotuj oferty”). */
+/** zaznaczanie wierszy tylko z uprawnieniem do akcji na zaznaczonych (oferty, kategorie, aktywność albo druk plików). */
 function Zaznaczanie({ ids, children }: { ids: string[] | null; children: ReactNode }) {
   return ids ? <ZaznaczanieTabeli ids={ids}>{children}</ZaznaczanieTabeli> : <>{children}</>
 }

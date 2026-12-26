@@ -8,7 +8,8 @@ import type { StanWindows } from './mapowanie.js'
 export type Skalowanie = 'fit' | 'noscale'
 
 export interface Drukarki {
-  drukujPdf(drukarka: string, plik: string, kopie: number, skalowanie: Skalowanie): Promise<void>
+  /** `limitCzasuMs` — limit tego wydruku zamiast domyślnego (np. setki kopii pliku produktu). */
+  drukujPdf(drukarka: string, plik: string, kopie: number, skalowanie: Skalowanie, limitCzasuMs?: number): Promise<void>
   drukujRaw(drukarka: string, plik: string, kopie: number): Promise<void>
   /** Wszystkie drukarki widoczne w Windows (filtrowanie po nazwach robi wywołujący). */
   stan(): Promise<StanWindows[]>
@@ -84,12 +85,12 @@ export class DrukarkiWindows implements Drukarki {
     this.uruchom = opcje.uruchom ?? uruchomProces
   }
 
-  async drukujPdf(drukarka: string, plik: string, kopie: number, skalowanie: Skalowanie): Promise<void> {
+  async drukujPdf(drukarka: string, plik: string, kopie: number, skalowanie: Skalowanie, limitCzasuMs?: number): Promise<void> {
     // -print-settings: "<n>x" = liczba kopii (SumatraPDF ≥ 3.0), skalowanie fit/noscale.
     await this.uruchom(
       this.opcje.sumatraPdf,
       ['-print-to', drukarka, '-print-settings', `${kopie}x,${skalowanie}`, '-silent', plik],
-      { timeoutMs: this.opcje.limitCzasuMs },
+      { timeoutMs: limitCzasuMs ?? this.opcje.limitCzasuMs },
     )
   }
 

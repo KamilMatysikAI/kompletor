@@ -7,9 +7,11 @@ import {
   jestRola,
   jestTypZlecenia,
   kodZNazwy,
+  MSG_ETYKIETY_TYLKO_PLIKI,
   parsujWartoscPrzypisania,
   przypisaniaStanowiska,
   roleZRaportu,
+  rolaDozwolonaDlaTypu,
   ROUTING_DOMYSLNY,
   routingDoZapisu,
   TYPY_ZLECEN,
@@ -68,7 +70,7 @@ export async function dodajStanowisko(db: Db, d: { code: unknown; name: unknown 
   for (let n = 1; n <= 50; n++) {
     const code = n === 1 ? baza : `${baza}-${n}`
     try {
-      const s = await db.printStation.create({ data: { code, name, routing: ROUTING_DOMYSLNY } })
+      const s = await db.printStation.create({ data: { code, name, routing: routingDoZapisu(przypisaniaStanowiska(ROUTING_DOMYSLNY)) } })
       await audyt(db, s.id, actorId, null, { code, name })
       return s.id
     } catch (e) {
@@ -133,6 +135,8 @@ export async function ustawRouting(db: Db, id: unknown, wpisy: Partial<Record<st
     if (!jestTypZlecenia(typ)) continue
     const p = parsujWartoscPrzypisania(wartosc)
     if (!p || !jestRola(p.rola)) throw new BladDruku(`Nieznana rola drukarki dla „${typ}”`, 400)
+    // także wpis bez zmiany: drukarka etykiet kolorowych nigdy nie dostaje kart, list, spisów ani etykiet kurierskich
+    if (!rolaDozwolonaDlaTypu(typ, p.rola)) throw new BladDruku(MSG_ETYKIETY_TYLKO_PLIKI, 400)
     const wpis: Przypisanie = p.stanowisko && p.stanowisko !== s.id ? { rola: p.rola, stanowisko: p.stanowisko } : { rola: p.rola }
     if (!takieSamo(wpis, z[typ])) {
       if (!wpis.stanowisko) {

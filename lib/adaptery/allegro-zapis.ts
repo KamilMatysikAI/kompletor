@@ -29,6 +29,13 @@
 // z referencji; wynik z `GET …/{commandId}` i `…/tasks` jak przy stanach. Źródło: developer.allegro.pl/swagger.yaml
 // (priceModificationCommandUsingPUT, OfferPriceChangeCommand, PriceModificationFixedPrice), zakres sale:offers:write.
 //
+// Faktura w zamówieniu (osobny wyłącznik `fakturyDoKanaluWlaczone` obok `zapisWlaczony`): odczyt
+// `GET /order/checkout-forms/{id}/invoices`, potem jedno żądanie `POST /order/{id}/billing-documents/files` (multipart:
+// `file` = PDF do 3 MB, `invoiceNumber`). Faktura o tym numerze albo plik o tej nazwie już w zamówieniu = OK bez drugiego
+// pliku. Brak odpowiedzi, 5xx i 409 = świeży odczyt rozstrzyga. Źródło: developer.allegro.pl/swagger.yaml
+// (uploadOrderInvoiceFileWithMetadata, getOrderInvoicesDetails; dwuetapowe addOrderInvoicesMetadata i
+// uploadOrderInvoiceFile są oznaczone jako wycofywane), zakresy `orders:write` i `orders:read`.
+//
 // Zakresy aplikacji (jedno źródło: lib/zrodla/allegro-zakresy.ts): „Stany ofert” (`sale:offers:write`),
 // „Status i numer nadania” (`orders:write`). HTTP 403 = komunikat z nazwą funkcji do dodania w autoryzacji konta.
 // Bez danych klientów: w wynikach, alertach i logach tylko numery formularzy, ofert, statusy i numery nadania.
@@ -50,6 +57,8 @@ import {
   type OrderMessageRequest,
   type OrderMessageResult,
   type OrderMessageSender,
+  type OrderInvoiceFile,
+  type OrderInvoiceWriter,
   type OrderStatusWriter,
   type PriceWriteItem,
   type PriceWriter,
@@ -68,6 +77,9 @@ import {
   wystawianieOfertWlaczone,
   CENY_WYLACZONE,
   cenyWlaczone,
+  FAKTURY_DO_KANALU_KLUCZ,
+  FAKTURY_DO_KANALU_WYLACZONE,
+  fakturyDoKanaluWlaczone,
   kwotaZGroszy,
   POLE_CEN,
   wynikPozycji,
@@ -132,7 +144,7 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
   adapterKey: ALLEGRO_ZAPIS_KEY,
   version: '1.0.0',
   displayName: 'Allegro (REST, z zapisem stanów, statusów i numerów nadania za wyłącznikiem)',
-  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'returns.read', 'offers.prepare', 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish', 'order.message', 'price.write'],
+  capabilities: ['orders.feed', 'orders.recipient', 'offers.read', 'returns.read', 'offers.prepare', 'stock.write', 'order.status.write', 'order.tracking.write', 'reference.find', 'offers.publish', 'order.message', 'price.write', 'order.invoice.write'],
   // ceny: komenda do 1000 ofert, najwyżej jedna naraz (limit Allegro 9000 zmian ofert na minutę)
   // wystawianie ofert z osobnym limitem (jedna oferta naraz), żeby masowe wystawienie nie zjadło limitu stanów;
   // wiadomości: Allegro przyjmuje 1 wiadomość na sekundę na użytkownika, więc kubełek bez zapasu na szczyt (pojemność 1)
@@ -162,6 +174,13 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
       required: false,
       description: 'wyłącznik „Wiadomości do kupujących z Kompletora”: tak = z karty zamówienia można napisać do kupującego w Centrum wiadomości Allegro (wymaga włączonego zapisu i funkcji „Wiadomości do kupujących” w połączeniu z Allegro); brak = nic nie wysyła',
     },
+    {
+      key: FAKTURY_DO_KANALU_KLUCZ,
+      type: 'boolean',
+      required: false,
+      description:
+        'wyłącznik „Wgrywaj faktury do zamówień”: tak = PDF faktury wystawionej w Kompletorze trafia do zamówienia w Allegro, kupujący widzi go w szczegółach zakupu (tylko zamówienia, w których kupujący zaznaczył fakturę; wymaga włączonego zapisu i funkcji „Status i numer nadania” w połączeniu z Allegro). Konto w podglądzie nic nie wysyła: na karcie zamówienia widać tylko, która faktura poszłaby do Allegro. Brak albo nie = nic nie wysyła',
+    },
     { key: 'cennikDostawId', type: 'string', required: false, description: 'cennik dostaw z konta Allegro (Moje Allegro → Sprzedaż → Cenniki dostawy), wymagany przy wystawianiu ofert', pattern: ID_WARUNKOW_RE },
     { key: 'zwrotyId', type: 'string', required: false, description: 'warunki zwrotów z konta Allegro (Warunki oferty → Zwroty)', pattern: ID_WARUNKOW_RE },
     { key: 'reklamacjeId', type: 'string', required: false, description: 'warunki reklamacji z konta Allegro (Warunki oferty → Reklamacje)', pattern: ID_WARUNKOW_RE },
@@ -174,6 +193,23 @@ export const ALLEGRO_ZAPIS_MANIFEST: AdapterManifest = {
 const FORM_RE = /^[A-Za-z0-9-]{1,64}$/
 const OFFER_RE = /^\d{1,20}$/
 const TRACKING_RE = /^[A-Za-z0-9-]{4,64}$/
+/** Największy PDF faktury, który Allegro przyjmuje (SPEC: „Max file size is 3MB”; liczone w dół, 3 000 000 B). */
+export const MAKS_PDF_FAKTURY_ALLEGRO = 3_000_000
+/** Nazwa pliku faktury w zamówieniu: tylko znaki bezpieczne w nagłówku części formularza. */
+const NAZWA_PLIKU_FAKTURY_RE = /^[A-Za-z0-9._-]{1,100}\.pdf$/
+/** Numer faktury: 1–100 znaków bez znaków sterujących (Allegro odrzuca „za długi” numer 422 bez podanego limitu). */
+const NUMER_FAKTURY_RE = /^[^\u0000-\u001f\u007f]{1,100}$/
+const normNumeru = (n: string) => n.replace(/\s+/g, ' ').trim().toUpperCase()
+/** Faktura zamówienia w Allegro (odczyt `GET /order/checkout-forms/{id}/invoices`), bez danych nabywcy. */
+interface FakturaWAllegro {
+  id: string
+  numer: string | null
+  plik: string | null
+  /** wpis ma plik (obiekt `file` w odpowiedzi); false = sam wpis faktury, kupujący nie ma PDF-a */
+  maPlik: boolean
+  /** wynik skanu antywirusowego pliku: WAITING, ACCEPTED, REJECTED; null = brak pliku albo pola */
+  skan: string | null
+}
 /** Ofert w jednej komendzie stanów (limit Allegro). */
 export const OFFERS_PER_COMMAND = 1000
 /** Odpytań wyniku komendy stanów po jej wysłaniu (domyślnie co 2 s, `ctx.http.pollDelayMs`). */
@@ -365,7 +401,7 @@ export function priceCommands(items: readonly PriceWriteItem[], reference: strin
 /** `seen` = oferty z zadań komendy (tylko przy odczycie z `zadania: true`). */
 type CommandState = { kind: 'DONE'; failed: Map<string, string>; seen?: Set<string> } | { kind: 'PENDING' } | { kind: 'MISSING' }
 
-export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, PriceWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder, OrderMessageSender {
+export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, PriceWriter, OrderStatusWriter, TrackingWriter, ReferenceFinder, OrderMessageSender, OrderInvoiceWriter {
   private writerInstance: AllegroWriter | null = null
   /** Komendy stanów wysłane pod referencją (odszukanie po referencji tego samego przebiegu). */
   // pamięć jednego przebiegu (instancji adaptera). Wyjątek poza adapterem (`executeWrite` →
@@ -1068,6 +1104,96 @@ export class AllegroZapisAdapter extends AllegroAdapter implements StockWriter, 
         const after = await this.waybills(orderExternalId)
         if (after?.has(key)) return { kind: 'OK', reference }
       }
+      return allegroWriteFailure(r, reference, what, FUNKCJA_ZAMOWIENIA)
+    } catch (e) {
+      return asOutcome(e, reference, what)
+    }
+  }
+
+  // ─── Faktura w zamówieniu ───────────────────────────────────────────────
+
+  /** Faktury już dodane do zamówienia; null = formularza nie ma w Allegro. */
+  private async fakturyZamowienia(orderExternalId: string): Promise<FakturaWAllegro[] | null> {
+    const path = `/order/checkout-forms/${orderExternalId}/invoices`
+    const r: AllegroResponse<{ invoices?: unknown }> = await this.call(path, [])
+    if (r.status === 404) return null
+    const b = this.expectBody(r, sciezkaBezId(path))
+    const lista = Array.isArray(b.invoices) ? (b.invoices as unknown[]) : []
+    return lista
+      .map((x) => {
+        const f = obiekt(obiekt(x)['file'])
+        return {
+          id: tekst(obiekt(x)['id']) ?? '',
+          numer: tekst(obiekt(x)['invoiceNumber']) ?? null,
+          plik: tekst(f['name']) ?? null,
+          maPlik: Object.keys(f).length > 0,
+          skan: tekst(obiekt(f['securityVerification'])['status']) ?? null,
+        }
+      })
+      .filter((f) => !!f.id)
+  }
+
+  /**
+   * Faktura o tym numerze albo plik o tej nazwie już w zamówieniu, inaczej null. Patrzy na wszystkie pasujące wpisy:
+   * jest plik nieodrzucony w skanie = OK (także plik wgrany ręcznie po odrzuceniu pierwszego); same pliki odrzucone =
+   * błąd trwały; sam wpis bez pliku = błąd trwały (nie OK i nie nowy zapis, bo kupujący nie ma PDF-a, a drugi wpis
+   * o tym numerze Allegro może odrzucić).
+   */
+  private juzWgrana(lista: FakturaWAllegro[], file: OrderInvoiceFile, reference: string, what: string): WriteOutcome | null {
+    const nr = normNumeru(file.invoiceNumber)
+    const pasujace = lista.filter((x) => (x.numer && normNumeru(x.numer) === nr) || (x.plik !== null && x.plik === file.fileName))
+    if (!pasujace.length) return null
+    const dobry = pasujace.find((x) => x.maPlik && x.skan !== 'REJECTED')
+    if (dobry) return { kind: 'OK', reference, externalRef: dobry.id }
+    if (pasujace.some((x) => x.maPlik))
+      return { kind: 'TRWALY', reference, message: `${what}: Allegro odrzuciło wgrany plik w skanowaniu antywirusowym (REJECTED); sprawdź fakturę w Allegro i wgraj ją ręcznie` }
+    return { kind: 'TRWALY', reference, message: `${what}: w Allegro jest wpis faktury bez pliku, dograj plik ręcznie w Allegro` }
+  }
+
+  async uploadOrderInvoice(orderExternalId: string, file: OrderInvoiceFile, reference: string): Promise<WriteOutcome> {
+    if (!this.enabled) return this.off(reference)
+    if (!fakturyDoKanaluWlaczone(this.ctx.config)) return { kind: 'TRWALY', reference, message: FAKTURY_DO_KANALU_WYLACZONE }
+    if (!FORM_RE.test(orderExternalId)) return { kind: 'TRWALY', reference, message: 'zły numer formularza Allegro' }
+    const what = `faktura zamówienia ${orderExternalId}`
+    if (!NUMER_FAKTURY_RE.test(file.invoiceNumber.trim())) return { kind: 'TRWALY', reference, message: `${what}: brak albo zły numer faktury` }
+    if (!NAZWA_PLIKU_FAKTURY_RE.test(file.fileName)) return { kind: 'TRWALY', reference, message: `${what}: zła nazwa pliku` }
+    const bytes = file.bytes
+    // walidacja przed jakimkolwiek żądaniem: pusty, za duży albo nie-PDF Allegro i tak odrzuci (413/422)
+    if (!bytes.length) return { kind: 'TRWALY', reference, message: `${what}: pusty plik PDF` }
+    if (bytes.length > MAKS_PDF_FAKTURY_ALLEGRO) return { kind: 'TRWALY', reference, message: `${what}: PDF ma ${bytes.length} B, Allegro przyjmuje do ${MAKS_PDF_FAKTURY_ALLEGRO} B; wgraj fakturę ręcznie` }
+    if (Buffer.from(bytes.subarray(0, 5)).toString('latin1') !== '%PDF-') return { kind: 'TRWALY', reference, message: `${what}: plik nie jest PDF-em` }
+    try {
+      const przed = await this.fakturyZamowienia(orderExternalId)
+      if (!przed) return { kind: 'TRWALY', reference, message: `${what}: formularza nie ma w Allegro` }
+      const jest = this.juzWgrana(przed, file, reference, what)
+      if (jest) return jest.kind === 'OK' ? { ...jest, externalRef: `JUZ_WGRANA:${jest.externalRef ?? ''}` } : jest
+      const form = new FormData()
+      form.append('file', new Blob([Buffer.from(bytes)], { type: 'application/pdf' }), file.fileName)
+      form.append('invoiceNumber', file.invoiceNumber.trim())
+      let r: AllegroWriteResult
+      try {
+        r = await this.write('POST', `/order/${orderExternalId}/billing-documents/files`, form)
+      } catch (e) {
+        if (!(e instanceof SourceError)) throw e
+        // brak odpowiedzi: faktura w zamówieniu = wgrana; brak = bezpiecznie ponowić (przed zapisem znowu sprawdzimy)
+        const po = await this.fakturyZamowienia(orderExternalId)
+        const t = po ? this.juzWgrana(po, file, reference, what) : null
+        return t ?? { kind: 'PRZEJSCIOWY', reference, message: `${what}: brak odpowiedzi Allegro` }
+      }
+      if (r.status >= 200 && r.status < 300) {
+        const id = tekst(r.body?.['id'])
+        return { kind: 'OK', reference, ...(id ? { externalRef: id } : {}) }
+      }
+      if (r.status >= 500 || r.status === 409) {
+        // 5xx: mogła powstać; 409: ta sama nazwa pliku albo plik już wgrany. Rozstrzyga odczyt
+        const po = await this.fakturyZamowienia(orderExternalId)
+        const t = po ? this.juzWgrana(po, file, reference, what) : null
+        if (t) return t
+        if (r.status === 409) return { kind: 'TRWALY', reference, message: `${what}: Allegro ma już w zamówieniu inną fakturę albo plik (HTTP 409${codes(r)}); sprawdź w Allegro i wgraj ręcznie, jeśli trzeba` }
+      }
+      if (r.status === 413) return { kind: 'TRWALY', reference, message: `${what}: PDF za duży dla Allegro (HTTP 413); wgraj fakturę ręcznie` }
+      if (r.status === 400 || r.status === 422)
+        return { kind: 'TRWALY', reference, message: `${what}: Allegro odmówiło (HTTP ${r.status}${codes(r)}): zamówienie nie przyjmuje faktury, płatność odrzucona, limit faktur albo zły plik lub numer` }
       return allegroWriteFailure(r, reference, what, FUNKCJA_ZAMOWIENIA)
     } catch (e) {
       return asOutcome(e, reference, what)

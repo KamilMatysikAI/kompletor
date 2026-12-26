@@ -5,7 +5,8 @@
 //   npm run uzytkownik -- dodaj --email anna@firma.pl --imie "Anna" --firma moja-firma --rola WLASCICIEL
 //   npm run uzytkownik -- dodaj --email jan@firma.pl --imie "Jan" --firma moja-firma --rola BIURO \
 //        --uprawnienia zamowienia.anuluj_po_fakturze,zamowienia.oznacz_oplacone,zwroty.pieniadze,produkty.zatwierdzanie
-//   npm run uzytkownik -- dostep --email anna@firma.pl --firma inna-firma --rola WLASCICIEL   (kolejna firma, hosting;
+//   npm run uzytkownik -- dostep --email anna@firma.pl --firma inna-firma --rola WLASCICIEL   (kolejna firma; najpierw haslo,
+//        bo hasło konta może znać firma, która je założyła;
 //        bez --uprawnienia dodatkowe uprawnienia zostają bez zmian, --uprawnienia "" je czyści)
 //   npm run uzytkownik -- odbierz --email osoba@firma.pl --firma moja-firma
 //   npm run uzytkownik -- haslo --email osoba@firma.pl        (nowe hasło startowe, wylogowanie wszystkich sesji;
@@ -33,7 +34,8 @@ zapomniane hasło: \`haslo\` niżej). Każda zmiana hasła wylogowuje wszystkie 
   npm run uzytkownik -- dodaj --email anna@firma.pl --imie "Anna" --firma moja-firma --rola WLASCICIEL
   npm run uzytkownik -- dodaj --email jan@firma.pl --imie "Jan" --firma moja-firma --rola BIURO \\
        --uprawnienia zamowienia.anuluj_po_fakturze,zamowienia.oznacz_oplacone,zwroty.pieniadze,produkty.zatwierdzanie
-  npm run uzytkownik -- dostep --email anna@firma.pl --firma inna-firma --rola WLASCICIEL   (kolejna firma, hosting;
+  npm run uzytkownik -- dostep --email anna@firma.pl --firma inna-firma --rola WLASCICIEL   (kolejna firma; najpierw haslo,
+       bo hasło konta może znać firma, która je założyła;
        bez --uprawnienia dodatkowe uprawnienia zostają bez zmian, --uprawnienia "" je czyści)
   npm run uzytkownik -- odbierz --email osoba@firma.pl --firma moja-firma
   npm run uzytkownik -- haslo --email osoba@firma.pl        (nowe hasło startowe, wylogowanie wszystkich sesji;
@@ -90,6 +92,8 @@ async function main(): Promise<number> {
       const perms = permissions()
       // wspólna funkcja z Ustawieniami → Użytkownicy; istniejące konto dostaje tylko dostęp do firmy
       const res = await addPersonAtomic(sys, { email, name, organizationId, role: r, permissions: perms })
+      if (!res.ok && res.reason === 'other_org')
+        throw new Error(`${email} ma już konto w innej firmie, a hasło może znać ten, kto je założył. Sprawdź tożsamość osoby, nadaj nowe hasło (haslo --email ${email}), a potem dostęp (dostep --email ${email} --firma … --rola …)`)
       if (!res.ok) throw new Error(`${email} ma już dostęp do tej firmy (zmiana roli: dostep)`)
       console.log(`[uzytkownik] dodany ${email} w firmie ${organizationId} jako ${r}${perms?.length ? ` + ${perms.join(', ')}` : ''}`)
       if (res.password) printPassword(email, res.password)

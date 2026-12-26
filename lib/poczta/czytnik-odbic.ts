@@ -319,6 +319,12 @@ export async function zapiszUstawieniaOdbic(db: PrismaClient, input: WejscieOdbi
     if (braki.length) bledy.push(`Do włączenia czytnika odbić uzupełnij: ${braki.join(', ')}`)
   }
   if (bledy.length) throw new BladUstawienPoczty(bledy.join('; '))
+  // zapisane hasło należy do serwera i loginu, dla których je podano (jak hasło SMTP w lib/poczta/ustawienia.ts)
+  if (maHasloPrzed && !input.haslo && !input.usunHaslo) {
+    const przed = await db.mailSettings.findFirst({ select: { imapHost: true, imapPort: true, imapSecurity: true, imapUsername: true } })
+    if ((przed?.imapHost ?? null) !== (host || null) || (przed?.imapPort ?? null) !== (Number.isFinite(port) ? port : null) || (przed?.imapSecurity ?? 'TLS') !== bezp || (przed?.imapUsername ?? null) !== login)
+      throw new BladUstawienPoczty('Zmieniasz serwer, port, szyfrowanie albo login: wpisz jeszcze raz hasło skrzynki albo zaznacz usunięcie zapisanego')
+  }
   // kolejność zostaje świadomie, hasło przed transakcją podnoszącą `bounceRev`.
   // Przebieg czytnika startujący w tym oknie może połączyć się starym hostem/loginem z nowym hasłem i zapisać odmowę
   // (jeden zbędny alert); transakcja niżej i tak zdejmuje blokadę i podnosi wersję. Wstępne podniesienie wersji przed

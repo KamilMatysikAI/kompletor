@@ -92,8 +92,8 @@ export function zapytanieSprzedazy(
   const dzis = toWarsaw(now).day
   const od = v.od ?? `${dzis.slice(0, 8)}01`
   const doDnia = v.do ?? dzis
-  if (!poprawnyDzien(od)) throw new ApiInputError('od: data RRRR-MM-DD', 'od')
-  if (!poprawnyDzien(doDnia)) throw new ApiInputError('do: data RRRR-MM-DD', 'do')
+  if (!poprawnyDzien(od)) throw new ApiInputError('od: data RRRR-MM-DD, lata 2000–2100', 'od')
+  if (!poprawnyDzien(doDnia)) throw new ApiInputError('do: data RRRR-MM-DD, lata 2000–2100', 'do')
   if (doDnia < od) throw new ApiInputError('do: data końca przed datą początku', 'do')
   const dni = dniMiedzy(od, doDnia)
   if (dni > SPRZEDAZ_MAKS_DNI) throw new ApiInputError(`Zakres najwyżej ${SPRZEDAZ_MAKS_DNI} dni`, 'od')
@@ -128,11 +128,14 @@ export function poczatekOkresu(d: IsoDay, g: Grupowanie): IsoDay {
   return addDays(d, -((dow + 6) % 7))
 }
 
-/** Wszystkie okresy zakresu w kolejności (klucz = początek okresu; pierwszy i ostatni mogą być niepełne). */
+/**
+ * Wszystkie okresy zakresu w kolejności (klucz = początek okresu; pierwszy i ostatni mogą być niepełne). Lista kończy
+ * się najpóźniej na jednym okresie ponad limit: dłuższy zakres i tak odrzuca `zapytanieSprzedazy`.
+ */
 export function okresy(od: IsoDay, doDnia: IsoDay, g: Grupowanie): IsoDay[] {
   const out: IsoDay[] = []
   let k = poczatekOkresu(od, g)
-  while (k <= doDnia) {
+  while (k <= doDnia && out.length <= SPRZEDAZ_MAKS_OKRESOW) {
     out.push(k)
     k = g === 'dzien' ? addDays(k, 1) : g === 'tydzien' ? addDays(k, 7) : nastepnyMiesiac(k)
   }

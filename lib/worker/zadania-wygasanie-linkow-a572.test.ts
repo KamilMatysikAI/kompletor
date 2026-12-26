@@ -11,13 +11,14 @@ const alertyBl = krok(0)
 const ostrzezenie = krok(undefined)
 const tokeny = krok(0)
 const wygas = krok(0)
+const dopytaj = krok({ sprawdzone: 0, rozliczone: 0, bledy: 0 })
 vi.mock('../rdzen/zamowienia', async (orig) => ({ ...(await orig<typeof import('../rdzen/zamowienia')>()), runReservationExpiry: rezerwacje }))
 vi.mock('../rdzen/rozchod', async (orig) => ({ ...(await orig<typeof import('../rdzen/rozchod')>()), reapStaleInvoices: faktury }))
 vi.mock('../rdzen/kolejka-wfirmy', async (orig) => ({ ...(await orig<typeof import('../rdzen/kolejka-wfirmy')>()), bezWysylkiPrzyStanieKompletora: bezWysylki }))
 vi.mock('../rdzen/faktura-bl', async (orig) => ({ ...(await orig<typeof import('../rdzen/faktura-bl')>()), zamknijNieaktualneAlertyFakturyBl: alertyBl }))
 vi.mock('../panel/ostrzezenie-nieoplacone', async (orig) => ({ ...(await orig<typeof import('../panel/ostrzezenie-nieoplacone')>()), ostrzezNieoplaconePrzedAnulowaniem: ostrzezenie }))
 vi.mock('../cyfrowe/dostarczenia', async (orig) => ({ ...(await orig<typeof import('../cyfrowe/dostarczenia')>()), sprzatajTokeny: tokeny }))
-vi.mock('../platnosci-online/link', async (orig) => ({ ...(await orig<typeof import('../platnosci-online/link')>()), wygasLinki: wygas }))
+vi.mock('../platnosci-online/link', async (orig) => ({ ...(await orig<typeof import('../platnosci-online/link')>()), wygasLinki: wygas, dopytajNierozliczone: dopytaj }))
 
 const { handlers } = await import('./zadania')
 const db = {} as PrismaClient
@@ -48,6 +49,25 @@ describe('rdzen-wygasanie: linki do płatności po terminie (A-572)', () => {
     tokeny.mockRejectedValueOnce(new Error('x'))
     await handlers['rdzen-wygasanie']!(db, null, ctx)
     expect(wygas).toHaveBeenCalledTimes(1)
+    log.mockRestore()
+  })
+
+  it('przebieg dopytuje PayU o próby bez rozliczenia (A-596 W2) klientem firmy i środowiskiem sekretów firmy', async () => {
+    await handlers['rdzen-wygasanie']!(db, null, ctx)
+    expect(dopytaj).toHaveBeenCalledTimes(1)
+    const [klient, chwila, zal] = dopytaj.mock.calls[0]!
+    expect(klient).toBe(db)
+    expect(chwila).toBeInstanceOf(Date)
+    expect(zal).toEqual({ env: ctx.secrets.env })
+  })
+
+  it('błąd dopytania PayU nie psuje przebiegu, a błąd wygaszania linków go nie zatrzymuje (tylko log)', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    wygas.mockRejectedValueOnce(new Error('x'))
+    dopytaj.mockRejectedValueOnce(new Error('baza nie odpowiada'))
+    await expect(handlers['rdzen-wygasanie']!(db, null, ctx)).resolves.toBeUndefined()
+    expect(dopytaj).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('dopytanie PayU o próby bez rozliczenia'))
     log.mockRestore()
   })
 })

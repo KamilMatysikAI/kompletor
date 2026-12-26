@@ -52,6 +52,11 @@ export const IMAGE_POLICY: UploadPolicy = { kinds: ['jpg', 'png', 'webp'], maxBy
 export const CSV_POLICY: UploadPolicy = { kinds: ['csv'], maxBytes: 5 * 1024 * 1024 }
 
 const MIB = 1024 * 1024
+/**
+ * Pliki do druku przy produkcie (etykiety, instrukcje; lib/produkty/pliki-druku.ts): tylko PDF do 20 MiB. Drukarka
+ * stanowiska dostaje plik w całości, a plik etykiety z grafiką mieści się w kilku MiB.
+ */
+export const PLIK_DRUKU_POLICY: UploadPolicy = { kinds: ['pdf'], maxBytes: 20 * MIB }
 /** Plik produktu cyfrowego przy magazynie plików w bazie (`MAGAZYN_PLIKOW=baza`, domyślnie): 40 MB. */
 export const CYFROWY_MAX_BYTES_BAZA = 40 * MIB
 /** Plik produktu cyfrowego przy magazynie plików w zasobniku S3 (`MAGAZYN_PLIKOW=s3`): 100 MB, zarazem twardy sufit. */

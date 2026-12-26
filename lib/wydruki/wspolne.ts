@@ -28,22 +28,52 @@ export const FONT_B = 'pogrubiony'
 // (26.10.2026): katalog można nadpisać zmienną WYDRUKI_FONTY (worker/skrypt z innego katalogu roboczego).
 let fonty: { zwykly: Buffer; pogrubiony: Buffer } | null = null
 
+function czytajFont(plik: string): Buffer {
+  const katalog = process.env.WYDRUKI_FONTY?.trim() || path.join(/*turbopackIgnore: true*/ process.cwd(), 'lib', 'wydruki', 'fonty')
+  // turbopackIgnore: fonty dołącza outputFileTracingIncludes (next.config.ts); bez tego build śledzi całe repo
+  const sciezka = path.join(/*turbopackIgnore: true*/ katalog, plik)
+  try {
+    return fs.readFileSync(/*turbopackIgnore: true*/ sciezka)
+  } catch (e) {
+    throw new Error(`Brak fontu wydruków w ${sciezka} (ustaw WYDRUKI_FONTY albo uruchom z katalogu repo)`, {
+      cause: e,
+    })
+  }
+}
+
 export function wczytajFonty() {
   if (fonty) return fonty
-  const katalog = process.env.WYDRUKI_FONTY?.trim() || path.join(/*turbopackIgnore: true*/ process.cwd(), 'lib', 'wydruki', 'fonty')
-  const czytaj = (plik: string) => {
-    // turbopackIgnore: fonty dołącza outputFileTracingIncludes (next.config.ts); bez tego build śledzi całe repo
-    const sciezka = path.join(/*turbopackIgnore: true*/ katalog, plik)
-    try {
-      return fs.readFileSync(/*turbopackIgnore: true*/ sciezka)
-    } catch (e) {
-      throw new Error(`Brak fontu wydruków w ${sciezka} (ustaw WYDRUKI_FONTY albo uruchom z katalogu repo)`, {
-        cause: e,
-      })
-    }
-  }
-  fonty = { zwykly: czytaj('NotoSans-Regular.ttf'), pogrubiony: czytaj('NotoSans-Bold.ttf') }
+  fonty = { zwykly: czytajFont('NotoSans-Regular.ttf'), pogrubiony: czytajFont('NotoSans-Bold.ttf') }
   return fonty
+}
+
+// (15.12.2026): dodatkowe kroje wyglądu „kolorowego” etykiety z szablonu: Plus Jakarta Sans (OFL 1.1,
+// fonty/OFL-PlusJakartaSans.txt) w czterech grubościach, przycięty pyftsubset do łaciny z polskimi znakami.
+// Rejestrowane tylko w dokumentach, które ich używają; pozostałe wydruki zostają na Noto Sans.
+export const KROJE_KOLOROWE = {
+  zwykly: 'pjs-400',
+  sredni: 'pjs-500',
+  pogrubiony: 'pjs-700',
+  gruby: 'pjs-800',
+} as const
+export type KrojKolorowy = (typeof KROJE_KOLOROWE)[keyof typeof KROJE_KOLOROWE]
+
+const PLIKI_KROJOW_KOLOROWYCH: Record<KrojKolorowy, string> = {
+  'pjs-400': 'PlusJakartaSans-Regular.ttf',
+  'pjs-500': 'PlusJakartaSans-Medium.ttf',
+  'pjs-700': 'PlusJakartaSans-Bold.ttf',
+  'pjs-800': 'PlusJakartaSans-ExtraBold.ttf',
+}
+let krojeKolorowe: Record<KrojKolorowy, Buffer> | null = null
+
+/** Rejestruje w dokumencie kroje z KROJE_KOLOROWE (pliki czytane raz na proces). */
+export function zarejestrujKrojeKolorowe(doc: Dokument): void {
+  if (!krojeKolorowe) {
+    const wynik = {} as Record<KrojKolorowy, Buffer>
+    for (const [nazwa, plik] of Object.entries(PLIKI_KROJOW_KOLOROWYCH) as [KrojKolorowy, string][]) wynik[nazwa] = czytajFont(plik)
+    krojeKolorowe = wynik
+  }
+  for (const [nazwa, bufor] of Object.entries(krojeKolorowe) as [KrojKolorowy, Buffer][]) doc.registerFont(nazwa, bufor)
 }
 
 export interface OpcjeDokumentu {
@@ -109,6 +139,30 @@ export function bezBrakujacychGlifow(font: FontZGlifami | null, tekst: string): 
     else if (!wynik.endsWith('?')) wynik += '?'
   }
   return wynik
+}
+
+/**
+ * Znaki tekstu, których nie da się narysować fontem (brak glifu i brak jawnego zamiennika z ZAMIENNIKI), bez
+ * powtórzeń, w kolejności wystąpienia. Białe znaki pomijane. Zamiana NFKD z `bezBrakujacychGlifow` (ș → s) się tu NIE
+ * liczy: etykieta spożywcza nie może po cichu zmienić znaku. Font niedostępny = pusta lista.
+ */
+export function znakiBezGlifu(font: FontZGlifami | null, tekst: string): string[] {
+  if (!font) return []
+  const ma = (z: string) => /\s/.test(z) || font.hasGlyphForCodePoint(z.codePointAt(0)!)
+  const brak: string[] = []
+  for (const z of tekst) {
+    if (ma(z)) continue
+    const zam = ZAMIENNIKI[z]
+    if (zam && [...zam].every(ma)) continue
+    if (!brak.includes(z)) brak.push(z)
+  }
+  return brak
+}
+
+/** Font fontkit dla nazwy fontu dokumentu (FONT, FONT_B); ustawia ten font jako bieżący. */
+export function fontDokumentu(doc: Dokument, nazwa: string): (FontZGlifami & { xHeight?: number; unitsPerEm?: number }) | null {
+  doc.font(nazwa)
+  return biezacyFont(doc) as (FontZGlifami & { xHeight?: number; unitsPerEm?: number }) | null
 }
 
 /**

@@ -4,7 +4,7 @@
 //     plik z dostawcy, numer z próby wystawienia w temacie, chwilowy błąd = czeka, dostawca bez PDF = czeka;
 //     firma bez programu do faktur: reguła nie planuje maila „Faktura”.
 //  2. Profil firmy (Ustawienia → Dane firmy) w stopce i jako adres biura; zapas: „Adres biura” z Ustawień → Poczta.
-//  3. Zaproszenia mailem: link tylko do zaproszonej osoby (delivered), bez poczty albo przy błędzie: link do skopiowania.
+//  3. Zaproszenia mailem: link tylko do zaproszonej osoby (delivered); link do skopiowania wyłącznie bez poczty instalacji.
 //  4. Odmowa 5xx z powodu ustawień (MAIL FROM, STARTTLS) = KONFIGURACJA, nie odmowa adresata.
 //  5. Prośby o reset bez utworzonego linku nie blokują resetu. Limit godzinowy przy dwóch przebiegach naraz.
 //  6. Odbicia po wysłaniu (DSN): wysłany mail przechodzi w ODBITY z alertem bez pełnego adresu; drugi raport, obca
@@ -24,11 +24,12 @@ import { PODGLAD_AUDIT } from '@/lib/klienci/odczyt'
 import { rekordZOdbiorcy } from '@/lib/klienci/rekord'
 import { zapiszRekordKlienta } from '@/lib/klienci/zapis'
 import { PDF_PRZYKLADOWY } from '@/lib/maile/przyklady'
-import { addMember } from '@/lib/panel/uzytkownicy'
+import { addMember, INVITE_MAILS_PER_ADDRESS, INVITE_MAILS_PER_ORG, MSG_INVITE_ADDRESS_LIMIT, MSG_INVITE_NOT_SENT, MSG_INVITE_ORG_LIMIT, MSG_INVITE_SENDING } from '@/lib/panel/uzytkownicy'
+import { invitationInfo } from '@/lib/auth/zaproszenia'
 import { domyslneZrodloPdf, zrodloPdfZDokumentow } from '@/lib/poczta/dokument-pdf'
 import { zapiszUstawieniaPoczty, type WejscieUstawien } from '@/lib/poczta/ustawienia'
 import { ALERT_KONFIGURACJA, ALERT_ODRZUCONY, PER_HOUR, PER_RUN, wyslijZaplanowane } from '@/lib/poczta/wysylka'
-import { LIMIT_FIRMY, LIMIT_NA_ADRES, TIMEOUT_MS, zaproszeniaPoczta } from '@/lib/poczta/zaproszenia'
+import { TIMEOUT_MS, zaproszeniaPoczta } from '@/lib/poczta/zaproszenia'
 import { ALERT_ODBICIE, przyjmijOdbicie, rozpoznajOdbicie } from '@/lib/poczta/odbicia'
 import { ingestOrder } from '@/lib/rdzen/zamowienia'
 import { ORG_A, ORG_B, testDb, testSystemDb, truncateAll } from './db'
@@ -310,22 +311,36 @@ describe('2. profil firmy w mailach', () => {
   })
 })
 
-describe('3. zaproszenia mailem', () => {
+describe('3. zaproszenia mailem (poczta instalacji)', () => {
   const OSOBA = 'nowa.osoba@example.test'
+  const LINK = { ok: true, kind: 'invited', link: expect.stringMatching(/^https:\/\/panel\.example\.com\/zaproszenie\?t=/) }
   let wlasciciel: string
+  let instalacja: Atrapa
+  const logi: string[] = []
+  beforeAll(async () => {
+    instalacja = await uruchomAtrape({ login: 'instalacja', haslo: 'haslo-instalacji' })
+  })
+  afterAll(() => instalacja.zamknij())
   beforeEach(async () => {
     wlasciciel = (await createUserWithHash(sys, { email: 'wlasciciel@example.test', name: 'Właściciel', passwordHash: await hashPassword('haslo-wlasciciela-123') })).id
     await grantMembership(sys, { email: 'wlasciciel@example.test', organizationId: ORG_A, role: 'WLASCICIEL' })
+    instalacja.maile.length = 0
+    instalacja.opcje.odmowaNadawcy = null
+    logi.length = 0
   })
-  const zapros = (env: Record<string, string> = ENV) =>
-    addMember({ userId: wlasciciel, organizationId: ORG_A }, { email: OSOBA, name: '', role: 'MAGAZYN', permissions: [] }, { sys, appMode: 'hosted', panelUrl: 'https://panel.example.com', sender: zaproszeniaPoczta(a, env, { log: () => {} }) })
+  const envI = (over: Record<string, string> = {}) => ({ ...ENV, ...envPocztyInstalacji(instalacja), ...over })
+  const zapros = (env: Record<string, string> = envI(), email = OSOBA) =>
+    addMember({ userId: wlasciciel, organizationId: ORG_A }, { email, name: '', role: 'MAGAZYN', permissions: [] }, { sys, appMode: 'hosted', panelUrl: 'https://panel.example.com', sender: zaproszeniaPoczta(a, env, { log: (m) => logi.push(m) }) })
+  const otwarte = () => sys.invitation.count({ where: { revokedAt: null, acceptedAt: null } })
+  const tokenZMaila = (i: number) => /zaproszenie\?t=([A-Za-z0-9_-]{43})/.exec(rozloz(instalacja.maile[i]!.surowy).tekst)![1]!
 
-  it('gotowa poczta firmy: link tylko w mailu do zaproszonej osoby, nie w odpowiedzi; zaproszenie doręczone', async () => {
-    await skonfiguruj({ enabled: false }) // włącznik planu akcji nie ma znaczenia (jak reset hasła)
+  it('link tylko w mailu do zaproszonej osoby i tylko przez serwer instalacji, choć firma ma własny; zaproszenie doręczone', async () => {
+    await skonfiguruj()
     expect(await zapros()).toEqual({ ok: true, kind: 'invited', link: null })
-    expect(atrapa.maile).toHaveLength(1)
-    expect(atrapa.maile[0]!.do).toEqual([OSOBA])
-    const x = rozloz(atrapa.maile[0]!.surowy)
+    expect(atrapa.maile).toHaveLength(0) // serwer wybrany przez firmę nie zobaczył linku
+    expect(instalacja.maile).toHaveLength(1)
+    expect(instalacja.maile[0]!.do).toEqual([OSOBA])
+    const x = rozloz(instalacja.maile[0]!.surowy)
     expect(x.temat).toBe('Zaproszenie do firmy Firma testowa A w Kompletorze')
     expect(x.tekst).toContain('(rola: Magazyn)')
     const token = /zaproszenie\?t=([A-Za-z0-9_-]{43})/.exec(x.tekst)?.[1]
@@ -340,77 +355,123 @@ describe('3. zaproszenia mailem', () => {
     expect(slad).not.toContain(OSOBA)
   })
 
-  it('bez bramki instancji albo bez poczty: link do skopiowania (jak dotąd), zaproszenie niedoręczone, zero maili', async () => {
-    const r1 = await zapros() // poczta firmy nieustawiona
-    expect(r1).toMatchObject({ ok: true, kind: 'invited', link: expect.stringMatching(/^https:\/\/panel\.example\.com\/zaproszenie\?t=/) })
+  it('bez poczty instalacji albo bramki: link do skopiowania, zaproszenie niedoręczone, zero maili (także przy gotowej poczcie firmy)', async () => {
     await skonfiguruj()
-    const r2 = await zapros({ ...ENV, POCZTA_WYSYLKA: '' })
-    expect(r2).toMatchObject({ ok: true, kind: 'invited', link: expect.any(String) })
+    expect(await zapros(ENV)).toMatchObject(LINK)
+    expect(await zapros(envI({ POCZTA_WYSYLKA: '' }))).toMatchObject(LINK)
     expect(atrapa.maile).toHaveLength(0)
+    expect(instalacja.maile).toHaveLength(0)
     expect(await sys.invitation.count({ where: { delivered: true } })).toBe(0)
   })
 
-  it('odmowa serwera z powodu ustawień: link do skopiowania, komunikat w Ustawieniach → Poczta, alert bez adresata', async () => {
+  it('odmowa serwera instalacji: link nie wraca do zapraszającego, zaproszenie cofnięte, poczta firmy bez zmian', async () => {
     await skonfiguruj()
-    atrapa.opcje.odmowaNadawcy = '530 5.7.0 Must issue a STARTTLS command first'
-    expect(await zapros()).toMatchObject({ ok: true, kind: 'invited', link: expect.any(String) })
-    const ust = await a.mailSettings.findFirstOrThrow()
-    expect(ust.enabled).toBe(false)
-    expect(ust.lastError).toMatch(/nie przyjmuje maili przy tych ustawieniach/)
-    const al = await a.alert.findFirstOrThrow({ where: { kind: ALERT_KONFIGURACJA } })
-    expect(al.message).not.toMatch(/@/)
+    instalacja.opcje.odmowaNadawcy = '530 5.7.0 Must issue a STARTTLS command first'
+    expect(await zapros()).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
+    expect(await otwarte()).toBe(0)
+    expect(await a.mailSettings.findFirstOrThrow()).toMatchObject({ enabled: true, lastError: null })
+    expect(await a.alert.count()).toBe(0)
     expect((await wpisy())[0]).toMatchObject({ kind: 'zaproszenie', state: 'FAILED' })
-  })
-})
-
-describe('3a. Hamulce i czas oczekiwania zaproszeń', () => {
-  const OSOBA = 'nowa.osoba@example.test'
-  let wlasciciel: string
-  beforeEach(async () => {
-    wlasciciel = (await createUserWithHash(sys, { email: 'wlasciciel@example.test', name: 'Właściciel', passwordHash: await hashPassword('haslo-wlasciciela-123') })).id
-    await grantMembership(sys, { email: 'wlasciciel@example.test', organizationId: ORG_A, role: 'WLASCICIEL' })
-  })
-  const logi: string[] = []
-  const zapros = (email = OSOBA) =>
-    addMember({ userId: wlasciciel, organizationId: ORG_A }, { email, name: '', role: 'MAGAZYN', permissions: [] }, { sys, appMode: 'hosted', panelUrl: 'https://panel.example.com', sender: zaproszeniaPoczta(a, ENV, { log: (m) => logi.push(m) }) })
-
-  it(`najwyżej ${LIMIT_NA_ADRES} maile z zaproszeniem na godzinę na adres: kolejne zaproszenie wraca z linkiem do skopiowania`, async () => {
-    await skonfiguruj()
-    for (let i = 0; i < LIMIT_NA_ADRES; i++) expect(await zapros()).toMatchObject({ ok: true, link: null })
-    expect(atrapa.maile).toHaveLength(LIMIT_NA_ADRES)
-    logi.length = 0
-    expect(await zapros()).toMatchObject({ ok: true, kind: 'invited', link: expect.stringMatching(/^https:\/\/panel\.example\.com\/zaproszenie\?t=/) })
-    expect(atrapa.maile).toHaveLength(LIMIT_NA_ADRES)
-    expect(logi.join('\n')).toMatch(/limit 3 zaproszeń na godzinę na adres/)
-    expect(logi.join('\n')).not.toContain(OSOBA)
-    // inny adres w tej samej godzinie dalej dostaje mail
-    expect(await zapros('inna.osoba@example.test')).toMatchObject({ ok: true, link: null })
+    expect(logi.join('\n')).not.toMatch(/nowa\.osoba|\?t=/)
   })
 
-  it(`najwyżej ${LIMIT_FIRMY} zaproszeń na godzinę w firmie i limit godzinowy maili firmy: link do skopiowania, zero maili`, async () => {
-    await skonfiguruj()
-    await a.mailDelivery.createMany({ data: Array.from({ length: LIMIT_FIRMY }, (_, i) => ({ dedupeKey: `zaproszenie:stare-${i}`, kind: 'zaproszenie', state: 'SENT', attempts: 1, lastAttemptAt: new Date(), recipient: `x${i}***@example.test` })) })
-    expect(await zapros()).toMatchObject({ ok: true, link: expect.any(String) })
-    expect(atrapa.maile).toHaveLength(0)
-    // zaproszenia sprzed godziny się nie liczą, ale pełny limit godzinowy firmy (np. maile do klientów) też hamuje
-    await a.mailDelivery.updateMany({ where: { kind: 'zaproszenie' }, data: { lastAttemptAt: new Date(Date.now() - 2 * 3600_000) } })
-    await a.mailDelivery.createMany({ data: Array.from({ length: PER_HOUR }, (_, i) => ({ dedupeKey: `wczesniej:${i}`, kind: 'test', state: 'SENT', attempts: 1, lastAttemptAt: new Date() })) })
-    expect(await zapros()).toMatchObject({ ok: true, link: expect.any(String) })
-    expect(atrapa.maile).toHaveLength(0)
-    expect(await sys.invitation.count({ where: { delivered: true } })).toBe(0)
+  it('ponowne zaproszenie, którego mail nie wyszedł: poprzedni link dalej działa, nowy nie; w historii jest cofnięcie', async () => {
+    expect(await zapros()).toMatchObject({ ok: true, link: null })
+    const pierwsze = await sys.invitation.findFirstOrThrow({ where: { email: OSOBA } })
+    instalacja.opcje.odmowaNadawcy = '451 4.3.0 Try later'
+    expect(await zapros()).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
+    const wszystkie = await sys.invitation.findMany({ where: { email: OSOBA }, orderBy: { createdAt: 'asc' } })
+    expect(wszystkie).toHaveLength(2)
+    expect(wszystkie.find((i) => i.id === pierwsze.id)).toMatchObject({ revokedAt: null, delivered: true })
+    const drugie = wszystkie.find((i) => i.id !== pierwsze.id)!
+    expect(drugie.revokedAt).not.toBeNull()
+    expect(await invitationInfo(sys, tokenZMaila(0))).toMatchObject({ role: 'MAGAZYN' })
+    expect((await a.auditLog.findMany({ where: { entity: 'Invitation', entityId: drugie.id } })).map((x) => x.after)).toContainEqual({ cofniete: true, powod: 'mail nie wyszedł' })
+    // udane ponowienie zastępuje poprzedni link
+    instalacja.opcje.odmowaNadawcy = null
+    expect(await zapros()).toMatchObject({ ok: true, link: null })
+    expect(await invitationInfo(sys, tokenZMaila(0))).toBeNull()
+    expect(await invitationInfo(sys, tokenZMaila(1))).toMatchObject({ role: 'MAGAZYN' })
   })
 
-  it('milczący serwer poczty: akcja panelu czeka najwyżej ok. 10 s (nie 20 s na krok), link do skopiowania', async () => {
+  it('zaproszenie cofnięte ręcznie w trakcie nieudanej wysyłki: poprzednie nie wraca', async () => {
+    expect(await zapros()).toMatchObject({ ok: true, link: null })
+    const sender = {
+      tylkoMail: true,
+      async send(m: { id?: string }) {
+        await sys.invitation.update({ where: { id: m.id! }, data: { revokedAt: new Date() } })
+        return { delivered: false }
+      },
+    }
+    expect(await addMember({ userId: wlasciciel, organizationId: ORG_A }, { email: OSOBA, name: '', role: 'MAGAZYN', permissions: [] }, { sys, appMode: 'hosted', panelUrl: 'https://panel.example.com', sender })).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
+    expect(await otwarte()).toBe(0)
+  })
+
+  it('drugie kliknięcie w trakcie wysyłki: odmowa, a po nieudanej wysyłce działa link z wcześniejszego maila', async () => {
+    expect(await zapros()).toMatchObject({ ok: true, link: null })
+    let drugie: unknown
+    const sender = {
+      tylkoMail: true,
+      async send() {
+        drugie = await zapros() // pierwsza wysyłka jeszcze trwa
+        return { delivered: false }
+      },
+    }
+    expect(await addMember({ userId: wlasciciel, organizationId: ORG_A }, { email: OSOBA, name: '', role: 'MAGAZYN', permissions: [] }, { sys, appMode: 'hosted', panelUrl: 'https://panel.example.com', sender })).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
+    expect(drugie).toEqual({ ok: false, message: MSG_INVITE_SENDING })
+    expect(instalacja.maile).toHaveLength(1)
+    expect(await otwarte()).toBe(1)
+    expect(await invitationInfo(sys, tokenZMaila(0))).toMatchObject({ role: 'MAGAZYN' })
+  })
+
+  it('niepewny wynik (serwer mógł przyjąć mail): link z tego maila nie działa, błąd bez cytatu z odpowiedzi serwera', async () => {
+    let link = ''
+    const sender = zaproszeniaPoczta(a, envI(), {
+      log: (m) => logi.push(m),
+      transport: () => ({ wyslij: async (mail: { tekst: string }) => ((link = /https:\S+zaproszenie\?t=\S+/.exec(mail.tekst)![0]), { kind: 'UNCERTAIN', error: `451 4.3.0 cytat ${link}` }) }) as never,
+    })
+    expect(await addMember({ userId: wlasciciel, organizationId: ORG_A }, { email: OSOBA, name: '', role: 'MAGAZYN', permissions: [] }, { sys, appMode: 'hosted', panelUrl: 'https://panel.example.com', sender })).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
+    expect(await invitationInfo(sys, new URL(link).searchParams.get('t')!)).toBeNull()
+    expect((await wpisy())[0]).toMatchObject({ state: 'UNCERTAIN', lastError: 'Serwer poczty Kompletora nie potwierdził przyjęcia maila (451 4.3.0)' })
+  })
+
+  it('popsuta konfiguracja poczty instalacji: bez linku do skopiowania, przyczyna w logu', async () => {
+    for (const env of [envI({ RESET_SMTP_NADAWCA: 'nie-adres' }), envI({ RESET_SMTP_PASSWORD: '' }), envI({ POCZTA_WYSYLKA: 'tak' })])
+      expect(await zapros(env)).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
+    expect(await otwarte()).toBe(0)
+    expect(instalacja.maile).toHaveLength(0)
+    expect(logi.join('\n')).toMatch(/RESET_SMTP_NADAWCA[\s\S]*RESET_SMTP_PASSWORD[\s\S]*POCZTA_WYSYLKA/)
+    expect(logi.join('\n')).not.toMatch(/nowa\.osoba|\?t=/)
+  })
+
+  it(`najwyżej ${INVITE_MAILS_PER_ADDRESS} zaproszenia na godzinę na adres; ponad limit bez maila, ostatni link dalej działa`, async () => {
+    for (let i = 0; i < INVITE_MAILS_PER_ADDRESS; i++) expect(await zapros()).toMatchObject({ ok: true, link: null })
+    expect(await zapros()).toEqual({ ok: false, message: MSG_INVITE_ADDRESS_LIMIT })
+    expect(instalacja.maile).toHaveLength(INVITE_MAILS_PER_ADDRESS)
+    expect(await otwarte()).toBe(1)
+    expect(await invitationInfo(sys, tokenZMaila(INVITE_MAILS_PER_ADDRESS - 1))).toMatchObject({ role: 'MAGAZYN' })
+    // limit liczy pełny adres: osoby z tą samą pierwszą literą i domeną dostają maile
+    for (const x of ['nowa.druga', 'nowa.trzecia', 'nr4', 'nr5']) expect(await zapros(envI(), `${x}@example.test`)).toMatchObject({ ok: true, link: null })
+  })
+
+  it(`najwyżej ${INVITE_MAILS_PER_ORG} zaproszeń na godzinę w firmie; starsze się nie liczą`, async () => {
+    const wiersz = (i: number) => ({ organizationId: ORG_A, email: `x${i}@example.test`, role: 'MAGAZYN' as const, invitedById: wlasciciel, tokenHash: `stare-${i}`, expiresAt: new Date(Date.now() + 86_400_000) })
+    await sys.invitation.createMany({ data: Array.from({ length: INVITE_MAILS_PER_ORG }, (_, i) => wiersz(i)) })
+    expect(await zapros()).toEqual({ ok: false, message: MSG_INVITE_ORG_LIMIT })
+    expect(instalacja.maile).toHaveLength(0)
+    await sys.invitation.updateMany({ data: { createdAt: new Date(Date.now() - 2 * 3600_000) } })
+    expect(await zapros()).toMatchObject({ ok: true, link: null })
+  })
+
+  it('milczący serwer poczty: akcja panelu czeka najwyżej ok. 10 s (nie 20 s na krok)', async () => {
     const cicha = await uruchomAtrape({ milcz: true })
     try {
-      await skonfiguruj({ port: String(cicha.port) })
       const start = Date.now()
-      expect(await zapros()).toMatchObject({ ok: true, link: expect.any(String) })
+      expect(await zapros(envI({ RESET_SMTP_PORT: String(cicha.port) }))).toEqual({ ok: false, message: MSG_INVITE_NOT_SENT })
       const trwalo = Date.now() - start
       expect(trwalo).toBeGreaterThanOrEqual(TIMEOUT_MS - 500)
       expect(trwalo).toBeLessThan(TIMEOUT_MS + 5_000)
       expect((await wpisy())[0]).toMatchObject({ kind: 'zaproszenie', state: 'FAILED' })
-      expect(await a.mailSettings.findFirstOrThrow()).toMatchObject({ enabled: true }) // chwilowy błąd nie wyłącza poczty
     } finally {
       await cicha.zamknij()
     }

@@ -22,6 +22,7 @@ import {
   zachowajKluczPrzyRestarcie,
   zapiszAdres,
 } from '../src/ustawienia.js'
+import { stronaUstawien } from '../src/strona-ustawien.js'
 import { podsumujLog, ukryjSekrety, zdarzenieZLinii } from '../src/zdarzenia.js'
 import { AtrapaDrukarek } from './atrapy.js'
 
@@ -322,6 +323,59 @@ describe('drukarki na stronie', () => {
     expect(s.drukarki.wydruki[0]).toMatchObject({ rodzaj: 'pdf', drukarka: 'Termiczna 1', skalowanie: 'fit' })
     expect((await s.api('POST', 'proba', { nazwa: 'C:\\zly' })).status).toBe(400)
     expect(s.drukarki.wydruki).toHaveLength(1)
+  })
+
+  it('istniejąca konfiguracja z ETYKIETY_1 pokazuje rodzaj „etykiety kolorowe”, nie A4; brakująca też', async () => {
+    const s = await uruchom({ konfig: { ...konfig, drukarki: { A4: 'Brother A4', ETYKIETY_1: 'Termiczna 1', ETYKIETY_2: 'Kolorowa zniknęła' } } })
+    const j = JSON.parse((await s.api('GET', 'drukarki')).tekst)
+    expect(j.drukarki).toEqual([
+      { numer: 1, nazwa: 'Brother A4', stan: 'gotowa', rodzaj: 'A4', kolejnosc: 1 },
+      { numer: 2, nazwa: 'Termiczna 1', stan: 'gotowa', rodzaj: 'ETYKIETY', kolejnosc: 1 },
+      { numer: 3, nazwa: 'Termiczna 2', stan: 'gotowa', rodzaj: 'POMIN' },
+    ])
+    expect(j.brakujace).toEqual([{ nazwa: 'Kolorowa zniknęła', rodzaj: 'ETYKIETY' }])
+  })
+
+  it('zapis z formularza: etykiety kolorowe dostają ETYKIETY_1, ETYKIETY_2 w kolejności z listy, osobno od termicznych', async () => {
+    const s = await uruchom({ konfig })
+    s.drukarki.stany.push({ nazwa: 'Kolorowa', status: 'Normal', offline: false, zleceniaWKolejce: 0 })
+    const odp = await s.api('POST', 'zapisz', {
+      drukarki: [
+        { nazwa: 'Kolorowa', rodzaj: 'ETYKIETY' },
+        { nazwa: 'Termiczna 2', rodzaj: 'TERMICZNA' },
+        { nazwa: 'Termiczna 1', rodzaj: 'ETYKIETY' },
+        { nazwa: 'Brother A4', rodzaj: 'A4' },
+      ],
+    })
+    expect(odp.status).toBe(200)
+    expect(JSON.parse(readFileSync(s.plikKonfiguracji, 'utf8')).drukarki).toEqual({
+      ETYKIETY_1: 'Kolorowa',
+      TERMICZNA_1: 'Termiczna 2',
+      ETYKIETY_2: 'Termiczna 1',
+      A4: 'Brother A4',
+    })
+    expect(s.zdarzenia.przeladowania).toBe(1)
+  })
+
+  it('zapis: nieznany rodzaj z formularza (np. nazwa roli zamiast rodzaju) = 400, plik nietknięty', async () => {
+    const s = await uruchom({ konfig })
+    const przed = readFileSync(s.plikKonfiguracji, 'utf8')
+    for (const rodzaj of ['ETYKIETY_1', 'KOLOROWA', 'etykiety', ''])
+      expect((await s.api('POST', 'zapisz', { drukarki: [{ nazwa: 'Brother A4', rodzaj }] })).status, rodzaj).toBe(400)
+    expect(readFileSync(s.plikKonfiguracji, 'utf8')).toBe(przed)
+    expect(s.zdarzenia.przeladowania).toBe(0)
+  })
+
+  it('strona: trzy rodzaje drukarek z opisami, etykiety kurierskie wyraźnie oddzielone od kolorowych', () => {
+    const html = stronaUstawien('n0nce')
+    for (const tekst of ['Kartki A4', 'Etykiety kurierskie (termiczna)', 'Etykiety kolorowe (PDF)', 'Nie używaj']) expect(html).toContain(tekst)
+    expect(html).toContain("'ETYKIETY'")
+    // opis pod każdym rodzajem
+    expect(html).toMatch(/Kartki A4<\/dt>\s*<dd>[^<]*karty/)
+    expect(html).toMatch(/Etykiety kurierskie \(termiczna\)<\/dt>\s*<dd>[^<]*ZPL/)
+    expect(html).toMatch(/Etykiety kolorowe \(PDF\)<\/dt>\s*<dd>[^<]*PDF[^<]*1:1/)
+    // brakująca drukarka z konfiguracji opisana właściwym rodzajem, nie zawsze „etykiety”
+    expect(html).toContain('etykiety kolorowe')
   })
 
   it('listaDrukarek: duplikat nazwy w konfiguracji liczony raz', () => {

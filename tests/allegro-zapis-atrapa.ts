@@ -178,10 +178,69 @@ export class FakeAllegroZapis {
     return this.base.nonGet()
   }
 
+  /**
+   * Faktury w zamówieniach (`GET /order/checkout-forms/{id}/invoices`, `POST /order/{id}/billing-documents/files`).
+   * `skan` = wynik skanu antywirusowego pliku (WAITING, ACCEPTED, REJECTED); `fileName: null` = wpis faktury bez pliku.
+   */
+  readonly invoices = new Map<string, { id: string; invoiceNumber: string; fileName: string | null; size: number; skan: string }[]>()
+  /** Zamówienia, które nie przyjmują faktury (Allegro: 422). */
+  readonly bezFaktury = new Set<string>()
+  /**
+   * Następne odpowiedzi na wgranie faktury: kod HTTP bez zapisu, `po-zapisie:<kod>` (plik zapisany, odpowiedź z błędem),
+   * `zerwane-po` (plik zapisany, odpowiedź zgubiona), `zerwane-przed` (nic nie dotarło).
+   */
+  invoiceFailures: (number | `po-zapisie:${number}` | 'zerwane-po' | 'zerwane-przed')[] = []
+
+  /** Faktury zamówienia jak w Allegro (bez danych nabywcy). */
+  private obsluzFaktury(method: string, p: string, init: Parameters<FetchLike>[1]): Response | null {
+    const odczyt = /^\/order\/checkout-forms\/([^/]+)\/invoices$/.exec(p)
+    const zapis = /^\/order\/([^/]+)\/billing-documents\/files$/.exec(p)
+    if (!odczyt && !zapis) return null
+    this.base.requests.push(`${method} ${p}`)
+    const headers = new Headers(init?.headers)
+    if (!this.base.authorized(headers)) return json(401, { error: 'invalid_token' })
+    if (odczyt && method === 'GET') {
+      const id = decodeURIComponent(odczyt[1]!)
+      if (!this.base.forms.has(id)) return json(404, { errors: [{ code: 'NOT_FOUND' }] })
+      const lista = this.invoices.get(id) ?? []
+      return json(200, { invoices: lista.map((f) => ({ id: f.id, invoiceNumber: f.invoiceNumber, file: f.fileName === null ? null : { name: f.fileName, securityVerification: { status: f.skan } } })), hasExternalInvoices: false })
+    }
+    if (!zapis || method !== 'POST') return json(405, { errors: [{ code: 'METHOD_NOT_ALLOWED' }] })
+    if (!this.scopes.has(ORDERS_WRITE)) return json(403, { errors: [{ code: 'ACCESS_DENIED' }] })
+    const body = init?.body
+    if (!(body instanceof FormData)) return json(415, { errors: [{ code: 'UNSUPPORTED_MEDIA_TYPE' }] })
+    const id = decodeURIComponent(zapis[1]!)
+    const f = this.invoiceFailures.shift()
+    if (f === 'zerwane-przed') lost()
+    if (typeof f === 'number') return json(f, { errors: [{ code: 'ATRAPA' }] })
+    if (!this.base.forms.has(id)) return json(404, { errors: [{ code: 'NOT_FOUND' }] })
+    if (this.bezFaktury.has(id)) return json(422, { errors: [{ code: 'INVOICE_NOT_ALLOWED' }] })
+    const plik = body.get('file')
+    const numer = body.get('invoiceNumber')
+    if (typeof numer !== 'string' || !numer) return json(400, { errors: [{ code: 'INVOICE_NUMBER_REQUIRED' }] })
+    if (!(plik instanceof Blob) || !plik.size) return json(422, { errors: [{ code: 'EMPTY_FILE' }] })
+    if (plik.size > 3 * 1024 * 1024) return json(413, { errors: [{ code: 'FILE_TOO_LARGE' }] })
+    const nazwa = plik instanceof File ? plik.name : 'plik.pdf'
+    const lista = this.invoices.get(id) ?? []
+    if (lista.some((x) => x.fileName === nazwa)) return json(409, { errors: [{ code: 'DUPLICATE_FILE_NAME' }] })
+    const nowa = { id: `inv-${++this.seq}`, invoiceNumber: numer, fileName: nazwa, size: plik.size, skan: 'WAITING' }
+    this.invoices.set(id, [...lista, nowa])
+    if (f === 'zerwane-po') lost()
+    if (typeof f === 'string') return json(Number(f.slice('po-zapisie:'.length)), { errors: [{ code: 'ATRAPA' }] })
+    return json(201, { id: nowa.id })
+  }
+
+  /** Wgrania faktur (żądania zapisu) przyjęte albo odrzucone przez atrapę. */
+  wgraniaFaktur(): string[] {
+    return this.requests.filter((r) => r.startsWith('POST /order/') && r.endsWith('/billing-documents/files'))
+  }
+
   fetch: FetchLike = async (url, init) => {
     const u = new URL(url)
     const method = (init?.method ?? 'GET').toUpperCase()
     const p = u.pathname
+    const faktura = u.origin === API ? this.obsluzFaktury(method, p, init) : null
+    if (faktura) return faktura
     const mine =
       u.origin === API &&
       (p.startsWith('/sale/offer-quantity-change-commands') ||

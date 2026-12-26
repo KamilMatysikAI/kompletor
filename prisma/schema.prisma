@@ -138,6 +138,16 @@ model Product {
   ean               String?
   title             String
   description       String?
+  // tekst na etykietę z szablonu (lib/produkty/pliki-druku-szablon.ts): skład / opis (do 2000 znaków) i masa netto
+  // jako tekst (do 40 znaków); oba opcjonalne, CHECK długości w migracji
+  labelText         String?
+  labelNetWeight    String?
+  // etykieta z szablonu: własny tytuł (puste = nazwa produktu) i sposób przygotowania (akapity, pod składem)
+  labelTitle        String?
+  labelBrewing      String?
+  // etykieta kolorowa: kolor kropki przy pozycji (#RRGGBB, wielkie litery) i krótka nazwa w składzie zestawu (do 60)
+  labelDotColor     String?
+  labelShortName    String?
   details           Json?
   lowStockThreshold Int?
   // waga i wymiary do przesyłki (podpowiedź wagi paczki)
@@ -179,6 +189,7 @@ model Product {
   priceEntries      PriceListEntry[]
   digitalAssets     DigitalAsset[]
   digitalDeliveries DigitalDelivery[]
+  printFiles        ProductPrintFile[]
 
   @@unique([organizationId, sku])
   @@unique([organizationId, wfirmaGoodId])
@@ -715,6 +726,7 @@ model Order {
   payments          OrderPayment[]
   paymentLinks      PaymentLink[]
   channelWrites     ChannelWrite[]
+  channelInvoiceUploads ChannelInvoiceUpload[]
   packBasket        PackBasket?
   automationRuns    AutomationRun[]
   digitalDeliveries DigitalDelivery[]
@@ -1265,6 +1277,7 @@ model Organization {
   orderMessages          OrderMessage[]
   mailDeliveries         MailDelivery[]
   channelWrites          ChannelWrite[]
+  channelInvoiceUploads  ChannelInvoiceUpload[]
   packBaskets            PackBasket[]
   integrationRateBuckets IntegrationRateBucket[]
   integrationHealths     IntegrationHealth[]
@@ -1276,6 +1289,8 @@ model Organization {
   hostingAccount         HostingAccount? // konto hostingu (brak = bez limitów i bez zmian zachowania)
   registration           Registration? // rejestracja przez formularz; brak = firma od operatora albo self-host
   digitalAssets          DigitalAsset[]
+  printFileKinds         PrintFileKind[]
+  productPrintFiles      ProductPrintFile[]
   digitalDeliveries      DigitalDelivery[]
   channelPriceSyncs      ChannelPriceSync[]
 }
@@ -1447,6 +1462,7 @@ model ChannelOrderSnapshot {
   channelStatus    String
   lifecycle        String // DRAFT | OPEN | CANCELLED | FULFILLED (lib/adaptery/kontrakt.ts)
   paymentState     PaymentState
+  paidAtChannel    DateTime? // data wpłaty podana przez kanał (Woo `date_paid_gmt`); null = brak wpłaty albo kanał jej nie podaje
   totalGross       Decimal      @db.Decimal(12, 2)
   currency         String
   deliveryMethod   String?
@@ -2396,6 +2412,7 @@ enum PrintJobType {
   lista
   spis
   etykieta
+  plik // plik PDF przypięty do produktu (ProductPrintFile), np. etykieta albo instrukcja
 }
 
 enum PrintJobSource {
@@ -2410,6 +2427,24 @@ enum PrintJobStatus {
   OK // agent: zadanie przyjęte przez kolejkę Windows
   BLAD // agent albo serwer (błąd rysowania): nie wydrukowano albo nie wiadomo; komunikat w resultMessage
   WYGASLO // nikt nie wydrukował w 8 godzin — agent już go nie dostanie
+}
+
+// skąd bierze się plik rodzaju „pliki do druku”: wgrany gotowy PDF albo generowany z szablonu z datą
+enum PrintFileSource {
+  PLIK
+  SZABLON
+}
+
+// format daty drukowanej na etykiecie z szablonu: dzień, miesiąc i rok albo sam miesiąc i rok
+enum PrintLabelDateFormat {
+  DZIEN
+  MIESIAC
+}
+
+// wygląd etykiety z szablonu: PROSTY = dotychczasowy układ, KOLOROWY = tło, logo, kropki, pigułki, kroki w ramce
+enum PrintTemplateLook {
+  PROSTY
+  KOLOROWY
 }
 
 enum PrintFileFormat {
@@ -3086,6 +3121,43 @@ model ChannelWrite {
   @@index([organizationId, channel, channelAccountId, createdAt])
 }
 
+enum ChannelInvoiceState {
+  OCZEKUJE
+  WYSYLANIE // zajęty przez przebieg workera (lockedAt); porzucony wraca do OCZEKUJE (przed zapisem zawsze odczyt faktur w kanale)
+  WGRANA
+  CIEN // wyłącznik konta włączony, ale konto w cieniu albo bez zapisu: „wgrałbym”, zero żądań do kanału
+  BLAD // trwały błąd albo wyczerpane ponowienia: alert i „Ponów” na karcie
+}
+
+// PDF faktury wystawionej w Kompletorze wgrywany do zamówienia w kanale (Allegro: kupujący widzi go w szczegółach
+// zakupu). Jeden wiersz na zamówienie i dokument: unikalność daje idempotencję planu, a adapter przed zapisem czyta faktury
+// zamówienia w kanale, więc ponowienie nie dokłada drugiego pliku. Bez danych nabywcy: numer faktury, identyfikatory i
+// komunikaty kanału; sam PDF tylko w pamięci przebiegu.
+model ChannelInvoiceUpload {
+  organizationId   String              @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id               String              @id @default(cuid())
+  orderId          String
+  channel          Channel
+  channelAccountId String
+  docId            String // dokument z programu do faktur: id wFirmy (InvoiceAttempt.wfirmaDocId) albo id faktury KSeF
+  invoiceNumber    String
+  state            ChannelInvoiceState @default(OCZEKUJE)
+  reference        String // klucz idempotencji zapisu (deriveReference)
+  attempts         Int                 @default(0)
+  nextAttemptAt    DateTime
+  lockedAt         DateTime?
+  lastError        String?
+  externalId       String? // id faktury w kanale po wgraniu
+  createdAt        DateTime            @default(now())
+  doneAt           DateTime?
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, orderId, docId])
+  @@index([organizationId, state, nextAttemptAt])
+}
+
 // akcja masowa z listy zamówień (zmiana statusu, przesyłki, druk etykiet) na 50 i więcej zamówieniach idzie
 // w tle (zadanie kolejki `zamowienia-masowo`). Wiersz niesie postęp i wynik per zamówienie (numer, ok/błąd, komunikat
 // bez danych klienta), żeby panel pokazał raport po fakcie. Mniejsze akcje wykonują się od razu i nie zostawiają wiersza.
@@ -3543,4 +3615,88 @@ model ChannelPriceSync {
   updatedAt        DateTime     @updatedAt
 
   @@id([organizationId, channel, channelAccountId, offerExternalId])
+}
+
+// ═══ Pliki do druku przy produkcie (lib/produkty/pliki-druku.ts) ═══════════════════════════════════════════
+
+// Rodzaje plików do druku firmy (słownik w ustawieniach), np. „Etykieta przednia”, „Instrukcja”. Nazwa unikalna wśród
+// aktywnych (indeks częściowy w migracji). `role` = jawna rola drukarki stanowiska (wzór ról jak w lib/druk/role.ts,
+// CHECK w migracji); null = rola z routingu stanowiska dla typu zlecenia `plik`. Wymiary informacyjnie (ostrzeżenie
+// przy wgraniu pliku o innym formacie). Rodzaju nie kasujemy, tylko archiwizujemy (`archivedAt`); pliki zostają.
+model PrintFileKind {
+  organizationId String       @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String       @id @default(cuid())
+  name           String
+  sortOrder      Int          @default(0)
+  defaultCopies  Int          @default(1)
+  role           String?
+  widthMm        Decimal?     @db.Decimal(7, 1)
+  heightMm       Decimal?     @db.Decimal(7, 1)
+  // PLIK = gotowy PDF wgrywany ręcznie; SZABLON = PDF generowany hurtem z danych produktu z datą
+  // (lib/produkty/pliki-druku-szablon.ts). Ustawienia szablonu mają znaczenie tylko dla SZABLON.
+  source            PrintFileSource @default(PLIK)
+  templateFooter    String?
+  templateDateLabel String?
+  templateShowBatch Boolean         @default(false)
+  // format daty na etykiecie: DZIEN = dd.mm.rrrr, MIESIAC = mm.rrrr
+  templateDateFormat PrintLabelDateFormat @default(DZIEN)
+  // wygląd etykiety z szablonu: PROSTY (dotychczasowy) albo KOLOROWY (lib/wydruki/etykieta-kolorowa.ts). Kolory #RRGGBB
+  // wielkimi literami; napis nad tytułem do 60 znaków; wolne miejsce z prawej 0–200 mm; kolory kroków do 4.
+  templateLook            PrintTemplateLook @default(PROSTY)
+  templateOverline        String?
+  templateAccentColor     String?
+  templateBackgroundColor String?
+  templateRightFreeMm     Decimal?          @db.Decimal(7, 1)
+  templateStepColors      String[]          @default([])
+  // logo i tło (PNG/JPG) w magazynie plików firmy (lib/produkty/pliki-druku-obrazy.ts): klucz pliku i sha256 jego
+  // bajtów, ustawione razem albo oba puste (CHECK w migracji). Nowy plik = nowy klucz; stare zostają w archiwum.
+  templateLogoKey         String?
+  templateLogoHash        String?
+  templateBackgroundKey   String?
+  templateBackgroundHash  String?
+  archivedAt     DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  files ProductPrintFile[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, sortOrder])
+}
+
+// Plik PDF do druku przypięty do produktu (dowolnego rodzaju). Bajty w magazynie plików firmy pod `druk/<productId>/<id>`.
+// Jeden aktywny plik na (produkt, rodzaj): indeks częściowy w migracji; wgranie nowego archiwizuje poprzedni
+// (`active: false` + `archivedAt`), nic nie jest kasowane. Liczba stron i wymiar pierwszej strony odczytane z PDF
+// przy wgraniu (null, gdy pliku nie dało się odczytać).
+model ProductPrintFile {
+  organizationId String        @default(dbgenerated("current_setting('app.org_id'::text)"))
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id             String        @id
+  productId      String
+  kindId         String
+  /// ścieżka w magazynie plików firmy
+  fileKey        String
+  fileName       String
+  size           Int
+  pages          Int?
+  pageWidthMm    Decimal?      @db.Decimal(7, 1)
+  pageHeightMm   Decimal?      @db.Decimal(7, 1)
+  active         Boolean       @default(true)
+  // plik wygenerowany z szablonu rodzaju: data wydrukowana na etykiecie (dd.mm.rrrr albo mm.rrrr) i numer partii
+  generated      Boolean       @default(false)
+  labelDate      String?
+  labelBatch     String?
+  /// skrót (sha256 hex) danych wejściowych etykiety bez daty i partii przy generowaniu; null = nie wiadomo (stary albo wgrany plik)
+  labelInputHash String?
+  actorId        String
+  createdAt      DateTime      @default(now())
+  archivedAt     DateTime?
+
+  product Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  // klucz złożony z firmą: plik nie wskaże rodzaju innej firmy nawet z pominięciem kodu (jak Product → ProductCategory)
+  kind    PrintFileKind @relation(fields: [organizationId, kindId], references: [organizationId, id], onDelete: Restrict)
+
+  @@index([organizationId, productId, active])
+  @@index([organizationId, kindId])
 }

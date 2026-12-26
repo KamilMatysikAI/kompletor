@@ -133,6 +133,8 @@ const ETYKIETY: Record<string, string> = {
   wystawianieOfertWlaczone: 'Wystawianie ofert',
   cenyWlaczone: 'Wysyłaj ceny z Kompletora',
   wiadomosciWlaczone: 'Wiadomości do kupujących z Kompletora',
+  // Allegro: PDF faktury do zamówienia (kupujący widzi go w szczegółach zakupu); ta sama nazwa w alertach i powodach
+  fakturyDoKanaluWlaczone: 'Wgrywaj faktury do zamówień',
   cennikDostawId: 'Cennik dostaw (Allegro)',
   zwrotyId: 'Warunki zwrotów (Allegro)',
   reklamacjeId: 'Warunki reklamacji (Allegro)',

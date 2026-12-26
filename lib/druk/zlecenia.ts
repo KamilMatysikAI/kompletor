@@ -10,15 +10,42 @@
 // stanowiska: nowe zlecenie ZAPAS (nowe id, fallbackOfId = oryginał, te same bajty; na rolę nietermiczną PDF, bo ZPL
 // na A4 wyjdzie jako tekst poleceń). Bez `rolaZapasowa` (przekroczony czas, „Druk przerwany…”) zapas nie powstaje, bo
 // mogłyby wyjść dwie etykiety kurierskie — komunikat idzie do panelu, a ponowny druk to świadomy klik człowieka.
+// Pliki produktów (typ `plik`) i drukarka etykiet kolorowych (ETYKIETY_*) nie mają zapasu, a ETYKIETY_* nigdy nie jest
+// zapasem innego zlecenia.
 //
 // przypisanie w `routing` stanowiska może wskazać drukarkę innego stanowiska tej samej firmy. Zlecenie
 // powstaje wtedy od razu w kolejce tamtego komputera (stationId = komputer z drukarką), więc pobiera je, raportuje
 // i dostaje zapas wyłącznie jego program druku, według zasad wyżej. Program druku się nie zmienia.
 import type { PrintFileFormat, PrintJob, PrintJobSource, PrismaClient } from '@prisma/client'
 import { organizationIdOf } from '@/lib/db'
-import { bladCelu, jestRola, jestTermiczna, przypisaniaStanowiska, roleZRaportu, rolaDlaTypu, type TypZlecenia } from './role'
+import {
+  bladCelu,
+  jestEtykietowaKolorowa,
+  jestRola,
+  jestTermiczna,
+  MIN_WERSJA_AGENTA_PLIK,
+  MSG_ETYKIETY_TYLKO_PLIKI,
+  rolaDozwolonaDlaTypu,
+  przypisaniaStanowiska,
+  roleZRaportu,
+  rolaDlaTypu,
+  wersjaCoNajmniej,
+  type TypZlecenia,
+} from './role'
 
 type Db = PrismaClient
+
+/** Liczba kopii w jednym zleceniu (kontrakt agenta, MAKS_KOPII); pliki produktów do 500 (MAKS_KOPII_PLIK u agenta). */
+export const MAKS_KOPII = 20
+export const MAKS_KOPII_PLIK = 500
+export const maksKopii = (typ: TypZlecenia) => (typ === 'plik' ? MAKS_KOPII_PLIK : MAKS_KOPII)
+
+/** Komunikat dla stanowiska ze starszym programem druku (nie zna typu `plik` ani ról ETYKIETY_*). */
+export const komunikatStaregoAgenta = (stanowisko: string, wersja: string | null) =>
+  `Stanowisko „${stanowisko}” ma program druku ${wersja ? `w wersji ${wersja}` : 'bez podanej wersji'}. Zaktualizuj program druku na tym stanowisku (wymagana wersja ${MIN_WERSJA_AGENTA_PLIK} lub nowsza).`
+
+/** Typy, których kopia bajtów znika zaraz po wyniku (zapiszWynik) i przy sprzątaniu zakończonych (sprzatajDruk). */
+const TYPY_BEZ_BAJTOW_PO_WYNIKU: TypZlecenia[] = ['karta', 'etykieta', 'plik']
 
 export const WAZNOSC_MS = 8 * 3600_000
 export const PLIKI_PO_ZAKONCZENIU_MS = 7 * 24 * 3600_000
@@ -122,30 +149,34 @@ async function stanowiskoZPrzypisania(db: Db, stationId: string, typ: TypZleceni
 
 const czyKonfliktUnikalnosci = (e: unknown) => typeof e === 'object' && e !== null && (e as { code?: string }).code === 'P2002'
 
-/** Format pliku dla agenta: ZPL tylko etykieta na termicznej, wszystko inne PDF. */
+/** Format pliku dla agenta: ZPL tylko etykieta na termicznej, wszystko inne PDF (pliki produktów zawsze PDF). */
 export function formatDla(typ: TypZlecenia, rola: string): PrintFileFormat {
+  if (typ === 'plik') return 'pdf'
   return typ === 'etykieta' && jestTermiczna(rola) ? 'zpl' : 'pdf'
 }
 
+/** Gdzie trafi zlecenie: kolejka stanowiska (`celId`), rola drukarki i stanowisko, którego program druku je dostanie. */
+export interface CelZlecenia {
+  celId: string
+  rola: string
+  program: { name: string; agentVersion: string | null }
+}
+
 /**
- * Nowe zlecenie: rezerwacja (PRZYGOTOWANIE + klucz), rysowanie, zapis pliku i OCZEKUJE. Kolejność jest ważna, bo
- * wydruk karty ma efekt uboczny (nowy numer w OrderCardPrint unieważnia kartę w koszyku): rezerwacja z kluczem PRZED
- * rysowaniem sprawia, że podwójny klik nie woła `drukujKarty` drugi raz. Błąd rysowania = BLAD z komunikatem (agent
- * niczego nie dostaje) i BladDruku dla wywołującego.
+ * Cel zlecenia bez tworzenia czegokolwiek: stanowisko (istnieje, włączone), rola jawna (z ostatniego raportu) albo z
+ * przypisania (własna drukarka albo drukarka innego komputera tej samej firmy), zgodność rodzaju wydruku z rolą
+ * (etykiety kolorowe tylko dla plików produktów) i wersja programu druku dla typu `plik`. Błąd = BladDruku z
+ * komunikatem dla człowieka. Wołane przez `utworzZlecenie` i raz na rodzaj pliku przed drukiem wielu pozycji.
  */
-export async function utworzZlecenie<T>(db: Db, z: NoweZlecenie<T>): Promise<WynikZlecenia<T>> {
-  organizationIdOf(db)
-  const now = z.now ?? new Date()
-  if (z.klucz) {
-    const byl = await db.printJob.findUnique({ where: { organizationId_idempotencyKey: { organizationId: organizationIdOf(db), idempotencyKey: z.klucz } } })
-    if (byl) return { zlecenie: await zgodneZKluczem(db, byl, z), istnialo: true }
-  }
+export async function celZlecenia(db: Db, z: { stationId: string; typ: TypZlecenia; rola?: string }, now: Date): Promise<CelZlecenia> {
   const st = await db.printStation.findUnique({ where: { id: z.stationId } })
   if (!st) throw new BladDruku('Nie ma takiego stanowiska druku — odśwież stronę', 404)
   if (st.disabledAt) throw new BladDruku(`Stanowisko „${st.name}” jest wyłączone`, 409)
   let rola: string
   // stanowisko, do którego kolejki trafia zlecenie (własne albo komputer z przypisaną drukarką)
   let celId = st.id
+  // komputer, którego program druku dostanie zlecenie (wersja do sprawdzenia przy typie `plik`)
+  let celProgram: { name: string; agentVersion: string | null } = st
   if (z.rola) {
     if (!jestRola(z.rola) || !roleZRaportu(st.printers).includes(z.rola))
       throw new BladDruku(`Stanowisko „${st.name}” nie zgłasza drukarki ${z.rola} — wydruk możliwy tylko na drukarkę z ostatniego raportu agenta`, 409)
@@ -160,6 +191,7 @@ export async function utworzZlecenie<T>(db: Db, z: NoweZlecenie<T>): Promise<Wyn
       const blad = bladCelu(st.name, z.typ, cel && { ...cel, maToken: !!cel.tokenHash }, p.rola, now)
       if (blad || !cel) throw new BladDruku(blad ?? 'Nie ma takiego stanowiska druku — odśwież stronę', 409)
       celId = cel.id
+      celProgram = cel
       rola = p.rola
     } else {
       const r = rolaDlaTypu(st, z.typ)
@@ -167,6 +199,30 @@ export async function utworzZlecenie<T>(db: Db, z: NoweZlecenie<T>): Promise<Wyn
       rola = r.rola
     }
   }
+  // starszy program druku nie zna typu `plik` (odrzuciłby zlecenie) — zlecenie nie powstaje, komunikat mówi, co zrobić
+  if (z.typ === 'plik' && !wersjaCoNajmniej(celProgram.agentVersion, MIN_WERSJA_AGENTA_PLIK))
+    throw new BladDruku(komunikatStaregoAgenta(celProgram.name, celProgram.agentVersion), 409)
+  // druga linia obrony (pierwsza: ustawRouting): routing to zwykły JSON, a jawna rola przychodzi z wywołania
+  if (!rolaDozwolonaDlaTypu(z.typ, rola)) throw new BladDruku(MSG_ETYKIETY_TYLKO_PLIKI, 409)
+  return { celId, rola, program: { name: celProgram.name, agentVersion: celProgram.agentVersion } }
+}
+
+/**
+ * Nowe zlecenie: rezerwacja (PRZYGOTOWANIE + klucz), rysowanie, zapis pliku i OCZEKUJE. Kolejność jest ważna, bo
+ * wydruk karty ma efekt uboczny (nowy numer w OrderCardPrint unieważnia kartę w koszyku): rezerwacja z kluczem PRZED
+ * rysowaniem sprawia, że podwójny klik nie woła `drukujKarty` drugi raz. Błąd rysowania = BLAD z komunikatem (agent
+ * niczego nie dostaje) i BladDruku dla wywołującego.
+ */
+export async function utworzZlecenie<T>(db: Db, z: NoweZlecenie<T>): Promise<WynikZlecenia<T>> {
+  organizationIdOf(db)
+  const now = z.now ?? new Date()
+  if (z.kopie !== undefined && (!Number.isInteger(z.kopie) || z.kopie < 1 || z.kopie > maksKopii(z.typ)))
+    throw new BladDruku(`Liczba sztuk od 1 do ${maksKopii(z.typ)}`, 400)
+  if (z.klucz) {
+    const byl = await db.printJob.findUnique({ where: { organizationId_idempotencyKey: { organizationId: organizationIdOf(db), idempotencyKey: z.klucz } } })
+    if (byl) return { zlecenie: await zgodneZKluczem(db, byl, z), istnialo: true }
+  }
+  const { celId, rola } = await celZlecenia(db, z, now)
   let format = formatDla(z.typ, rola)
 
   let zlecenie: PrintJob
@@ -251,16 +307,18 @@ export interface ZlecenieDlaAgenta {
   utworzono: string
 }
 
-/** GET /api/druk/zlecenia: oczekujące i niewygasłe, w kolejności tworzenia, najwyżej 50. */
+/**
+ * GET /api/druk/zlecenia: oczekujące i niewygasłe, najwyżej 50. Najpierw karty, listy, spisy i etykiety, potem pliki
+ * produktów (druk masowy setek plików nie może opóźniać etykiet kurierskich); w obrębie grupy w kolejności tworzenia.
+ */
 export async function zleceniaDlaAgenta(db: Db, stationId: string, now: Date): Promise<ZlecenieDlaAgenta[]> {
   await oznaczWygasle(db, now, stationId)
-  const rows = await db.printJob.findMany({
-    where: { stationId, status: 'OCZEKUJE', expiresAt: { gt: now } },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    take: MAKS_ZLECEN_DLA_AGENTA,
-    select: { id: true, type: true, format: true, role: true, copies: true, createdAt: true },
-  })
-  return rows.map((r) => ({
+  const where = { stationId, status: 'OCZEKUJE' as const, expiresAt: { gt: now } }
+  const orderBy = [{ createdAt: 'asc' as const }, { id: 'asc' as const }]
+  const select = { id: true, type: true, format: true, role: true, copies: true, createdAt: true } as const
+  const pilne = await db.printJob.findMany({ where: { ...where, type: { not: 'plik' } }, orderBy, take: MAKS_ZLECEN_DLA_AGENTA, select })
+  const pliki = pilne.length < MAKS_ZLECEN_DLA_AGENTA ? await db.printJob.findMany({ where: { ...where, type: 'plik' }, orderBy, take: MAKS_ZLECEN_DLA_AGENTA - pilne.length, select }) : []
+  return [...pilne, ...pliki].map((r) => ({
     id: r.id,
     typ: r.type,
     format: r.format,
@@ -303,7 +361,9 @@ export async function zapiszWynik(db: Db, stationId: string, jobId: string, w: W
   // karta może mieć pełny adres klienta (uprawnienie osoby drukującej) — bajty usuwamy zaraz po wyniku,
   // po skopiowaniu do zlecenia zapasowego (zapas ma własną kopię i własny wynik)
   // etykieta przewoźnika ma adres i telefon odbiorcy — tak samo (atrapa nie ma, ale jej bajty też niepotrzebne)
-  if (wynik.kind === 'zapisano') await db.printJobFile.deleteMany({ where: { jobId, job: { type: { in: ['karta', 'etykieta'] } } } })
+  // plik produktu: źródło zostaje w magazynie firmy, zapasu ten typ nie ma, a ponowny druk tworzy nowe zlecenie z nową
+  // kopią — kopia bajtów (do 20 MiB na zlecenie, poza limitem miejsca firmy) nie leży 7 dni
+  if (wynik.kind === 'zapisano') await db.printJobFile.deleteMany({ where: { jobId, job: { type: { in: TYPY_BEZ_BAJTOW_PO_WYNIKU } } } })
   return wynik
 }
 
@@ -331,7 +391,11 @@ async function zapiszWynikZlecenia(db: Db, stationId: string, jobId: string, w: 
     const st = await tx.printStation.findUniqueOrThrow({ where: { id: stationId }, select: { printers: true } })
     let powod: string | null = null
     if (bylWygasly) powod = 'zlecenie wygasło'
+    // pliki produktów i drukarka etykiet kolorowych nie mają zapasu (inny nośnik niż A4 i termiczna: wydruk byłby bez sensu)
+    else if (job.type === 'plik') powod = 'pliki produktów nie mają zapasu'
+    else if (jestEtykietowaKolorowa(job.role)) powod = 'drukarka etykiet kolorowych nie ma zapasu'
     else if (!jestRola(zapas) || zapas === job.role) powod = `nieprawidłowa rola zapasowa ${zapas}`
+    else if (jestEtykietowaKolorowa(zapas)) powod = 'drukarka etykiet kolorowych nie jest zapasem'
     else if (!roleZRaportu(st.printers).includes(zapas)) powod = `drukarki ${zapas} nie ma w ostatnim raporcie stanowiska`
     // zapas z zapasu tylko na drukarkę nietermiczną: koniec łańcucha (A4 nie ma zapasu), bez krążenia T1 ↔ T2
     else if (job.source === 'ZAPAS' && jestTermiczna(zapas)) powod = 'to już było zlecenie zapasowe'
@@ -375,8 +439,9 @@ export async function zapiszStan(db: Db, stationId: string, r: { drukarki: unkno
 
 /**
  * Zadanie workera `druk-sprzatanie`: wygasza przeterminowane zlecenia i usuwa bajty plików zleceń zakończonych ponad
- * 7 dni temu (karty i listy zawierają dane zamówień). Wiersz zlecenia zostaje jako historia. Karty (mogą
- * mieć pełny adres klienta) bez czekania: każde zakończone zlecenie karty (OK, BLAD, WYGASLO) traci bajty od razu.
+ * 7 dni temu (karty i listy zawierają dane zamówień). Wiersz zlecenia zostaje jako historia. Karty i etykiety (adres
+ * klienta) oraz pliki produktów (kopia z magazynu firmy) bez czekania: każde zakończone zlecenie tych typów (OK,
+ * BLAD, WYGASLO) traci bajty od razu.
  */
 export async function sprzatajDruk(db: Db, now = new Date()): Promise<{ wygasle: number; usunietePliki: number }> {
   const wygasle = await oznaczWygasle(db, now)
@@ -384,7 +449,7 @@ export async function sprzatajDruk(db: Db, now = new Date()): Promise<{ wygasle:
     where: {
       job: {
         status: { in: ['OK', 'BLAD', 'WYGASLO'] },
-        OR: [{ createdAt: { lt: new Date(now.getTime() - PLIKI_PO_ZAKONCZENIU_MS) } }, { type: { in: ['karta', 'etykieta'] } }],
+        OR: [{ createdAt: { lt: new Date(now.getTime() - PLIKI_PO_ZAKONCZENIU_MS) } }, { type: { in: TYPY_BEZ_BAJTOW_PO_WYNIKU } }],
       },
     },
   })

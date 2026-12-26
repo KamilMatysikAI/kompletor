@@ -9,7 +9,7 @@ import { headers } from 'next/headers'
 import { Baner, klasyPrzycisku } from '@/app/ui'
 import { clientIp } from '@/lib/auth/limiter'
 import { money } from '@/lib/panel/format'
-import { ipZablokowane, MSG_BRAMKA_NIEDOSTEPNA, MSG_LINK_NIEAKTUALNY, MSG_ZA_DUZO_PROB, stronaLinku, zapiszNieudane, type WynikStrony } from '@/lib/platnosci-online/link'
+import { ipZablokowane, MSG_BRAMKA_NIEDOSTEPNA, MSG_LINK_NIEAKTUALNY, MSG_ZA_DUZO_PROB, stronaLinku, tekstPoWplacie, zapiszNieudane, type WynikStrony } from '@/lib/platnosci-online/link'
 
 export const dynamic = 'force-dynamic'
 export const metadata = { title: 'Płatność', robots: { index: false, follow: false } }
@@ -78,7 +78,7 @@ export default async function Zaplac({ params, searchParams }: Props) {
           <dd className="zaplac-kwota">{money(w.kwotaGr / 100, w.waluta)}</dd>
         </dl>
         {w.stan === 'OPLACONY' ? (
-          <p className="muted small">Sklep widzi już Twoją wpłatę. Nic więcej nie musisz robić.</p>
+          <p className="muted small">{tekstPoWplacie(w)}</p>
         ) : (
           <>
             {blad && <Baner ton="blad">{blad}</Baner>}

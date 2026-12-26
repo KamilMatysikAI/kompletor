@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAKS_KOPII, parsujZlecenia, WERSJA_AGENTA } from '../src/kontrakt.js'
+import { jestEtykietowaKolorowa, jestTermiczna, MAKS_KOPII, MAKS_KOPII_PLIK, parsujZlecenia, porownajRole, TYPY_ZLECEN, WERSJA_AGENTA } from '../src/kontrakt.js'
 
 const dobre = { id: 'Z-1', typ: 'etykieta', format: 'zpl', rola: 'TERMICZNA_1', plikUrl: '/api/druk/pliki/Z-1', kopie: 1 }
 
@@ -58,7 +58,60 @@ describe('role według wzoru', () => {
     expect(w.bledne.find((b) => b.id === 'Z-A4_2-zpl')?.powod).toMatch(/ZPL nie może iść na drukarkę nietermiczną A4_2/)
     expect(w.bledne.find((b) => b.id === 'Z-TERMICZNA_100-pdf')?.powod).toMatch(/nieznana rola/)
   })
-  it('wersja agenta 0.2.0', () => {
-    expect(WERSJA_AGENTA).toBe('0.2.0')
+  it('wersja agenta 0.3.0', () => {
+    expect(WERSJA_AGENTA).toBe('0.3.0')
+  })
+})
+
+describe('etykiety kolorowe: rola ETYKIETY_n i typ plik', () => {
+  const plik = (z: Record<string, unknown> = {}) => ({ id: 'P-1', typ: 'plik', format: 'pdf', rola: 'ETYKIETY_1', plikUrl: '/p', kopie: 1, ...z })
+  const przechodzi = (z: Record<string, unknown>) => parsujZlecenia({ zlecenia: [z] }).poprawne.length === 1
+
+  it('plik na ETYKIETY_1 z 200 kopiami przechodzi; limit pliku 500', () => {
+    expect(MAKS_KOPII_PLIK).toBe(500)
+    expect(parsujZlecenia({ zlecenia: [plik({ kopie: 200 })] }).poprawne).toEqual([plik({ kopie: 200 })])
+    expect(przechodzi(plik({ kopie: MAKS_KOPII_PLIK }))).toBe(true)
+    const w = parsujZlecenia({ zlecenia: [plik({ kopie: 501 })] })
+    expect(w.poprawne).toEqual([])
+    expect(w.bledne[0]).toMatchObject({ id: 'P-1', rola: 'ETYKIETY_1', powod: expect.stringMatching(/od 1 do 500/) })
+  })
+
+  it('pozostałe typy dalej do 20 kopii, także na ETYKIETY_1', () => {
+    expect(przechodzi({ ...dobre, typ: 'karta', format: 'pdf', rola: 'A4', kopie: 21 })).toBe(false)
+    expect(przechodzi({ ...dobre, format: 'pdf', rola: 'ETYKIETY_1', kopie: 21 })).toBe(false)
+    expect(parsujZlecenia({ zlecenia: [{ ...dobre, kopie: 21 }] }).bledne[0]!.powod).toMatch(/od 1 do 20/)
+  })
+
+  it('plik tylko jako PDF, na każdej rodzinie ról', () => {
+    for (const rola of ['A4', 'A4_2', 'TERMICZNA_1', 'ETYKIETY_1', 'ETYKIETY_12']) expect(przechodzi(plik({ rola })), rola).toBe(true)
+    const w = parsujZlecenia({ zlecenia: [plik({ format: 'zpl', rola: 'TERMICZNA_1' })] })
+    expect(w.bledne[0]!.powod).toMatch(/plik.*tylko PDF/)
+  })
+
+  it('ZPL na ETYKIETY_1 odrzucony (drukarka kolorowa nie zna ZPL); rola spoza wzoru odrzucona', () => {
+    const w = parsujZlecenia({ zlecenia: [{ ...dobre, rola: 'ETYKIETY_1' }] })
+    expect(w.poprawne).toEqual([])
+    expect(w.bledne[0]!.powod).toMatch(/ZPL nie może iść na drukarkę nietermiczną ETYKIETY_1/)
+    for (const zla of ['ETYKIETY', 'ETYKIETY_', 'ETYKIETY_100', 'etykiety_1'])
+      expect(parsujZlecenia({ zlecenia: [plik({ rola: zla })] }).bledne[0]!.powod, zla).toMatch(/nieznana rola/)
+  })
+
+  it('drukarka etykiet kolorowych przyjmuje wyłącznie typ plik; karta, lista, spis i etykieta na ETYKIETY_n odrzucone', () => {
+    for (const typ of ['karta', 'lista', 'spis', 'etykieta']) {
+      const w = parsujZlecenia({ zlecenia: [{ ...dobre, typ, format: 'pdf', rola: 'ETYKIETY_2' }] })
+      expect(w.poprawne, typ).toEqual([])
+      expect(w.bledne[0], typ).toMatchObject({ id: 'Z-1', rola: 'ETYKIETY_2', powod: expect.stringMatching(/etykiet kolorowych drukuje tylko pliki produktów/) })
+    }
+    expect(przechodzi(plik({ rola: 'ETYKIETY_2' }))).toBe(true)
+  })
+
+  it('kolejność ról: A4…, termiczne, etykiety kolorowe; ETYKIETY_* to nie termiczna', () => {
+    const role = ['ETYKIETY_2', 'TERMICZNA_2', 'A4_2', 'ETYKIETY_1', 'A4', 'TERMICZNA_1', 'ETYKIETY_10']
+    expect([...role].sort(porownajRole)).toEqual(['A4', 'A4_2', 'TERMICZNA_1', 'TERMICZNA_2', 'ETYKIETY_1', 'ETYKIETY_2', 'ETYKIETY_10'])
+    expect(jestEtykietowaKolorowa('ETYKIETY_1')).toBe(true)
+    expect(jestEtykietowaKolorowa('TERMICZNA_1')).toBe(false)
+    expect(jestEtykietowaKolorowa('A4')).toBe(false)
+    expect(jestTermiczna('ETYKIETY_1')).toBe(false)
+    expect(TYPY_ZLECEN).toContain('plik')
   })
 })

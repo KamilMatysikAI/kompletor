@@ -60,9 +60,14 @@ describe('DPD: stan przesyłki ze zdarzeń', () => {
     expect(stanZdarzenDpd([z('040101', '2026-11-20T14:32'), z('230403', '2026-11-25T10:00'), z('190101', '2026-11-27T10:00')]).stan).toBe('PRZEKAZANA')
   })
 
-  it('nieznany kod bez zdarzeń „u DPD” = NIEZNANY (np. 170309 z 19.11); po odbiorze nieznany kod nie cofa stanu', () => {
-    expect(stanZdarzenDpd([z('030103', '2026-11-19T11:00'), z('170309', '2026-11-20T16:19')]).stan).toBe('NIEZNANY')
-    expect(stanZdarzenDpd([z('040101', '2026-11-19T15:00'), z('170309', '2026-11-20T16:19')])).toMatchObject({ stan: 'PRZEKAZANA', status: '170309' })
+  it('nieznany kod bez zdarzeń „u DPD” = NIEZNANY; po odbiorze nieznany kod nie cofa stanu', () => {
+    expect(stanZdarzenDpd([z('030103', '2026-11-19T11:00'), z('999999', '2026-11-20T16:19')]).stan).toBe('NIEZNANY')
+    expect(stanZdarzenDpd([z('040101', '2026-11-19T15:00'), z('999999', '2026-11-20T16:19')])).toMatchObject({ stan: 'PRZEKAZANA', status: '999999' })
+  })
+
+  it('170309 (powiadomienie SMS) neutralne jak 170310: po rejestracji = przed nadaniem, po odbiorze nie zasłania statusu', () => {
+    expect(stanZdarzenDpd([z('030103', '2026-11-19T11:00'), z('170309', '2026-11-20T16:19')])).toMatchObject({ stan: 'PRZED_NADANIEM', status: '030103' })
+    expect(stanZdarzenDpd([z('040101', '2026-11-19T15:00'), z('170309', '2026-11-20T16:19')])).toMatchObject({ stan: 'PRZEKAZANA', status: '040101', stanDrogi: 'PRZEKAZANA' })
   })
 
   it('opis jak w Base Courier: bez e-maila i długich ciągów cyfr, najwyżej 120 znaków', () => {
@@ -100,13 +105,42 @@ describe('DPD: stan na osi ze zdarzeń (produkcyjna droga śledzenia)', () => {
     expect(stanZdarzenDpd([z('612001', '2026-11-27T21:00:00'), z('190101', '2026-11-29T12:00:00'), odbior]).stanDrogi).toBe('DORECZONA')
   })
 
-  it('370101 (przekazanie do doręczenia w punkcie Pickup) nie zmienia osi: zostaje w drodze', () => {
-    expect(stanZdarzenDpd([z('370101', '2026-11-28T08:00:00'), oddzial, odbior]).stanDrogi).toBe('W_DRODZE')
+  it('droga do punktu Pickup (sekwencja z odczytu 22.12.2026): każdy etap na osi, na końcu doręczona', () => {
+    const droga: [string, string, string, string][] = [
+      ['040101', 'Przesyłka odebrana przez Kuriera', 'PRZEKAZANA', 'PRZEKAZANA'],
+      ['330135', 'Przyjęcie przesyłki w oddziale DPD', 'PRZEKAZANA', 'W_DRODZE'],
+      ['330137', 'Przyjęcie przesyłki w oddziale DPD', 'PRZEKAZANA', 'W_DRODZE'],
+      ['170501', 'Przekazanie przesyłki do doręczenia w punkcie Pickup', 'PRZEKAZANA', 'W_DORECZENIU'],
+      ['701201', 'Przyjęcie przesyłki do punktu Pickup', 'PRZEKAZANA', 'W_PUNKCIE'],
+      ['370101', 'Paczka umieszczona w automacie paczkowym DPD Pickup Station', 'PRZEKAZANA', 'W_PUNKCIE'],
+      ['170309', 'Powiadomienie SMS', 'PRZEKAZANA', 'W_PUNKCIE'],
+      ['703201', 'Przechowywanie przesyłki w punkcie Pickup', 'PRZEKAZANA', 'W_PUNKCIE'],
+      ['701901', 'Przesyłka doręczona w punkcie Pickup', 'DORECZONA', 'DORECZONA'],
+      ['170310', 'Powiadomienie mail', 'DORECZONA', 'DORECZONA'],
+    ]
+    const zdarzenia: ZdarzenieDpd[] = []
+    droga.forEach(([kod, opis, stan, stanDrogi], i) => {
+      zdarzenia.unshift(z(kod, `2026-12-21T${String(i + 7).padStart(2, '0')}:05:00`, opis))
+      expect(stanZdarzenDpd(zdarzenia), kod).toMatchObject({ stan, stanDrogi, przekazanaO: '2026-12-21T07:05:00' })
+    })
+    // mail po odbiorze nie zasłania doręczenia
+    expect(stanZdarzenDpd(zdarzenia)).toMatchObject({ status: '701901', kod: '701901', opis: 'Przesyłka doręczona w punkcie Pickup', czas: '2026-12-21T15:05:00' })
+  })
+
+  it('600102 (oczekuje na odbiór własny) = W_PUNKCIE, potem 701901 = DORECZONA; po zwrocie 701901 to nie doręczenie', () => {
+    const czeka = z('600102', '2026-11-28T12:00:00', 'Paczka oczekuje na odbiór własny w punkcie pickup')
+    expect(stanZdarzenDpd([czeka, oddzial, odbior])).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'W_PUNKCIE', kod: '600102' })
+    expect(stanZdarzenDpd([z('701901', '2026-11-28T15:56:00'), czeka, oddzial, odbior])).toMatchObject({ stan: 'DORECZONA', stanDrogi: 'DORECZONA', kod: '701901' })
+    expect(stanZdarzenDpd([z('701901', '2026-12-05T10:00:00'), z('230403', '2026-12-02T10:00:00'), odbior])).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'ZWROT' })
+  })
+
+  it('samo przeadresowanie 230402 zostaje w drodze', () => {
+    expect(stanZdarzenDpd([z('230402', '2026-11-28T08:00:00', 'Przeadresowanie przesyłki zgodnie z dyspozycją'), oddzial, odbior])).toMatchObject({ stan: 'PRZEKAZANA', stanDrogi: 'W_DRODZE', kod: '230402' })
   })
 
   it('czas = ostatnie zdarzenie (bez neutralnych), jak dotąd; nie czas zdarzenia osi', () => {
-    const w = stanZdarzenDpd([odbior, oddzial, z('370101', '2026-11-28T08:00:00')])
-    expect(w).toMatchObject({ status: '370101', czas: '2026-11-28T08:00:00', stanDrogi: 'W_DRODZE', kod: '330137' })
+    const w = stanZdarzenDpd([odbior, oddzial, z('999999', '2026-11-28T08:00:00')])
+    expect(w).toMatchObject({ status: '999999', czas: '2026-11-28T08:00:00', stanDrogi: 'W_DRODZE', kod: '330137' })
   })
 
   it('remis czasu: DPD oddaje od najnowszego, więc doręczenie przed wydaniem do doręczenia w odpowiedzi wygrywa', () => {
@@ -145,6 +179,17 @@ describe('DPD: klient DPDInfoServices', () => {
       expect(e).toBeInstanceOf(DpdInfoError)
       expect((e as DpdInfoError).zakres).toBe('KONTO')
     }
+  })
+
+  it('parser: nowy numer listu tylko z 230402 i kodu danych 01; dane innych zdarzeń (telefon przy 170309) nie wychodzą', () => {
+    const zd = (kod: string, dane: { kod: string; opis?: string; wartosc: string }[], opis = 'Opis') => zdarzeniaZOdpowiedzi(odpowiedzZdarzen('1000000000001U', [{ kod, opis, czas: '2026-12-01T10:00:00', dane }]))
+    const baza = { opis: 'Opis', czas: '2026-12-01T10:00:00' }
+    expect(zd('230402', [{ kod: '02', wartosc: '1000000000009U' }, { kod: '01', opis: 'Numer nowej paczki', wartosc: '0000010000002L' }])).toEqual([{ kod: '230402', ...baza, nowyNumer: '0000010000002L' }])
+    expect(zd('230402', [{ kod: '02', wartosc: '1000000000009U' }])).toEqual([{ kod: '230402', ...baza }])
+    for (const zly of ['', '12345', '00 00-1', 'x'.repeat(41)]) expect(zd('230402', [{ kod: '01', wartosc: zly }]), zly).toEqual([{ kod: '230402', ...baza }])
+    // ten sam kształt danych przy powiadomieniu SMS: ani wartość, ani opis danych nie trafiają do wyniku
+    expect(zd('170309', [{ kod: '01', opis: 'Dana adresata', wartosc: 'DANAADRESATA' }])).toEqual([{ kod: '170309', ...baza }])
+    expect(zd('170309', [{ kod: '01', opis: 'Dana adresata', wartosc: 'DANAADRESATA' }], '')).toEqual([{ kod: '170309', ...baza, opis: null }])
   })
 
   it('401 = błąd konta bez hasła w komunikacie; 5xx bez Faultu = przejściowy; zły numer listu = bez żądania', async () => {

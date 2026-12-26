@@ -54,6 +54,7 @@ const KIND_GROUP: Readonly<Record<string, AlertGroup>> = {
   FAKTURA_BL_I_KOMPLETORA: 'FAKTURY', // faktura BL przy zamówieniu z dokumentem sprzedaży z Kompletora
   FAKTURA_BL_BEZ_PARY: 'FAKTURY', // faktura BL po przełączeniu bez pary z zamówieniem Kompletora
   WZ_BLAD: 'FAKTURY',
+  KANAL_FAKTURA_BLAD: 'FAKTURY', // faktura nie weszła do zamówienia w sklepie (Allegro), ref = id zamówienia
   WZ_PO_POZYCJACH: 'FAKTURY',
   WZ_NIEROZSTRZYGNIETE: 'FAKTURY',
   WZ_NIEWIADOMA: 'FAKTURY',
@@ -124,6 +125,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   KANAL_LIMIT_WZNOWIEN: 'Dobowy limit automatycznych wznowień ofert wyczerpany',
   KANAL_ZAPIS_BLAD: 'Status albo numer nadania nie zapisał się w sklepie',
   KANAL_ZAPIS_NIEJEDNOZNACZNY: 'Niepewny zapis statusu albo numeru nadania w sklepie',
+  KANAL_FAKTURA_BLAD: 'Faktura nie weszła do zamówienia w sklepie',
   KANAL_IMPORT_STANOW_ODRZUCONE: 'Sklep odrzucił część stanów z importu',
   KANAL_IMPORT_STANOW_BEZ_WYNIKU: 'Brak wyniku importu stanów w sklepie',
   KANAL_ZAMOWIENIA_NIEDOSTEPNY: 'Kanał nie czyta zamówień',
@@ -213,7 +215,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
 }
 
 /** Rodzaje, których `ref` to id zamówienia: wiadomość i pulpit dają odnośnik prosto do karty zamówienia. */
-const REF_ZAMOWIENIA: ReadonlySet<string> = new Set(['PLATNOSC_ONLINE'])
+const REF_ZAMOWIENIA: ReadonlySet<string> = new Set(['PLATNOSC_ONLINE', 'KANAL_FAKTURA_BLAD'])
 
 /** Ścieżka karty zamówienia z alertu (`/zamowienia/<id>`) albo null, gdy `ref` alertu nie jest zamówieniem. */
 export function sciezkaZamowieniaAlertu(kind: string, ref: string): string | null {

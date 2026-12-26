@@ -10,6 +10,16 @@
       ],
       "powod": "Łańcuch prisma -> @prisma/config -> effect (konfiguracja CLI Prismy: generowanie klienta i migracje; prisma przychodzi też jako zależność @prisma/client). Kod panelu, workera i skryptów nie importuje effect. Poprawiona wersja effect wejdzie z wydaniem Prismy; nadpisanie wersji pod Prismą (overrides) bez jej wsparcia grozi zepsuciem generowania klienta i migracji.",
       "przeglad": "2026-11-30"
+    },
+    {
+      "zgloszenie": "GHSA-f763-mv98-7rv9",
+      "pakiet": "mysql2",
+      "katalogi": [
+        ".",
+        "docker/migrator"
+      ],
+      "powod": "Łańcuch prisma -> mysql2 (sterownik MySQL dla narzędzi CLI Prismy, przypięty przez Prismę na sztywno do 3.24.4). Kompletor działa wyłącznie na PostgreSQL: kod panelu, workera i skryptów nie importuje mysql2 i nie łączy się z MySQL, a luka dotyczy serwera MySQL w trybie NO_BACKSLASH_ESCAPES. Poprawiona wersja (powyżej 3.24.6) wejdzie z wydaniem Prismy; nadpisanie wersji pod Prismą (overrides) bez jej wsparcia grozi zepsuciem generowania klienta i migracji.",
+      "przeglad": "2026-12-22"
     }
   ]
 }

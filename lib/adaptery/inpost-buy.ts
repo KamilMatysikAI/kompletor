@@ -136,7 +136,8 @@ export function inpostBuyMinIntervalMs(manifest: Pick<AdapterManifest, 'rateLimi
 /** Błąd klienta → błąd adaptera (429, 5xx, sieć = przejściowy; 401/403 = uwierzytelnienie; reszta trwały). */
 export function toAdapterError(e: unknown): unknown {
   if (e instanceof InpostBuyHttpError) {
-    const auth = e.status === 401 || e.status === 403
+    // odmowa adresu tokenu (także 400 `invalid_client`) to klucze konta, jak 401/403 z API
+    const auth = e.status === 401 || e.status === 403 || e.odmowaTokenu
     return new AdapterError(e.message, e.retryable ? 'PRZEJSCIOWY' : 'TRWALY', e.retryAfterMs, auth ? 'UWIERZYTELNIENIE' : undefined)
   }
   if (e instanceof SourceError) return new AdapterError(e.message, e.retryable ? 'PRZEJSCIOWY' : 'TRWALY')
@@ -803,6 +804,17 @@ function bladOdczytuOferty(e: unknown): Omit<FailedWriteItem, 'offerExternalId'>
 
 const gorszy = (a: FailureKind, b: FailureKind): FailureKind => (a === 'TRWALY' || b === 'TRWALY' ? 'TRWALY' : a === 'NIEJEDNOZNACZNY' || b === 'NIEJEDNOZNACZNY' ? 'NIEJEDNOZNACZNY' : 'PRZEJSCIOWY')
 type BladPozycji = Omit<FailedWriteItem, 'offerExternalId'>
+/** Odczyt ofert przed zapisem przerwany: błąd dla brakujących pozycji i czy przyczyną są klucze konta. */
+interface OdczytPrzerwany {
+  blad: BladPozycji
+  auth: boolean
+}
+
+/** Błąd odczytu ofert przed zapisem z klasą: uwierzytelnienie (klucze konta) przerywa cały zapis. */
+function przerwanyOdczyt(e: unknown): OdczytPrzerwany {
+  const ae = toAdapterError(e)
+  return { blad: bladOdczytuOferty(e), auth: ae instanceof AdapterError && ae.errorClass === 'UWIERZYTELNIENIE' }
+}
 
 /**
  * InPost Buy z zapisem stanów ZA WYŁĄCZNIKIEM. Zapis wymaga trzech niezależnych warunków: konto ma ten klucz, ma
@@ -843,7 +855,7 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
    * LISTA_OFERT_TTL_MS zaczyna od początku; pełna lista młodsza niż TTL nie jest czytana ponownie. Błąd odczytu kończy
    * przejście (następne zacznie od tej samej strony) i wraca jako błąd brakujących pozycji, bez pojedynczych odczytów.
    */
-  private async uzupelnijZListy(brak: Set<string>): Promise<BladPozycji | null> {
+  private async uzupelnijZListy(brak: Set<string>): Promise<OdczytPrzerwany | null> {
     const stan = this.session.stan
     const now = this.ctx.now().getTime()
     if (!stan.listaOfert && stan.listaOfertPelnaAt && now - stan.listaOfertPelnaAt < LISTA_OFERT_TTL_MS) return null
@@ -854,10 +866,10 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
       try {
         body = (await this.api.get<unknown>('/offers', { limit: this.perPage, offset: p.offset, sort: ['createdAt', 'updatedAt'], offerStatus: INPOST_BUY_STATUSY_OFERTY })).body
       } catch (e) {
-        return bladOdczytuOferty(e)
+        return przerwanyOdczyt(e)
       }
       const data = obj(body)?.['data']
-      if (!Array.isArray(data)) return { kind: 'PRZEJSCIOWY', message: 'odczyt jednostki stanu oferty przed zapisem: lista ofert bez pola data' }
+      if (!Array.isArray(data)) return { blad: { kind: 'PRZEJSCIOWY', message: 'odczyt jednostki stanu oferty przed zapisem: lista ofert bez pola data' }, auth: false }
       for (const el of data as unknown[]) {
         const rec = obj(el)
         const id = str(obj(rec?.['offer'])?.['id'])
@@ -887,7 +899,7 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
    * Rachunek żądań: pełny zapis ~1250 ofert bez pamięci = do ~42 GET listy raz na godzinę na konto (przejście
    * wznawiane między paczkami), zamiast GET oferty na każdą pozycję; zwykła zmiana stanu jednej oferty po pamięci = 0.
    */
-  private async jednostki(items: StockWriteItem[]): Promise<{ gotowe: { it: StockWriteItem; unit: string }[]; bledy: FailedWriteItem[] }> {
+  private async jednostki(items: StockWriteItem[]): Promise<{ gotowe: { it: StockWriteItem; unit: string }[]; bledy: FailedWriteItem[]; auth: OdczytPrzerwany | null }> {
     const stan = this.session.stan
     const gotowe: { it: StockWriteItem; unit: string }[] = []
     const bledy: FailedWriteItem[] = []
@@ -899,13 +911,13 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
       if (o?.status && OFERTA_ZAMKNIETA.has(o.status) && now - (o.at ?? 0) >= OFERTA_ZAMKNIETA_TTL_MS) stan.oferty.delete(it.offerExternalId)
     }
     const brak = new Set(items.map((it) => it.offerExternalId).filter((id) => !stan.oferty.has(id)))
-    let przerwane: BladPozycji | null = brak.size > POJEDYNCZE_ODCZYTY_DO ? await this.uzupelnijZListy(brak) : null
+    let przerwane: OdczytPrzerwany | null = brak.size > POJEDYNCZE_ODCZYTY_DO ? await this.uzupelnijZListy(brak) : null
     for (const it of items) {
       const id = it.offerExternalId
       let o = stan.oferty.get(id)
       if (!o) {
         if (przerwane) {
-          bledy.push({ ...przerwane, offerExternalId: id })
+          bledy.push({ ...przerwane.blad, offerExternalId: id })
           continue
         }
         try {
@@ -918,10 +930,9 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
           o = { unit: rec ? inpostBuyJednostkaOferty(rec) : null, status: rec ? inpostBuyStatusOferty(rec) : null, at: now }
           stan.oferty.set(id, o)
         } catch (e) {
-          const f = bladOdczytuOferty(e)
-          const ae = toAdapterError(e)
-          if (f.kind !== 'TRWALY' || (ae instanceof AdapterError && ae.errorClass === 'UWIERZYTELNIENIE')) przerwane = f
-          bledy.push({ ...f, offerExternalId: id })
+          const p = przerwanyOdczyt(e)
+          if (p.blad.kind !== 'TRWALY' || p.auth) przerwane = p
+          bledy.push({ ...p.blad, offerExternalId: id })
           continue
         }
       }
@@ -940,7 +951,7 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
       }
       gotowe.push({ it, unit: o.unit })
     }
-    return { gotowe, bledy }
+    return { gotowe, bledy, auth: przerwane?.auth ? przerwane : null }
   }
 
   /** Treść błędu odrzuconej komendy (`errors[].message`, skrócona); błąd odczytu = null (komunikat bez szczegółu). */
@@ -963,7 +974,9 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
    *     `FAILURE` = TRWALY pozycji z treścią błędu komendy;
    *   - 429 (albo wyczerpane okno limitu) = PRZEJSCIOWY z czasem ponowienia dla tej i wszystkich dalszych paczek
    *     (niczego więcej nie wysyłamy); paczki wysłane wcześniej zachowują swój wynik;
-   *   - 401/403 = TRWALY (uwierzytelnienie), dalsze paczki bez wysyłania;
+   *   - 401/403 = TRWALY (uwierzytelnienie), dalsze paczki bez wysyłania; tak samo odmowa adresu tokenu (odrzucony
+   *     Client Secret: nie jest „brakiem odpowiedzi”, ponowienie nic nie da) i odmowa przy odczycie ofert przed
+   *     zapisem: wtedy żaden PATCH nie wychodzi, a wynik niesie klasę uwierzytelnienia (alert konta w hoście);
    *   - 5xx, brak odpowiedzi, nieczytelna odpowiedź, brak oferty w odpowiedzi = PRZEJSCIOWY (stan bezwzględny:
    *     ponowienie bezpieczne);
    *   - 400/422 paczki z więcej niż jedną ofertą = podział na połowy (do pojedynczej oferty, najwyżej
@@ -980,12 +993,13 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
       if (typeof it.offerExternalId === 'string' && ID_OFERTY_RE.test(it.offerExternalId) && Number.isInteger(it.qty) && it.qty >= 0 && it.qty <= INPOST_BUY_MAKS_STAN) poprawne.push(it)
       else failed.push({ offerExternalId: it.offerExternalId || '?', kind: 'TRWALY', message: `zła pozycja stanu (identyfikator oferty InPost Buy albo ilość spoza 0–${INPOST_BUY_MAKS_STAN})` })
     }
-    const { gotowe, bledy } = await this.jednostki(poprawne)
+    const { gotowe, bledy, auth: odmowaOdczytu } = await this.jednostki(poprawne)
     failed.push(...bledy)
     const wToku: { offerId: string; hex: string }[] = []
     const odrzucone: { offerId: string; commandId: string | null }[] = []
-    let stop: BladPozycji | null = null
-    let auth = false
+    // klucze konta odrzucone już przy odczycie ofert: nic nie wysyłamy (kolejny token zostałby odrzucony tak samo)
+    let stop: BladPozycji | null = odmowaOdczytu ? { kind: 'TRWALY', message: `stany InPost Buy: nie wysłano, ${odmowaOdczytu.blad.message}` } : null
+    let auth = !!odmowaOdczytu
     // paczki po INPOST_BUY_PACZKA_STANOW; paczka odrzucona w całości (400/422) wraca na początek kolejki połówkami
     const kolejka: (typeof gotowe)[] = []
     for (let i = 0; i < gotowe.length; i += INPOST_BUY_PACZKA_STANOW) kolejka.push(gotowe.slice(i, i + INPOST_BUY_PACZKA_STANOW))
@@ -1006,6 +1020,13 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
         )
       } catch (e) {
         if (!(e instanceof SourceError)) throw e
+        // odmowa tokenu (4xx z adresu tokenu): klucze konta, nie brak odpowiedzi; dalsze paczki bez wysyłania
+        if (e instanceof InpostBuyHttpError && e.odmowaTokenu) {
+          auth = true
+          stop = { kind: 'TRWALY', message: `${what}: ${e.message}` }
+          blad(stop)
+          continue
+        }
         blad({ kind: 'PRZEJSCIOWY', message: `${what}: brak odpowiedzi InPost (ponowienie bezpieczne, stan bezwzględny)` })
         continue
       }
@@ -1044,14 +1065,15 @@ export class InpostBuyZapisAdapter extends InpostBuyAdapter implements StockWrit
         blad({ kind: 'PRZEJSCIOWY', message: `${what}: odpowiedź bez listy wyników (ponowienie bezpieczne)` })
         continue
       }
+      // identyfikator oferty to UUID: porównanie bez wielkości liter (powiązanie mogło zapisać go wielkimi literami)
       const wyniki = new Map<string, { commandId: string | null; status: string | null }>()
       for (const raw of r.body as unknown[]) {
         const o = obj(raw)
         const id = str(o?.['offerId'])
-        if (o && id) wyniki.set(id, { commandId: str(o['commandId']), status: str(o['status']) })
+        if (o && id) wyniki.set(id.toLowerCase(), { commandId: str(o['commandId']), status: str(o['status']) })
       }
       for (const { it } of part) {
-        const w = wyniki.get(it.offerExternalId)
+        const w = wyniki.get(it.offerExternalId.toLowerCase())
         const hex = uuidNaHex(w?.commandId ?? null)
         if (!w) failed.push({ offerExternalId: it.offerExternalId, kind: 'PRZEJSCIOWY', message: 'InPost nie podał wyniku dla tej oferty (ponowienie bezpieczne)' })
         else if (w.status === 'SUCCESS') continue

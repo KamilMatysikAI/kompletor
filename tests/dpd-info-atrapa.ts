@@ -13,6 +13,8 @@ export interface ZdarzenieAtrapy {
   kod: string
   opis?: string
   czas: string
+  /** `eventDataList` zdarzenia: dane dodatkowe (przy 230402 kod 01 = nowy numer listu). */
+  dane?: readonly { kod: string; opis?: string; wartosc: string }[]
 }
 
 export interface StatusBcAtrapy {
@@ -24,6 +26,7 @@ export interface StatusBcAtrapy {
 
 const zdarzenieXml = (numer: string, z: ZdarzenieAtrapy) =>
   `<eventsList><businessCode>${z.kod}</businessCode><country>PL</country><depot>1326</depot><depotName>Poznań</depotName><description>${z.opis ?? ''}</description>` +
+  `${(z.dane ?? []).map((d) => `<eventDataList><code>${d.kod}</code><description>${d.opis ?? ''}</description><value>${d.wartosc}</value></eventDataList>`).join('')}` +
   `<eventTime>${z.czas}</eventTime><objectId>1</objectId><packageReference/><parcelReference>REF-TEST</parcelReference><waybill>${numer}</waybill></eventsList>`
 
 export function odpowiedzZdarzen(numer: string, zdarzenia: readonly ZdarzenieAtrapy[]): string {

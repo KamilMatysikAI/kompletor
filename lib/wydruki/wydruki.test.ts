@@ -335,6 +335,55 @@ describe('etykieta produktu', () => {
     await zamknij()
     await expect(etykietaProduktu(ETYKIETA, { szerokoscMm: 10, wysokoscMm: 10 })).rejects.toThrow()
   })
+
+  it('stopka: wiele linii na dole, jedna strona dla 100 × 50 i 50 × 30 mm', async () => {
+    const stopka = 'Producent: Firma Testowa, ul. Przykładowa 1\nPrzechowywać w suchym miejscu.'
+    const dane = { nazwa: 'Produkt A', sklad: 'Skład: składnik 1, składnik 2', masa: '50 g', data: '30.06.2027', stopka }
+    for (const [szerokoscMm, wysokoscMm] of [[100, 50], [50, 30]] as const) {
+      const pdf = await etykietaProduktu(dane, { szerokoscMm, wysokoscMm })
+      toPdf(pdf)
+      const strony = await tekstStron(pdf)
+      expect(strony).toHaveLength(1)
+      const s = strony[0]!
+      expect(s).toContain('Produkt A')
+      expect(s).toContain('Masa netto: 50 g')
+      expect(s).toContain('Najlepiej spożyć przed: 30.06.2027')
+      expect(s).toContain('Producent:')
+      if (szerokoscMm === 100) {
+        expect(s).toContain('Przechowywać w suchym miejscu.')
+        expect(s).toContain('składnik 2')
+      }
+    }
+  })
+
+  it('stopka bardzo długa: przycięta, dalej jedna strona i tekst w granicach etykiety', async () => {
+    const stopka = Array.from({ length: 40 }, (_, i) => `Linia stopki ${i + 1} z dłuższym opisem przechowywania.`).join('\n')
+    const pdf = await etykietaProduktu({ nazwa: 'Produkt A', sklad: 'Skład: składnik 1', data: '30.06.2027', stopka }, { szerokoscMm: 50, wysokoscMm: 30 })
+    const { dokument: dok, zamknij } = await otworz(pdf)
+    expect(dok.numPages).toBe(1)
+    const strona = await dok.getPage(1)
+    const [, , w, h] = strona.view
+    const tresc = await strona.getTextContent()
+    for (const it of tresc.items) {
+      if (!('str' in it) || !it.str.trim()) continue
+      const [, , , , x, y] = it.transform as number[]
+      expect(x).toBeGreaterThanOrEqual(0)
+      expect(x).toBeLessThanOrEqual(w!)
+      expect(y).toBeGreaterThanOrEqual(0)
+      expect(y).toBeLessThanOrEqual(h!)
+    }
+    const s = tresc.items.map((x) => ('str' in x ? x.str : '')).join(' ')
+    expect(s).toContain('Linia stopki 1')
+    expect(s).not.toContain('Linia stopki 40')
+    expect(s).toContain('Najlepiej spożyć przed: 30.06.2027')
+    await zamknij()
+  })
+
+  it('bez stopki bajty identyczne jak z pustą stopką', async () => {
+    const a = await etykietaProduktu(ETYKIETA, { utworzono: WYDRUKOWANO })
+    const b = await etykietaProduktu({ ...ETYKIETA, stopka: '  ' }, { utworzono: WYDRUKOWANO })
+    expect(a.equals(b)).toBe(true)
+  })
 })
 
 describe('formatowanie', () => {

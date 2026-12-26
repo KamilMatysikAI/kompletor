@@ -18,7 +18,10 @@ import { ocenaTelefonu, WYMOG_TELEFONU } from '../wysylka/telefon'
 import { buildCreateOrderPayload, kontoPobranPoprawne, parseUbezpieczenie, rozdzielAdres, zRozdzielonymAdresem, zawartoscMaReferencje, zawartoscPrzesylki, type NadawcaBaseCourier, type OdbiorcaPrzesylki, type PlatnoscBaseCourier } from '../wysylka/zlecenie'
 import { parseOknoPodjazdu, parseTerminyPodjazdu, wybierzPodjazd, type Podjazd } from '../wysylka/podjazd'
 import type { Carrier } from '@prisma/client'
+import { potwierdzaPrzekazanie } from '../wysylka/stany-przesylki'
 import { BASE_COURIER_DEFINITION, BASE_COURIER_MANIFEST } from './basecourier'
+import { DPD_NEUTRALNE, osDpd } from './dpd'
+import { stanDrogiShipX } from './inpost-zapis'
 import {
   AdapterError,
   type AdapterContext,
@@ -27,6 +30,7 @@ import {
   type ChannelAdapter,
   type ConnectionTest,
   type LabelFormat,
+  type OdczytPrzesylki,
   type PotwierdzenieRecznego,
   type PreparedParcel,
   type RecipientAddress,
@@ -35,7 +39,7 @@ import {
   type ShipmentInput,
   type ShipmentPreparer,
   type ShipmentTracker,
-  type StanPrzesylki,
+  type StanDrogi,
   type WriteOutcome,
 } from './kontrakt'
 import { tylkoTekst, wartoscPolaJson } from '../pomocniki/json'
@@ -183,16 +187,83 @@ function punktProblem(req: ShipmentCreateRequest): string | null {
 /**
  * Kody wspólne Base Courier (`bl_status_mapped`) oznaczające paczkę u przewoźnika: 2 odebrana od nadawcy, 3 niedoręczona,
  * 4 w doręczeniu, 5 doręczona, 7 awizo, 8 czeka w punkcie, 11 w drodze (2 i 11 potwierdzone odczytem 19.11.2026).
- * 1 = etykieta utworzona. Pozostałe (0 nieznany, 6 zwrot, 9 zagubiona, 10 anulowana) host zostawia bez zmian.
+ * 1 = etykieta utworzona. Pozostałe (0 nieznany, 6 zwrot, 9 zagubiona, 10 anulowana) same nie dowodzą przekazania.
  */
 const BC_PRZEKAZANA = new Set([2, 3, 4, 5, 7, 8, 11])
 
-export function stanBaseCourier(historia: readonly StatusBaseCourier[]): { stan: StanPrzesylki; status: string | null; opis: string | null } {
+/**
+ * Kod wspólny Base Courier na osi statusów, gdy kodu przewoźnika nie ma w mapie InPost ani DPD (GLS, Pocztex, nowy kod).
+ * 0 i kody spoza tabeli = bez znaczenia dla osi. 10 (anulowana) też: odczyt z Base Courier nie kończy przesyłki
+ * anulowaniem, zostaje stan nieznany (host po kilku dniach kończy pytanie).
+ * 6 (zwrot) celowo poza tabelą: „Zwrot” kończy śledzenie i dowodzi przekazania, a znaczenia samego 6 nie potwierdził
+ * odczyt produkcji. Idzie drogą 10, ze śladem w logu; zwrot rozpoznają kody InPost i DPD.
+ * 9 (zagubiona) zostaje: „Problem” nie jest końcowy, nie dowodzi przekazania i nie zmienia statusu zamówienia.
+ */
+const BC_OS: ReadonlyMap<number, StanDrogi> = new Map([
+  [1, 'UTWORZONA'],
+  [2, 'PRZEKAZANA'],
+  [3, 'NIEUDANE_DORECZENIE'],
+  [4, 'W_DORECZENIU'],
+  [5, 'DORECZONA'],
+  [7, 'NIEUDANE_DORECZENIE'],
+  [8, 'W_PUNKCIE'],
+  [9, 'PROBLEM'],
+  [11, 'W_DRODZE'],
+])
+const BC_ANULOWANA = 10
+const KOD_DPD_RE = /^\d{6}$/
+
+/**
+ * Jeden wpis historii na osi statusów. Base Courier przekazuje w `status` kod przewoźnika bez zmian: InPost słowny
+ * (`returned_to_sender`), DPD sześć cyfr, więc rozstrzyga mapa tego przewoźnika (jedno źródło: moduły InPost i DPD), a
+ * kod wspólny dopiero, gdy kodu tam nie ma. null = znany kod bez znaczenia dla osi (powiadomienie, anulowana);
+ * NIEZNANY = kodu nie zna żadna mapa.
+ */
+function osWpisu(h: StatusBaseCourier): StanDrogi | null {
+  if (h.status) {
+    const inpost = stanDrogiShipX(h.status)
+    if (inpost === 'ANULOWANA') return null
+    if (inpost !== 'NIEZNANY') return inpost
+    if (KOD_DPD_RE.test(h.status)) {
+      if (DPD_NEUTRALNE.has(h.status)) return null
+      const dpd = osDpd(h.status)
+      if (dpd) return dpd
+    }
+  }
+  if (h.kod === BC_ANULOWANA) return null
+  return (h.kod !== null && BC_OS.get(h.kod)) || 'NIEZNANY'
+}
+
+/** Kod najnowszego wpisu do dziennika, gdy nie zna go żadna mapa (`(brak kodu)` = pusty albo nieczytelny); null = znany albo pusta historia. */
+export function nieznanyKodBaseCourier(historia: readonly StatusBaseCourier[]): string | null {
+  const h = historia[0]
+  if (!h || h.doreczona || osWpisu(h) !== 'NIEZNANY') return null
+  return `${h.status ?? '(brak kodu)'}, kod wspólny ${h.kod ?? 'brak'}`
+}
+
+/**
+ * Stan przesyłki z historii Base Courier (najnowszy wpis pierwszy). `stan` = czy paczka pojechała (magazyn), `stanDrogi`
+ * = miejsce na osi: najnowszy wpis ze znaczeniem dla osi, `kod` = jego kod. Zwrot „przykleja się” jak w śledzeniu DPD i
+ * InPost: doręczenie po zwrocie to paczka oddana nadawcy, więc stan to „Przekazana” i „Zwrot”, nigdy „Doręczona”.
+ * Nieznany kod nie zmienia stanu wynikającego ze starszych wpisów i sam nigdy nie daje stanu końcowego.
+ */
+export function stanBaseCourier(historia: readonly StatusBaseCourier[]): OdczytPrzesylki & { stanDrogi: StanDrogi } {
   const ost = { status: historia[0]?.status ?? null, opis: historia[0]?.opis ?? null }
-  if (historia.some((h) => h.doreczona || h.kod === 5)) return { stan: 'DORECZONA', ...ost }
-  if (historia.some((h) => h.kod !== null && BC_PRZEKAZANA.has(h.kod))) return { stan: 'PRZEKAZANA', ...ost }
-  if (!historia.length || historia.every((h) => h.kod === 1)) return { stan: 'PRZED_NADANIEM', ...ost }
-  return { stan: 'NIEZNANY', ...ost }
+  const wpisy = historia.map((h) => ({ h, os: osWpisu(h) }))
+  const zwrot = wpisy.find((w) => w.os === 'ZWROT')
+  if (zwrot) return { stan: 'PRZEKAZANA', stanDrogi: 'ZWROT', kod: zwrot.h.status, ...ost }
+  const doreczona = wpisy.find((w) => w.h.doreczona || w.h.kod === 5 || w.os === 'DORECZONA')
+  if (doreczona) return { stan: 'DORECZONA', stanDrogi: 'DORECZONA', kod: doreczona.h.status, ...ost }
+  const os = wpisy.find((w) => w.os !== null && w.os !== 'NIEZNANY')
+  if (wpisy.some((w) => (w.h.kod !== null && BC_PRZEKAZANA.has(w.h.kod)) || (w.os !== null && potwierdzaPrzekazanie(w.os)))) {
+    // paczka u przewoźnika nie wraca na osi do „utworzona” (kod wspólny bywa nowszy niż kod przewoźnika)
+    const droga = os && os.os !== 'UTWORZONA' ? os : null
+    return { stan: 'PRZEKAZANA', stanDrogi: droga?.os ?? 'PRZEKAZANA', kod: droga ? droga.h.status : ost.status, ...ost }
+  }
+  if (historia.every((h) => h.kod === 1)) return { stan: 'PRZED_NADANIEM', stanDrogi: 'UTWORZONA', kod: ost.status, ...ost }
+  // bez dowodu przekazania: na osi zostaje tylko problem albo nieudane doręczenie
+  const bezPrzekazania = os && os.os !== 'UTWORZONA' ? os : null
+  return { stan: 'NIEZNANY', stanDrogi: bezPrzekazania?.os ?? 'NIEZNANY', kod: bezPrzekazania ? bezPrzekazania.h.status : ost.status, ...ost }
 }
 
 class BaseCourierZapisAdapter implements ChannelAdapter, ShipmentPreparer, ShipmentCreator, ShipmentTracker {
@@ -312,10 +383,13 @@ class BaseCourierZapisAdapter implements ChannelAdapter, ShipmentPreparer, Shipm
     return n
   }
 
-  /** Stan przesyłki w Base Courier (sam odczyt historii statusów). */
-  async trackShipment(externalRef: string): Promise<{ stan: StanPrzesylki; status: string | null; opis: string | null }> {
+  /** Stan przesyłki w Base Courier (sam odczyt historii statusów). Kod, którego nie zna żadna mapa, idzie do logu serwera. */
+  async trackShipment(externalRef: string): Promise<OdczytPrzesylki> {
     if (!this.zapis) throw new AdapterError(WYLACZONY, 'TRWALY')
-    return stanBaseCourier(await this.zapis.tracking(externalRef))
+    const historia = await this.zapis.tracking(externalRef)
+    const nieznany = nieznanyKodBaseCourier(historia)
+    if (nieznany) console.warn(`[sledzenie-basecourier] ${externalRef}: nieznany kod statusu: ${nieznany}`)
+    return stanBaseCourier(historia)
   }
 
   async cancelShipment(externalRef: string, reference: string): Promise<WriteOutcome> {

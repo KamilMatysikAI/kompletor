@@ -37,14 +37,23 @@ const DOMYSLNA_WAZNOSC_S = 300
 export const INPOST_BUY_ODLOZENIE_429_MS = 60_000
 /** Do takiej pauzy (wyczerpany limit okna) sesja po prostu czeka; dłuższa = odłożenie bez wysyłania żądania. */
 const KROTKA_PAUZA_MS = 5_000
+/**
+ * Najdłuższa pauza z nagłówka `X-RateLimit-Reset`: wartość w innej jednostce (ms zamiast s) albo zegar serwera daleko
+ * w przód nie może zablokować konta do restartu procesu.
+ */
+export const INPOST_BUY_MAKS_PAUZA_LIMITU_MS = 15 * 60_000
 
-/** Błąd HTTP InPost Buy z kodem odpowiedzi i czasem z nagłówka Retry-After (429), gdy był. */
+/**
+ * Błąd HTTP InPost Buy z kodem odpowiedzi i czasem z nagłówka Retry-After (429), gdy był. `odmowaTokenu`: adres
+ * tokenu odrzucił Client ID albo Client Secret (4xx poza 429, w tym 400 `invalid_client`), czyli sprawa kluczy konta.
+ */
 export class InpostBuyHttpError extends SourceError {
   constructor(
     message: string,
     retryable: boolean,
     readonly status: number | null,
     readonly retryAfterMs?: number,
+    readonly odmowaTokenu = false,
   ) {
     super(message, retryable, status ?? undefined)
     this.name = 'InpostBuyHttpError'
@@ -186,7 +195,7 @@ export class InpostBuySesja {
         60_000,
       )
       if (res.status === 429 || res.status >= 500) throw new InpostBuyHttpError(`InPost Buy token: HTTP ${res.status}`, true, res.status, retryAfterMsOf(res.headers.get('retry-after')))
-      if (!res.ok) throw new InpostBuyHttpError(`InPost Buy token: HTTP ${res.status} (Client ID albo Client Secret odrzucone)`, false, res.status)
+      if (!res.ok) throw new InpostBuyHttpError(`InPost Buy token: HTTP ${res.status} (Client ID albo Client Secret odrzucone)`, false, res.status, undefined, true)
       let json: unknown
       try {
         json = await res.json()
@@ -221,13 +230,16 @@ export class InpostBuySesja {
 
   /**
    * Nagłówki limitu z odpowiedzi: `X-RateLimit-Remaining: 0` i `X-RateLimit-Reset` (sekundy epoki UTC) wstrzymują
-   * kolejne żądania konta do końca okna. Brak albo nieczytelne nagłówki = bez zmian.
+   * kolejne żądania konta do końca okna, najwyżej INPOST_BUY_MAKS_PAUZA_LIMITU_MS. Brak albo nieczytelne nagłówki
+   * i koniec okna w przeszłości = bez zmian.
    */
   zapamietajLimit(headers: Headers): void {
     const zostalo = headers.get('x-ratelimit-remaining')
     const reset = Number(headers.get('x-ratelimit-reset'))
     if (zostalo === null || Number(zostalo) !== 0 || !Number.isFinite(reset) || reset <= 0) return
-    this.stan.pauzaDo = Math.max(this.stan.pauzaDo, reset * 1000)
+    const teraz = this.now()
+    if (reset * 1000 <= teraz) return
+    this.stan.pauzaDo = Math.max(this.stan.pauzaDo, Math.min(reset * 1000, teraz + INPOST_BUY_MAKS_PAUZA_LIMITU_MS))
   }
 
   /** Ile ms do końca bieżącego okna limitu (po 429 bez Retry-After); brak pauzy = undefined. */

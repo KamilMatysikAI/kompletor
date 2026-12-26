@@ -355,14 +355,15 @@ export async function prepareStartPassword(): Promise<StartPassword> {
 
 export type AddPersonResult =
   | { ok: true; userId: string; created: boolean; password: string | null; before: { role: MemberRole; permissions: string[]; deniedPermissions: string[]; active: boolean } | null }
-  | { ok: false; reason: 'already_member' }
+  | { ok: false; reason: 'already_member' | 'other_org' }
 
 /**
  * Dodanie osoby do firmy (wspólne dla CLI `dodaj` i Ustawień → Użytkownicy). Nowe konto dostaje hasło
  * startowe z `generatePassword` (zasady haseł tylko w lib/auth/hasla.ts) — wynik zwraca je raz, do pokazania osobie
- * dodającej; nie zapisuj go nigdzie. Istniejące konto (np. z innej firmy w hostingu) dostaje tylko dostęp do tej
- * firmy, hasło bez zmian (`password: null`), imię i nazwisko jak w koncie (należy do osoby); osoba z aktywnym
- * dostępem → `already_member`. Skrót hasła startowego przychodzi gotowy (`start`): ta funkcja bywa wołana pod
+ * dodającej; nie zapisuj go nigdzie. Istniejące konto dostaje tylko dostęp do tej firmy, hasło bez zmian
+ * (`password: null`), imię i nazwisko jak w koncie (należy do osoby); osoba z aktywnym dostępem → `already_member`.
+ * Konto znane tylko innej firmie → `other_org`: tamta firma mogła je założyć i dalej znać hasło, więc dostęp dodaje
+ * administrator serwera świadomie (CLI `haslo`, potem `dostep`). Skrót hasła startowego przychodzi gotowy (`start`): ta funkcja bywa wołana pod
  * blokadą członkostw firmy i nie może tam czekać na argon2. Nowe konto musi zmienić hasło startowe.
  */
 export async function addPerson(db: Db, p: AddPersonInput & { start: StartPassword }): Promise<AddPersonResult> {
@@ -375,6 +376,7 @@ export async function addPerson(db: Db, p: AddPersonInput & { start: StartPasswo
   }
   const m = await db.membership.findUnique({ where: { organizationId_userId: { organizationId: p.organizationId, userId: existing.id } } })
   if (m?.active) return { ok: false, reason: 'already_member' }
+  if (!m && (await db.membership.count({ where: { userId: existing.id } }))) return { ok: false, reason: 'other_org' }
   await grantMembership(db, { email, organizationId: p.organizationId, role: p.role, permissions: p.permissions ?? [], deniedPermissions: p.deniedPermissions ?? [] })
   return { ok: true, userId: existing.id, created: false, password: null, before: m ? { role: m.role, permissions: m.permissions, deniedPermissions: m.deniedPermissions ?? [], active: m.active } : null }
 }

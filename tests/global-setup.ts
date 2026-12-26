@@ -10,7 +10,47 @@ export function testDbUrl(): string {
   const url = process.env.TEST_DATABASE_URL ?? ''
   if (!url) throw new Error('Brak TEST_DATABASE_URL (patrz .env.example); uruchom bazę: npm run db:up')
   if (!/\/[A-Za-z0-9_]+_test(\?|$)/.test(url)) throw new Error('TEST_DATABASE_URL musi wskazywać bazę *_test')
-  return url
+  return zSufiksem(url)
+}
+
+/**
+ * TEST_DB_SUFIKS (np. id zadania `a022`): przebieg dostaje własną bazę `<nazwa>_<sufiks>_test` na tym samym serwerze,
+ * więc `DROP SCHEMA` z global-setup innego, równoległego przebiegu jej nie czyści.
+ * Puste = baza z TEST_DATABASE_URL bez zmian. Bazę zakłada `setup()`, gdy jej nie ma.
+ * Sufiks oddziela schemat i dane, NIE stan serwera: rola `logistyka_app` (hasło) i rola-wabik są wspólne dla serwera,
+ * więc testy ról (`organizacje-izolacja`) równoległych przebiegów puszcza się seryjnie albo na osobnym serwerze.
+ */
+export function zSufiksem(url: string): string {
+  const sufiks = (process.env.TEST_DB_SUFIKS ?? '').trim().toLowerCase()
+  if (!sufiks) return url
+  if (!/^[a-z0-9_]{1,30}$/.test(sufiks)) throw new Error('TEST_DB_SUFIKS: tylko litery, cyfry i _ (do 30 znaków), np. a022')
+  const u = new URL(url)
+  const nazwa = decodeURIComponent(u.pathname.slice(1))
+  if (nazwa.endsWith(`_${sufiks}_test`)) return url
+  u.pathname = `/${nazwa.slice(0, -'_test'.length)}_${sufiks}_test`
+  return u.toString()
+}
+
+/** Zakłada bazę testów z sufiksem, gdy jej nie ma (połączenie przez bazę `postgres` tego samego serwera). */
+async function zalozBazeGdyBrak(url: string): Promise<void> {
+  const nazwa = decodeURIComponent(new URL(url).pathname.slice(1))
+  const admin = new URL(url)
+  admin.pathname = '/postgres'
+  const c = new pg.Client({ connectionString: admin.toString() })
+  await c.connect()
+  try {
+    const r = await c.query('SELECT 1 FROM pg_database WHERE datname = $1', [nazwa])
+    if (r.rowCount === 0) {
+      try {
+        await c.query(`CREATE DATABASE "${nazwa}"`)
+      } catch (e) {
+        // 42P04: równoległy przebieg z tym samym sufiksem założył ją przed nami
+        if ((e as { code?: string }).code !== '42P04') throw e
+      }
+    }
+  } finally {
+    await c.end()
+  }
 }
 
 /** Rola-wabik z testu członkostwa (organizacje-izolacja); przerwany przebieg mógł ją zostawić z grantem. */
@@ -26,7 +66,7 @@ export function testAppDbUrl(): string {
   const own = process.env.TEST_APP_DATABASE_URL
   if (own) {
     if (!/\/[A-Za-z0-9_]+_test(\?|$)/.test(own)) throw new Error('TEST_APP_DATABASE_URL musi wskazywać bazę *_test')
-    return own
+    return zSufiksem(own)
   }
   const base = testDbUrl()
   if (!isLoopbackUrl(base))
@@ -54,6 +94,7 @@ export async function dropStaleTestRoles(client: pg.Client): Promise<void> {
 
 export default async function setup(): Promise<void> {
   const url = testDbUrl()
+  if (process.env.TEST_DB_SUFIKS?.trim()) await zalozBazeGdyBrak(url)
   const client = new pg.Client({ connectionString: url })
   await client.connect()
   try {

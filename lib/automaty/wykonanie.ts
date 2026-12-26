@@ -31,6 +31,7 @@ import { canTransition, TransitionError } from '@/lib/rdzen/statusy'
 import { cancelOrder, clarifyOrder } from '@/lib/rdzen/zamowienia'
 import { zwolnijKoszykPoStatusie } from '@/lib/koszyki/zwolnienie'
 import type { DepsNadania } from '@/lib/wysylka/nadanie'
+import { gabarytyDla } from '@/lib/stanowisko/gabaryty'
 import { planWbudowanyFirmy } from '@/lib/akcje/silnik'
 import { ostatniaFakturaDoMaila } from '@/lib/dokumenty/faktury-do-maila'
 import { KROKI, type Krok, SZABLONY_MAILI } from './schemat'
@@ -257,7 +258,8 @@ async function utworzPrzesylkeKrok(db: Db, orderId: string, a: Extract<Krok, { t
   if (!b) return { krok, wynik: 'POMINIETY', opis: 'nie ma zamówienia' }
   if (b.powod) return pominiety(db, orderId, k, krok, b.powod)
   if (a.modul && b.regula?.adapterKey && b.regula.adapterKey !== a.modul) return pominiety(db, orderId, k, krok, `przewoźnik zamówienia nadaje modułem „${b.modul ?? b.regula.adapterKey}”, a reguła wskazuje inny`)
-  if (a.gabaryt && b.gabaryty.length && !b.gabaryty.some((g) => g.kod === a.gabaryt)) return pominiety(db, orderId, k, krok, `gabaryt ${a.gabaryt} nie pasuje do przewoźnika zamówienia`)
+  // dopuszczalność po pełnej liście przewoźnika: gabaryt wyłączony w „Gabaryty paczek” chowa tylko przycisk, nie blokuje nadania
+  if (a.gabaryt && !(gabarytyDla(b.carrier) as string[]).includes(a.gabaryt)) return pominiety(db, orderId, k, krok, `gabaryt ${a.gabaryt} nie pasuje do przewoźnika zamówienia`)
   const w = await utworzPrzesylke(db, { orderId, gabaryt: a.gabaryt ?? null, userId: `automat:${k.regulaId}` }, deps)
   if (w.wynik === 'ODMOWA') return pominiety(db, orderId, k, krok, w.powod)
   if (w.wynik === 'BLAD') return { krok, wynik: 'BLAD', opis: w.powod }

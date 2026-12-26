@@ -34,6 +34,7 @@ import { enqueue } from '../worker/kolejka'
 import { automatyWysylki, regulyDrogiPrzewoznikow, sledzeniePrzewoznikow, type AutomatyWysylki, type SledzeniePrzewoznikow } from '../wysylka/automaty'
 import { adapterDlaPrzesylki, type DepsNadania, progZawieszenia, zrodloSekretow } from '../wysylka/nadanie'
 import { SledzenieDpdPrzebiegu } from '../wysylka/sledzenie-dpd'
+import { SledzenieInpostPrzebiegu } from '../wysylka/sledzenie-inpost'
 import { alert } from '../rdzen/stan'
 import { modulPayuGotowy } from '../platnosci-online/konfiguracja'
 import {
@@ -51,6 +52,8 @@ import { czasPrzewoznika, jestKoncowy, odstepSledzenia, OPIS_STANU_DROGI, potwie
 
 /** strojenie klienta DPD w przebiegu śledzenia (testy: adres atrapy, bez czekania między próbami). */
 type OpcjeSledzeniaDpd = ConstructorParameters<typeof SledzenieDpdPrzebiegu>[2]
+/** strojenie publicznego śledzenia InPost w przebiegu (testy: jak wyżej). */
+type OpcjeSledzeniaInpost = ConstructorParameters<typeof SledzenieInpostPrzebiegu>[0]
 
 type Db = PrismaClient
 type Env = Record<string, string | undefined>
@@ -414,6 +417,8 @@ export function kluczeSledzeniaDoDoreczenia(registry: AdapterRegistry): string[]
  * śledzenia nie jest pytany. Każda przesyłka osobno; błędy razem w wyjątku na końcu (ślad w Job.lastError).
  * paczka DPD/DPD_EMPIK z numerem listu przy firmie z kompletnym kontem DPD jest pytana prosto w DPD
  * (DPDInfoServices, lib/wysylka/sledzenie-dpd.ts); brak konta, brak zdarzeń albo błąd DPD = droga modułu przesyłki.
+ * paczka InPost nadana przez Base Courier jest pytana w publicznym śledzeniu InPost (lib/wysylka/sledzenie-inpost.ts);
+ * numer nieznany w InPost albo błąd = droga modułu przesyłki.
  *
  * Z włączonym „Śledź paczki aż do doręczenia” (domyślnie wyłączone) dodatkowo: przesyłki zamówień po „Wysłane” (i w
  * każdym innym statusie poza kolejką „Wysłane”) do stanu końcowego na osi, najdłużej SLEDZENIE_DO_KONCA_DNI od
@@ -421,7 +426,7 @@ export function kluczeSledzeniaDoDoreczenia(registry: AdapterRegistry): string[]
  * Dla nich bez zmiany statusu zamówienia i bez zdarzenia zamówienia „status przesyłki” (automatyczne akcje widzą
  * śledzenie jak dotąd, tylko przed „Wysłane”). Wyłączone = ten sam wybór i te same zapisy co przed dodaniem osi.
  */
-export async function sledzeniePrzesylek(db: Db, deps: DepsNadania & { env?: Env; dpd?: OpcjeSledzeniaDpd } = {}): Promise<WynikSledzenia> {
+export async function sledzeniePrzesylek(db: Db, deps: DepsNadania & { env?: Env; dpd?: OpcjeSledzeniaDpd; inpost?: OpcjeSledzeniaInpost } = {}): Promise<WynikSledzenia> {
   organizationIdOf(db)
   const wynik: WynikSledzenia = { sprawdzone: 0, przeniesione: 0, bledy: [] }
   const automaty = await automatyWysylki(db)
@@ -432,6 +437,8 @@ export async function sledzeniePrzesylek(db: Db, deps: DepsNadania & { env?: Env
   // paczki DPD (także nadane przez Base Courier) pytamy prosto w DPD, gdy firma ma kompletne konto DPD;
   // przewoźnicy z kontem wchodzą do zapytań niezależnie od modułu przesyłki i od listy przewoźników do pytania
   const dpd = new SledzenieDpdPrzebiegu(db, zrodloSekretow(deps), { fetch: deps.fetch, ...deps.dpd })
+  // paczki InPost z Base Courier: ich moduł jest na liście `klucze`, więc zapytania o przesyłki zostają bez zmian
+  const inpost = new SledzenieInpostPrzebiegu({ fetch: deps.fetch, ...deps.inpost })
   const przewoznicyDpd = await dpd.przewoznicy()
   if (!klucze.length && !przewoznicyDpd.length) return wynik
   const modulLubDpd = (kl: string[]): Prisma.ShipmentWhereInput => ({
@@ -520,8 +527,17 @@ export async function sledzeniePrzesylek(db: Db, deps: DepsNadania & { env?: Env
     let konto = `${s.adapterKey}|${s.accountSuffix ?? ''}`
     let nazwa = s.adapterKey
     try {
-      // najpierw DPD (gdy dotyczy); brak wyniku albo błąd DPD = droga modułu przesyłki (np. Base Courier)
+      // najpierw DPD albo InPost (gdy dotyczy); brak wyniku albo błąd = droga modułu przesyłki (np. Base Courier)
       let t: OdczytPrzesylki | null = await dpd.odczyt(s)
+      if (!t) {
+        t = await inpost.odczyt(s)
+        // InPost zawiódł, a paczka jest już u przewoźnika: zamrożony status z Base Courier dopisałby do historii stan
+        // sprzed kilku dni, więc paczka czeka do następnego przebiegu
+        if (!t && s.handedOverAt && inpost.nieudany(s)) {
+          await odlozNiepytana(s.id)
+          continue
+        }
+      }
       if (!t) {
         let a: ChannelAdapter
         try {
@@ -613,6 +629,8 @@ export async function sledzeniePrzesylek(db: Db, deps: DepsNadania & { env?: Env
       await regulyDrogi(z.id)
   const bladDpd = dpd.podsumowanieBledow()
   if (bladDpd) wynik.bledy.push(bladDpd)
+  const bladInpost = inpost.podsumowanieBledow()
+  if (bladInpost) wynik.bledy.push(bladInpost)
   return wynik
 }
 

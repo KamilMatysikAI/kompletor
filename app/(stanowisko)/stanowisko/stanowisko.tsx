@@ -5,7 +5,7 @@
 import { zdjecieUrl } from '@/lib/produkty/zdjecia-url'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { krokCzytnika, poEsc, poleTekstowe, PUSTY_BUFOR, type BuforCzytnika } from '@/lib/stanowisko/czytnik'
-import { GABARYTY, gabarytyDla, ocenaGabarytu, type Gabaryt } from '@/lib/stanowisko/gabaryty'
+import { gabarytyDla, ocenaGabarytu, ocenaPodpowiedziWlaczonej, przyciskiGabarytow, tekstZaMalyGabaryt, type Gabaryt, type WpisPrzyciskuGabarytu } from '@/lib/stanowisko/gabaryty'
 import { komunikatPrzelaczenia, nastepneWSesji, pasekInnegoZamowienia, pasekPominietych, poBrakuWPracy, poCofnieciuWPracy, podsumowanieSesji, poPrzelaczeniu, poZapisie, poZmianieWTrakcie, type PozycjaSesji } from '@/lib/stanowisko/sesja'
 import type { UstawieniaStanowiska } from '@/lib/stanowisko/ustawienia'
 import {
@@ -895,7 +895,7 @@ export function Stanowisko({
         })
         return
       }
-      const tekst = wynik === 'SPAKOWANE' ? `${o.z.numer}: spakowane${o.z.tryb === 'CIEN' ? ' próbnie' : ''}${gabaryt ? ` (${GABARYTY[gabaryt]})` : ''}.` : `${o.z.numer}: zapisane „Nie spakowano”.`
+      const tekst = wynik === 'SPAKOWANE' ? `${o.z.numer}: spakowane${o.z.tryb === 'CIEN' ? ' próbnie' : ''}${gabaryt ? ` (${przyciskiGabarytow(ustawienia.gabaryty ?? [], [gabaryt], o.z.metodaDostawy)[0]!.nazwa})` : ''}.` : `${o.z.numer}: zapisane „Nie spakowano”.`
       const zBrakiem = Object.keys(o.braki).length > 0
       const lista = sesjaTeraz.current.map((x) => (x.id === o.z.id ? { ...x, stan: (wynik === 'SPAKOWANE' ? 'spakowane' : 'nie_spakowano') as PozycjaSesji['stan'], komunikat: null, zBrakiem } : x))
       setSesja(lista)
@@ -1127,7 +1127,7 @@ export function Stanowisko({
                   {okno.spakowane && <PrzyciskiRegulStanowiska orderId={okno.z.id} onStart={() => setOdliczanie(null)} />}
                 </>
               ) : okno.krok === 'gabaryt' ? (
-                <WyborGabarytu z={okno.z} zebrane={okno.zebrane} zajety={okno.zajety} onWybierz={(g) => zakoncz('SPAKOWANE', g)} onWroc={() => setOkno({ ...okno, krok: 'pozycje' })} />
+                <WyborGabarytu z={okno.z} gabarytyFirmy={ustawienia.gabaryty ?? []} zebrane={okno.zebrane} zajety={okno.zajety} onWybierz={(g) => zakoncz('SPAKOWANE', g)} onWroc={() => setOkno({ ...okno, krok: 'pozycje' })} />
               ) : (
                 <>
                   <Pozycje okno={okno} setOkno={setOkno} zmien={zmien} wszystko={wszystkoWKoszyku} jednakJest={jednakJest} jednakWPaczce={jednakWPaczce} towarUzupelniony={towarUzupelniony} />
@@ -1458,12 +1458,17 @@ function Stopka({ okno, koszykWymagany, onWyczysc, onCofnij, onNie, onTak }: { o
   )
 }
 
-function WyborGabarytu({ z, zebrane, zajety, onWybierz, onWroc }: { z: ZamowienieEkranu; zebrane: Record<string, number>; zajety: boolean; onWybierz: (g: Gabaryt) => void; onWroc: () => void }) {
-  const lista = gabarytyDla(z.carrier)
-  const { gabaryt: hint, ostrzezenie } = ocenaGabarytu(
+function WyborGabarytu({ z, gabarytyFirmy, zebrane, zajety, onWybierz, onWroc }: { z: ZamowienieEkranu; gabarytyFirmy: WpisPrzyciskuGabarytu[]; zebrane: Record<string, number>; zajety: boolean; onWybierz: (g: Gabaryt) => void; onWroc: () => void }) {
+  // nazwy i wyłączone przyciski z „Gabaryty paczek” firmy dla metody dostawy zamówienia (wszystkie wyłączone = pełna lista)
+  const lista = przyciskiGabarytow(gabarytyFirmy, gabarytyDla(z.carrier), z.metodaDostawy)
+  const { gabaryt: podpowiedz, ostrzezenie } = ocenaGabarytu(
     z.carrier,
     z.pozycje.map((p) => ({ ilosc: zebrane[p.klucz] ?? 0, jednostka: p.jednostka, wymiaryCm: p.wymiaryCm ?? null })),
   )
+  // podpowiedź wyłączonego gabarytu przechodzi na najbliższy większy przycisk, żeby któryś był podświetlony; bez
+  // większego włączonego schodzi na mniejszy i wtedy przycisk nie udaje „podpowiedzi”, a nad listą stoi ostrzeżenie
+  const { gabaryt: hint, zaMaly } = ocenaPodpowiedziWlaczonej(podpowiedz, gabarytyDla(z.carrier), lista.map((p) => p.kod))
+  const uwagaZaMaly = tekstZaMalyGabaryt(zaMaly, hint, gabarytyFirmy, z.metodaDostawy)
   return (
     <div className="st-gabaryt">
       <h2>Gabaryt paczki — {z.przewoznik}</h2>
@@ -1473,11 +1478,16 @@ function WyborGabarytu({ z, zebrane, zajety, onWybierz, onWroc }: { z: Zamowieni
           {ostrzezenie}
         </p>
       )}
+      {uwagaZaMaly && (
+        <p className="st-uwaga" role="alert">
+          {uwagaZaMaly}
+        </p>
+      )}
       <div className="st-gabaryty">
-        {lista.map((g) => (
+        {lista.map(({ kod: g, nazwa }) => (
           <button key={g} type="button" className={`st-gab ${g === hint ? 'hint' : ''}`} onClick={() => onWybierz(g)} disabled={zajety}>
-            <b>{GABARYTY[g]}</b>
-            {g === hint && <small>podpowiedź</small>}
+            <b>{nazwa}</b>
+            {g === hint && <small>{zaMaly ? 'największy włączony' : 'podpowiedź'}</small>}
           </button>
         ))}
       </div>

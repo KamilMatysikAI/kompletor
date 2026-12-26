@@ -32,6 +32,7 @@ import { SlidingLimiter } from '@/lib/auth/limiter'
 import { attemptPasswordChange, MSG_PW_CURRENT, MSG_PW_DOWN, MSG_PW_LIMIT, MSG_PW_MISMATCH, MSG_PW_SAME, MSG_PW_WEAK } from '@/lib/auth/zmiana-hasla'
 import {
   addMember,
+  MSG_OTHER_ORG,
   changeOwnPasswordFromPanel,
   endOtherSessionsFromPanel,
   errorCode,
@@ -129,9 +130,9 @@ describe('izolacja firm', () => {
     expect(await listMembers({ userId: ids.wlA!, organizationId: ORG_B }, deps)).toBeNull()
     expect((await membership(ORG_B, 'magB')).role).toBe('MAGAZYN')
     expect((await membership(ORG_B, 'wlB')).active).toBe(true)
-    // dodanie istniejącego konta z B do A daje dostęp tylko do A; B bez zmian
+    // konta firmy B nie da się dopiąć z panelu firmy A (hasło może znać ten, kto je założył); B bez zmian
     const r = await addMember(A('wlA'), { email: 'magazyn@firma-b.test', name: 'X', role: 'MAGAZYN', permissions: [] }, deps)
-    expect(r).toMatchObject({ ok: true, kind: 'added', created: false, password: null })
+    expect(r).toEqual({ ok: false, message: MSG_OTHER_ORG })
     expect((await membership(ORG_B, 'magB')).role).toBe('MAGAZYN')
     expect((await sys.user.findUniqueOrThrow({ where: { id: ids.magB! } })).name).toBe('Osoba magB')
     expect(await sys.auditLog.count({ where: { organizationId: ORG_B } })).toBe(0)
@@ -412,10 +413,14 @@ describe('sesje', () => {
 })
 
 describe('self-host bez zmian', () => {
-  it('konto z innej firmy dostaje dostęp jak dotąd, hasło i imię bez zmian; nowe konto: hasło startowe do zmiany', async () => {
+  it('konto z innej firmy tylko przez administratora (CLI `dostep`), hasło i imię bez zmian; nowe konto: hasło startowe do zmiany', async () => {
     const self = { sys, appMode: 'self-host' as const }
     const r = await addMember(A('wlA'), { email: 'magazyn@firma-b.test', name: 'Inne Imię', role: 'MAGAZYN', permissions: [] }, self)
-    expect(r).toEqual({ ok: true, kind: 'added', userId: ids.magB, created: false, password: null })
+    expect(r).toEqual({ ok: false, message: MSG_OTHER_ORG })
+    expect(await sys.membership.count({ where: { organizationId: ORG_A, userId: ids.magB! } })).toBe(0)
+    // ta sama kontrola w CLI `dodaj`; `dostep` (grantMembership) to świadoma decyzja administratora
+    expect(await addPersonAtomic(sys, { email: 'magazyn@firma-b.test', name: 'X', organizationId: ORG_A, role: 'MAGAZYN' })).toEqual({ ok: false, reason: 'other_org' })
+    await grantMembership(sys, { email: 'magazyn@firma-b.test', organizationId: ORG_A, role: 'MAGAZYN' })
     expect((await sys.user.findUniqueOrThrow({ where: { id: ids.magB! } })).name).toBe('Osoba magB')
     expect(await addMember(A('wlA'), { email: 'magazyn@firma-b.test', name: 'X', role: 'MAGAZYN', permissions: [] }, self)).toEqual({ ok: false, message: MSG_ALREADY })
     expect(await sys.invitation.count()).toBe(0)
@@ -612,7 +617,7 @@ describe('argon2 poza transakcją pod blokadą członkostw', () => {
       const r = await addMember(A('wlA'), { email: 'd7@firma-a.test', name: 'D7', role: 'MAGAZYN', permissions: [] }, { sys: watched, appMode: 'self-host' })
       expect(r).toMatchObject({ ok: true, kind: 'added', created: true })
       // także dla istniejącego konta skrót liczony przed blokadą (czas nie zależy od istnienia konta)
-      expect(await addMember(A('wlA'), { email: 'magazyn@firma-b.test', name: 'X', role: 'MAGAZYN', permissions: [] }, { sys: watched, appMode: 'self-host' })).toMatchObject({ ok: true, created: false })
+      expect(await addMember(A('wlA'), { email: 'magazyn@firma-b.test', name: 'X', role: 'MAGAZYN', permissions: [] }, { sys: watched, appMode: 'self-host' })).toEqual({ ok: false, message: MSG_OTHER_ORG })
       expect(calls).toEqual([false, false])
       // hosting: zaproszenie bez żadnego hashowania
       calls.length = 0

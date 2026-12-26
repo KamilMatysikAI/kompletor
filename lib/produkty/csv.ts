@@ -39,6 +39,15 @@ export const KOLUMNY = [
   { naglowek: 'Kategoria', pole: 'kategoria' },
   { naglowek: 'Stan', pole: 'stan' },
   { naglowek: 'Opis', pole: 'opis' },
+  // tekst na etykietę z szablonu (pliki do druku z datą); pusta komórka albo brak kolumny = bez zmian
+  { naglowek: 'Skład na etykietę', pole: 'etykieta_sklad' },
+  { naglowek: 'Masa netto na etykiecie', pole: 'etykieta_masa' },
+  // komórki wielolinijkowe (akapity) w cudzysłowach: parser i eksport przenoszą znaki nowej linii (RFC 4180)
+  { naglowek: 'Tytuł na etykiecie', pole: 'etykieta_tytul' },
+  { naglowek: 'Sposób przygotowania na etykiecie', pole: 'etykieta_przygotowanie' },
+  // etykieta kolorowa: kolor kropki (#RRGGBB) i krótka nazwa w składzie zestawu
+  { naglowek: 'Kolor na etykiecie', pole: 'etykieta_kolor' },
+  { naglowek: 'Krótka nazwa w zestawie', pole: 'etykieta_krotka_nazwa' },
 ] as const
 
 /** Na końcu eksportu; import pomija „Rodzaj” i „Źródło danych”, a „Aktywny” czyta (pole `aktywny`). */
@@ -139,7 +148,7 @@ export async function eksportCsv(db: PrismaClient): Promise<{ tekst: string; wie
       take: 1000,
       select: {
         id: true, sku: true, title: true, ean: true, priceGross: true, vatRate: true, purchasePriceNet: true, weightG: true, lengthCm: true, widthCm: true, heightCm: true,
-        lowStockThreshold: true, groupId: true, description: true, kind: true, dataSource: true, active: true, stocks: { select: { location: true, physical: true } },
+        lowStockThreshold: true, groupId: true, description: true, labelText: true, labelNetWeight: true, labelTitle: true, labelBrewing: true, labelDotColor: true, labelShortName: true, kind: true, dataSource: true, active: true, stocks: { select: { location: true, physical: true } },
         category: { select: { path: true } },
       },
     })
@@ -150,6 +159,8 @@ export async function eksportCsv(db: PrismaClient): Promise<{ tekst: string; wie
       const wiersz: Record<string, string | number | null> = {
         sku: p.sku, nazwa: p.title, ean: p.ean, cena: dec(p.priceGross, 2), vat: p.vatRate, cenaZakupu: dec(p.purchasePriceNet), waga: p.weightG, dlugosc: dec(p.lengthCm),
         szerokosc: dec(p.widthCm), wysokosc: dec(p.heightCm), prog: p.lowStockThreshold, lokalizacja: p.stocks.find((s) => s.location)?.location ?? null, grupa: p.groupId, kategoria: p.category?.path ?? null, stan, opis: p.description,
+        etykieta_sklad: p.labelText, etykieta_masa: p.labelNetWeight, etykieta_tytul: p.labelTitle, etykieta_przygotowanie: p.labelBrewing,
+        etykieta_kolor: p.labelDotColor, etykieta_krotka_nazwa: p.labelShortName,
       }
       out.push([...KOLUMNY.map((k) => poleCsv(wiersz[k.pole])), poleCsv(RODZAJ[p.kind]), poleCsv(ZRODLO[p.dataSource]), poleCsv(p.active ? 'tak' : 'nie')].join(';'))
       n++

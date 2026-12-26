@@ -47,7 +47,7 @@ export function PoleSekretuWejscie({ field, savedAt }: { field: SecretField; sav
       autoComplete="new-password"
       spellCheck={false}
       maxLength={8192}
-      pomoc={savedAt ? `Zapisany ${dayFmt.format(savedAt)}. Wklej nowy, żeby zmienić; puste pole zostawia obecny.` : field.required ? 'Wklej klucz.' : undefined}
+      pomoc={savedAt ? `Zapisany ${dayFmt.format(savedAt)}. Wklej nowy, żeby zmienić; puste pole zostawia obecny. Przy zmianie adresu na inny serwer trzeba wkleić klucze jeszcze raz.` : field.required ? 'Wklej klucz.' : undefined}
     />
   )
 }

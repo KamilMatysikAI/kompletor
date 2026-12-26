@@ -293,6 +293,12 @@ export async function zapiszUstawieniaPoczty(db: PrismaClient, input: WejscieUst
     const braki = brakiKonfiguracji({ host: host || null, port: Number.isFinite(port) ? port : null, fromEmail, username: login }, maHaslo)
     if (braki.length) throw new BladUstawienPoczty(`Do włączenia wysyłki uzupełnij: ${braki.join(', ')}`)
   }
+  // zapisane hasło należy do serwera i loginu, dla których je podano: przy ich zmianie bez nowego hasła poszłoby na nowy serwer
+  if (maHasloPrzed && !input.haslo && !input.usunHaslo) {
+    const przed = await db.mailSettings.findFirst({ select: { host: true, port: true, security: true, username: true } })
+    if ((przed?.host ?? null) !== (host || null) || (przed?.port ?? null) !== (Number.isFinite(port) ? port : null) || (przed?.security ?? 'STARTTLS') !== bezp || (przed?.username ?? null) !== login)
+      throw new BladUstawienPoczty('Zmieniasz serwer, port, szyfrowanie albo login: wpisz jeszcze raz hasło SMTP albo zaznacz usunięcie zapisanego')
+  }
   if (input.haslo) await setSecret(db, SMTP_PASSWORD, input.haslo, env)
   else if (input.usunHaslo) await deleteSecret(db, SMTP_PASSWORD)
 
