@@ -85,7 +85,7 @@
     "esbuild": "0.28.2",
     "jsdom": "26.1.0",
     "pdfjs-dist": "6.4.299",
-    "prisma": "7.10.1",
+    "prisma": "8.0.1",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vite-tsconfig-paths": "5.1.4",
